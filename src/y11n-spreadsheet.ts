@@ -864,7 +864,11 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   willUpdate(changedProps: Map<string, unknown>): void {
-    if (changedProps.has('locale') || changedProps.has('strings')) this._localeChanged = true;
+    if (changedProps.has('locale') || changedProps.has('strings')) {
+      this._localeChanged = true;
+      // Rule labels (announced and hidden in cells) are in the grid's language
+      this._cf.localization = this._l10n;
+    }
     let resized = false;
     if (changedProps.has('rows') || changedProps.has('cols')) {
       this.rows = Math.max(1, Math.round(this.rows));
