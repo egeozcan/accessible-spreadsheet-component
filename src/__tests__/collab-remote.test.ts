@@ -840,6 +840,87 @@ describe('replaceSheetData()', () => {
     expect(raw(a, 'Other sheet', '0:0')).toBe('5');
   });
 
+  /** Rows 1..n of column B, 100 each: the Data sheet as a host fetches it. */
+  const column = (n: number) => gridData(Object.fromEntries(Array.from({ length: n }, (_, r) => [`${r}:1`, '100'])));
+  const size = (el: Y11nSpreadsheet, id: string) => {
+    const sheet = el.getWorkbook().sheets.find((s) => s.id === id)!;
+    return { rows: sheet.rows, cols: sheet.cols };
+  };
+
+  it('grows a hidden sheet to its rows, so whole columns on other sheets read all of them', async () => {
+    const a = await mount();
+    await enter(a, 14, 0, '=SUM(Data!B:B)');
+    await enter(a, 15, 0, '=COUNT(Data!B:B)');
+    await select(a, 2, 2);
+    drain(a);
+    const selection = a.getSelection();
+    a.replaceSheetData('d', column(25));
+    await a.updateComplete;
+    expect(size(a, 'd')).toEqual({ rows: 25, cols: 3 });
+    expect(a.getSheetData('Main').get('14:0')?.displayValue).toBe('2500');
+    expect(a.getSheetData('Main').get('15:0')?.displayValue).toBe('25');
+    // Fewer rows: the sheet keeps its size unless it is given one
+    a.replaceSheetData('d', column(12));
+    expect(size(a, 'd')).toEqual({ rows: 25, cols: 3 });
+    expect(a.getSheetData('Main').get('14:0')?.displayValue).toBe('1200');
+    await enter(a, 19, 0, '=ROWS(Data!C:C)');
+    await select(a, 2, 2);
+    drain(a);
+    expect(a.getSheetData('Main').get('19:0')?.displayValue).toBe('25');
+    // Only the size changes for C: what reads it is computed again all the same
+    a.replaceSheetData('d', gridData({ ...Object.fromEntries([...column(12)].map(([k, c]) => [k, c.rawValue])), '0:1': '50' }), { rows: 13 });
+    expect(size(a, 'd')).toEqual({ rows: 13, cols: 3 });
+    expect(a.getSheetData('Main').get('19:0')?.displayValue).toBe('13');
+    expect(a.getSheetData('Main').get('14:0')?.displayValue).toBe('1150');
+    a.replaceSheetData('d', column(12), { rows: 13, cols: 2 });
+    expect(size(a, 'd')).toEqual({ rows: 13, cols: 2 });
+    // Never smaller than the rows given: a cell is never outside its sheet
+    a.replaceSheetData('d', column(20), { rows: 4 });
+    expect(size(a, 'd')).toEqual({ rows: 20, cols: 2 });
+    expect(a.getSheetData('Main').get('14:0')?.displayValue).toBe('2000');
+    expect(drain(a)).toEqual([]);
+    expect(a.getSelection()).toEqual(selection);
+    expect(a.activeSheet).toBe('Main');
+  });
+
+  it('grows a local sheet to the cells loadWorkbook() is given for it', async () => {
+    const a = await mount();
+    const cells = Object.fromEntries([...column(18)].map(([k, c]) => [k, { rawValue: c.rawValue }]));
+    const wb = a.getWorkbook();
+    wb.sheets[0].cells['14:0'] = { rawValue: '=SUM(Data!B:B)' };
+    a.loadWorkbook(wb, { sheetCells: { d: cells } });
+    expect(size(a, 'd')).toEqual({ rows: 18, cols: 3 });
+    expect(a.getSheetData('Main').get('14:0')?.displayValue).toBe('1800');
+  });
+
+  it('resizes the sheet shown, and clamps a hidden sheet’s selection to its new size', async () => {
+    const a = await mount();
+    await enter(a, 14, 0, '=SUM(Data!B:B)');
+    a.activateSheet('Data');
+    drain(a);
+    a.replaceSheetData('d', column(30));
+    await a.updateComplete;
+    expect(a.rows).toBe(30);
+    expect(a.getSheetData('Main').get('14:0')?.displayValue).toBe('3000');
+    await select(a, 27, 1);
+    a.activateSheet('Main');
+    a.replaceSheetData('d', column(5), { rows: 6 });
+    expect(size(a, 'd')).toEqual({ rows: 6, cols: 3 });
+    expect(a.getSheetData('Main').get('14:0')?.displayValue).toBe('500');
+    a.activateSheet('Data');
+    await a.updateComplete;
+    expect(a.rows).toBe(6);
+    expect(a.getSelection().activeCell).toEqual({ row: 5, col: 1 });
+    // The sheet shown, made smaller, keeps its selection inside it
+    await select(a, 5, 2);
+    a.replaceSheetData('d', column(2), { rows: 3, cols: 2 });
+    expect(a.rows).toBe(3);
+    expect(a.cols).toBe(2);
+    expect(a.getSelection().activeCell).toEqual({ row: 2, col: 1 });
+    expect(a.getSheetData('Main').get('14:0')?.displayValue).toBe('200');
+    expect(drain(a)).toEqual([]);
+  });
+
   it('does not stop a progressive fill on another sheet', async () => {
     const a = await mount(INITIAL, 1200);
     await enter(a, 11, 5, '1');

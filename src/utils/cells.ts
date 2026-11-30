@@ -32,3 +32,33 @@ export function storedCell(cell: CellData | undefined): CellData | undefined {
   if (!keepsEmptyCell(cell)) return undefined;
   return { rawValue: '', displayValue: '', type: 'text', ...keptCellFlags(cell) };
 }
+
+/** The rows and columns a sheet needs to hold every cell in `data` (0 by 0 when it has none). */
+export function cellsExtent(data: Iterable<[string, CellData]>): { rows: number; cols: number } {
+  let rows = 0;
+  let cols = 0;
+  for (const [key] of data) {
+    const sep = key.indexOf(':');
+    rows = Math.max(rows, +key.slice(0, sep) + 1);
+    cols = Math.max(cols, +key.slice(sep + 1) + 1);
+  }
+  return { rows, cols };
+}
+
+/**
+ * The size of a sheet replaced by `data`: as given, or as it was where not
+ * given, and never smaller than `data` needs (a cell is never outside its sheet).
+ */
+export function sheetSizeFor(
+  data: Iterable<[string, CellData]>,
+  current: { rows: number; cols: number },
+  given: { rows?: number; cols?: number } = {}
+): { rows: number; cols: number } {
+  const extent = cellsExtent(data);
+  const pick = (value: number | undefined, was: number) =>
+    Math.max(1, value === undefined || !Number.isFinite(value) ? was : Math.round(value));
+  return {
+    rows: Math.max(extent.rows, pick(given.rows, current.rows)),
+    cols: Math.max(extent.cols, pick(given.cols, current.cols)),
+  };
+}

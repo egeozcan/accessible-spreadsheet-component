@@ -15,10 +15,12 @@ import {
   type FormulaFunctionOptions,
   type GridData,
   type SelectionRange,
+  type SheetSizeOptions,
   coordToRef,
   parseKey,
   refToCoord,
 } from '../types.js';
+import { sheetSizeFor } from '../utils/cells.js';
 import { parseA1Range } from '../utils/conditional-format.js';
 import { applyDisplay, prepareCells } from './display.js';
 import { FormulaEngine } from './formula-engine.js';
@@ -36,7 +38,10 @@ export interface HeadlessLoadOptions {
   functions?: Record<string, HeadlessFunction>;
   /** The current date and time as a date serial, for NOW() and TODAY() (default: the local time) */
   now?: () => number;
-  /** Cells by sheet id that replace the stored ones (a local sheet's cells, which are never stored) */
+  /**
+   * Cells by sheet id that replace the stored ones (a local sheet's cells,
+   * which are never stored). A sheet grows to hold the cells it is given.
+   */
   sheetCells?: Record<string, SheetCellsInput>;
   /** Bounds for `parseWorkbook()`, which checks the workbook first */
   limits?: Partial<WorkbookLimits>;
@@ -110,15 +115,13 @@ export class HeadlessWorkbook {
     for (const id of Object.keys(sheetCells)) {
       if (!workbook.sheets.some((s) => s.id === id)) throw new RangeError(`load: there is no sheet with the id "${id}"`);
     }
-    const sheets = workbook.sheets.map((s) => ({ id: s.id, name: s.name, rows: s.rows, cols: s.cols }));
+    const sheets = workbook.sheets.map((s) => {
+      const data = prepareCells(engine, cellEntries(sheetCells[s.id] ?? s.cells));
+      return { id: s.id, name: s.name, data, ...sheetSizeFor(data, s) };
+    });
     const nameOf = new Map(workbook.sheets.map((s) => [s.id, s.name]));
     engine.replaceSheets(
-      workbook.sheets.map((s) => ({
-        name: s.name,
-        data: prepareCells(engine, cellEntries(sheetCells[s.id] ?? s.cells)),
-        rows: s.rows,
-        cols: s.cols,
-      })),
+      sheets.map(({ name, data, rows, cols }) => ({ name, data, rows, cols })),
       // A name whose sheet is unknown keeps no sheet: its unqualified references are #REF!
       (workbook.names ?? []).map((n) => ({
         name: n.name,
@@ -126,7 +129,10 @@ export class HeadlessWorkbook {
         sheet: (n.sheet !== null && nameOf.get(n.sheet)) || '',
       }))
     );
-    const book = new HeadlessWorkbook(engine, sheets);
+    const book = new HeadlessWorkbook(
+      engine,
+      sheets.map(({ id, name, rows, cols }) => ({ id, name, rows, cols }))
+    );
     book._recalculate();
     return book;
   }
@@ -138,13 +144,20 @@ export class HeadlessWorkbook {
 
   /**
    * Replace a sheet's cells (a local sheet's rows, fetched again), then
-   * recalculate once.
+   * recalculate once. The sheet takes the size given (`size.rows`,
+   * `size.cols`), keeps its size where none is given, and grows to hold the
+   * cells: whole-column references such as `Rows!A:A` end at its size.
    *
    * @throws {RangeError} If there is no sheet with that id
    */
-  setSheetCells(sheetId: string, cells: SheetCellsInput): void {
+  setSheetCells(sheetId: string, cells: SheetCellsInput, size: SheetSizeOptions = {}): void {
     const sheet = this._require(sheetId, 'setSheetCells');
-    this._engine.setData(prepareCells(this._engine, cellEntries(cells)), sheet.name);
+    const data = prepareCells(this._engine, cellEntries(cells));
+    const next = sheetSizeFor(data, sheet, size);
+    sheet.rows = next.rows;
+    sheet.cols = next.cols;
+    this._engine.setData(data, sheet.name);
+    this._engine.setSheetSize(next.rows, next.cols, sheet.name);
     this._recalculate();
   }
 

@@ -43,6 +43,7 @@ export type {
   CellArrayItem,
   ListConversionDetail,
   AddSheetOptions,
+  SheetSizeOptions,
   SheetInfo,
   WorkbookLoadDetail,
   SheetChangeDetail,
