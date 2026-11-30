@@ -96,7 +96,7 @@ export type {
   ConditionalColorStop,
   ConditionalIconSetName,
 } from './types.js';
-export { cellKey, parseKey, colToLetter, letterToCol, refToCoord, coordToRef, formatsEqual, formatNumber, dateToSerial, dateSerialToDate } from './types.js';
+export { cellKey, parseKey, colToLetter, letterToCol, refToCoord, coordToRef, formatsEqual, formatNumber, formatGeneral, dateToSerial, dateSerialToDate } from './types.js';
 export { parseDelimited, serializeDelimited, quoteDelimitedField } from './utils/delimited.js';
 export { findDataEdge } from './controllers/selection-manager.js';
 export {
@@ -110,11 +110,15 @@ export type { StructureChange, ReferenceScope } from './utils/references.js';
 export { listToFormula, arrayToFormula, listItemsOf, listToText, parseListText, looksLikeList } from './utils/list.js';
 export type { ListItem } from './utils/list.js';
 export { validateSheetName, nextSheetName, MAX_SHEET_NAME_LENGTH } from './utils/sheet-names.js';
-export { compareSortValues, sortValueOf } from './utils/sort.js';
-export type { SortValue } from './utils/sort.js';
+export { compareSortValues, sortValueOf, FOLDED_TEXT_ORDER } from './utils/sort.js';
+export type { SortValue, TextOrder } from './utils/sort.js';
 export type { CSVExportOptions, CSVImportOptions, FindOptions, PasteMode, PasteSpecialOptions } from './y11n-spreadsheet.js';
-export { parseInput } from './utils/input-parse.js';
-export type { ParsedInput } from './utils/input-parse.js';
+export { parseInput, parseLocalInput, canonicalLiteral } from './utils/input-parse.js';
+export type { ParsedInput, LocalParsedInput } from './utils/input-parse.js';
+export { resolveLocale, defineLocale, EN_US, TR_TR, CANONICAL_FORMULA_SYNTAX } from './locale/locale.js';
+export type { LocaleDefinition, FormulaSyntax, CurrencyPlacement } from './locale/locale.js';
+export { localizeFormula, canonicalizeFormula } from './utils/formula-locale.js';
+export type { FormulaTextProblem } from './utils/formula-locale.js';
 export { seriesFor } from './utils/series.js';
 export type { SeriesCell } from './utils/series.js';
 export {

@@ -70,6 +70,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Defined names can use letters of any script (`KDV_Oranı`, `İndirim`, `Ürün.Fiyatı`), and sheet names made of such letters need no quotes in formulas (`=Satış!A1`). `isValidName()`, the name manager and the Name Box accept them.
 - `foldCase(text)`: the locale-independent case fold the engine compares text with.
+- Localisation primitives, for showing and reading numbers, dates and formulas the way a reader writes them while everything stored stays canonical (the grid does not use them yet):
+  - Locales: built-in `en-US` and `tr-TR` (`EN_US`, `TR_TR`), `resolveLocale(tag)` (falls back to the language, then en-US), `defineLocale(tag, definition)` and the `LocaleDefinition` type.
+  - `formatNumber(value, opts, locale?)`: an optional locale maps the separators, puts the percent sign first where the locale does (`%15`) and places currency symbols by kind (`₺1.234,50`, `1.234,50 TL`). `formatGeneral(n, locale)` writes a number without a format.
+  - `parseLocalInput(text, locale)` reads typed tr input (`1.234,56`, `%15`, `1.200 TL`, `30.11.2026`, `30.11.26 14:30`) as `parseInput` reads en-US input, and `canonicalLiteral(text, locale)` converts values pasted from outside.
+  - `localizeFormula(formula, locale)` and `canonicalizeFormula(text, locale)` (`=SUM(A1;1,5)` ↔ `=SUM(A1,1.5)`, `{1\2;3\4}` ↔ `{1,2;3,4}`).
+  - `seriesFor(cells, locale?)` continues the locale's day and month names; `compareSortValues(a, b, direction, textOrder?)` takes a collator; `FOLDED_TEXT_ORDER`.
 
 ### Changed
 
@@ -78,6 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In read-only mode the toolbar keeps the controls that a read-only grid still supports (copy, fit column width, filter, freeze panes, find, name manager) instead of disabling everything.
 - The toolbar's accessible name is "Spreadsheet toolbar" (was "Cell formatting"); set `label` to change it. Its Clear formatting button has an icon instead of ✘.
 - The toolbar's color controls fire `format-action` when a color is chosen (`change`), not on every step of a drag in the color picker, so a color is one undo step.
+- Conditional-format value rules (greater than, between, ...) compare text in a fixed order, `foldCase` then code units, instead of the browser language's collation, so every co-editor sees the same highlights. Accented letters now sort after `z` in these rules (`Çorum` is greater than `M`).
 - The grid no longer takes the keyboard focus from a control outside it: a change made while the focus is elsewhere (a toolbar button used from the keyboard, a button of the page that calls `undo()` or `goTo()`) leaves it there, an edit that ends because the user went to another control leaves it on that control, and the rule manager, name manager and Paste Special return it to the outside control that opened them.
 - `toggleFormat()`, `sortSelection()`, `toggleFilter()`, `paste()`, `openPasteSpecial()`, `applyConditionalFormatPreset()` and `clearSelectionConditionalFormats()` commit an edit in progress before they act, and only end the edit when it is a formula kept open on another sheet.
 - Conditional-format rules added without an id get one with a random part (`cf-1-3f9a0c2e`, was `cf-1`), so rules made in different sessions or by different co-editors don't collide.
