@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CellData } from '../../types.js';
-import { compareSortValues, sortValueOf, type SortValue } from '../sort.js';
+import { compareSortValues, FOLDED_TEXT_ORDER, sortValueOf, type SortValue } from '../sort.js';
 
 const cell = (rawValue: string, type: CellData['type'], displayValue = rawValue): CellData => ({
   rawValue,
@@ -57,5 +57,26 @@ describe('compareSortValues', () => {
     const b: SortValue = { kind: 'text', value: 'APPLE' };
     expect(compareSortValues(a, b)).toBe(0);
     expect(Math.abs(compareSortValues({ kind: 'error' }, { kind: 'error' }, 'descending'))).toBe(0);
+  });
+});
+
+describe('compareSortValues with a text order', () => {
+  const text = (value: string): SortValue => ({ kind: 'text', value });
+
+  it('uses the collator it is given for text', () => {
+    const tr = new Intl.Collator('tr', { sensitivity: 'accent' });
+    // Turkish puts ı before i and Ç before D; plain code point order puts Ç after Z
+    expect(compareSortValues(text('ılık'), text('iyi'), 'ascending', tr)).toBeLessThan(0);
+    expect(compareSortValues(text('Çorum'), text('Zonguldak'), 'ascending', tr)).toBeLessThan(0);
+    expect(compareSortValues(text('Çorum'), text('Zonguldak'), 'descending', tr)).toBeGreaterThan(0);
+  });
+
+  it('has a fixed order that ignores case the way the engine does', () => {
+    const cmp = (a: string, b: string) => compareSortValues(text(a), text(b), 'ascending', FOLDED_TEXT_ORDER);
+    expect(cmp('apple', 'BANANA')).toBeLessThan(0);
+    expect(cmp('İSTANBUL', 'istanbul')).toBe(0);
+    expect(cmp('ISPARTA', 'ısparta')).not.toBe(0);
+    expect(cmp('é', 'e')).not.toBe(0);
+    expect(cmp('Çorum', 'Zonguldak')).toBeGreaterThan(0);
   });
 });

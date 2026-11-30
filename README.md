@@ -289,6 +289,42 @@ As in Excel, what the user types (in a cell, the formula bar or with Ctrl+Enter)
 
 Only year-first dates are recognised, since `1/5/2026` could be January or May. A plain number typed into a percent cell is a percentage, as with Excel's automatic percent entry: `13` and `0.13` both give 13% (numbers of 1 or more are divided by 100). A cell that already has a number format of the same type keeps it, so a custom `DD/MM/YYYY` pattern survives typing a new date. Percent and date cells are edited as they are displayed (`15%`, `2026-01-05`), and the formula bar shows them that way too. `validateCell`, `before-change` and `cell-change` see the stored number. Pastes, fills and API calls are not converted. Set `raw-input` to store everything as typed; `parseInput(text)` is exported if you want the same rules elsewhere.
 
+### Localisation (primitives)
+
+The grid stores and computes everything in one canonical form (en-US: `1234.5`, `=SUM(A1,1.5)`, `{1,2;3,4}`), whoever types it. These functions convert at the edges, for readers who write numbers, dates and formulas another way; the grid itself does not use them yet.
+
+```ts
+import { resolveLocale, formatNumber, formatGeneral, parseLocalInput, canonicalLiteral, localizeFormula, canonicalizeFormula } from 'y11n-spreadsheet';
+
+const tr = resolveLocale('tr-TR');   // also 'tr'; an unknown tag gives en-US
+formatNumber(1234.5, { type: 'currency', currencySymbol: '₺' }, tr)   // '₺1.234,50'
+formatNumber(1234.5, { type: 'currency', currencySymbol: 'TL' }, tr)  // '1.234,50 TL' (no-break space)
+formatNumber(0.15, { type: 'percent', decimals: 0 }, tr)              // '%15'
+formatGeneral(1234.5, tr)                                             // '1234,5'
+
+parseLocalInput('1.234,56', tr)   // { value: '1234.56', numberFormat: { type: 'number', decimals: 2, thousandsSep: true } }
+parseLocalInput('30.11.2026', tr) // the date serial, with datePattern 'DD.MM.YYYY'
+parseLocalInput('1.5', tr)        // { value: '="1.5"' }: text in tr, so it is stored as text
+canonicalLiteral('1.234,5', tr)   // '1234.5', for values pasted from outside
+
+localizeFormula('=SUM(A1,1.5)', tr)        // '=SUM(A1;1,5)'
+localizeFormula('={1,2;3,4}', tr)          // '={1\2;3\4}'
+canonicalizeFormula('=IF(A1>0,1,2)', tr)   // problems: a comma that cannot be a decimal separator
+```
+
+| | en-US | tr-TR |
+|---|---|---|
+| Numbers | `1,234.5` | `1.234,5` |
+| Percent | `15%` | `%15` (typed `15%` and `% 15` too) |
+| Currency | `$1,200` | `₺1.200`, `1.200 TL` |
+| Typed dates | `2026-11-30` | `30.11.2026`, `30/11/26`, and year-first |
+| Formulas | `=SUM(A1,1.5)`, `{1,2;3,4}` | `=SUM(A1;1,5)`, `{1\2;3\4}` |
+
+- `parseLocalInput(text, locale)` returns the canonical raw value and the number format the text implies, or null when the text can be stored as typed; for en-US it returns exactly what `parseInput` does. Formulas are left to `canonicalizeFormula`, which never throws and reports what it could not convert in `problems`. Function names, `TRUE`/`FALSE` and error codes stay English.
+- `seriesFor(cells, locale)` continues the locale's day and month names too (`Pazartesi` → `Salı`, `SALI` matches), before the English ones.
+- `compareSortValues(a, b, direction, textOrder)` takes an `Intl.Collator` (or any `{ compare }`). Conditional formats compare text with `FOLDED_TEXT_ORDER`, the same in every browser, so co-editors see the same highlights.
+- `defineLocale(tag, definition)` adds a locale (`LocaleDefinition`: separators, percent and currency placement, date order and names, formula syntax, list separator). It refuses a formula syntax that could not be read back, such as a decimal separator that is also the argument separator. The tr array separators (`\` between columns, `;` between rows) are still to be confirmed on Turkish Excel.
+
 ### Status bar
 
 The bar under the grid shows the Average, Count and Sum of the selection when two or more of its cells are filled. Count counts non-empty cells; Sum and Average cover the number cells, formula results included, and use the number format of the first one. Rows hidden by a filter are left out. The bar isn't a live region, so it doesn't interrupt screen reader users as the selection moves: Alt+Shift+S announces the same figures. Hide it with `hide-status-bar`, or style it with `::part(status-bar)`, `--ls-status-bg` and `--ls-status-color`.
@@ -1113,6 +1149,10 @@ import { RangeValue, RefValue, LambdaValue } from 'y11n-spreadsheet';
 
 // How text is compared ignoring case: foldCase('İSTANBUL') === foldCase('istanbul')
 import { foldCase } from 'y11n-spreadsheet';
+
+// Numbers, dates and formulas as a reader of another locale writes them (see Localisation)
+import { resolveLocale, defineLocale, formatGeneral, parseLocalInput, canonicalLiteral } from 'y11n-spreadsheet';
+import { localizeFormula, canonicalizeFormula, FOLDED_TEXT_ORDER } from 'y11n-spreadsheet';
 ```
 
 `FormulaEngine` works without the component, on one or more `GridData` maps:

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { seriesFor, type SeriesCell } from '../series.js';
+import { EN_US, TR_TR } from '../../locale/locale.js';
 
 const text = (...raws: string[]): SeriesCell[] => raws.map((raw) => ({ raw, number: null, isDate: false }));
 const nums = (...ns: number[]): SeriesCell[] => ns.map((n) => ({ raw: String(n), number: n, isDate: false }));
@@ -42,5 +43,40 @@ describe('seriesFor', () => {
     expect(seriesFor(text('42'))).toBeNull();
     expect(seriesFor([...nums(1), ...text('Mon')])).toBeNull();
     expect(seriesFor(text('Mon', 'Jan'))).toBeNull();
+  });
+});
+
+describe('seriesFor with a locale', () => {
+  const runIn = (cells: SeriesCell[], offsets: number[]) => {
+    const series = seriesFor(cells, TR_TR);
+    return series ? offsets.map(series) : null;
+  };
+
+  it('continues Turkish day and month names, matched with Turkish casing', () => {
+    expect(runIn(text('Pazartesi'), [1, 6])).toEqual(['Salı', 'Pazar']);
+    expect(runIn(text('SALI'), [1, 2])).toEqual(['ÇARŞAMBA', 'PERŞEMBE']);
+    expect(runIn(text('pazar'), [1])).toEqual(['pazartesi']);
+    expect(runIn(text('PAZAR'), [1])).toEqual(['PAZARTESİ']);
+    expect(runIn(text('Ara'), [1])).toEqual(['Oca']);
+    expect(runIn(text('Ocak', 'Mart'), [2])).toEqual(['Mayıs']);
+    expect(runIn(text('ŞUBAT'), [-1])).toEqual(['OCAK']);
+  });
+
+  it('prefers the locale\'s names where they collide with English ones', () => {
+    expect(runIn(text('Mar'), [1])).toEqual(['Nis']);
+    expect(runIn(text('May'), [1])).toEqual(['Haz']);
+    expect(run(text('Mar'), [1])).toEqual(['Apr']);
+  });
+
+  it('still continues English names, with their own casing', () => {
+    expect(runIn(text('Friday'), [1])).toEqual(['Saturday']);
+    expect(runIn(text('FRIDAY'), [1])).toEqual(['SATURDAY']);
+    expect(runIn(text('Dec'), [1])).toEqual(['Jan']);
+  });
+
+  it('does not match a Turkish name without a locale', () => {
+    expect(seriesFor(text('Pazartesi'))).toBeNull();
+    expect(seriesFor(text('Pazartesi'), EN_US)).toBeNull();
+    expect(seriesFor(text('Mon'), EN_US)?.(1)).toBe('Tue');
   });
 });

@@ -1,3 +1,5 @@
+import type { LocaleDefinition } from '../locale/locale.js';
+
 /** One source cell of a fill series, as `seriesFor()` needs it. */
 export interface SeriesCell {
   /** The cell's raw value ('' for an empty cell) */
@@ -48,24 +50,40 @@ function constantStep(values: number[], modulo?: number): number | null {
   return step;
 }
 
+/** Upper and lower case in the language of a list of names (`ı`/`I` and `i`/`İ` in Turkish). */
+interface Casing {
+  upper: (s: string) => string;
+  lower: (s: string) => string;
+}
+
+const PLAIN_CASING: Casing = { upper: (s) => s.toUpperCase(), lower: (s) => s.toLowerCase() };
+
 /** Apply the letter case of `sample` (UPPER, lower or Title) to a name. */
-function matchCase(name: string, sample: string): string {
-  if (sample === sample.toUpperCase()) return name.toUpperCase();
-  if (sample === sample.toLowerCase()) return name.toLowerCase();
+function matchCase(name: string, sample: string, casing: Casing): string {
+  if (sample === casing.upper(sample)) return casing.upper(name);
+  if (sample === casing.lower(sample)) return casing.lower(name);
   return name;
 }
 
-function nameSeries(raws: string[]): ((offset: number) => string) | null {
-  for (const list of NAME_LISTS) {
-    const lower = list.map((n) => n.toLowerCase());
-    const indexes = raws.map((r) => lower.indexOf(r.toLowerCase()));
+function nameSeries(raws: string[], locale?: LocaleDefinition): ((offset: number) => string) | null {
+  // The reader's names go first: `Mar` and `May` are Turkish months too
+  const lists: Array<[string[], Casing]> = NAME_LISTS.map((list) => [list, PLAIN_CASING]);
+  if (locale) {
+    const tag = locale.tag;
+    const casing: Casing = { upper: (s) => s.toLocaleUpperCase(tag), lower: (s) => s.toLocaleLowerCase(tag) };
+    const { days, daysShort, months, monthsShort } = locale.date;
+    lists.unshift(...[days, daysShort, months, monthsShort].map((list): [string[], Casing] => [list, casing]));
+  }
+  for (const [list, casing] of lists) {
+    const lower = list.map((n) => casing.lower(n));
+    const indexes = raws.map((r) => lower.indexOf(casing.lower(r)));
     if (indexes.some((i) => i < 0)) continue;
     const step = constantStep(indexes, list.length);
     if (step === null) return null;
     const len = list.length;
     return (offset) => {
       const i = (((indexes[0] + step * offset) % len) + len) % len;
-      return matchCase(list[i], raws[0]);
+      return matchCase(list[i], raws[0], casing);
     };
   }
   return null;
@@ -97,8 +115,12 @@ function numberedTextSeries(raws: string[]): ((offset: number) => string) | null
  * Returns the value at `offset` from the first source cell (negative when
  * filling up or left), or null when the cells just repeat (single numbers,
  * formulas, other text, mixed content).
+ *
+ * With a `locale`, its day and month names continue too, before the English
+ * ones (tr `Mar` is followed by `Nis`), matched in the locale's letter case
+ * (`SALI` is `Salı`).
  */
-export function seriesFor(cells: SeriesCell[]): ((offset: number) => string) | null {
+export function seriesFor(cells: SeriesCell[], locale?: LocaleDefinition): ((offset: number) => string) | null {
   if (cells.length === 0) return null;
   const numbers = cells.map((c) => c.number);
   const trend = linearTrend(numbers);
@@ -109,5 +131,5 @@ export function seriesFor(cells: SeriesCell[]): ((offset: number) => string) | n
   }
   if (cells.some((c) => c.number !== null || c.raw === '' || c.raw.startsWith('='))) return null;
   const raws = cells.map((c) => c.raw);
-  return nameSeries(raws) ?? numberedTextSeries(raws);
+  return nameSeries(raws, locale) ?? numberedTextSeries(raws);
 }
