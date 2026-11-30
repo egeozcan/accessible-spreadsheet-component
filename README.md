@@ -232,7 +232,13 @@ sheet.renameSheet('Sheet1', 'Summary')        // formulas that refer to it are r
 sheet.moveSheet('Summary', 0)                 // make it the first tab
 sheet.getSheetData('Orders')                  // like getData(), for any sheet
 sheet.setSheetData('Orders', data)            // like setData(), for any sheet
+sheet.replaceSheetData(sheetId, data)         // by id: a local sheet's rows (see Collaboration); emits nothing
+sheet.setSheetMeta('Orders', { query: 'open' }) // a sheet's host data, by name or id (null removes it)
 sheet.removeSheet('Sheet2')
+
+// Co-editing (see Collaboration (operations))
+sheet.clientId                                // this grid's id in the transactions it emits
+sheet.applyRemote(transaction, { author: 'Ana' }) // apply another grid's `operation`: no undo, no focus change
 
 // Sheet protection (not undoable; programmatic calls are not restricted)
 sheet.setCellsUnlocked({ start: { row: 1, col: 2 }, end: { row: 9, col: 2 } }, true) // C2:C10 stay editable
@@ -615,7 +621,7 @@ A workbook (`Workbook`) is `{ format: 'y11n-workbook', version: 1, sheets, names
 | `preserveHistory` | Keep the undo history of sheets that are still there |
 | `limits` | Bounds for the check, see below |
 
-**Local sheets** hold data your app fetches for each viewer (rows from your own database, say): add one with `addSheet(name, { local: true })` (or `local: true` in the workbook). `getWorkbook()` never stores its cells, so the saved workbook has the sheet, its formats and its `meta` (where you can keep what to fetch) but not the rows; give them to `loadWorkbook(workbook, { sheetCells: { [id]: data } })`, or later to `setSheetData()`. `getWorkbook({ omitCells: [id, ...] })` leaves out the cells of further sheets.
+**Local sheets** hold data your app fetches for each viewer (rows from your own database, say): add one with `addSheet(name, { local: true })` (or `local: true` in the workbook). `getWorkbook()` never stores its cells, so the saved workbook has the sheet, its formats and its `meta` (where you can keep what to fetch) but not the rows; give them to `loadWorkbook(workbook, { sheetCells: { [id]: data } })`, or later to `replaceSheetData(id, data)`. Their content is never sent to co-editors. `getWorkbook({ omitCells: [id, ...] })` leaves out the cells of further sheets.
 
 **Checking untrusted workbooks.** `parseWorkbook(json, limits?)` (also in `y11n-spreadsheet/engine`) returns a clean copy of a workbook from anywhere: unknown fields are dropped, every known one is checked, and anything wrong throws a `WorkbookError` whose `problems` list each one with its path (`sheets[0].cells["4:2"].format.decimals`). Sheet names follow the [sheet name rules](#multiple-sheets), ids are 1 to 64 letters, digits, `_` and `-`, colours must be CSS colour values (`#rgb`, `#rrggbb`, `rgb()`, `hsl()` or a name), `decimals` 0 to 20, `fontSize` 6 to 96, a currency symbol at most 8 characters, a date pattern at most 64, and conditional formats are checked like `addConditionalFormat()` does. Default limits (`DEFAULT_WORKBOOK_LIMITS`, each can be changed through `limits`): 64 sheets, sizes up to 1,048,576 rows and 16,384 columns, 250,000 stored cells per sheet and 1,000,000 in all, 32,767 characters per value and 8,192 per formula, 10,000 names, 1,000 conditional formats per sheet, 64 KB of `meta`. A workbook of a newer `version` than this release reads is refused; older ones are brought up to date by `migrateWorkbook()`.
 
@@ -791,7 +797,16 @@ sheet.addEventListener('names-change', (e) => {
 sheet.addEventListener('workbook-load', (e) => {
   const { sheets, activeSheet } = e.detail; // sheets: [{ id, name, local? }]
 });
+
+// What a change did to the stored workbook, as operations another grid or a server can replay
+// (every change by the user, undo, redo or code; not loads, protection, filters, local sheets' content or applyRemote())
+sheet.addEventListener('operation', (e) => {
+  const { transaction, inverse } = e.detail; // transaction: { id, ops, sequenced, source, applied }
+  socket.send(JSON.stringify(transaction));
+});
 ```
+
+Events about changes carry a `source`: `'user'`, `'undo'`, `'redo'`, `'programmatic'`, or `'remote'` for a change `applyRemote()` applied.
 
 ### Validation and edit control
 
@@ -1122,7 +1137,7 @@ Text that is an error code (`#N/A`) is the one exception: it reads back as that 
 
 ### Collaboration (operations)
 
-For co-editing, a change is described as operations: plain data that names sheets by their stable id, cells by `"row:col"` and values by their raw value, so another grid or a server can replay it. The functions below are in both entries and work without a browser; the grid does not emit or apply operations yet.
+For co-editing, a change is described as operations: plain data that names sheets by their stable id, cells by `"row:col"` and values by their raw value, so another grid or a server can replay it. The grid emits them (`operation`) and applies another grid's (`applyRemote()`); the functions further below are in both entries and work without a browser.
 
 A **transaction** (`Transaction`) is what one action did: `{ id: 'clientId:n', ops, sequenced, source, applied }`. Its operations are of two kinds:
 
@@ -1149,6 +1164,20 @@ const undo = invertOperation(op, sheetBeforeOp);      // the operation that writ
 - `applyOperations(workbook, transactions, { functions?, onSkip? })` returns the workbook after the transactions, without changing the one it is given: sheets it does not touch are shared, a touched sheet's cells are copied once. Structural operations rewrite formulas on every sheet, the defined names and conditional formats and move frozen panes, column widths and the filter exactly as the grid does. Operations on a local sheet's content are ignored (its meta, name, place and removal apply). An operation that does not fit the workbook as it is (a sheet that is gone, cells outside the sheet, a name that is taken) is skipped and reported to `onSkip(op, reason)`. `functions` names the custom functions your grids register, so a renamed defined name is not rewritten where a formula calls one of them.
 - `transformOperation(op, over, context)` moves a last-writer-wins operation made before the sequenced operation `over` so that it applies after it: writes follow their cells through inserted and deleted rows and columns and through a sort, formulas in them are rewritten like stored ones, writes to deleted cells and operations on a removed sheet are dropped (it returns `null` when nothing is left). `context` gives the sheet names as they were before `over` (`transformContext(workbook)`). Sequenced operations are replayed, not transformed.
 - `invertOperation(op, before)` gives the last-writer-wins operation that undoes `op`, from `before`: the operation's sheet (`WorkbookSheet`) as it was just before `op` applied.
+
+**In the grid.** Every change to what `getWorkbook()` stores fires `operation` with `{ transaction, inverse? }`: user edits, pastes, fills, formats, rows and columns, sorts, widths, frozen panes, conditional formats, sheets, names and `setSheetMeta()`, by the user, undo, redo or code (`source`). `transaction.id` is `clientId:n` (`clientId` is a random UUID per element). A sort is sent as the permutation it made; a reset column width as `null`; a row/column change, a sort and their undo and redo as the structural operation followed by whatever replaying it would not give the same way (the cells, formulas and widths an undone deletion brings back), so a grid or `applyOperations()` that replays the log stores exactly what this grid stores. `inverse` (for a transaction of last-writer-wins operations only) writes back what it overwrote. Not emitted: loads (`setData()`, `setSheetData()`, `setSheetsData()`, `replaceSheetData()`, `loadWorkbook()`), protection, filters (each viewer's own), the selection and view, property assignments (`rows`, `frozenRows`, …), read-only and unlocked flags, the content of local sheets (their add, rename, move, removal and meta are sent), and `applyRemote()` itself.
+
+```js
+// The wire: a server orders transactions and relays them to the other clients
+sheet.addEventListener('operation', (e) => server.submit(e.detail.transaction));
+server.onTransaction((tx, author) => sheet.applyRemote(tx, { author: author.name }));
+```
+
+`applyRemote(transaction, { author?, onSkip? })` applies another grid's transaction (checked with `parseOperations()` first; an `OperationError` changes nothing) as `applyOperations()` would: on whichever sheet it names, shown or not, skipping what does not fit (`onSkip(op, reason)`) and ignoring operations on a local sheet's content. It is not the user's change: nothing goes into the undo history, nothing is emitted, and `read-only`, protection, read-only cells and `validateCell` do not apply. The grid stays out of the user's way: the focus stays where it is; the selection, an open edit and the scroll position follow their cells through inserted and deleted rows and columns; an edit survives a write to its cell (the user's commit comes later and wins) and is cancelled, with an assertive announcement, when its row, column or sheet is deleted. Changes that concern the user (their active cell, rows and columns of the sheet shown, a sort there, the sheet shown renamed or deleted) are announced in a polite live region of their own, at most one announcement a second ("C13 changed by Ana", "Ana inserted 2 rows above row 5"). The events of the sheet shown fire with `source: 'remote'`. A transaction that arrives during a progressive paste (a large paste or fill applied over several frames) waits for it, and `applyRemote()` returns `false`; a row or column change makes a paste still waiting for the clipboard give up, as a local one does.
+
+`replaceSheetData(sheetId, data)` gives a local sheet the rows your app fetched for this viewer (by id, so a co-editor's rename cannot misroute them): only what differs is recalculated, nothing is emitted, the changes made on that sheet leave the undo history while every other sheet keeps its own, and the selection stays. Work in progress on another sheet, such as a paste, is not disturbed.
+
+Not done yet: undo while others edit (undo applies to the coordinates it recorded), proposals that wait for the server's confirmation, and showing where co-editors are.
 
 ## Types
 
@@ -1221,6 +1250,8 @@ import type {
   SheetsChangeDetail,    // { sheets, kind: 'add' | 'remove' | 'rename' | 'move', sheet, previous?, source }
   DefinedName,           // { name, refersTo, sheet }
   NamesChangeDetail,     // { names: DefinedName[], source }
+  OperationDetail,       // { transaction: Transaction, inverse?: Operation[] }: the operation event
+  ApplyRemoteOptions,    // { author?, onSkip? }: applyRemote()
   SheetProtection,       // { allowFilter? }: setSheetProtection()
   ProtectionChangeDetail, // { kind: 'sheet' | 'cells' | 'structure', sheet, protection, structureProtected, range?, unlocked? }
   ListConversionDetail,  // { cellIds, toList, source }
