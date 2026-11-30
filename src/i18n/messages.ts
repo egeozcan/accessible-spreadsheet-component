@@ -67,7 +67,7 @@ export function stringsFor(locale: LocaleDefinition): SpreadsheetStrings {
 /** `base` with each namespace's messages replaced by those `overrides` has. */
 export function mergeStrings(base: SpreadsheetStrings, overrides: SpreadsheetStringsOverride | null | undefined): SpreadsheetStrings {
   if (!overrides) return base;
-  const out = { ...base } as Record<string, Record<string, unknown>>;
+  const out = { ...base } as unknown as Record<string, Record<string, unknown>>;
   for (const [ns, messages] of Object.entries(overrides)) {
     if (!Object.prototype.hasOwnProperty.call(base, ns) || !messages || typeof messages !== 'object') continue;
     const merged = { ...out[ns] };
