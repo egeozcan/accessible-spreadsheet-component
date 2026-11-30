@@ -74,8 +74,8 @@ import { compareSortValues, sortValueOf, type SortValue } from './utils/sort.js'
 import { canonicalLiteral, parseInput, parseLocalInput } from './utils/input-parse.js';
 import { canonicalizeFormula, localizeFormula } from './utils/formula-locale.js';
 import type { LocaleDefinition } from './locale/locale.js';
-import { type Localization, resolveLocalization } from './i18n/messages.js';
-import type { SpreadsheetStringsOverride } from './i18n/strings.js';
+import { type Localization, type MessageParams, resolveLocalization } from './i18n/messages.js';
+import type { GridStrings, SpreadsheetStringsOverride } from './i18n/strings.js';
 import { arrayToFormula, listItemsOf, listToFormula, listToText, looksLikeList, parseListText } from './utils/list.js';
 import { formatSeriesNumber, seriesFor } from './utils/series.js';
 import { FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
@@ -195,12 +195,18 @@ function arrayScalars(
 }
 
 /** "list of 3 items" / "array of 2 rows and 3 columns", for announcements. */
-function describeArray(array: CellArray): string {
+function describeArray(array: CellArray, l10n: Localization): string {
+  const strings = l10n.strings.grid;
   if (array.cols === 1 || array.rows === 1) {
-    const n = array.rows * array.cols;
-    return `list of ${n} item${n === 1 ? '' : 's'}`;
+    return l10n.t(strings.arrayList, { count: array.rows * array.cols });
   }
-  return `array of ${array.rows} rows and ${array.cols} columns`;
+  return l10n.t(strings.arrayTable, { rows: array.rows, cols: array.cols });
+}
+
+/** The refusal message for inserting or deleting rows or columns. */
+function structureRefusal(kind: 'insert' | 'delete', axis: 'row' | 'col'): keyof GridStrings {
+  if (kind === 'insert') return axis === 'row' ? 'cannotInsertRows' : 'cannotInsertColumns';
+  return axis === 'row' ? 'cannotDeleteRows' : 'cannotDeleteColumns';
 }
 
 /** Icons of a cell that holds several values: a list, and a grid for a 2D array. */
@@ -1138,7 +1144,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (region && region.start.col < region.end.col) range = region;
     }
     if (!range) {
-      this._modeAnnouncement = 'Nothing to sort';
+      this._modeAnnouncement = this._t('nothingToSort');
       return false;
     }
     return this._sortRange(
@@ -1372,20 +1378,20 @@ export class Y11nSpreadsheet extends LitElement {
   toggleFilter(): boolean {
     if (this._pasteInProgress || !this._readyForCommand()) return false;
     if (this._filter) {
-      return this._announceFilterCommit(this._commitFilter(null, 'user'), 'Filter removed');
+      return this._announceFilterCommit(this._commitFilter(null, 'user'), this._t('filterRemoved'));
     }
     const active = this._selection.activeCell;
     const selected = this._selection.range;
     const single = selected.start.row === selected.end.row && selected.start.col === selected.end.col;
     const range = single ? this._currentRegion(active.row, active.col) : this._clipToData(selected, active);
     if (!range) {
-      this._modeAnnouncement = 'Nothing to filter: select a table whose first row has its headers';
+      this._modeAnnouncement = this._t('nothingToFilter');
       return false;
     }
     const ref = `${coordToRef(range.start)}:${coordToRef(range.end)}`;
     return this._announceFilterCommit(
       this._commitFilter(this._evaluateFilter(range, new Map()), 'user'),
-      `Filter added to ${ref}. Press Alt+Down on a header cell for filter options`
+      this._t('filterAdded', { range: ref })
     );
   }
 
@@ -2080,10 +2086,10 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _changeNamesByUser(next: DefinedName[], apply: () => void): boolean {
     if (this.readOnly) {
-      this._modeAnnouncement = 'The spreadsheet is read-only: names cannot be changed';
+      this._modeAnnouncement = this._t('readOnlyNames');
       return false;
     }
-    if (this._refuseStructureChange('change names')) return false;
+    if (this._refuseStructureChange('cannotChangeNames')) return false;
     const event = new CustomEvent<NamesChangeDetail>('before-names-change', {
       detail: { names: next, source: 'user' },
       bubbles: true,
@@ -2116,7 +2122,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (renamed) {
       const conflict = this._renameConflict(previous!, name);
       if (conflict) {
-        this._setNameStatus(`${previous} was not renamed to ${name}: ${conflict} would no longer mean the same`);
+        this._setNameStatus(this._t('nameNotRenamed', { previous: previous!, name, conflict }));
         return;
       }
     }
@@ -2129,7 +2135,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._formulaEngine.defineName(name, definition, scope.name);
     });
     this._setNameStatus(
-      !applied ? 'The change was not applied' : previous === undefined ? `Name added: ${name}` : `Name changed: ${name}`
+      this._t(!applied ? 'changeNotApplied' : previous === undefined ? 'nameAdded' : 'nameChanged', { name })
     );
   }
 
@@ -2137,18 +2143,18 @@ export class Y11nSpreadsheet extends LitElement {
     const { name } = e.detail;
     const next = this.getNames().filter((n) => foldCase(n.name) !== foldCase(name));
     const applied = this._changeNamesByUser(next, () => this._formulaEngine.removeName(name));
-    this._setNameStatus(applied ? `Name deleted: ${name}` : 'The change was not applied');
+    this._setNameStatus(this._t(applied ? 'nameDeleted' : 'changeNotApplied', { name }));
   }
 
   private _handleNameGo(e: CustomEvent<NameGoDetail>): void {
     const { name } = e.detail;
     const target = this._formulaEngine.referenceOf(name, this._activeState.name);
     if (!target) {
-      this._setNameStatus(`${name} does not refer to cells`);
+      this._setNameStatus(this._t('nameNotCells', { name }));
       return;
     }
     this.closeNameManager(false);
-    if (!this._goToRange(target, 'user')) this._modeAnnouncement = `${name} is outside the sheet`;
+    if (!this._goToRange(target, 'user')) this._modeAnnouncement = this._t('outsideSheet', { name });
   }
 
   /**
@@ -2164,18 +2170,18 @@ export class Y11nSpreadsheet extends LitElement {
     for (const sheet of this._sheets) {
       const data = sheet.id === this._activeSheetId ? this._internalData : sheet.data;
       for (const [key, cell] of data) {
-        if (captured(cell.rawValue)) return `the formula in ${sheet.name}!${coordToRef(parseKey(key))}`;
+        if (captured(cell.rawValue)) return this._t('conflictFormula', { ref: `${sheet.name}!${coordToRef(parseKey(key))}` });
       }
     }
     const other = this._formulaEngine.getNames().find((n) => captured(n.formula));
-    if (other) return `the name ${other.name}`;
+    if (other) return this._t('conflictName', { name: other.name });
     let stored: string | undefined;
     // Visits without changing anything
     this._rewriteStoredFormulas((formula) => {
       if (stored === undefined && captured(formula)) stored = formula;
       return formula;
     });
-    return stored === undefined ? undefined : `${stored} (a conditional format, or a formula undo would bring back)`;
+    return stored === undefined ? undefined : this._t('conflictStored', { formula: stored });
   }
 
   /**
@@ -2211,19 +2217,19 @@ export class Y11nSpreadsheet extends LitElement {
     const value = e.detail.value;
     const target = this._formulaEngine.referenceOf(value, this._activeState.name);
     if (target) {
-      if (!this._goToRange(target, 'user')) this._modeAnnouncement = `${value} is outside the sheet`;
+      if (!this._goToRange(target, 'user')) this._modeAnnouncement = this._t('outsideSheet', { name: value });
       bar.resetNameBox();
       return;
     }
     const names = this.getNames();
     const existing = names.find((n) => foldCase(n.name) === foldCase(value));
     if (existing) {
-      this._modeAnnouncement = `${existing.name} does not refer to cells: it is ${existing.refersTo}`;
+      this._modeAnnouncement = this._t('nameRefersTo', { name: existing.name, refersTo: existing.refersTo });
       bar.resetNameBox();
       return;
     }
     if (!isValidName(value)) {
-      this._modeAnnouncement = `${value} is not a cell reference or a valid name`;
+      this._modeAnnouncement = this._t('notReferenceOrName', { name: value });
       bar.resetNameBox();
       return;
     }
@@ -2234,7 +2240,7 @@ export class Y11nSpreadsheet extends LitElement {
     );
     bar.resetNameBox();
     if (!defined) return;
-    this._modeAnnouncement = `Named ${refersTo.slice(1)} ${value}`;
+    this._modeAnnouncement = this._t('namedSelection', { ref: refersTo.slice(1), name: value });
     this.updateComplete.then(() => this._focusActiveCell());
   }
 
@@ -2315,8 +2321,8 @@ export class Y11nSpreadsheet extends LitElement {
         const cell = this._editingCellKey ? coordToRef(parseKey(this._editingCellKey)) : '';
         this._modeAnnouncement =
           state.id === this._editSheetId || !edited
-            ? `${state.name}, still editing ${cell}`
-            : `${state.name}. Pick a cell for the formula in ${edited.name}!${cell}; Enter finishes`;
+            ? this._t('sheetStillEditing', { name: state.name, ref: cell })
+            : this._t('sheetPickReference', { name: state.name, ref: `${edited.name}!${cell}` });
         return true;
       }
       this._exitRefMode();
@@ -2330,9 +2336,11 @@ export class Y11nSpreadsheet extends LitElement {
     this.closeCellValues(false);
     this._switchSheetView(state, source);
     if (source !== 'programmatic') {
-      this._modeAnnouncement = `${state.name}, sheet ${this._sheets.indexOf(state) + 1} of ${this._sheets.length}${
-        state.protection !== null ? ', protected' : ''
-      }`;
+      this._modeAnnouncement = this._t(state.protection !== null ? 'sheetShownProtected' : 'sheetShown', {
+        name: state.name,
+        position: this._sheets.indexOf(state) + 1,
+        total: this._sheets.length,
+      });
     }
     return true;
   }
@@ -2624,24 +2632,24 @@ export class Y11nSpreadsheet extends LitElement {
    * Refuse a user change to the sheets or names while the workbook's
    * structure is protected, saying so. False when it is not protected.
    */
-  private _refuseStructureChange(what: string): boolean {
+  private _refuseStructureChange(what: keyof GridStrings): boolean {
     if (!this._structureProtected) return false;
-    this._modeAnnouncement = `Cannot ${what}: the workbook structure is protected`;
+    this._modeAnnouncement = this._t('refusedStructureProtected', { refusal: this._t(what) });
     return true;
   }
 
   private _handleSheetAdd(): void {
-    if (this.readOnly || this._refuseStructureChange('add sheets')) return;
+    if (this.readOnly || this._refuseStructureChange('cannotAddSheets')) return;
     this._syncPendingData();
     this._endEditForSheetChange();
     const name = nextSheetName(this.sheets);
     if (!this._confirmSheetsChange({ sheets: [...this.sheets, name], kind: 'add', sheet: name, source: 'user' })) return;
     this._addSheet(name, { activate: true }, 'user');
-    this._modeAnnouncement = `Added ${name}`;
+    this._modeAnnouncement = this._t('sheetAdded', { name });
   }
 
   private _handleSheetRename(e: CustomEvent<{ id: number; name: string }>): void {
-    if (this.readOnly || this._refuseStructureChange('rename sheets')) return;
+    if (this.readOnly || this._refuseStructureChange('cannotRenameSheets')) return;
     const state = this._sheets.find((s) => s.id === e.detail.id);
     const newName = e.detail.name;
     if (!state || state.name === newName) return;
@@ -2654,20 +2662,20 @@ export class Y11nSpreadsheet extends LitElement {
     const sheets = this.sheets.map((n) => (n === oldName ? newName : n));
     if (!this._confirmSheetsChange({ sheets, kind: 'rename', sheet: newName, previous: oldName, source: 'user' })) return;
     this._renameSheet(state, newName, 'user');
-    this._modeAnnouncement = `Renamed ${oldName} to ${newName}`;
+    this._modeAnnouncement = this._t('sheetRenamed', { previous: oldName, name: newName });
   }
 
   private _handleSheetRemove(e: CustomEvent<{ id: number }>): void {
-    if (this.readOnly || this._sheets.length === 1 || this._refuseStructureChange('delete sheets')) return;
+    if (this.readOnly || this._sheets.length === 1 || this._refuseStructureChange('cannotDeleteSheets')) return;
     const state = this._sheets.find((s) => s.id === e.detail.id);
     if (!state) return;
     const sheets = this.sheets.filter((n) => n !== state.name);
     if (!this._confirmSheetsChange({ sheets, kind: 'remove', sheet: state.name, source: 'user' })) return;
-    if (this._removeSheet(state, 'user')) this._modeAnnouncement = `Deleted ${state.name}`;
+    if (this._removeSheet(state, 'user')) this._modeAnnouncement = this._t('sheetDeleted', { name: state.name });
   }
 
   private _handleSheetMove(e: CustomEvent<{ id: number; index: number }>): void {
-    if (this.readOnly || this._refuseStructureChange('move sheets')) return;
+    if (this.readOnly || this._refuseStructureChange('cannotMoveSheets')) return;
     const state = this._sheets.find((s) => s.id === e.detail.id);
     if (!state) return;
     const sheets = this.sheets.filter((n) => n !== state.name);
@@ -3043,7 +3051,7 @@ export class Y11nSpreadsheet extends LitElement {
       changed.push(id);
     }
     if (shown === null) {
-      if (locked === 0) this._modeAnnouncement = 'No numbers in the selection';
+      if (locked === 0) this._modeAnnouncement = this._t('noNumbers');
       return;
     }
     if (deltas.length > 0) {
@@ -3051,7 +3059,7 @@ export class Y11nSpreadsheet extends LitElement {
       const first = this._internalData.get(changed[0])?.format?.numberFormat;
       this._dispatchFormatChange({ cellIds: changed, format: { numberFormat: first }, source: 'user' });
     }
-    if (locked === 0) this._modeAnnouncement = shown === 1 ? '1 decimal place' : `${shown} decimal places`;
+    if (locked === 0) this._modeAnnouncement = this._t('decimalPlaces', { count: shown });
   }
 
   /**
@@ -3267,17 +3275,17 @@ export class Y11nSpreadsheet extends LitElement {
   private _changeStructureAtSelection(axis: 'row' | 'col', kind: 'insert' | 'delete', after = false): boolean {
     if (this._pasteInProgress) return false;
     if (this.readOnly) {
-      this._modeAnnouncement = 'The spreadsheet is read-only';
+      this._modeAnnouncement = this._t('readOnly');
       return false;
     }
     if (!this._readyForCommand()) return false;
-    if (this._refuseOnProtectedSheet(`${kind} ${axis === 'row' ? 'rows' : 'columns'}`)) return false;
+    if (this._refuseOnProtectedSheet(structureRefusal(kind, axis))) return false;
     const { start, end } = this._selection.range;
     const first = axis === 'row' ? start.row : start.col;
     const last = axis === 'row' ? end.row : end.col;
     const count = last - first + 1;
     if (kind === 'delete' && count >= (axis === 'row' ? this.rows : this.cols)) {
-      this._modeAnnouncement = `Cannot delete every ${axis === 'row' ? 'row' : 'column'}`;
+      this._modeAnnouncement = this._t(axis === 'row' ? 'cannotDeleteEveryRow' : 'cannotDeleteEveryColumn');
       return false;
     }
     return this._changeStructure({ axis, kind, index: kind === 'insert' && after ? last + 1 : first, count }, 'user');
@@ -3415,7 +3423,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   applyConditionalFormatPreset(preset: ConditionalFormatPreset): string | null {
     if (this.readOnly || !this._readyForCommand()) return null;
-    if (this._refuseOnProtectedSheet('change conditional formats')) return null;
+    if (this._refuseOnProtectedSheet('cannotChangeConditionalFormats')) return null;
     const { condition, format } = conditionalFormatPreset(preset);
     const { start, end } = this._selection.range;
     const rule = this._normalizeCfRule(
@@ -3425,8 +3433,8 @@ export class Y11nSpreadsheet extends LitElement {
     const result = this._commitConditional([rule, ...this._cfRules], 'user');
     this._modeAnnouncement =
       result === 'applied'
-        ? `Conditional format added to ${rangeToA1(rule.range)}: ${describeCondition(rule.condition)}`
-        : 'Conditional format change cancelled';
+        ? this._t('cfAdded', { range: rangeToA1(rule.range), rule: describeCondition(rule.condition) })
+        : this._t('cfCancelled');
     return result === 'applied' ? rule.id : null;
   }
 
@@ -3439,25 +3447,22 @@ export class Y11nSpreadsheet extends LitElement {
    */
   clearSelectionConditionalFormats(): boolean {
     if (this.readOnly || !this._readyForCommand()) return false;
-    if (this._refuseOnProtectedSheet('change conditional formats')) return false;
+    if (this._refuseOnProtectedSheet('cannotChangeConditionalFormats')) return false;
     const outcome = clearRulesInRange(this._cfRules, this._selection.range);
-    const count = (n: number) => `${n} rule${n === 1 ? '' : 's'}`;
-    const kept =
-      outcome.kept > 0
-        ? `. ${count(outcome.kept)} only partly in the selection ${outcome.kept === 1 ? 'was' : 'were'} kept`
-        : '';
+    const kept = outcome.kept > 0 ? `. ${this._t('cfKept', { count: outcome.kept })}` : '';
     if (outcome.removed + outcome.trimmed === 0) {
-      this._modeAnnouncement = outcome.kept > 0 ? `Nothing cleared${kept}` : 'No conditional formats in the selection';
+      this._modeAnnouncement =
+        outcome.kept > 0 ? `${this._t('cfNothingCleared')}${kept}` : this._t('cfNoneInSelection');
       return false;
     }
     if (this._commitConditional(outcome.rules, 'user') !== 'applied') {
-      this._modeAnnouncement = 'Conditional format change cancelled';
+      this._modeAnnouncement = this._t('cfCancelled');
       return false;
     }
     const parts: string[] = [];
-    if (outcome.removed > 0) parts.push(`${count(outcome.removed)} removed`);
-    if (outcome.trimmed > 0) parts.push(`${count(outcome.trimmed)} trimmed`);
-    this._modeAnnouncement = `Conditional formats cleared from the selection: ${parts.join(', ')}${kept}`;
+    if (outcome.removed > 0) parts.push(this._t('cfRemoved', { count: outcome.removed }));
+    if (outcome.trimmed > 0) parts.push(this._t('cfTrimmed', { count: outcome.trimmed }));
+    this._modeAnnouncement = `${this._t('cfCleared', { parts: parts.join(', ') })}${kept}`;
     return true;
   }
 
@@ -3736,7 +3741,7 @@ export class Y11nSpreadsheet extends LitElement {
   /** Report a change made in the rule manager inside it, where its user is. */
   private _reportCfChange(result: ReturnType<Y11nSpreadsheet['_commitConditional']>, applied: string): void {
     this._cfManagerStatus =
-      result === 'applied' ? applied : result === 'cancelled' ? 'Change cancelled' : 'Nothing changed';
+      result === 'applied' ? applied : this._t(result === 'cancelled' ? 'changeCancelled' : 'nothingChanged');
   }
 
   private _handleCfSave(e: CustomEvent<ConditionalFormatSaveDetail>): void {
@@ -3752,7 +3757,7 @@ export class Y11nSpreadsheet extends LitElement {
       } else {
         const i = this._cfRules.findIndex((r) => r.id === id);
         if (i === -1) {
-          this._cfManagerStatus = 'That rule no longer exists';
+          this._cfManagerStatus = this._t('cfRuleGone');
           return;
         }
         saved = this._normalizeCfRule({ ...rule, id }, 'conditional format');
@@ -3766,7 +3771,7 @@ export class Y11nSpreadsheet extends LitElement {
     const what = `${describeCondition(saved.condition)}, ${rangeToA1(saved.range)}`;
     this._reportCfChange(
       this._commitConditional(next, 'user'),
-      id === null ? `Rule added: ${what}` : `Rule saved: ${what}`
+      this._t(id === null ? 'cfRuleAdded' : 'cfRuleSaved', { rule: what })
     );
   }
 
@@ -3777,7 +3782,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (!rule) return;
     this._reportCfChange(
       this._commitConditional(this._cfRules.filter((r) => r !== rule), 'user'),
-      `Rule deleted: ${describeCondition(rule.condition)}, ${rangeToA1(rule.range)}`
+      this._t('cfRuleDeleted', { rule: `${describeCondition(rule.condition)}, ${rangeToA1(rule.range)}` })
     );
   }
 
@@ -3789,7 +3794,7 @@ export class Y11nSpreadsheet extends LitElement {
     const position = next.findIndex((r) => r.id === e.detail.id) + 1;
     this._reportCfChange(
       this._commitConditional(next, 'user'),
-      `Rule moved to position ${position} of ${next.length}`
+      this._t('cfRuleMoved', { position, total: next.length })
     );
   }
 
@@ -4033,6 +4038,12 @@ export class Y11nSpreadsheet extends LitElement {
   private get _loc(): LocaleDefinition | null {
     const l10n = this._l10n;
     return l10n.explicit ? l10n.locale : null;
+  }
+
+  /** One of the grid's own messages, in the grid's language. */
+  private _t(key: keyof GridStrings, params?: MessageParams): string {
+    const l10n = this._l10n;
+    return l10n.t(l10n.strings.grid[key], params);
   }
 
   /**
@@ -4466,10 +4477,10 @@ export class Y11nSpreadsheet extends LitElement {
    * Refuse a user action because the sheet being shown is protected, saying
    * so: `Cannot insert rows: Sheet1 is protected`. False when it is not.
    */
-  private _refuseOnProtectedSheet(what: string): boolean {
+  private _refuseOnProtectedSheet(what: keyof GridStrings): boolean {
     const state = this._activeState;
     if (state.protection === null) return false;
-    this._modeAnnouncement = `Cannot ${what}: ${state.name} is protected`;
+    this._modeAnnouncement = this._t('refusedSheetProtected', { refusal: this._t(what), sheet: state.name });
     return true;
   }
 
@@ -4481,7 +4492,10 @@ export class Y11nSpreadsheet extends LitElement {
   private _refuseHistoryStep(batch: CommandBatch, what: 'undo' | 'redo'): boolean {
     const state = this._protectedSheetOf(batch);
     if (!state) return false;
-    this._modeAnnouncement = `Cannot ${what}: ${state.name} is protected`;
+    this._modeAnnouncement = this._t('refusedSheetProtected', {
+      refusal: this._t(what === 'undo' ? 'cannotUndo' : 'cannotRedo'),
+      sheet: state.name,
+    });
     return true;
   }
 
@@ -4529,7 +4543,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Refuse a user filter change on a protected sheet that does not allow filtering, saying so. */
   private _refuseFilter(): boolean {
-    return this._activeState.protection?.allowFilter === false && this._refuseOnProtectedSheet('filter');
+    return this._activeState.protection?.allowFilter === false && this._refuseOnProtectedSheet('cannotFilter');
   }
 
   /** What to say when the user tries to change a locked cell. */
@@ -4537,8 +4551,8 @@ export class Y11nSpreadsheet extends LitElement {
     const ref = coordToRef(parseKey(key));
     const state = this._activeState;
     return state.protection !== null && !this._internalData.get(key)?.readOnly
-      ? `${ref} is locked: ${state.name} is protected`
-      : `${ref} is read-only`;
+      ? this._t('cellLocked', { ref, sheet: state.name })
+      : this._t('cellReadOnly', { ref });
   }
 
   /**
@@ -4600,7 +4614,7 @@ export class Y11nSpreadsheet extends LitElement {
       return typeof result === 'string' && result !== '' ? result : null;
     } catch (err) {
       console.error('y11n-spreadsheet: validateCell threw', err);
-      return 'Invalid value';
+      return this._t('invalidValueFallback');
     }
   }
 
@@ -4608,16 +4622,14 @@ export class Y11nSpreadsheet extends LitElement {
     const parts: string[] = [];
     const state = this._activeState;
     if (locked > 0 && state.protection !== null) {
-      parts.push(
-        `${locked === 1 ? '1 locked cell was' : `${locked} locked cells were`} not changed: ${state.name} is protected`
-      );
+      parts.push(this._t('skippedLocked', { count: locked, sheet: state.name }));
     } else if (locked > 0) {
-      parts.push(locked === 1 ? '1 read-only cell was not changed' : `${locked} read-only cells were not changed`);
+      parts.push(this._t('skippedReadOnly', { count: locked }));
     }
     if (errors.length === 1) {
-      parts.push(`Invalid value: ${errors[0].message}`);
+      parts.push(this._t('invalidValue', { message: errors[0].message }));
     } else if (errors.length > 1) {
-      parts.push(`${errors.length} values were rejected: ${errors[0].message}`);
+      parts.push(this._t('valuesRejected', { count: errors.length, message: errors[0].message }));
     }
     if (parts.length > 0) this._modeAnnouncement = parts.join('. ');
   }
@@ -4637,7 +4649,7 @@ export class Y11nSpreadsheet extends LitElement {
     const mutations = this._mutationCount;
     const stale = () => {
       if (!this._changedSince(mutations)) return false;
-      this._modeAnnouncement = 'Change not applied because the data changed';
+      this._modeAnnouncement = this._t('changeStale');
       return true;
     };
     let locked = 0;
@@ -4675,7 +4687,7 @@ export class Y11nSpreadsheet extends LitElement {
         cancelable: true,
       });
       if (!this.dispatchEvent(event)) {
-        this._modeAnnouncement = 'Change cancelled';
+        this._modeAnnouncement = this._t('changeCancelled');
         return null;
       }
       if (stale()) return null;
@@ -4725,14 +4737,14 @@ export class Y11nSpreadsheet extends LitElement {
 
     if (source === 'user') {
       if (this.readOnly) return false;
-      if (this._refuseOnProtectedSheet(`${kind} ${noun}s`)) return false;
+      if (this._refuseOnProtectedSheet(structureRefusal(kind, axis))) return false;
       if (kind === 'delete' && this._hasLockedCellIn(change)) {
-        this._modeAnnouncement = `Cannot delete: the ${noun}s contain read-only cells`;
+        this._modeAnnouncement = this._t(axis === 'row' ? 'deleteRowsReadOnly' : 'deleteColumnsReadOnly');
         return false;
       }
       if (kind === 'delete' && axis === 'row' && this._visibleRowsBetween(index, index + count - 1).length < count) {
         // Deleting would also delete rows the user can't see
-        this._modeAnnouncement = 'Cannot delete: some of the rows are hidden by the filter';
+        this._modeAnnouncement = this._t('deleteHiddenRows');
         return false;
       }
       const detail: StructureChangeDetail = { ...change, source };
@@ -4778,11 +4790,8 @@ export class Y11nSpreadsheet extends LitElement {
 
     if (source === 'user') {
       const label = (i: number) => (axis === 'row' ? String(i + 1) : colToLetter(i));
-      const what =
-        count === 1
-          ? `${noun} ${label(index)}`
-          : `${noun}s ${label(index)} to ${label(index + count - 1)}`;
-      this._modeAnnouncement = `${kind === 'insert' ? 'Inserted' : 'Deleted'} ${what}`;
+      const key = `${kind === 'insert' ? 'inserted' : 'deleted'}${axis === 'row' ? 'Row' : 'Column'}${count === 1 ? '' : 's'}` as const;
+      this._modeAnnouncement = this._t(key, { first: label(index), last: label(index + count - 1) });
     }
     return true;
   }
@@ -4997,7 +5006,7 @@ export class Y11nSpreadsheet extends LitElement {
     const order = this._computeSortOrder(targets, spec.keys);
     const moved = order.filter((src, i) => src !== targets[i]);
     if (moved.length === 0) {
-      if (source === 'user') this._modeAnnouncement = 'Already sorted';
+      if (source === 'user') this._modeAnnouncement = this._t('alreadySorted');
       return false;
     }
 
@@ -5012,8 +5021,8 @@ export class Y11nSpreadsheet extends LitElement {
         const state = this._activeState;
         this._modeAnnouncement =
           state.protection !== null
-            ? `Cannot sort: ${state.name} is protected and the rows to move contain locked cells`
-            : 'Cannot sort: the rows to move contain read-only cells';
+            ? this._t('sortLockedProtected', { sheet: state.name })
+            : this._t('sortReadOnly');
         return false;
       }
       // A copy, so a listener that mutates the detail can't change what is sorted
@@ -5031,11 +5040,11 @@ export class Y11nSpreadsheet extends LitElement {
       });
       const mutations = this._mutationCount;
       if (!this.dispatchEvent(event)) {
-        this._modeAnnouncement = 'Sort cancelled';
+        this._modeAnnouncement = this._t('sortCancelled');
         return false;
       }
       if (this._changedSince(mutations)) {
-        this._modeAnnouncement = 'Sort not applied because the data changed';
+        this._modeAnnouncement = this._t('sortStale');
         return false;
       }
     }
@@ -5060,11 +5069,15 @@ export class Y11nSpreadsheet extends LitElement {
 
     if (source === 'user') {
       const sortedRef = `${coordToRef({ row: first, col: range.start.col })}:${coordToRef(range.end)}`;
-      const by = spec.keys.map((k) => `column ${colToLetter(k.col)}, ${k.direction}`).join(', then ');
+      const by = spec.keys
+        .map((k) =>
+          this._t(k.direction === 'descending' ? 'sortKeyDescending' : 'sortKeyAscending', { col: colToLetter(k.col) })
+        )
+        .join(this._t('sortKeysSeparator'));
       this._modeAnnouncement =
-        `Sorted ${sortedRef} by ${by}` +
-        (hasHeader ? `. Row ${range.start.row + 1} kept as the header` : '') +
-        (skipped > 0 ? `. ${skipped} hidden row${skipped === 1 ? ' was' : 's were'} not moved` : '');
+        this._t('sorted', { range: sortedRef, keys: by }) +
+        (hasHeader ? `. ${this._t('sortHeaderKept', { row: range.start.row + 1 })}` : '') +
+        (skipped > 0 ? `. ${this._t('sortHiddenNotMoved', { count: skipped })}` : '');
     }
     return true;
   }
@@ -5411,9 +5424,9 @@ export class Y11nSpreadsheet extends LitElement {
     if (result === 'refused') {
       // Already said why
     } else if (result === 'cancelled') {
-      this._modeAnnouncement = 'Filter change cancelled';
+      this._modeAnnouncement = this._t('filterCancelled');
     } else if (result === 'unchanged') {
-      this._modeAnnouncement = 'Filter unchanged';
+      this._modeAnnouncement = this._t('filterUnchanged');
     } else {
       this._modeAnnouncement = applied ?? this._filterSummary();
     }
@@ -5423,10 +5436,10 @@ export class Y11nSpreadsheet extends LitElement {
   /** "Showing 12 of 40 rows", for the current filter's data rows. */
   private _filterSummary(): string {
     const filter = this._filter;
-    if (!filter) return 'Filter removed';
+    if (!filter) return this._t('filterRemoved');
     const total = Math.max(0, Math.min(filter.range.end.row, this.rows - 1) - filter.range.start.row);
     const shown = total - filter.hidden.size;
-    return filter.criteria.size === 0 ? `Showing all ${total} rows` : `Showing ${shown} of ${total} rows`;
+    return this._t(filter.criteria.size === 0 ? 'filterShowingAll' : 'filterShowing', { shown, total });
   }
 
   private _applyFilterBatch(batch: CommandBatch, side: 'before' | 'after', source: ChangeSource): void {
@@ -5588,7 +5601,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._startEditing('');
       if (this._isEditing) {
         this._editListMode = true;
-        this._modeAnnouncement = `Editing ${coordToRef(this._selection.activeCell)} as a list. Separate the items with commas`;
+        this._modeAnnouncement = this._t('editingList', { ref: coordToRef(this._selection.activeCell) });
       }
       return;
     }
@@ -5623,15 +5636,13 @@ export class Y11nSpreadsheet extends LitElement {
     let batch = this._buildCommandBatch(updates, 'edit', selection, selection);
     if (batch && source === 'user') batch = this._vetUserBatch(batch);
     if (!batch) {
-      if (source === 'user') this._modeAnnouncement = toList ? 'No text to turn into lists' : 'No lists to turn into text';
+      if (source === 'user') this._modeAnnouncement = this._t(toList ? 'noTextToList' : 'noListsToText');
       return 0;
     }
     this._commitBatch(batch, source);
     const count = batch.deltas.length;
     if (source === 'user') {
-      this._modeAnnouncement = toList
-        ? `Turned ${count} cell${count === 1 ? '' : 's'} into ${count === 1 ? 'a list' : 'lists'}`
-        : `Turned ${count} list${count === 1 ? '' : 's'} into text`;
+      this._modeAnnouncement = this._t(toList ? 'turnedIntoLists' : 'turnedIntoText', { count });
     }
     this.dispatchEvent(
       new CustomEvent<ListConversionDetail>('list-change', {
@@ -5706,7 +5717,7 @@ export class Y11nSpreadsheet extends LitElement {
     for (const index of card.path) {
       const item = array.values[index];
       if (item === null || typeof item !== 'object') break;
-      trail.push(`item ${index + 1}`);
+      trail.push(this._t('valuesItem', { index: index + 1 }));
       array = item;
     }
     const { row, col } = parseKey(card.key);
@@ -5723,10 +5734,10 @@ export class Y11nSpreadsheet extends LitElement {
           type="button"
           class="ls-array-nested"
           @click="${() => this._arrayCardGo([...card.path.slice(0, trail.length), index])}"
-        >${describeArray(value)}: ${this._loc ? localArrayText(value, this._loc) : arrayText(value)}</button>`;
+        >${describeArray(value, this._l10n)}: ${this._loc ? localArrayText(value, this._loc) : arrayText(value)}</button>`;
       }
       return value === null
-        ? html`<span class="ls-array-blank">(blank)</span>`
+        ? html`<span class="ls-array-blank">${this._t('blankValue')}</span>`
         : this._loc
           ? localArrayItemText(value, this._loc)
           : arrayItemText(value);
@@ -5768,7 +5779,7 @@ export class Y11nSpreadsheet extends LitElement {
         class="ls-array-card"
         role="dialog"
         aria-modal="true"
-        aria-label="Values in ${title}"
+        aria-label="${this._t('valuesIn', { title })}"
         style=${inlineStyle(this._getFilterMenuStyle(col, row))}
         @keydown="${this._handleArrayCardKeydown}"
       >
@@ -5778,14 +5789,16 @@ export class Y11nSpreadsheet extends LitElement {
                 type="button"
                 class="ls-array-back"
                 @click="${() => this._arrayCardGo(card.path.slice(0, trail.length - 1))}"
-              >Back</button>`
+              >${this._t('valuesBack')}</button>`
             : nothing}
-          <span class="ls-array-card-title" id="array-card-title">${title}: ${describeArray(array)}</span>
-          <button type="button" class="ls-array-close" aria-label="Close" @click="${() => this.closeCellValues(true)}">×</button>
+          <span class="ls-array-card-title" id="array-card-title"
+            >${this._t('valuesTitle', { title, description: describeArray(array, this._l10n) })}</span
+          >
+          <button type="button" class="ls-array-close" aria-label="${this._t('close')}" @click="${() => this.closeCellValues(true)}">×</button>
         </div>
         <div class="ls-array-card-body" tabindex="0" role="group" aria-labelledby="array-card-title">
           ${body}
-          ${more > 0 ? html`<p class="ls-array-more">and ${more} more</p>` : nothing}
+          ${more > 0 ? html`<p class="ls-array-more">${this._t('valuesMore', { count: more })}</p>` : nothing}
         </div>
       </div>
     `;
@@ -5801,7 +5814,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _filterValueLabel(value: string): string {
-    return value === '' ? '(Blanks)' : this._filterMenu?.labels?.get(value) ?? value;
+    return value === '' ? this._t('blanks') : this._filterMenu?.labels?.get(value) ?? value;
   }
 
   private _closeFilterMenu(focusCell: boolean): void {
@@ -5851,7 +5864,7 @@ export class Y11nSpreadsheet extends LitElement {
   private _reapplyUserFilter(): void {
     const filter = this._filter;
     if (!filter) {
-      this._modeAnnouncement = 'There is no filter to reapply';
+      this._modeAnnouncement = this._t('noFilterToReapply');
       return;
     }
     const next = this._evaluateFilter(this._extendFilterRange(filter.range), filter.criteria);
@@ -5907,7 +5920,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (e.key === 'Escape') {
       e.preventDefault();
       this._closeFilterMenu(true);
-      this._modeAnnouncement = 'Filter menu closed';
+      this._modeAnnouncement = this._t('filterMenuClosed');
       return;
     }
     if (e.key === 'Tab') {
@@ -6108,11 +6121,11 @@ export class Y11nSpreadsheet extends LitElement {
     const col = Math.max(0, Math.min(cols, this.cols - 1));
     if (row === 0 && col === 0) {
       if (this._frozenRowCount === 0 && this._frozenColCount === 0) {
-        this._modeAnnouncement = 'Nothing to freeze: move below or right of the rows and columns to keep in view';
+        this._modeAnnouncement = this._t('nothingToFreeze');
         return false;
       }
       this._setFrozen(0, 0, 'user');
-      this._modeAnnouncement = 'Panes unfrozen';
+      this._modeAnnouncement = this._t('panesUnfrozen');
       return true;
     }
     const gridEl = this._grid;
@@ -6123,14 +6136,16 @@ export class Y11nSpreadsheet extends LitElement {
       (this._rowTop(row) > gridEl.clientHeight - 3 * h ||
         this._colLeft(col) > gridEl.clientWidth - Y11nSpreadsheet.ROW_HEADER_WIDTH - this._colWidth(col))
     ) {
-      this._modeAnnouncement = 'Cannot freeze: the frozen area would not fit on screen';
+      this._modeAnnouncement = this._t('freezeNoRoom');
       return false;
     }
     const changed = this._setFrozen(row, col, 'user');
-    const parts: string[] = [];
-    if (row > 0) parts.push(row === 1 ? 'row 1' : `rows 1 to ${row}`);
-    if (col > 0) parts.push(col === 1 ? 'column A' : `columns A to ${colToLetter(col - 1)}`);
-    this._modeAnnouncement = `Froze ${parts.join(' and ')}`;
+    const rowsText = this._t('frozenRows', { count: row });
+    const colsText = this._t('frozenColumns', { count: col, last: colToLetter(col - 1) });
+    this._modeAnnouncement =
+      row > 0 && col > 0
+        ? this._t('frozeBoth', { rows: rowsText, cols: colsText })
+        : this._t('froze', { what: row > 0 ? rowsText : colsText });
     return changed;
   }
 
@@ -6376,15 +6391,17 @@ export class Y11nSpreadsheet extends LitElement {
   /** Announce the widths after a user resize (also when they didn't change, e.g. at the minimum). */
   private _announceWidths(cols: number[], result: ReturnType<Y11nSpreadsheet['_resizeColumns']>): void {
     if (result === 'cancelled') {
-      this._modeAnnouncement = 'Resize cancelled';
+      this._modeAnnouncement = this._t('resizeCancelled');
       return;
     }
     const first = colToLetter(cols[0]);
     const last = colToLetter(cols[cols.length - 1]);
     const widths = new Set(cols.map((c) => Math.round(this._colWidth(c))));
-    const what = cols.length === 1 ? `Column ${first}` : `Columns ${first} to ${last}`;
+    const single = cols.length === 1;
     this._modeAnnouncement =
-      widths.size === 1 ? `${what} width ${[...widths][0]} pixels` : `${what} resized to fit their content`;
+      widths.size === 1
+        ? this._t(single ? 'columnWidth' : 'columnsWidth', { col: first, first, last, width: [...widths][0] })
+        : this._t(single ? 'columnFitted' : 'columnsFitted', { col: first, first, last });
   }
 
   /**
@@ -6576,7 +6593,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._validationMessage = '';
     this._isEditing = true;
     this._editorNeedsCursorReset = true;
-    this._modeAnnouncement = `Editing ${coordToRef(this._selection.activeCell)}`;
+    this._modeAnnouncement = this._t('editing', { ref: coordToRef(this._selection.activeCell) });
   }
 
   /**
@@ -6597,7 +6614,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._isEditing = false;
     this._editingCellKey = null;
     this._validationMessage = '';
-    this._modeAnnouncement = 'Edit committed';
+    this._modeAnnouncement = this._t('editCommitted');
 
     this._commitRawValue(key, newValue, { validate: false, format });
 
@@ -6635,9 +6652,9 @@ export class Y11nSpreadsheet extends LitElement {
     this._dispatchValidationError({ errors: [{ cellId: key, value, message }], operation: 'edit' });
     if (onInvalid === 'keep') {
       this._validationMessage = message;
-      this._modeAnnouncement = `Invalid value: ${message}`;
+      this._modeAnnouncement = this._t('invalidValue', { message });
     } else {
-      this._cancelEdit(`Invalid value: ${message}. Edit cancelled`);
+      this._cancelEdit(this._t('invalidValueCancelled', { message }));
     }
     return false;
   }
@@ -6759,12 +6776,12 @@ export class Y11nSpreadsheet extends LitElement {
     return parsed && Math.abs(Number(parsed.value) - Number(raw)) < 1e-9 ? cell.displayValue : raw;
   }
 
-  private _cancelEdit(announcement = 'Edit cancelled'): void {
+  private _cancelEdit(announcement?: string): void {
     this._returnToEditSheet();
     this._isEditing = false;
     this._editingCellKey = null;
     this._validationMessage = '';
-    this._modeAnnouncement = announcement;
+    this._modeAnnouncement = announcement ?? this._t('editCancelled');
     this.updateComplete.then(() => this._focusActiveCell());
   }
 
@@ -6806,7 +6823,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._refCursorRow = clamped.row;
       this._refCursorCol = clamped.col;
       this._refMode = true;
-      this._modeAnnouncement = `Reference selection mode. Selecting ${coordToRef({ row: this._refCursorRow, col: this._refCursorCol })}`;
+      this._modeAnnouncement = this._t('refMode', { ref: coordToRef({ row: this._refCursorRow, col: this._refCursorCol }) });
 
       const cursorPos = this._editor?.selectionStart ?? this._editValue.length;
       this._refInsertStart = cursorPos;
@@ -6826,7 +6843,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._refCursorCol = moved.col;
 
       const ref = this._refText({ row: this._refCursorRow, col: this._refCursorCol });
-      this._modeAnnouncement = `Selecting ${ref}`;
+      this._modeAnnouncement = this._t('selecting', { ref });
       this._editValue =
         this._editValue.substring(0, this._refInsertStart) +
         ref +
@@ -6888,7 +6905,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._refCursorCol = head.col;
       const ref = this._refText(anchor, head);
       this._insertReference(ref);
-      this._modeAnnouncement = `Selecting ${ref}`;
+      this._modeAnnouncement = this._t('selecting', { ref });
     };
     pick(anchor);
 
@@ -6950,7 +6967,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _exitRefMode(): void {
     if (this._refMode) {
-      this._modeAnnouncement = 'Reference selection ended';
+      this._modeAnnouncement = this._t('refModeEnded');
     }
     this._refMode = false;
   }
@@ -7466,11 +7483,11 @@ export class Y11nSpreadsheet extends LitElement {
     // A locale gives its own date pattern and currency (tr DD.MM.YYYY, ₺)
     const locale = this._loc;
     const formats: Record<string, [NumberFormatOptions | undefined, string]> = {
-      Digit1: [{ type: 'number', decimals: 2, thousandsSep: true }, 'Number'],
-      Digit3: [{ type: 'date', datePattern: locale ? locale.date.pattern : 'YYYY-MM-DD' }, 'Date'],
-      Digit4: [locale ? { type: 'currency', decimals: 2, currencySymbol: locale.currency.symbol } : { type: 'currency', decimals: 2 }, 'Currency'],
-      Digit5: [{ type: 'percent', decimals: 0 }, 'Percent'],
-      Backquote: [undefined, 'General'],
+      Digit1: [{ type: 'number', decimals: 2, thousandsSep: true }, this._t('formatNumber')],
+      Digit3: [{ type: 'date', datePattern: locale ? locale.date.pattern : 'YYYY-MM-DD' }, this._t('formatDate')],
+      Digit4: [locale ? { type: 'currency', decimals: 2, currencySymbol: locale.currency.symbol } : { type: 'currency', decimals: 2 }, this._t('formatCurrency')],
+      Digit5: [{ type: 'percent', decimals: 0 }, this._t('formatPercent')],
+      Backquote: [undefined, this._t('formatGeneral')],
     };
     const entry = formats[e.code];
     if (!entry) return false;
@@ -7478,13 +7495,13 @@ export class Y11nSpreadsheet extends LitElement {
     return true;
   }
 
-  /** Ctrl+Shift+1/3/4/5/`: set (or, with undefined, remove) the selection's number format. */
-  private _applyNumberFormatToSelection(numberFormat: NumberFormatOptions | undefined, label: string): void {
+  /** Ctrl+Shift+1/3/4/5/`: set (or, with undefined, remove) the selection's number format; `announcement` says which. */
+  private _applyNumberFormatToSelection(numberFormat: NumberFormatOptions | undefined, announcement: string): void {
     if (this.readOnly || this._pasteInProgress) return;
     const { cellIds, locked } = this._selectionCellsToFormat();
     if (cellIds.length === 0) return;
     this._applyFormat(cellIds, { numberFormat }, 'user');
-    if (locked === 0) this._modeAnnouncement = `${label} format`;
+    if (locked === 0) this._modeAnnouncement = announcement;
   }
 
   /**
@@ -7544,7 +7561,7 @@ export class Y11nSpreadsheet extends LitElement {
       const target = lastEmpty ? last : this._visibleRowToward(end.row + 1, 1);
       const sumEnd = lastEmpty ? rows[rows.length - 2] : end.row;
       if (!lastEmpty && (end.row + 1 >= this.rows || target <= end.row)) {
-        this._modeAnnouncement = 'No room below the selection for the sums';
+        this._modeAnnouncement = this._t('noRoomBelow');
         return;
       }
       for (let c = start.col; c <= end.col; c++) {
@@ -7557,7 +7574,7 @@ export class Y11nSpreadsheet extends LitElement {
       const lastEmpty = !this._isCellFilled(start.row, end.col);
       const target = lastEmpty ? end.col : end.col + 1;
       if (target >= this.cols) {
-        this._modeAnnouncement = 'No room right of the selection for the sum';
+        this._modeAnnouncement = this._t('noRoomRight');
         return;
       }
       const sumEnd = lastEmpty ? end.col - 1 : end.col;
@@ -7569,7 +7586,7 @@ export class Y11nSpreadsheet extends LitElement {
     const batch = this._buildCellBatch(updates, 'edit', this._snapshotSelection());
     const vetted = batch && this._vetUserBatch(batch);
     if (!vetted) return;
-    this._modeAnnouncement = `Inserted ${vetted.deltas.length === 1 ? 'a sum' : `${vetted.deltas.length} sums`}`;
+    this._modeAnnouncement = this._t('insertedSums', { count: vetted.deltas.length });
     void this._runUserBatch(vetted);
   }
 
@@ -7637,22 +7654,24 @@ export class Y11nSpreadsheet extends LitElement {
   private _announceSelectionSummary(): void {
     const summary = this._selectionSummary();
     if (!summary) {
-      this._modeAnnouncement = 'Select two or more filled cells for a sum, average and count';
+      this._modeAnnouncement = this._t('summaryNeedsCells');
       return;
     }
     this._modeAnnouncement = summary.sum !== undefined
-      ? `Sum ${summary.sum}, Average ${summary.average}, Count ${summary.count}`
-      : `Count ${summary.count}, no numbers`;
+      ? this._t('summary', { sum: summary.sum, average: summary.average!, count: summary.count })
+      : this._t('summaryCountOnly', { count: summary.count });
   }
 
   private _renderStatusBar() {
     const summary = this._selectionSummary();
     return html`
-      <div class="ls-status" part="status-bar" title="Alt+Shift+S reads these out">
+      <div class="ls-status" part="status-bar" title="${this._t('statusTitle')}">
         ${summary
           ? html`${summary.sum !== undefined
-              ? html`<span>Average: ${summary.average}</span><span>Count: ${summary.count}</span><span>Sum: ${summary.sum}</span>`
-              : html`<span>Count: ${summary.count}</span>`}`
+              ? html`<span>${this._t('statusAverage', { value: summary.average! })}</span><span
+                    >${this._t('statusCount', { value: summary.count })}</span
+                  ><span>${this._t('statusSum', { value: summary.sum })}</span>`
+              : html`<span>${this._t('statusCount', { value: summary.count })}</span>`}`
           : nothing}
       </div>
     `;
@@ -7776,18 +7795,17 @@ export class Y11nSpreadsheet extends LitElement {
     e.stopPropagation();
 
     if (this.readOnly) {
-      this._modeAnnouncement = 'The spreadsheet is read-only';
+      this._modeAnnouncement = this._t('readOnly');
       return true;
     }
     const { start, end } = this._selection.range;
     const wholeRows = start.col === 0 && end.col === this.cols - 1;
     const wholeCols = start.row === 0 && end.row === this.rows - 1;
-    if (this._refuseOnProtectedSheet(`${insert ? 'insert' : 'delete'} ${wholeCols && !wholeRows ? 'columns' : 'rows'}`)) {
+    if (this._refuseOnProtectedSheet(structureRefusal(insert ? 'insert' : 'delete', wholeCols && !wholeRows ? 'col' : 'row'))) {
       return true;
     }
     if (!wholeRows && !wholeCols) {
-      this._modeAnnouncement =
-        'Select entire rows with Shift+Space or columns with Ctrl+Space first';
+      this._modeAnnouncement = this._t('selectWholeRowsOrColumns');
       return true;
     }
     // A whole-grid selection counts as rows
@@ -7795,7 +7813,7 @@ export class Y11nSpreadsheet extends LitElement {
     const index = axis === 'row' ? start.row : start.col;
     const count = axis === 'row' ? end.row - start.row + 1 : end.col - start.col + 1;
     if (remove && count >= (axis === 'row' ? this.rows : this.cols)) {
-      this._modeAnnouncement = `Cannot delete every ${axis === 'row' ? 'row' : 'column'}`;
+      this._modeAnnouncement = this._t(axis === 'row' ? 'cannotDeleteEveryRow' : 'cannotDeleteEveryColumn');
       return true;
     }
     this._changeStructure({ axis, kind: insert ? 'insert' : 'delete', index, count }, 'user');
@@ -8012,11 +8030,11 @@ export class Y11nSpreadsheet extends LitElement {
     // replaced, cells edited): clearing the saved coordinates could erase
     // something other than what was copied, so leave the data alone.
     if (this._changedSince(mutations)) {
-      this._modeAnnouncement = 'Cut not applied because the data changed';
+      this._modeAnnouncement = this._t('cutStale');
       return;
     }
     if (this._pasteInProgress) {
-      this._modeAnnouncement = 'Cut not applied because another change is in progress';
+      this._modeAnnouncement = this._t('cutBusy');
       return;
     }
 
@@ -8083,11 +8101,11 @@ export class Y11nSpreadsheet extends LitElement {
       filterRevision !== this._filterRevision ||
       dataRef !== this.data
     ) {
-      this._modeAnnouncement = 'Paste not applied because rows, columns, the filter or data changed';
+      this._modeAnnouncement = this._t('pasteStale');
       return;
     }
     if (this._pasteInProgress) {
-      this._modeAnnouncement = 'Paste not applied because another change is in progress';
+      this._modeAnnouncement = this._t('pasteBusy');
       return;
     }
 
@@ -8095,7 +8113,7 @@ export class Y11nSpreadsheet extends LitElement {
     let cellUpdates: CellUpdate[];
     if (options.mode === 'formats') {
       if (!updates.some((u) => u.format)) {
-        this._modeAnnouncement = 'The clipboard has no formats to paste';
+        this._modeAnnouncement = this._t('noFormatsToPaste');
         return;
       }
       // Each target keeps its value and takes the copied cell's format (or none)
@@ -8115,8 +8133,8 @@ export class Y11nSpreadsheet extends LitElement {
     const vetted = batch && this._vetUserBatch(batch);
     if (!vetted) return;
     if (options.mode !== 'all' || options.transpose) {
-      const what = options.mode === 'values' ? 'values' : options.mode === 'formats' ? 'formats' : 'cells';
-      this._modeAnnouncement = `Pasted ${what}${options.transpose ? ', transposed' : ''}`;
+      const what = options.mode === 'values' ? 'Values' : options.mode === 'formats' ? 'Formats' : 'Cells';
+      this._modeAnnouncement = this._t(`pasted${what}${options.transpose ? 'Transposed' : ''}` as const);
     }
     await this._runUserBatch(vetted);
   }
@@ -8143,7 +8161,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (e.key === 'Escape') {
       e.preventDefault();
       this._closePasteSpecial(true);
-      this._modeAnnouncement = 'Paste Special closed';
+      this._modeAnnouncement = this._t('pasteSpecialClosed');
     } else if (e.key === 'Enter' && target.tagName !== 'BUTTON') {
       e.preventDefault();
       this._applyPasteSpecial();
@@ -8166,9 +8184,9 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _renderPasteSpecial(options: Required<PasteSpecialOptions>) {
     const modes: Array<[PasteMode, string]> = [
-      ['all', 'All'],
-      ['values', 'Values'],
-      ['formats', 'Formats'],
+      ['all', this._t('pasteAll')],
+      ['values', this._t('pasteValues')],
+      ['formats', this._t('pasteFormats')],
     ];
     return html`
       <div
@@ -8178,9 +8196,9 @@ export class Y11nSpreadsheet extends LitElement {
         aria-labelledby="paste-special-title"
         @keydown="${this._handlePasteSpecialKeydown}"
       >
-        <div id="paste-special-title" class="ls-paste-special-title">Paste Special</div>
+        <div id="paste-special-title" class="ls-paste-special-title">${this._t('pasteSpecialTitle')}</div>
         <fieldset class="ls-paste-special-group">
-          <legend>Paste</legend>
+          <legend>${this._t('pasteLegend')}</legend>
           ${modes.map(
             ([mode, label]) => html`
               <label class="ls-filter-option">
@@ -8203,11 +8221,13 @@ export class Y11nSpreadsheet extends LitElement {
             @change="${(e: Event) =>
               (this._pasteSpecial = { ...options, transpose: (e.target as HTMLInputElement).checked })}"
           />
-          <span>Transpose</span>
+          <span>${this._t('transpose')}</span>
         </label>
         <div class="ls-filter-row ls-filter-buttons">
-          <button type="button" class="ls-filter-ok" @click="${this._applyPasteSpecial}">OK</button>
-          <button type="button" class="ls-filter-action" @click="${() => this._closePasteSpecial(true)}">Cancel</button>
+          <button type="button" class="ls-filter-ok" @click="${this._applyPasteSpecial}">${this._t('ok')}</button>
+          <button type="button" class="ls-filter-action" @click="${() => this._closePasteSpecial(true)}"
+            >${this._t('cancel')}</button
+          >
         </div>
       </div>
     `;
@@ -8365,7 +8385,7 @@ export class Y11nSpreadsheet extends LitElement {
       return;
     }
     if (seeds === 0 || seeds === along.length) {
-      this._modeAnnouncement = `Select the cells to continue and the empty cells ${down ? 'below' : 'to the right of'} them`;
+      this._modeAnnouncement = this._t(down ? 'fillNeedsSeedsBelow' : 'fillNeedsSeedsRight');
       return;
     }
     const source: SelectionRange = {
@@ -8433,7 +8453,7 @@ export class Y11nSpreadsheet extends LitElement {
     e.preventDefault();
     e.stopPropagation();
     if (this.readOnly || this._pasteInProgress) return;
-    if (!this._fillDownToAdjacentData()) this._modeAnnouncement = 'No data next to the selection to fill along';
+    if (!this._fillDownToAdjacentData()) this._modeAnnouncement = this._t('noDataToFillAlong');
     this.updateComplete.then(() => this._focusActiveCell());
   }
 
@@ -8560,7 +8580,7 @@ export class Y11nSpreadsheet extends LitElement {
       head: { ...target.end },
       active: { ...this._selection.activeCell },
     };
-    this._modeAnnouncement = `Filled ${updates.length} cell${updates.length === 1 ? '' : 's'}`;
+    this._modeAnnouncement = this._t('filled', { count: updates.length });
     const batch = this._buildCellBatch(updates, 'fill', this._snapshotSelection());
     const vetted = batch && this._vetUserBatch(batch);
     if (vetted) {
@@ -8632,7 +8652,7 @@ export class Y11nSpreadsheet extends LitElement {
       }
     }
     const cellCount = updates.length;
-    this._modeAnnouncement = `Filled ${cellCount} cells`;
+    this._modeAnnouncement = this._t('filledAlong', { count: cellCount });
 
     const batch = this._buildCellBatch(updates, 'fill', this._snapshotSelection());
     const vetted = batch && this._vetUserBatch(batch);
@@ -8686,7 +8706,7 @@ export class Y11nSpreadsheet extends LitElement {
     // Cells in rows hidden by the filter can't be selected, so they don't count
     const matches = this.findCells(this._findQuery).filter((key) => !this._isRowHidden(parseKey(key).row));
     if (matches.length === 0) {
-      this._findStatus = 'No matches';
+      this._findStatus = this._t('noMatches');
       return;
     }
     const active = this._selection.activeCell;
@@ -8712,7 +8732,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._selection.moveTo(row, col);
     this._ensureCellVisible(row, col);
     this._dispatchSelectionChange();
-    this._findStatus = `${index + 1} of ${matches.length}`;
+    this._findStatus = this._t('matchPosition', { index: index + 1, total: matches.length });
   }
 
   // ─── Editor Input ───────────────────────────────────
@@ -8779,7 +8799,7 @@ export class Y11nSpreadsheet extends LitElement {
     const message = value === oldValue ? null : this._validate(targetKey, value);
     if (message) {
       this._dispatchValidationError({ errors: [{ cellId: targetKey, value, message }], operation: 'edit' });
-      this._modeAnnouncement = `Invalid value: ${message}`;
+      this._modeAnnouncement = this._t('invalidValue', { message });
       return false;
     }
 
@@ -9838,7 +9858,7 @@ export class Y11nSpreadsheet extends LitElement {
             @input="${this._handleEditorInput}"
             @keydown="${this._handleEditorKeydown}"
             @blur="${this._handleEditorBlur}"
-            aria-label="Cell editor"
+            aria-label="${this._t('cellEditor')}"
             aria-invalid="${this._validationMessage ? 'true' : nothing}"
             aria-describedby="${this._validationMessage ? 'editor-error' : nothing}"
           />
@@ -9888,7 +9908,7 @@ export class Y11nSpreadsheet extends LitElement {
           <div
             class="ls-grid"
             role="grid"
-            aria-label="${this.gridLabel}"
+            aria-label="${this.gridLabel === 'Spreadsheet' ? this._t('gridLabel') : this.gridLabel}"
             aria-rowcount="${this.rows + 1}"
             aria-colcount="${this.cols + 1}"
             aria-readonly="${this.readOnly || (this._activeState.protection !== null && !this._hasUnlockedCell())}"
@@ -9934,14 +9954,14 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _renderFindBar() {
     return html`
-      <div class="ls-find" role="search" aria-label="Find in spreadsheet">
+      <div class="ls-find" role="search" aria-label="${this._t('findLabel')}">
         <input
           id="find-input"
           class="ls-find-input"
           type="text"
-          aria-label="Find"
+          aria-label="${this._t('find')}"
           aria-describedby="find-status"
-          placeholder="Find"
+          placeholder="${this._t('find')}"
           autocomplete="off"
           spellcheck="false"
           .value="${this._findQuery}"
@@ -9952,22 +9972,22 @@ export class Y11nSpreadsheet extends LitElement {
         <button
           type="button"
           class="ls-find-button"
-          aria-label="Previous match"
-          title="Previous match (Shift+Enter)"
+          aria-label="${this._t('previousMatch')}"
+          title="${this._t('previousMatchTitle')}"
           @click="${() => this._findStep(-1)}"
         ><span aria-hidden="true">&#x2191;</span></button>
         <button
           type="button"
           class="ls-find-button"
-          aria-label="Next match"
-          title="Next match (Enter)"
+          aria-label="${this._t('nextMatch')}"
+          title="${this._t('nextMatchTitle')}"
           @click="${() => this._findStep(1)}"
         ><span aria-hidden="true">&#x2193;</span></button>
         <button
           type="button"
           class="ls-find-button"
-          aria-label="Close find"
-          title="Close (Escape)"
+          aria-label="${this._t('closeFind')}"
+          title="${this._t('closeFindTitle')}"
           @click="${() => this.closeFind()}"
         ><span aria-hidden="true">&#x2715;</span></button>
       </div>
@@ -9997,7 +10017,7 @@ export class Y11nSpreadsheet extends LitElement {
     const col = menu.col;
     const letter = colToLetter(col);
     const header = this._getCellDisplay(filter.range.start.row, col);
-    const name = header ? `column ${letter}, ${header}` : `column ${letter}`;
+    const name = header ? this._t('filterColumnWithHeader', { col: letter, header }) : this._t('filterColumn', { col: letter });
     const matches = this._filterMenuMatches(menu);
     const shown = matches.slice(0, Y11nSpreadsheet.FILTER_MENU_MAX_VALUES);
     const checkedCount = matches.reduce((n, v) => n + (menu.checked.has(v) ? 1 : 0), 0);
@@ -10012,7 +10032,7 @@ export class Y11nSpreadsheet extends LitElement {
         class="ls-filter-menu"
         role="dialog"
         aria-modal="true"
-        aria-label="Filter ${name}"
+        aria-label="${this._t('filterMenuLabel', { column: name })}"
         style=${inlineStyle(this._getFilterMenuStyle(col, filter.range.start.row))}
         @keydown="${this._handleFilterMenuKeydown}"
       >
@@ -10022,33 +10042,33 @@ export class Y11nSpreadsheet extends LitElement {
             class="ls-filter-action"
             ?disabled=${this.readOnly}
             @click="${() => this._sortFromFilterMenu('ascending')}"
-          >Sort A to Z</button>
+          >${this._t('sortAToZ')}</button>
           <button
             type="button"
             class="ls-filter-action"
             ?disabled=${this.readOnly}
             @click="${() => this._sortFromFilterMenu('descending')}"
-          >Sort Z to A</button>
+          >${this._t('sortZToA')}</button>
         </div>
         <button
           type="button"
           class="ls-filter-action"
           ?disabled=${!filter.criteria.has(col)}
           @click="${this._clearColumnFromFilterMenu}"
-        >Clear filter from column ${letter}</button>
+        >${this._t('clearColumnFilter', { col: letter })}</button>
         <input
           id="filter-search"
           class="ls-filter-search"
           type="search"
-          aria-label="Search values"
+          aria-label="${this._t('searchValues')}"
           aria-describedby="filter-status"
-          placeholder="Search"
+          placeholder="${this._t('searchPlaceholder')}"
           autocomplete="off"
           spellcheck="false"
           .value="${menu.search}"
           @input="${this._handleFilterSearchInput}"
         />
-        <div class="ls-filter-list" role="group" aria-label="Values to show">
+        <div class="ls-filter-list" role="group" aria-label="${this._t('valuesToShow')}">
           <label class="ls-filter-option">
             <input
               type="checkbox"
@@ -10059,7 +10079,7 @@ export class Y11nSpreadsheet extends LitElement {
               ?disabled=${matches.length === 0}
               @change="${this._toggleAllFilterValues}"
             />
-            <span>${searching ? '(Select all search results)' : '(Select all)'}</span>
+            <span>${this._t(searching ? 'selectAllSearchResults' : 'selectAllValues')}</span>
           </label>
           ${repeat(
             shown,
@@ -10080,10 +10100,10 @@ export class Y11nSpreadsheet extends LitElement {
         </div>
         <div id="filter-status" class="ls-filter-note" role="status">${
           matches.length === 0
-            ? 'No matching values'
+            ? this._t('noMatchingValues')
             : matches.length > shown.length
-              ? `Showing ${shown.length} of ${matches.length} values. Search to narrow the list.`
-              : `${checkedCount} of ${matches.length} values selected`
+              ? this._t('valuesShownLimited', { shown: shown.length, total: matches.length })
+              : this._t('valuesSelected', { checked: checkedCount, total: matches.length })
         }</div>
         <div class="ls-filter-row ls-filter-buttons">
           <button
@@ -10091,8 +10111,10 @@ export class Y11nSpreadsheet extends LitElement {
             class="ls-filter-ok"
             ?disabled=${checkedCount === 0}
             @click="${this._applyFilterMenu}"
-          >OK</button>
-          <button type="button" class="ls-filter-action" @click="${() => this._closeFilterMenu(true)}">Cancel</button>
+          >${this._t('ok')}</button>
+          <button type="button" class="ls-filter-action" @click="${() => this._closeFilterMenu(true)}"
+            >${this._t('cancel')}</button
+          >
         </div>
       </div>
     `;
@@ -10111,11 +10133,11 @@ export class Y11nSpreadsheet extends LitElement {
           class="ls-corner-header"
           role="columnheader"
           aria-colindex="1"
-          aria-label="Select all"
+          aria-label="${this._t('selectAll')}"
           tabindex="-1"
           @click="${this._handleSelectAll}"
           @keydown="${this._handleCornerKeydown}"
-        ><span class="sr-only">Select all</span></div>
+        ><span class="sr-only">${this._t('selectAll')}</span></div>
         ${layoutWithGaps(
           cols,
           this.cols,
@@ -10125,7 +10147,7 @@ export class Y11nSpreadsheet extends LitElement {
               style=${inlineStyle(c < this._frozenColCount ? { left: this._stickyLeft(c) } : {})}
               role="columnheader"
               aria-colindex="${c + 2}"
-              aria-label="Column ${colToLetter(c)}"
+              aria-label="${this._t('columnHeader', { col: colToLetter(c) })}"
               aria-selected="${fullColumns && c >= range.start.col && c <= range.end.col ? 'true' : nothing}"
               data-header-col="${c}"
               @pointerdown="${this._handleHeaderPointerDown}"
@@ -10134,7 +10156,7 @@ export class Y11nSpreadsheet extends LitElement {
               <div
                 class="ls-col-resizer"
                 aria-hidden="true"
-                title="Drag to resize, double-click to fit (Alt+Shift+Left/Right, Alt+Shift+0)"
+                title="${this._t('resizeTitle')}"
                 data-resize-col="${c}"
                 @pointerdown="${this._handleResizerPointerDown}"
                 @dblclick="${this._handleResizerDblClick}"
@@ -10223,19 +10245,19 @@ export class Y11nSpreadsheet extends LitElement {
           ? html`<span
               class="ls-array-button"
               aria-hidden="true"
-              title="Show values (Alt+Down)"
+              title="${this._t('showValuesTitle')}"
               @pointerdown="${this._handleArrayButtonPointerDown}"
               @dblclick="${(e: Event) => e.stopPropagation()}"
             >${array.cols === 1 || array.rows === 1 ? LIST_ICON : ARRAY_ICON}</span>`
           : nothing}
         <span class="cell-text ${cf && this._cfHidesValue(cf) ? 'sr-only' : ''}">${display}</span>
-        ${array ? html`<span class="sr-only ls-array-label">, ${describeArray(array)}</span>` : nothing}
+        ${array ? html`<span class="sr-only ls-array-label">, ${describeArray(array, this._l10n)}</span>` : nothing}
         ${cf && cf.labels.length > 0 ? html`<span class="sr-only ls-cf-label">, ${cf.labels.join(', ')}</span>` : nothing}
         ${filterHeader
           ? html`<span
               class="ls-filter-button ${filtered ? 'filtered' : ''}"
               aria-hidden="true"
-              title="${filtered ? 'Filtered. ' : ''}Filter options (Alt+Down)"
+              title="${this._t(filtered ? 'filterOptionsFilteredTitle' : 'filterOptionsTitle')}"
               data-filter-col="${c}"
               @pointerdown="${this._handleFilterButtonPointerDown}"
               @dblclick="${(e: Event) => e.stopPropagation()}"
@@ -10268,7 +10290,7 @@ export class Y11nSpreadsheet extends LitElement {
           style=${inlineStyle(row < this._frozenRowCount ? { top: this._stickyTop(row) } : {})}
           role="rowheader"
           aria-colindex="1"
-          aria-label="Row ${row + 1}"
+          aria-label="${this._t('rowHeader', { row: row + 1 })}"
           aria-selected="${fullRow ? 'true' : nothing}"
           data-header-row="${row}"
           @pointerdown="${this._handleHeaderPointerDown}"
@@ -10291,33 +10313,30 @@ export class Y11nSpreadsheet extends LitElement {
   private _getAnnouncement(activeCell: CellCoord): string {
     const ref = `${colToLetter(activeCell.col)}${activeCell.row + 1}`;
     const display = this._getCellDisplay(activeCell.row, activeCell.col);
-    let base = display ? `${ref}: ${display}` : ref;
+    let base = display ? this._t('cellValue', { ref, value: display }) : ref;
     const cell = this._getCell(activeCell.row, activeCell.col);
     if (cell?.array) {
       // On a filter header, Alt+Down belongs to the filter menu
       const keys = this._isFilterHeader(activeCell.row, activeCell.col) ? 'Alt+Shift+V' : 'Alt+Down';
-      base += `, ${describeArray(cell.array)}. ${keys} to show the values`;
+      base += `, ${this._t('arrayHint', { description: describeArray(cell.array, this._l10n), keys })}`;
     }
     if (cell?.spilledFrom !== undefined) {
-      base += `, spilled from ${coordToRef(parseKey(cell.spilledFrom))}`;
+      base += `, ${this._t('spilledFrom', { ref: coordToRef(parseKey(cell.spilledFrom)) })}`;
     } else if (cell?.spill) {
       const end = { row: activeCell.row + cell.spill.rows - 1, col: activeCell.col + cell.spill.cols - 1 };
-      base += `, spills to ${coordToRef(end)}`;
+      base += `, ${this._t('spillsTo', { ref: coordToRef(end) })}`;
     } else if (cell?.displayValue === '#SPILL!' && cell.rawValue.startsWith('=')) {
       const needs = this._formulaEngine.blockedSpill(cellKey(activeCell.row, activeCell.col));
       if (needs) {
-        base +=
-          activeCell.row + needs.rows > this.rows || activeCell.col + needs.cols > this.cols
-            ? ', the result does not fit on the sheet'
-            : ', the cells the result would fill are not empty';
+        base += `, ${this._t(
+          activeCell.row + needs.rows > this.rows || activeCell.col + needs.cols > this.cols ? 'spillNoFit' : 'spillBlocked'
+        )}`;
       }
     }
     const cf = this._cf.resultFor(activeCell.row, activeCell.col);
     if (cf && cf.labels.length > 0) base += `, ${cf.labels.join(', ')}`;
     if (this._isFilterHeader(activeCell.row, activeCell.col)) {
-      base += this._filter!.criteria.has(activeCell.col)
-        ? ', filtered. Alt+Down for filter options'
-        : ', Alt+Down for filter options';
+      base += `, ${this._t(this._filter!.criteria.has(activeCell.col) ? 'filterHeaderFilteredHint' : 'filterHeaderHint')}`;
     }
 
     const range = this._selection.range;
@@ -10327,15 +10346,24 @@ export class Y11nSpreadsheet extends LitElement {
       const allRows = selRows === this.rows;
       const allCols = selCols === this.cols;
       if (allRows && !allCols) {
-        const first = colToLetter(range.start.col);
-        const cols = selCols > 1 ? `Columns ${first} to ${colToLetter(range.end.col)}` : `Column ${first}`;
-        return `${base}, ${cols} selected`;
+        return this._t(selCols > 1 ? 'selectedColumns' : 'selectedColumn', {
+          base,
+          first: colToLetter(range.start.col),
+          last: colToLetter(range.end.col),
+        });
       }
       if (allCols && !allRows) {
-        const rows = selRows > 1 ? `Rows ${range.start.row + 1} to ${range.end.row + 1}` : `Row ${range.start.row + 1}`;
-        return `${base}, ${rows} selected`;
+        return this._t(selRows > 1 ? 'selectedRows' : 'selectedRow', {
+          base,
+          first: range.start.row + 1,
+          last: range.end.row + 1,
+        });
       }
-      return `${base}, ${selRows} row${selRows > 1 ? 's' : ''}, ${selCols} column${selCols > 1 ? 's' : ''} selected`;
+      return this._t('selectedRange', {
+        base,
+        rows: this._t('selectionRows', { count: selRows }),
+        cols: this._t('selectionColumns', { count: selCols }),
+      });
     }
 
     return base;
