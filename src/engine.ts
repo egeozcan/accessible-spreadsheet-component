@@ -57,6 +57,8 @@ export type {
   HistoryChangeDetail,
   DataChangeDetail,
   FormatChangeDetail,
+  OperationDetail,
+  ApplyRemoteOptions,
   NumberFormatType,
   NumberFormatOptions,
   DataChangeOperation,
