@@ -35,7 +35,16 @@ single display path.
    conditional-format rule ids are `cf-${n}` (ys:3225); both collide across co-editors and sessions.
    Add `SheetState.uid: string` (random UUID, generated in the component, never in the engine entry),
    `addSheet(name, { id })`, `getSheetId(name)`, `getSheetInfo()`; rule ids get random suffixes.
-4. **`keepsEmptyCell(cell)`** (S). The engine's `_releaseGhostCell` (`formula-engine.ts:1395-1407`)
+4. **Strict CSP** (S). A host serving `style-src 'self'` (no `'unsafe-inline'`, as the ERP's Caddy
+   does) refuses `style="…"` attributes, and Lit sets bound style attributes with `setAttribute`: the
+   grid's own `--cols`/`grid-template-columns` (ys:9136), the virtual-scroll spacers (ys:9337, :9401),
+   the CF meter (ys:3393), the tab drop indicator (`y11n-sheet-tabs.ts:1268`), toolbar colour
+   indicators (`y11n-toolbar.ts:1296`, :1311), CF icons (`conditional-icons.ts:101`) and the CF
+   dialog swatch (`y11n-conditional-format-dialog.ts:738`). Move them all to `styleMap` (CSSOM, which
+   CSP allows). Test: a Playwright page served with that CSP header records no
+   `securitypolicyviolation` and the grid has width. Vite dev sends no CSP, so nothing else would
+   catch it.
+5. **`keepsEmptyCell(cell)`** (S). The engine's `_releaseGhostCell` (`formula-engine.ts:1395-1407`)
    keeps an emptied cell only for `format || readOnly`; any new flag on an empty cell (W1 `unlocked`)
    is deleted by a spill passing over it. One helper, used there and in `storedCell` (ys:123-130),
    `_applyRawValueByString` (ys:3618-3629), `_applyCellFormat` (ys:3895), `_setCellRaw` (ys:3614).
@@ -406,6 +415,28 @@ Known, out of scope: letter shortcuts match `e.key.toLowerCase()` (ys:6462), and
 keyboard Ctrl+I can arrive as `ı`; falling back to `e.code` would fix it.
 
 ---
+
+## Additions requested by the host's plan
+
+Found while planning the ERP side (its web and assistant plans), each small:
+
+- **Sheet meta replicates.** `addSheet` carries `{ id, name, index, local, meta }`, and a new
+  last-writer-wins `setSheetMeta { sheet, meta }`, or a Data Sheet's binding (kept in
+  `WorkbookSheet.meta`) never reaches co-editors.
+- **`replaceSheetData` takes a sheet id**, not a name: a co-editor's rename during a fetch would
+  misroute the rows.
+- **Typed reads on the component:** `getCellValue(sheetId, key)` and `resolveName(name)` (the host
+  resolves filter cells and names), and an event after a recalculation so filter cells that are
+  formulas can be re-read.
+- **`parseOperations(json, limits)`** in the engine entry, the counterpart of `parseWorkbook`: the
+  host's server validates submitted transactions without duplicating the op shapes. And
+  `applyOperations` cheap enough for compaction (200k cells + 500 ops well under 250 ms; no deep
+  clone per op).
+- **`getViewport()`**: the visible range, so the host can tell its AI assistant what is on screen.
+- Confirm in tests: no `operation` is emitted for `source: 'remote'`, nor for `setSheetProtection`
+  and `setCellsUnlocked`.
+- The engine entry's `exports` condition must resolve under `import.meta.resolve` (the host loads it
+  in a `worker_threads` Worker from an eval'd source).
 
 ## Decisions taken in this plan (recommendations; reversible before implementation)
 
