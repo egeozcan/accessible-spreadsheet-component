@@ -217,6 +217,9 @@ sheet.openConditionalFormatManager()                       // the rule manager d
 sheet.sheets                                  // ['Sheet1']
 sheet.addSheet()                              // 'Sheet2': the next free name is the default
 sheet.addSheet('Orders', { data: orders, rows: 200, cols: 8, index: 0, activate: true }) // every option is optional
+sheet.addSheet('Costs', { id: savedId })      // keep the id a saved workbook gave the sheet
+sheet.getSheetId('Orders')                    // its id: a random UUID unless given; kept through renames and moves
+sheet.getSheetInfo()                          // [{ id, name }] for every sheet, in tab order
 sheet.activeSheet                             // 'Orders'
 sheet.activateSheet('Sheet1')                 // or: sheet.activeSheet = 'Sheet1'
 sheet.renameSheet('Sheet1', 'Summary')        // formulas that refer to it are rewritten
@@ -458,7 +461,9 @@ sheet.activeSheet               // 'Summary'; B1 shows 165
 sheet.activateSheet('Orders');  // show the other sheet
 ```
 
-**What is per sheet.** Each sheet has its own data, size, selection, scroll position, column widths, frozen panes, filter and conditional formats. `data`, `rows`, `cols`, the selection and every method that takes cell keys or ranges work on the sheet being shown; `getSheetData(name)` and `setSheetData(name, data)` reach the other sheets. Defined names, custom functions and the undo history belong to the whole workbook. `addSheet(name, options)` takes the new sheet's `data`, `rows` and `cols` (default: the size of the sheet being shown), its `index` among the tabs (default: last) and `activate` to show it.
+**What is per sheet.** Each sheet has its own data, size, selection, scroll position, column widths, frozen panes, filter and conditional formats. `data`, `rows`, `cols`, the selection and every method that takes cell keys or ranges work on the sheet being shown; `getSheetData(name)` and `setSheetData(name, data)` reach the other sheets. Defined names, custom functions and the undo history belong to the whole workbook. `addSheet(name, options)` takes the new sheet's `data`, `rows` and `cols` (default: the size of the sheet being shown), its `index` among the tabs (default: last), `activate` to show it, and its `id`.
+
+**Sheet ids.** Every sheet has an id that stays the same when it is renamed or moved, for hosts that store, sync or co-edit a workbook and need to tell sheets apart over time. It is a random UUID (the first sheet's too) unless `addSheet()` was given one in `options.id`, which must be a non-empty string no other sheet has (`TypeError` / `RangeError` otherwise). `getSheetId(name)` returns a sheet's id and `getSheetInfo()` lists `{ id, name }` for every sheet in tab order. Conditional-format rules added without an id likewise get one with a random part (`cf-1-3f9a0c2e`), so rules from different sessions don't collide.
 
 **Sheet tabs.** The tabs (`<y11n-sheet-tabs>`) appear under the grid when there is more than one sheet, or always with the `sheet-tabs` attribute, which lets users add the second sheet. They are a tab list: Left / Right and Home / End move between the tabs and show each sheet as they go. F2 or a double-click renames a sheet in place (Enter commits, Escape cancels, and a name that isn't allowed shows why), Delete asks for confirmation and then deletes the sheet, and Ctrl+Shift+Left / Right moves it. A tab can also be dragged to another position: with the mouse once it has moved a little sideways, with a finger or pen after resting on it briefly. A line shows where the tab will land, and Escape during the drag puts it back. The `+` button adds a sheet, and the Sheet options menu has Rename, Delete, Move left and Move right for the active sheet. From the grid, Ctrl+PageDown / PageUp show the next / previous sheet; Alt+PageDown / PageUp do the same, since browsers keep Ctrl+PageDown / PageUp for their own tabs. In read-only mode the tabs switch sheets but don't add, rename, delete or move them.
 
@@ -478,7 +483,7 @@ sheet.addEventListener('before-sheets-change', (e) => {
 });
 ```
 
-To save a workbook, store `getSheetData(name)` for each of `sheet.sheets`, plus `getNames()`. `getColumnWidths()`, `getFilter()` and `getConditionalFormats()` return those of the sheet being shown.
+To save a workbook, store `getSheetData(name)` for each of `sheet.sheets` (with `getSheetId(name)` to restore it through `addSheet(name, { id })`), plus `getNames()`. `getColumnWidths()`, `getFilter()` and `getConditionalFormats()` return those of the sheet being shown.
 
 ### Defined names
 

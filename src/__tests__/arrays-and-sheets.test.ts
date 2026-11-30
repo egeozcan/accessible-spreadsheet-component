@@ -450,6 +450,43 @@ describe('sheets', () => {
     el.moveSheet('C', 0);
     expect(el.sheets).toEqual(['C', 'Sheet1', 'B']);
   });
+
+  it('gives every sheet a random id that stays through renames and moves', async () => {
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const el = await createSpreadsheet();
+    const other = await createSpreadsheet();
+    el.addSheet('B');
+    el.addSheet('C', { id: 'sheet-from-the-server' });
+    // A sheet the user adds gets one too
+    await el.updateComplete;
+    shadow(el).querySelector('y11n-sheet-tabs')!.dispatchEvent(new CustomEvent('sheet-add', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    const info = el.getSheetInfo();
+    expect(info.map((s) => s.name)).toEqual(el.sheets);
+    expect(info.length).toBe(4);
+    expect(info[0].id).toMatch(uuid);
+    expect(info[1].id).toMatch(uuid);
+    expect(info[2].id).toBe('sheet-from-the-server');
+    expect(info[3].id).toMatch(uuid);
+    expect(new Set(info.map((s) => s.id)).size).toBe(4);
+    // Two grids do not share ids (a counter would give both Sheet1 the same one)
+    expect(other.getSheetId('Sheet1')).not.toBe(el.getSheetId('Sheet1'));
+
+    const id = el.getSheetId('B');
+    el.renameSheet('B', 'Renamed');
+    el.moveSheet('Renamed', 0);
+    expect(el.getSheetId('Renamed')).toBe(id);
+    expect(el.getSheetInfo()[0]).toEqual({ id, name: 'Renamed' });
+
+    expect(() => el.getSheetId('Nope')).toThrow(RangeError);
+    expect(() => el.addSheet('D', { id: 'sheet-from-the-server' })).toThrow(RangeError);
+    expect(() => el.addSheet('D', { id: '' })).toThrow(TypeError);
+    expect(el.sheets).not.toContain('D');
+    // The returned list is a copy
+    el.getSheetInfo()[0].name = 'changed';
+    expect(el.sheets[0]).toBe('Renamed');
+  });
 });
 
 describe('defined names', () => {

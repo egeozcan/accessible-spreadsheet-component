@@ -42,6 +42,7 @@ import {
   type CellArrayItem,
   type ListConversionDetail,
   type AddSheetOptions,
+  type SheetInfo,
   type SheetChangeDetail,
   type SheetsChangeDetail,
   type DefinedName,
@@ -71,6 +72,7 @@ import { formatSeriesNumber, seriesFor } from './utils/series.js';
 import { FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
 import { sheetPrefix } from './engine/parser.js';
 import { nextSheetName, validateSheetName } from './utils/sheet-names.js';
+import { randomUuid } from './utils/ids.js';
 import { ClipboardManager, computedLiteral } from './controllers/clipboard-manager.js';
 import {
   ConditionalFormatEvaluator,
@@ -381,7 +383,9 @@ interface FilterMenuState {
  * sheet is shown.
  */
 interface SheetState {
+  /** Internal per-instance number (batches, tabs); `uid` is the public, stable id. */
   id: number;
+  uid: string;
   name: string;
   data: GridData;
   rows: number;
@@ -396,10 +400,11 @@ interface SheetState {
   scrollLeft: number;
 }
 
-function newSheetState(id: number, name: string, data: GridData, rows: number, cols: number): SheetState {
+function newSheetState(id: number, uid: string, name: string, data: GridData, rows: number, cols: number): SheetState {
   const origin = { row: 0, col: 0 };
   return {
     id,
+    uid,
     name,
     data,
     rows,
@@ -642,7 +647,7 @@ export class Y11nSpreadsheet extends LitElement {
   private _lastSyncedDataRef: GridData | null = null;
 
   /** The sheets, in tab order (see `SheetState`) */
-  private _sheets: SheetState[] = [newSheetState(1, 'Sheet1', new Map(), 100, 26)];
+  private _sheets: SheetState[] = [newSheetState(1, randomUuid(), 'Sheet1', new Map(), 100, 26)];
   private _activeSheetId = 1;
   private _nextSheetId = 2;
 
@@ -1392,6 +1397,21 @@ export class Y11nSpreadsheet extends LitElement {
     return this._sheets.map((s) => s.name);
   }
 
+  /** Id and name of each sheet, in tab order. Ids stay the same through renames and moves. */
+  getSheetInfo(): SheetInfo[] {
+    return this._sheets.map((s) => ({ id: s.uid, name: s.name }));
+  }
+
+  /**
+   * The id of a sheet: given to `addSheet()` (`options.id`) or a random UUID.
+   * It stays the same through renames and moves.
+   *
+   * @throws {RangeError} If there is no sheet of that name
+   */
+  getSheetId(name: string): string {
+    return this._requireSheet(name, 'getSheetId').uid;
+  }
+
   /**
    * Name of the sheet being shown. `data`, `rows`, `cols`, the selection,
    * the filter and every method that takes cell keys work on this sheet.
@@ -1422,15 +1442,23 @@ export class Y11nSpreadsheet extends LitElement {
    * sheet tabs appear under the grid.
    *
    * @param name - Default: the next free `Sheet2`, `Sheet3`, ...
-   * @param options - Data, size, position, and whether to show the sheet
+   * @param options - Data, size, position, whether to show the sheet, and its id
    * @returns The sheet's name
-   * @throws {RangeError} If the name is not a valid, unused sheet name
+   * @throws {RangeError} If the name is not a valid, unused sheet name, or the id is taken
+   * @throws {TypeError} If the id is not a non-empty string
    */
   addSheet(name?: string, options: AddSheetOptions = {}): string {
     this._syncPendingData();
     const sheetName = name ?? nextSheetName(this.sheets);
     const problem = validateSheetName(sheetName, this.sheets);
     if (problem) throw new RangeError(`addSheet: ${problem}`);
+    const id = options.id;
+    if (id !== undefined && (typeof id !== 'string' || id === '')) {
+      throw new TypeError('addSheet: id must be a non-empty string');
+    }
+    if (id !== undefined && this._sheets.some((s) => s.uid === id)) {
+      throw new RangeError(`addSheet: there is already a sheet with the id "${id}"`);
+    }
     return this._addSheet(sheetName, options, 'programmatic');
   }
 
@@ -2050,7 +2078,8 @@ export class Y11nSpreadsheet extends LitElement {
   private _addSheet(name: string, options: AddSheetOptions, source: 'user' | 'programmatic'): string {
     const rows = Math.max(1, Math.round(options.rows ?? this.rows));
     const cols = Math.max(1, Math.round(options.cols ?? this.cols));
-    const state = newSheetState(this._nextSheetId++, name, this._prepareSheetData(options.data), rows, cols);
+    const uid = options.id ?? randomUuid();
+    const state = newSheetState(this._nextSheetId++, uid, name, this._prepareSheetData(options.data), rows, cols);
     const index = Math.max(0, Math.min(Math.trunc(options.index ?? this._sheets.length), this._sheets.length));
     const sheets = [...this._sheets];
     sheets.splice(index, 0, state);
@@ -3222,7 +3251,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     if (id === undefined) {
       do {
-        id = `cf-${this._cfNextId++}`;
+        id = `cf-${this._cfNextId++}-${randomUuid().slice(0, 8)}`;
       } while (this._cfRules.some((r) => r.id === id));
     }
     const rule = normalizeConditionalRule(input, id);

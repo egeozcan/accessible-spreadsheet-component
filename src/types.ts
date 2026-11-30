@@ -590,6 +590,19 @@ export interface AddSheetOptions {
   index?: number;
   /** Show the new sheet. Default: false */
   activate?: boolean;
+  /**
+   * The sheet's id (`getSheetId()`): stays the same through renames and moves,
+   * for hosts that store or share the workbook. Must be unique among the
+   * sheets. Default: a random UUID
+   */
+  id?: string;
+}
+
+/** A sheet's id and name, as `getSheetInfo()` lists them. */
+export interface SheetInfo {
+  /** Stays the same through renames and moves (`AddSheetOptions.id`) */
+  id: string;
+  name: string;
 }
 
 /** Detail for the `sheet-change` event, fired after another sheet is shown. */

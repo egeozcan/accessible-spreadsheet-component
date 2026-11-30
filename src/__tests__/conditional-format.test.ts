@@ -97,7 +97,7 @@ describe('conditional formats: rendering', () => {
     });
     await el.updateComplete;
 
-    expect(id).toBe('cf-1');
+    expect(id).toMatch(/^cf-1-[0-9a-f]{8}$/);
     expect(matched(el, 2)).toEqual([2, 4]);
     const style = cell(el, 2, 2).style;
     // The rule's fill replaces the cell's own; the cell's bold stays
@@ -112,6 +112,15 @@ describe('conditional formats: rendering', () => {
     expect(el.toCSV()).toContain('Bob,Pear,5');
   });
 
+  it('gives rules ids that two grids (or two sessions) do not both hand out', async () => {
+    const a = await createSpreadsheet();
+    const b = await createSpreadsheet();
+    const rule = { range: QTY, condition: { type: 'aboveAverage' as const }, format: RED };
+    const first = a.addConditionalFormat(rule);
+    expect(first).not.toBe(b.addConditionalFormat(rule));
+    expect(a.addConditionalFormat(rule)).not.toBe(first);
+  });
+
   it('exposes a label with the cell and announces it', async () => {
     const el = await createSpreadsheet();
     el.addConditionalFormat({ range: QTY, condition: { type: 'aboveAverage' }, format: RED });
@@ -122,7 +131,7 @@ describe('conditional formats: rendering', () => {
     expect(label(el, 1, 2)).toBeNull();
     expect(status(el)).toBe('C3: 5, above average');
 
-    el.updateConditionalFormat('cf-1', { label: 'strong seller' });
+    el.updateConditionalFormat(el.getConditionalFormats()[0].id, { label: 'strong seller' });
     await el.updateComplete;
     expect(label(el, 2, 2)).toBe(', strong seller');
     expect(status(el)).toBe('C3: 5, strong seller');
@@ -429,7 +438,7 @@ describe('conditional formats: user actions', () => {
     const id = el.applyConditionalFormatPreset('aboveAverage');
     await el.updateComplete;
 
-    expect(id).toBe('cf-1');
+    expect(id).toMatch(/^cf-1-[0-9a-f]{8}$/);
     expect(el.getConditionalFormats()[0]).toMatchObject({ range: QTY, condition: { type: 'aboveAverage' } });
     expect(matched(el, 2)).toEqual([2, 4]);
     expect(announcement(el)).toBe('Conditional format added to C2:C6: above average');
@@ -569,7 +578,7 @@ describe('conditional formats: rule manager', () => {
 
     expect(el.getConditionalFormats()).toEqual([
       {
-        id: 'cf-1',
+        id: expect.stringMatching(/^cf-1-[0-9a-f]{8}$/),
         range: QTY,
         condition: { type: 'cellValue', operator: 'greaterThan', value: 4 },
         format: RED,

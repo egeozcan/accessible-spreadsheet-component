@@ -51,6 +51,7 @@ export type {
   CellArrayItem,
   ListConversionDetail,
   AddSheetOptions,
+  SheetInfo,
   SheetChangeDetail,
   SheetsChangeDetail,
   DefinedName,

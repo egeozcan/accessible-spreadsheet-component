@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A mouse click on a toolbar button leaves the keyboard focus in the grid, so typing goes on there; keyboard and screen reader use keeps the focus on the control.
 - Methods that do to the selection what a user does, to back your own buttons: `getSelection()`, `getSelectionFormat()`, `formatSelection()`, `clearSelectionFormat()`, `changeDecimals()`, `insertRowsAtSelection()`, `insertColumnsAtSelection()`, `deleteSelectedRows()`, `deleteSelectedColumns()`, `autoFitSelectedColumns()`, `autoSum()`, `toggleLists()`, `copy()` and `cut()`.
 - `freezePanesAsUser()` and `reapplyFilterAsUser()`: what Alt+Shift+F and Ctrl+Alt+L do, with their checks, events and announcements, to back buttons.
+- Stable sheet ids: every sheet has an id that survives renames and moves, a random UUID unless `addSheet(name, { id })` gives one. `getSheetId(name)` and `getSheetInfo()` (`[{ id, name }]`, exported type `SheetInfo`) read them.
 - `undo()`, `redo()`, `canUndo`, `canRedo` and the `history-change` event (also fired when `setData()` starts a fresh history).
 - `announce(message)`: a message for screen readers through the grid's live region.
 - `focus()` on the grid moves the keyboard focus to the active cell.
@@ -76,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The toolbar's color controls fire `format-action` when a color is chosen (`change`), not on every step of a drag in the color picker, so a color is one undo step.
 - The grid no longer takes the keyboard focus from a control outside it: a change made while the focus is elsewhere (a toolbar button used from the keyboard, a button of the page that calls `undo()` or `goTo()`) leaves it there, an edit that ends because the user went to another control leaves it on that control, and the rule manager, name manager and Paste Special return it to the outside control that opened them.
 - `toggleFormat()`, `sortSelection()`, `toggleFilter()`, `paste()`, `openPasteSpecial()`, `applyConditionalFormatPreset()` and `clearSelectionConditionalFormats()` commit an edit in progress before they act, and only end the edit when it is a formula kept open on another sheet.
+- Conditional-format rules added without an id get one with a random part (`cf-1-3f9a0c2e`, was `cf-1`), so rules made in different sessions or by different co-editors don't collide.
 - `computeSelectionFormat()` also reports `verticalAlign`, `wrap` and `numberFormat`.
 - The formula bar's cell reference is an `<input>` (the Name Box) instead of an `<output>`, and the formula input has the class `formula-input`: code that reached into the formula bar with `querySelector('input')` now finds the Name Box first.
 - A click on a cell while a formula is being typed, with the caret where a reference fits, picks that cell instead of committing the edit.
