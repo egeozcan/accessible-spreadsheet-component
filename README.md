@@ -1120,6 +1120,36 @@ literalCell(new Date(2026, 10, 30))   // { rawValue: '46356', format: { numberFo
 
 Text that is an error code (`#N/A`) is the one exception: it reads back as that error, which shows the same text.
 
+### Collaboration (operations)
+
+For co-editing, a change is described as operations: plain data that names sheets by their stable id, cells by `"row:col"` and values by their raw value, so another grid or a server can replay it. The functions below are in both entries and work without a browser; the grid does not emit or apply operations yet.
+
+A **transaction** (`Transaction`) is what one action did: `{ id: 'clientId:n', ops, sequenced, source, applied }`. Its operations are of two kinds:
+
+| Last writer wins (by coordinates) | Sequenced (applied in order, at the head of the log) |
+|---|---|
+| `setCells { sheet, cells: [{ key, value?, format? }] }`: `value` is the raw value (`''` empties the cell), `format` the whole format (`null` removes it); a write without one of them leaves it as it is | `structure { sheet, axis, kind, index, count }`: rows or columns inserted or deleted |
+| `setColumnWidths { sheet, columns: [{ col, width \| null }] }` | `sort { sheet, range, keys, hasHeader, targets, order }`: the permutation the sort made (`order[i]` moved to `targets[i]`), not the spec, whose outcome depends on the locale and the viewer's filter |
+| `setFrozen { sheet, rows, cols }` | `addSheet { sheet, name, index, rows, cols, local?, meta?, cells? }`, `removeSheet { sheet }`, `renameSheet { sheet, name }`, `moveSheet { sheet, index }` |
+| `setConditionalFormats { sheet, rules }` | `setName { name, refersTo, sheet }` (sheet id or `null`), `removeName { name }`, `renameName { name, newName }` |
+| `setSheetMeta { sheet, meta \| null }` | |
+
+Every operation has a `type` field with its name. `isSequenced(op)` tells the kinds apart; a transaction with any sequenced operation has `sequenced: true`.
+
+```js
+import { parseOperations, applyOperations, transformOperation, transformContext, invertOperation } from 'y11n-spreadsheet/engine';
+
+const tx = parseOperations(JSON.parse(body));         // check a submitted transaction (throws OperationError)
+const snapshot = applyOperations(workbook, log);      // replay accepted transactions on a workbook's JSON
+const moved = transformOperation(op, accepted, transformContext(workbookBeforeAccepted));
+const undo = invertOperation(op, sheetBeforeOp);      // the operation that writes back what op overwrote
+```
+
+- `parseOperations(json, limits?)` is the counterpart of `parseWorkbook()`: unknown fields are dropped, every value is checked (formats and conditional formats exactly as `parseWorkbook()` checks them), and an `OperationError` lists each problem with its path (`ops[0].cells[3].format.textColor`). Limits (`DEFAULT_OPERATION_LIMITS`): the workbook limits, plus 10,000 operations and 50,000 cell entries (`setCells` writes and `addSheet` cells) per transaction. `source` defaults to `'remote'` and `applied` to `true`.
+- `applyOperations(workbook, transactions, { functions?, onSkip? })` returns the workbook after the transactions, without changing the one it is given: sheets it does not touch are shared, a touched sheet's cells are copied once. Structural operations rewrite formulas on every sheet, the defined names and conditional formats and move frozen panes, column widths and the filter exactly as the grid does. Operations on a local sheet's content are ignored (its meta, name, place and removal apply). An operation that does not fit the workbook as it is (a sheet that is gone, cells outside the sheet, a name that is taken) is skipped and reported to `onSkip(op, reason)`. `functions` names the custom functions your grids register, so a renamed defined name is not rewritten where a formula calls one of them.
+- `transformOperation(op, over, context)` moves a last-writer-wins operation made before the sequenced operation `over` so that it applies after it: writes follow their cells through inserted and deleted rows and columns and through a sort, formulas in them are rewritten like stored ones, writes to deleted cells and operations on a removed sheet are dropped (it returns `null` when nothing is left). `context` gives the sheet names as they were before `over` (`transformContext(workbook)`). Sequenced operations are replayed, not transformed.
+- `invertOperation(op, before)` gives the last-writer-wins operation that undoes `op`, from `before`: the operation's sheet (`WorkbookSheet`) as it was just before `op` applied.
+
 ## Types
 
 All types are exported for TypeScript consumers:
@@ -1256,7 +1286,7 @@ mapFormulaReferences('=Data!A1+B2', (ref, text) => text.sheet + '$' + formatRefe
 
 ## Exports
 
-The package has two entries. `y11n-spreadsheet` registers the custom elements and exports everything. `y11n-spreadsheet/engine` exports only what works without a browser (no custom elements, no Lit, no DOM): the formula engine, `HeadlessWorkbook` and `renderWorkbook`, `parseWorkbook`, `migrateWorkbook`, `WorkbookError`, `DEFAULT_WORKBOOK_LIMITS`, `literalCell`, `displayText`, `plainNumber`, the types and every helper below except `SelectionManager`, `ClipboardManager` and `findDataEdge`. See [Using the engine on a server](#using-the-engine-on-a-server).
+The package has two entries. `y11n-spreadsheet` registers the custom elements and exports everything. `y11n-spreadsheet/engine` exports only what works without a browser (no custom elements, no Lit, no DOM): the formula engine, `HeadlessWorkbook` and `renderWorkbook`, `parseWorkbook`, `migrateWorkbook`, `WorkbookError`, `DEFAULT_WORKBOOK_LIMITS`, `literalCell`, `displayText`, `plainNumber`, the [operations](#collaboration-operations) functions, the types and every helper below except `SelectionManager`, `ClipboardManager` and `findDataEdge`. See [Using the engine on a server](#using-the-engine-on-a-server).
 
 The package also exports internal modules if you need them standalone:
 
@@ -1384,11 +1414,16 @@ src/
     display.ts                      # What a cell shows: number formats applied, for the grid and headless alike
     workbook.ts                     # The workbook JSON format: types, parseWorkbook, migrateWorkbook
     headless.ts                     # HeadlessWorkbook / renderWorkbook: a workbook computed without a grid
+  collab/
+    operations.ts                   # Operations and transactions: types, parseOperations, transformOperation, invertOperation
+    apply.ts                        # applyOperations: transactions replayed on a workbook's JSON
+    cell-grid.ts                    # A sheet's cells while applyOperations changes them (copy on write)
   utils/
     cells.ts                        # Copying cells, stored versus computed (storedCell, cloneCell)
     literal.ts                      # literalCell: values written so they read back exactly
     delimited.ts                    # CSV/TSV parsing and serialization
-    references.ts                   # Formula reference rewriting for row/column insert/delete
+    references.ts                   # Formula reference rewriting for row/column insert/delete, sheet renames
+    structure.ts                    # Frozen panes, column widths and the filter after row/column insert/delete
     list.ts                         # Lists in cells: conversion between items, list text and the stored formula
     sheet-names.ts                  # Sheet name rules
     conditional-format.ts           # Conditional-format rule validation and evaluation

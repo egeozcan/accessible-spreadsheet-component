@@ -129,3 +129,38 @@ export {
   HIGHLIGHT_STYLES,
 } from './utils/conditional-format.js';
 export type { ConditionalFormatSource } from './utils/conditional-format.js';
+export {
+  isSequenced,
+  parseOperations,
+  transformOperation,
+  transformContext,
+  invertOperation,
+  OperationError,
+  DEFAULT_OPERATION_LIMITS,
+} from './collab/operations.js';
+export type {
+  Operation,
+  LwwOperation,
+  SequencedOperation,
+  CellWrite,
+  SetCellsOperation,
+  SetColumnWidthsOperation,
+  SetFrozenOperation,
+  SetConditionalFormatsOperation,
+  SetSheetMetaOperation,
+  StructureOperation,
+  SortOperation,
+  AddSheetOperation,
+  RemoveSheetOperation,
+  RenameSheetOperation,
+  MoveSheetOperation,
+  SetNameOperation,
+  RemoveNameOperation,
+  RenameNameOperation,
+  Transaction,
+  TransactionSource,
+  OperationLimits,
+  TransformContext,
+} from './collab/operations.js';
+export { applyOperations } from './collab/apply.js';
+export type { ApplyOptions } from './collab/apply.js';
