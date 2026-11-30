@@ -89,6 +89,15 @@ export interface CellData {
    */
   readOnly?: boolean;
   /**
+   * Leaves the cell editable while its sheet is protected
+   * (`setSheetProtection()`), where every other cell is locked. Ignored on a
+   * sheet that is not protected; `readOnly` wins over it. Set it with
+   * `setCellsUnlocked()` or in the data. Like `readOnly`, it stays with the
+   * cell's position when its value is cleared or replaced, and moves with the
+   * cell when rows or columns are inserted or deleted, or the cells are sorted.
+   */
+  unlocked?: true;
+  /**
    * Computed, like `displayValue`: set on a formula cell whose array result
    * spills into neighbouring cells, giving the size of the spilled range
    * (the cell itself is its top-left corner).
@@ -635,6 +644,38 @@ export interface SheetsChangeDetail {
   source: 'user' | 'programmatic';
 }
 
+/**
+ * How a sheet is protected (`setSheetProtection()`). On a protected sheet
+ * every cell is locked except those marked `unlocked`, and users cannot
+ * insert or delete rows or columns or change conditional formats.
+ * Protection is a matter of the user interface, not security: there is no
+ * password, and programmatic calls are not restricted.
+ */
+export interface SheetProtection {
+  /** Whether users can still filter (and sort, where every moved cell is unlocked). Default: true */
+  allowFilter?: boolean;
+}
+
+/** Detail for the `protection-change` event, fired after protection changed (never by a user). */
+export interface ProtectionChangeDetail {
+  /**
+   * What changed: a sheet's protection (`setSheetProtection()`), which of its
+   * cells are unlocked (`setCellsUnlocked()`), or the workbook's structure
+   * protection (`structureProtected`)
+   */
+  kind: 'sheet' | 'cells' | 'structure';
+  /** The sheet, for `sheet` and `cells`; null for `structure` */
+  sheet: string | null;
+  /** The sheet's protection after the change (null when not protected); null for `structure` */
+  protection: SheetProtection | null;
+  /** Whether the workbook's structure is protected, after the change */
+  structureProtected: boolean;
+  /** For `cells`: the cells that were unlocked or locked */
+  range?: SelectionRange;
+  /** For `cells`: whether they were unlocked (true) or locked (false) */
+  unlocked?: boolean;
+}
+
 /** A defined name: a name formulas can use for a range, a constant or a LAMBDA. */
 export interface DefinedName {
   name: string;
@@ -676,20 +717,21 @@ export interface FormatChangeDetail {
 
 /**
  * Whether a cell without a value must still be stored, for what else it
- * holds: its format or read-only flag. Everything that empties or drops cells
- * (the engine when a spill moves away, clearing, removing a format, leaving
- * spilled values out of stored data) asks this, so a new per-cell flag is
+ * holds: its format, its read-only flag or its `unlocked` flag. Everything
+ * that empties or drops cells (the engine when a spill moves away, clearing,
+ * removing a format, leaving spilled values out of stored data) asks this, so a new per-cell flag is
  * added here and in `keptCellFlags()`, not at every one of those places.
  */
 export function keepsEmptyCell(cell: CellData | undefined): boolean {
-  return !!cell && (!!cell.format || !!cell.readOnly);
+  return !!cell && (!!cell.format || !!cell.readOnly || cell.unlocked === true);
 }
 
 /** What of a cell outlives its value (see `keepsEmptyCell()`), to copy onto the cell that replaces it. */
-export function keptCellFlags(cell: CellData): Pick<CellData, 'format' | 'readOnly'> {
-  const kept: Pick<CellData, 'format' | 'readOnly'> = {};
+export function keptCellFlags(cell: CellData): Pick<CellData, 'format' | 'readOnly' | 'unlocked'> {
+  const kept: Pick<CellData, 'format' | 'readOnly' | 'unlocked'> = {};
   if (cell.format) kept.format = cell.format;
   if (cell.readOnly) kept.readOnly = true;
+  if (cell.unlocked === true) kept.unlocked = true;
   return kept;
 }
 

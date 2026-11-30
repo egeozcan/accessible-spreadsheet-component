@@ -20,6 +20,7 @@ An accessible spreadsheet web component built with [Lit 3.0](https://lit.dev). I
 - Find (Ctrl+F) with match count and next/previous navigation
 - An optional toolbar element with buttons for all of the above, which wires itself to a grid and shows only the controls you choose
 - Per-cell read-only flag, value validation, and cancelable `cell-edit-start` / `before-change` events
+- Sheet protection as in Excel (locked cells except those marked unlocked, optional filtering) and workbook structure protection
 - CSV/TSV import and export
 - Copy/cut/paste with HTML and TSV clipboard formats
 - Undo/redo with Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y)
@@ -89,6 +90,7 @@ sheet.setData(data);
 | `cols` | `cols` | `number` | `26` | Number of columns |
 | `data` | - | `GridData` | `new Map()` | Sparse cell data (`Map<string, CellData>`) |
 | `readOnly` | `read-only` | `boolean` | `false` | Disables editing |
+| `structureProtected` | `structure-protected` | `boolean` | `false` | Users cannot add, delete, rename or move sheets, or change defined names (see [Sheet protection](#sheet-protection)) |
 | `functions` | - | `Record<string, FormulaFunction>` | `{}` | Custom formula functions |
 | `frozenRows` | `frozen-rows` | `number` | `0` | Rows at the top that stay in view while scrolling (see [Frozen panes](#frozen-panes)) |
 | `frozenCols` | `frozen-cols` | `number` | `0` | Columns at the left that stay in view while scrolling |
@@ -229,6 +231,15 @@ sheet.moveSheet('Summary', 0)                 // make it the first tab
 sheet.getSheetData('Orders')                  // like getData(), for any sheet
 sheet.setSheetData('Orders', data)            // like setData(), for any sheet
 sheet.removeSheet('Sheet2')
+
+// Sheet protection (not undoable; programmatic calls are not restricted)
+sheet.setCellsUnlocked({ start: { row: 1, col: 2 }, end: { row: 9, col: 2 } }, true) // C2:C10 stay editable
+sheet.setSheetProtection('Sheet1', {})                // every other cell is locked
+sheet.setSheetProtection('Rates', { allowFilter: false }) // no filtering either
+sheet.getSheetProtection('Sheet1')                    // {} (null when not protected)
+sheet.setSheetProtection('Sheet1', null)              // unprotect
+sheet.structureProtected = true                       // no adding, renaming, moving or deleting sheets, no name changes
+sheet.isCommandAllowed('insertRowAbove')              // false on a protected sheet: what a toolbar would disable
 
 // Defined names (workbook-wide; not undoable)
 sheet.defineName('tax', '=0.19')                                  // a constant: =B2*(1+tax)
@@ -559,6 +570,28 @@ sheet.addEventListener('before-names-change', (e) => {
 });
 ```
 
+### Sheet protection
+
+A protected sheet works like one in Excel: every cell is locked except those marked unlocked, so a form or a calculation can be filled in without its labels and formulas being changed.
+
+```js
+// The input cells first: they stay editable once the sheet is protected
+sheet.setCellsUnlocked({ start: { row: 1, col: 2 }, end: { row: 9, col: 2 } }, true);
+sheet.setSheetProtection('Sheet1', {});
+```
+
+On a protected sheet users can't edit, clear, paste into, fill or format a locked cell, empty cells included; the formula bar is read-only on one, the fill handle is hidden there, and the cell has `aria-readonly="true"`. A paste, fill, clear or format over locked and unlocked cells changes the unlocked ones and announces the rest ("3 locked cells were not changed: Sheet1 is protected"). Users also can't insert or delete rows or columns ("Cannot insert rows: Sheet1 is protected") or change conditional formats (the rule manager opens read-only), and a sort goes ahead only when every cell it moves is unlocked. Undo and redo of a step that would change a locked cell, rows or columns, or the rules are refused; the step stays, and can be undone once the cell is unlocked again. Filtering stays allowed unless the protection says `{ allowFilter: false }`; freezing panes, resizing columns, selecting, copying and find work as on any sheet. When no cell of a protected sheet is unlocked, the grid itself is `aria-readonly`.
+
+The sheet's tab shows a lock and its accessible name ends in ", protected", which is also announced when a user switches to the sheet. `--ls-unlocked-cell-bg` tints the unlocked cells of a protected sheet, to show where users can type.
+
+`CellData.unlocked` (`true` or left out) marks an unlocked cell. It can be set in the data or with `setCellsUnlocked(range, unlocked, sheet?)`, works whether or not the sheet is protected, is ignored when it isn't, and loses to `readOnly`. Like `readOnly`, it stays where it is when the cell's value is cleared or replaced (pasting moves values, not the flag), and moves with the cell when rows or columns are inserted or deleted or the rows are sorted.
+
+`structureProtected` (attribute `structure-protected`) protects the workbook's structure: users can't add, delete, rename or move sheets, or change defined names in the Name Box or the name manager (both stay usable for going to cells). Switching sheets still works.
+
+`setSheetProtection(name, protection | null)`, `setCellsUnlocked()` and setting `structureProtected` are not undoable and fire `protection-change` (`{ kind: 'sheet' | 'cells' | 'structure', sheet, protection, structureProtected, range?, unlocked? }`); `setSheetProtection()` also drops that sheet's undo history, whose steps were taken under other rules. Programmatic calls (`setData()`, `setCellFormat()`, `insertRows()`, `sort()`, `setFilter()`, `addSheet()`, `defineName()`, ...) are not restricted. There is no password: protection is part of the user interface, and a host that must enforce it does so where the data is saved.
+
+`isCommandAllowed(command)` says whether a user command would be allowed now (read-only mode, the protection, the selection and the step on top of the undo stack decide), for a toolbar item or action name such as `'bold'`, `'insertRowAbove'` or `'filter'`. `<y11n-toolbar>` uses it to disable what is not.
+
 ### Cell formats
 
 | Property | Type | Description |
@@ -639,9 +672,9 @@ toolbar.addEventListener('toolbar-action', (e) => {
 });
 ```
 
-What the toolbar does with a target is all public API: `toggleFormat()`, `formatSelection()` and `clearSelectionFormat()` for `format-action`; `applyConditionalFormatPreset()`, `clearSelectionConditionalFormats()` and `openConditionalFormatManager()` for `conditional-format-action`; and for `toolbar-action` the methods listed under "The selection, and what a user does to it" in [Methods](#methods), plus `sortSelection()`, `toggleFilter()`, `paste()`, `openPasteSpecial()`, `openFind()` and `openNameManager()`. So a toolbar button does exactly what the keyboard shortcut in its tooltip does, with the same checks, cancelable events and announcements. It reads the grid's state with `getSelectionFormat()`, `canUndo`, `canRedo`, `getFilter()`, `frozenRows`, `frozenCols` and `readOnly`.
+What the toolbar does with a target is all public API: `toggleFormat()`, `formatSelection()` and `clearSelectionFormat()` for `format-action`; `applyConditionalFormatPreset()`, `clearSelectionConditionalFormats()` and `openConditionalFormatManager()` for `conditional-format-action`; and for `toolbar-action` the methods listed under "The selection, and what a user does to it" in [Methods](#methods), plus `sortSelection()`, `toggleFilter()`, `paste()`, `openPasteSpecial()`, `openFind()` and `openNameManager()`. So a toolbar button does exactly what the keyboard shortcut in its tooltip does, with the same checks, cancelable events and announcements. It reads the grid's state with `getSelectionFormat()`, `canUndo`, `canRedo`, `getFilter()`, `frozenRows`, `frozenCols`, `readOnly` and `isCommandAllowed()`.
 
-**Read-only.** In read-only mode the controls that change cells are disabled. Copy, Fit column width, Filter, Reapply filter, Freeze panes, Find and the name manager stay available, as they do in a read-only grid.
+**Read-only.** In read-only mode the controls that change cells are disabled. Copy, Fit column width, Filter, Reapply filter, Freeze panes, Find and the name manager stay available, as they do in a read-only grid. On a [protected sheet](#sheet-protection) the toolbar disables what the grid's `isCommandAllowed()` refuses: Insert, Delete and Conditional formatting always, the controls that change cells while the selection has no unlocked cell, Filter when the protection does not allow it, and Undo or Redo when the step is refused.
 
 **Keyboard.** The toolbar is one Tab stop. Left and Right move between its controls (wrapping around), Home and End go to the first and last. Tab leaves it, and Shift+Tab comes back to the control it was left on. Down or Up on a menu button opens its menu at the first or last item; in a menu, Up and Down move, Enter chooses, Escape closes it and returns to the button. The buttons' tooltips name the grid's keyboard shortcut for the same action. A control used from the keyboard (or by a screen reader) keeps the focus after it acts, so Bold and then Italic, or Undo several times, work; a control that becomes disabled while it has the focus (Undo after the last step) hands it to its neighbor, and a dialog opened this way returns the focus to its button when it closes.
 
@@ -713,6 +746,11 @@ sheet.addEventListener('sheet-change', (e) => {
 // A sheet was added, removed, renamed or moved
 sheet.addEventListener('sheets-change', (e) => {
   const { sheets, kind, sheet: name, previous, source } = e.detail; // kind: 'add' | 'remove' | 'rename' | 'move'; previous: the old name of a renamed sheet
+});
+
+// A sheet's protection, its unlocked cells or the workbook's structure protection changed (always from code)
+sheet.addEventListener('protection-change', (e) => {
+  const { kind, sheet: name, protection, structureProtected } = e.detail; // kind: 'sheet' | 'cells' | 'structure'
 });
 
 // The defined names changed: from code, by the user (Name Box, name manager), or when inserted or deleted rows/columns move their references
@@ -908,6 +946,7 @@ y11n-spreadsheet {
 | `--ls-ref-highlight-bg` | `rgba(26, 115, 232, 0.15)` | Reference highlight fill |
 | `--ls-header-selected-bg` | `#dbe7fb` | Row/column header background for selected rows/columns |
 | `--ls-readonly-cell-bg` | `transparent` | Background of read-only cells |
+| `--ls-unlocked-cell-bg` | `transparent` | Background of the unlocked cells of a protected sheet |
 | `--ls-fill-handle-color` | `#1a73e8` | Fill handle square |
 | `--ls-fill-preview-bg` | `rgba(26, 115, 232, 0.08)` | Cells a fill-handle drag will fill |
 | `--ls-fill-preview-border` | `#1a73e8` | Dashed outline of those cells |
@@ -1018,7 +1057,7 @@ All types are exported for TypeScript consumers:
 
 ```ts
 import type {
-  CellData,          // { rawValue, displayValue, type, format?, readOnly?, spill?, spilledFrom?, array? }
+  CellData,          // { rawValue, displayValue, type, format?, readOnly?, unlocked?, spill?, spilledFrom?, array? }
   CellArray,         // { rows, cols, values: CellArrayItem[] }: the values of a cell that holds several, row by row
   CellArrayItem,     // string | number | boolean | null | CellArray
   CellCoord,         // { row, col }
@@ -1067,6 +1106,8 @@ import type {
   SheetsChangeDetail,    // { sheets, kind: 'add' | 'remove' | 'rename' | 'move', sheet, previous?, source }
   DefinedName,           // { name, refersTo, sheet }
   NamesChangeDetail,     // { names: DefinedName[], source }
+  SheetProtection,       // { allowFilter? }: setSheetProtection()
+  ProtectionChangeDetail, // { kind: 'sheet' | 'cells' | 'structure', sheet, protection, structureProtected, range?, unlocked? }
   ListConversionDetail,  // { cellIds, toList, source }
   ListItem,              // string | number | boolean
   CellValidator,

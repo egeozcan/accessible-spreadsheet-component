@@ -55,6 +55,8 @@ export type {
   SheetInfo,
   SheetChangeDetail,
   SheetsChangeDetail,
+  SheetProtection,
+  ProtectionChangeDetail,
   DefinedName,
   NamesChangeDetail,
   CellChangeDetail,

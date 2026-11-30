@@ -32,6 +32,7 @@ const allStories: StoryMeta[] = [
   { id: 'examples-formulas--lists-in-cells', name: 'Lists and arrays in cells', waitFor: 'y11n-spreadsheet' },
   { id: 'examples-formulas--sheets-and-names', name: 'Sheets and names', waitFor: 'y11n-sheet-tabs' },
   { id: 'examples-editing-and-tables--validation', name: 'Validation and locked cells', waitFor: 'y11n-spreadsheet' },
+  { id: 'examples-editing-and-tables--protected-sheet', name: 'Protected sheet', waitFor: 'y11n-sheet-tabs' },
   { id: 'examples-editing-and-tables--find-and-fill', name: 'Find, fill and row insertion', waitFor: '#find-input' },
   { id: 'examples-editing-and-tables--sorting', name: 'Sorting', waitFor: 'y11n-spreadsheet' },
   { id: 'examples-editing-and-tables--filter', name: 'Filter', waitFor: 'y11n-spreadsheet' },

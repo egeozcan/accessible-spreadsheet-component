@@ -212,6 +212,7 @@ const SYNC_EVENTS = [
   'freeze-change',
   'structure-change',
   'sheet-change',
+  'protection-change',
 ];
 
 // Letters and digits in the icons are drawn as paths: text in a button would
@@ -351,6 +352,8 @@ export class Y11nToolbar extends LitElement {
   /** Whether the sheet has frozen rows or columns: needed by Unfreeze panes */
   @property({ type: Boolean }) frozen = false;
 
+  /** Items the target grid does not allow now (`isCommandAllowed()`), such as writing to locked cells */
+  @state() private _disallowed: ReadonlySet<string> = new Set();
   /** The menu that is open */
   @state() private _menu: string | null = null;
   /** Whether the open menu is aligned to the right edge of its button (no room on the right) */
@@ -794,6 +797,10 @@ export class Y11nToolbar extends LitElement {
     this.fontSize = format.fontSize ?? 13;
     this.numberFormat = format.numberFormat;
     this.readOnly = grid.readOnly;
+    // Older grids (and look-alikes) have no isCommandAllowed: everything is allowed
+    const disallowed =
+      typeof grid.isCommandAllowed === 'function' ? TOOLBAR_ITEMS.filter((item) => !grid.isCommandAllowed(item)) : [];
+    if (disallowed.join() !== [...this._disallowed].join()) this._disallowed = new Set(disallowed);
     this.canUndo = grid.canUndo;
     this.canRedo = grid.canRedo;
     this.filtered = grid.getFilter() !== null;
@@ -1226,7 +1233,7 @@ export class Y11nToolbar extends LitElement {
   }
 
   private _renderItem(item: ToolbarItem): TemplateResult {
-    const d = this.readOnly;
+    const d = this.readOnly || this._disallowed.has(item);
     switch (item) {
       case 'undo':
         return this._button(item, 'Undo', icon('undo'), () => this._act('undo'), {
@@ -1429,12 +1436,13 @@ export class Y11nToolbar extends LitElement {
         });
       case 'filter':
         return this._button(item, 'Filter', icon('filter'), () => this._act('filter'), {
+          disabled: this._disallowed.has(item),
           pressed: this.filtered,
           shortcut: 'Ctrl+Shift+L',
         });
       case 'reapplyFilter':
         return this._button(item, 'Reapply filter', icon('reapplyFilter'), () => this._act('reapplyFilter'), {
-          disabled: !this.filtered,
+          disabled: !this.filtered || this._disallowed.has(item),
           shortcut: 'Ctrl+Alt+L',
         });
       case 'list':
