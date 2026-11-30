@@ -1852,6 +1852,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._modeAnnouncement = 'The spreadsheet is read-only: names cannot be changed';
       return false;
     }
+    if (this._refuseStructureChange('change names')) return false;
     const event = new CustomEvent<NamesChangeDetail>('before-names-change', {
       detail: { names: next, source: 'user' },
       bubbles: true,
@@ -2408,8 +2409,18 @@ export class Y11nSpreadsheet extends LitElement {
     if (state) this._activateSheet(state, 'user');
   }
 
+  /**
+   * Refuse a user change to the sheets or names while the workbook's
+   * structure is protected, saying so. False when it is not protected.
+   */
+  private _refuseStructureChange(what: string): boolean {
+    if (!this._structureProtected) return false;
+    this._modeAnnouncement = `Cannot ${what}: the workbook structure is protected`;
+    return true;
+  }
+
   private _handleSheetAdd(): void {
-    if (this.readOnly) return;
+    if (this.readOnly || this._refuseStructureChange('add sheets')) return;
     this._syncPendingData();
     this._endEditForSheetChange();
     const name = nextSheetName(this.sheets);
@@ -2419,7 +2430,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _handleSheetRename(e: CustomEvent<{ id: number; name: string }>): void {
-    if (this.readOnly) return;
+    if (this.readOnly || this._refuseStructureChange('rename sheets')) return;
     const state = this._sheets.find((s) => s.id === e.detail.id);
     const newName = e.detail.name;
     if (!state || state.name === newName) return;
@@ -2436,7 +2447,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _handleSheetRemove(e: CustomEvent<{ id: number }>): void {
-    if (this.readOnly || this._sheets.length === 1) return;
+    if (this.readOnly || this._sheets.length === 1 || this._refuseStructureChange('delete sheets')) return;
     const state = this._sheets.find((s) => s.id === e.detail.id);
     if (!state) return;
     const sheets = this.sheets.filter((n) => n !== state.name);
@@ -2445,7 +2456,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _handleSheetMove(e: CustomEvent<{ id: number; index: number }>): void {
-    if (this.readOnly) return;
+    if (this.readOnly || this._refuseStructureChange('move sheets')) return;
     const state = this._sheets.find((s) => s.id === e.detail.id);
     if (!state) return;
     const sheets = this.sheets.filter((n) => n !== state.name);
@@ -9399,7 +9410,7 @@ export class Y11nSpreadsheet extends LitElement {
                 .sheets=${this.sheets}
                 active-sheet="${this._activeState.name}"
                 selection-ref="${this._selectionReference()}"
-                .readOnly=${this.readOnly}
+                .readOnly=${this.readOnly || this.structureProtected}
                 .status=${this._nameManagerStatus}
                 @name-save="${this._handleNameSave}"
                 @name-remove="${this._handleNameRemove}"
@@ -9446,9 +9457,9 @@ export class Y11nSpreadsheet extends LitElement {
 
         ${this.sheetTabs || this._sheets.length > 1
           ? html`<y11n-sheet-tabs
-              .sheets=${this._sheets.map((sheet) => ({ id: sheet.id, name: sheet.name }))}
+              .sheets=${this._sheets.map((sheet) => ({ id: sheet.id, name: sheet.name, protected: sheet.protection !== null }))}
               .activeId=${this._activeSheetId}
-              .readOnly=${this.readOnly}
+              .readOnly=${this.readOnly || this.structureProtected}
               @sheet-select="${this._handleSheetSelect}"
               @sheet-add="${this._handleSheetAdd}"
               @sheet-rename="${this._handleSheetRename}"

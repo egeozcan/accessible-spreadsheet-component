@@ -424,4 +424,85 @@ describe('sheet protection', () => {
       expect(sheet.getSheetData('Sheet1').get('0:0')?.rawValue).toBe('x');
     });
   });
+
+  describe('structure protection', () => {
+    const tabsOf = (el: Y11nSpreadsheet) =>
+      el.shadowRoot!.querySelector('y11n-sheet-tabs') as HTMLElement & { readOnly: boolean };
+
+    it('is a reflected property that fires protection-change', async () => {
+      sheet = await createSpreadsheet();
+      const events: ProtectionChangeDetail[] = [];
+      sheet.addEventListener('protection-change', (e) => events.push((e as CustomEvent<ProtectionChangeDetail>).detail));
+      sheet.structureProtected = true;
+      sheet.structureProtected = true;
+      await sheet.updateComplete;
+      expect(sheet.hasAttribute('structure-protected')).toBe(true);
+      sheet.removeAttribute('structure-protected');
+      expect(sheet.structureProtected).toBe(false);
+      expect(events).toEqual([
+        { kind: 'structure', sheet: null, protection: null, structureProtected: true },
+        { kind: 'structure', sheet: null, protection: null, structureProtected: false },
+      ]);
+    });
+
+    it('makes the sheet tabs read-only and refuses their sheet changes, but not switching', async () => {
+      sheet = await createSpreadsheet();
+      sheet.sheetTabs = true;
+      sheet.addSheet('Rates');
+      sheet.structureProtected = true;
+      await sheet.updateComplete;
+      const tabs = tabsOf(sheet);
+      expect(tabs.readOnly).toBe(true);
+      const fire = (type: string, detail: unknown) =>
+        tabs.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
+      const rates = sheet.getSheetInfo()[1];
+      const internalId = (sheet as unknown as { _sheets: Array<{ id: number; uid: string }> })._sheets.find(
+        (s) => s.uid === rates.id
+      )!.id;
+      fire('sheet-add', undefined);
+      expect(await said(sheet)).toBe('Cannot add sheets: the workbook structure is protected');
+      fire('sheet-rename', { id: internalId, name: 'Other' });
+      expect(await said(sheet)).toBe('Cannot rename sheets: the workbook structure is protected');
+      fire('sheet-remove', { id: internalId });
+      fire('sheet-move', { id: internalId, index: 0 });
+      expect(sheet.sheets).toEqual(['Sheet1', 'Rates']);
+      fire('sheet-select', { id: internalId });
+      expect(sheet.activeSheet).toBe('Rates');
+      // Programmatic calls are not restricted
+      sheet.addSheet('More');
+      sheet.renameSheet('More', 'Most');
+      expect(sheet.sheets).toEqual(['Sheet1', 'Rates', 'Most']);
+    });
+
+    it('shows which sheets are protected on their tabs', async () => {
+      sheet = await createSpreadsheet();
+      sheet.addSheet('Rates');
+      sheet.setSheetProtection('Rates', {});
+      await sheet.updateComplete;
+      const tabs = tabsOf(sheet) as unknown as { sheets: Array<{ name: string; protected?: boolean }> };
+      expect(tabs.sheets.map((t) => [t.name, !!t.protected])).toEqual([
+        ['Sheet1', false],
+        ['Rates', true],
+      ]);
+    });
+
+    it('refuses user changes to names, in the name manager and the Name Box', async () => {
+      sheet = await createSpreadsheet();
+      sheet.structureProtected = true;
+      await sheet.openNameManager();
+      const manager = sheet.shadowRoot!.querySelector('y11n-name-manager') as HTMLElement & { readOnly: boolean };
+      expect(manager.readOnly).toBe(true);
+      manager.dispatchEvent(
+        new CustomEvent('name-save', { detail: { name: 'Rate', refersTo: '=0.2', sheet: 'Sheet1' }, bubbles: true, composed: true })
+      );
+      expect(sheet.getNames()).toEqual([]);
+      sheet.closeNameManager();
+      const bar = sheet.shadowRoot!.querySelector('y11n-formula-bar')!;
+      bar.dispatchEvent(new CustomEvent('name-box-commit', { detail: { value: 'Total' }, bubbles: true, composed: true }));
+      expect(sheet.getNames()).toEqual([]);
+      expect(await said(sheet)).toBe('Cannot change names: the workbook structure is protected');
+      sheet.defineName('Rate', '=0.2');
+      expect(sheet.getNames().map((n) => n.name)).toEqual(['Rate']);
+    });
+  });
 });

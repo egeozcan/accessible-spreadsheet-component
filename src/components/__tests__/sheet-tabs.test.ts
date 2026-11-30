@@ -45,7 +45,7 @@ describe('Y11nSheetTabs', () => {
   };
   const details = (handler: ReturnType<typeof vi.fn>) => handler.mock.calls.map((call) => call[0].detail);
 
-  async function setSheets(sheets: Array<{ id: number; name: string }>, activeId = el.activeId) {
+  async function setSheets(sheets: Array<{ id: number; name: string; protected?: boolean }>, activeId = el.activeId) {
     el.sheets = sheets;
     el.activeId = activeId;
     await settle();
@@ -122,6 +122,17 @@ describe('Y11nSheetTabs', () => {
       expect(menuButton()!.getAttribute('aria-haspopup')).toBe('menu');
       expect(menuButton()!.getAttribute('aria-expanded')).toBe('false');
       expect(menu()).toBeNull();
+    });
+
+    it('marks a protected sheet with a lock and ", protected" in its name, not in its title', async () => {
+      await setSheets([{ id: 1, name: 'Sheet1' }, { id: 2, name: 'Rates', protected: true }], 1);
+      const lock = tab(2).querySelector('svg.lock')!;
+      expect(lock.getAttribute('aria-hidden')).toBe('true');
+      expect(tab(2).querySelector('.sr-only')!.textContent).toBe(', protected');
+      expect(tab(2).textContent).toBe('Rates, protected');
+      expect(tab(2).title).toBe('Rates (protected)');
+      expect(tab(1).querySelector('svg.lock')).toBeNull();
+      expect(tab(1).textContent!.trim()).toBe('Sheet1');
     });
 
     it('focusActiveTab() focuses the active tab', () => {

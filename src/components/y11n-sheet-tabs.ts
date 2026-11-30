@@ -94,8 +94,8 @@ const MENU: Array<[MenuAction, string]> = [
  */
 @customElement('y11n-sheet-tabs')
 export class Y11nSheetTabs extends LitElement {
-  /** The sheets, in tab order */
-  @property({ attribute: false }) sheets: Array<{ id: number; name: string }> = [];
+  /** The sheets, in tab order; a protected sheet's tab shows a lock */
+  @property({ attribute: false }) sheets: Array<{ id: number; name: string; protected?: boolean }> = [];
   /** Id of the sheet that is shown */
   @property({ type: Number, attribute: 'active-id' }) activeId = 0;
   /** No adding, renaming, deleting or moving; switching sheets still works */
@@ -251,6 +251,15 @@ export class Y11nSheetTabs extends LitElement {
       color: var(--ls-sheet-tab-active-color, var(--ls-text-color, #333));
       background: var(--ls-sheet-tab-active-bg, var(--ls-cell-bg, #fff));
       border-top-color: var(--_accent);
+    }
+
+    /* currentColor: the tab's text color, also in forced colors */
+    .lock {
+      flex: none;
+      margin-inline-start: 4px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.5;
     }
 
     .tab-name {
@@ -1136,7 +1145,7 @@ export class Y11nSheetTabs extends LitElement {
 
   // ─── Render ────────────────────────────────────────────
 
-  private _renderTab(sheet: { id: number; name: string }, tabStop: number | undefined) {
+  private _renderTab(sheet: { id: number; name: string; protected?: boolean }, tabStop: number | undefined) {
     if (sheet.id === this._renamingId) {
       const invalid = this._renameError !== '';
       return html`<input
@@ -1165,13 +1174,17 @@ export class Y11nSheetTabs extends LitElement {
       data-sheet-id="${sheet.id}"
       aria-selected="${selected}"
       tabindex="${sheet.id === tabStop ? 0 : -1}"
-      title="${sheet.name}"
+      title="${sheet.protected ? `${sheet.name} (protected)` : sheet.name}"
       @click="${() => this._select(sheet.id)}"
       @dblclick="${() => this.startRename(sheet.id)}"
       @keydown="${this._handleTabKeydown}"
       @pointerdown="${this._handleTabPointerDown}"
       @contextmenu="${this._handleTabContextMenu}"
-    ><span class="tab-name" data-name="${sheet.name}">${sheet.name}</span></button>`;
+    ><span class="tab-name" data-name="${sheet.name}">${sheet.name}</span>${sheet.protected
+      ? html`<svg class="lock" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false"
+            ><rect x="3.5" y="7" width="9" height="7" rx="1" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"
+          /></svg><span class="sr-only">, protected</span>`
+      : nothing}</button>`;
   }
 
   private _renderMenu() {
