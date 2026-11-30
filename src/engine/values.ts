@@ -8,6 +8,7 @@
  * array it is stored as the code string.
  */
 import type { CellArray, CellArrayItem } from '../types.js';
+import { EN_US, type LocaleDefinition } from '../locale/locale.js';
 import { ERROR_CODE_LIST, type Node } from './parser.js';
 
 export const ERROR_CODES: ReadonlySet<string> = new Set(ERROR_CODE_LIST);
@@ -130,9 +131,97 @@ export class LambdaValue {
 }
 
 /**
+ * How a calculation reads and writes numbers, dates and text: the workbook's
+ * calculation locale (`calcLocale`), never the viewer's. The canonical
+ * conventions (en-US) are exactly the engine's behaviour without a locale.
+ * Built by `calcConventionsFor()` (`calc-locale.ts`).
+ */
+export interface CalcConventions {
+  readonly locale: LocaleDefinition;
+  /** en-US: numbers read and written as stored (`1.5`), the engine's own behaviour */
+  readonly canonical: boolean;
+  /** UPPER, PROPER */
+  readonly upper: (s: string) => string;
+  /** LOWER, PROPER, month names */
+  readonly lower: (s: string) => string;
+  /** Text order of SORT / SORTBY; null orders by `foldCase` code units */
+  readonly compare: ((a: string, b: string) => number) | null;
+}
+
+export const CANONICAL_CONVENTIONS: CalcConventions = Object.freeze({
+  locale: EN_US,
+  canonical: true,
+  upper: (s: string) => s.toUpperCase(),
+  lower: (s: string) => s.toLowerCase(),
+  compare: null,
+});
+
+/**
+ * The conventions of the evaluation running now. Many functions coerce
+ * without a context, so the engine sets this at the entry of every pass and
+ * puts the previous one back when it ends (engines with different locales
+ * can share a process, and one can call another from a custom function).
+ */
+let current: CalcConventions = CANONICAL_CONVENTIONS;
+
+export function calcConventions(): CalcConventions {
+  return current;
+}
+
+/** Make `next` the current conventions; returns the ones it replaces, to put back. */
+export function swapCalcConventions(next: CalcConventions): CalcConventions {
+  const previous = current;
+  current = next;
+  return previous;
+}
+
+/**
+ * Number text in the locale's separators read as canonical number text:
+ * its decimal separator becomes `.`, its group separator `,`, and any other
+ * `.` or `,` a character no number has.
+ */
+export function canonicalNumberText(text: string, locale: LocaleDefinition): string {
+  const { decimal, group } = locale.number;
+  let out = '';
+  for (const c of text) out += c === decimal ? '.' : c === group ? ',' : c === '.' || c === ',' ? '\u0000' : c;
+  return out;
+}
+
+/** Canonical number text (`1,234.5`) in the locale's separators (`1.234,5`). */
+export function localNumberText(text: string, locale: LocaleDefinition): string {
+  return text.replace(/[.,]/g, (c) => (c === '.' ? locale.number.decimal : locale.number.group));
+}
+
+/**
+ * Plain number text in a locale: `1,5`, `-1.234,5`, `1,5E3` in Turkish, groups
+ * of three only (`1.5` is not a number there). NaN when it is not one.
+ */
+function localPlainNumber(text: string, locale: LocaleDefinition): number {
+  const m = /^([+-]?)(\d{1,3}(?:,\d{3})+|\d*)(\.\d*)?([eE][+-]?\d+)?$/.exec(canonicalNumberText(text.trim(), locale));
+  if (!m || !/\d/.test(m[2] + (m[3] ?? ''))) return NaN;
+  return Number(m[1] + m[2].replace(/,/g, '') + (m[3] ?? '') + (m[4] ?? ''));
+}
+
+/**
+ * `Number(text)` as the calculation reads it: canonically exactly
+ * `Number(text)`; in another locale its plain number text (blank text is 0,
+ * as with `Number`), anything else NaN.
+ */
+export function textNumber(text: string): number {
+  if (current.canonical) return Number(text);
+  return text.trim() === '' ? 0 : localPlainNumber(text, current.locale);
+}
+
+/** `Number(v)`, with text read in the calculation's locale (`textNumber`). */
+export function looseNumber(v: unknown): number {
+  return typeof v === 'string' ? textNumber(v) : Number(v);
+}
+
+/**
  * Coerce an operand of an arithmetic operator to a number.
  * Empty values are 0 and booleans are 1/0 (Excel semantics); anything else
- * that is not numeric is a #VALUE! error rather than a silent NaN.
+ * that is not numeric is a #VALUE! error rather than a silent NaN. Text is
+ * read in the calculation's locale (`"1,5"` in Turkish).
  */
 export function toNumber(v: unknown): number {
   if (typeof v === 'number') return v;
@@ -140,17 +229,17 @@ export function toNumber(v: unknown): number {
   if (v === undefined || v === null || v === '') return 0;
   if (typeof v === 'string') {
     if (ERROR_CODES.has(v)) throw new Error(v);
-    const n = Number(v);
+    const n = textNumber(v);
     if (v.trim() !== '' && !isNaN(n)) return n;
   }
   throw new Error('#VALUE!');
 }
 
-/** Text of a scalar as the `&` operator and text functions see it. */
+/** Text of a scalar as the `&` operator and text functions see it: numbers in the calculation's locale. */
 export function toText(v: unknown): string {
   if (v === undefined || v === null) return '';
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
-  if (typeof v === 'number') return numberToText(v);
+  if (typeof v === 'number') return current.canonical ? numberToText(v) : localNumberText(numberToText(v), current.locale);
   if (v instanceof RangeValue) return arrayToText(v);
   return String(v);
 }
@@ -170,7 +259,7 @@ export function toBoolean(v: unknown): boolean {
     const upper = v.toUpperCase();
     if (upper === 'TRUE') return true;
     if (upper === 'FALSE') return false;
-    const n = Number(v);
+    const n = textNumber(v);
     if (v.trim() !== '' && !isNaN(n)) return n !== 0;
   }
   return !!v;
@@ -204,10 +293,12 @@ export function hasNested(value: RangeValue): boolean {
 
 /**
  * Text shown for an array kept in one cell: items separated by `, `, rows
- * by `; `, nested arrays in braces.
+ * by `; `, nested arrays in braces. It is a display value, so numbers are
+ * canonical whatever the calculation's locale.
  */
 export function arrayToText(value: RangeValue): string {
-  const item = (v: unknown): string => (v instanceof RangeValue ? `{${arrayToText(v)}}` : toText(v));
+  const item = (v: unknown): string =>
+    v instanceof RangeValue ? `{${arrayToText(v)}}` : typeof v === 'number' ? numberToText(v) : toText(v);
   const rows: string[] = [];
   for (let r = 0; r < value.rows; r++) {
     rows.push(value.getRow(r).map(item).join(', '));
@@ -261,7 +352,7 @@ export function scalarsEqual(a: unknown, b: unknown): boolean {
   if (b === undefined || b === null) b = typeof a === 'string' ? '' : typeof a === 'boolean' ? false : 0;
   if (typeof a === 'string' && typeof b === 'string') return foldCase(a) === foldCase(b);
   if (typeof a === 'boolean' || typeof b === 'boolean') return a === b;
-  const isNum = (v: unknown) => typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && !isNaN(Number(v)));
-  if (isNum(a) && isNum(b)) return Number(a) === Number(b);
+  const isNum = (v: unknown) => typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && !isNaN(textNumber(v)));
+  if (isNum(a) && isNum(b)) return looseNumber(a) === looseNumber(b);
   return false;
 }

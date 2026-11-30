@@ -41,6 +41,13 @@ export interface Workbook {
   sheets: WorkbookSheet[];
   names?: WorkbookName[];
   protection?: { structure?: boolean };
+  /**
+   * The calculation locale (BCP-47, e.g. `"tr-TR"`): how formulas read and
+   * write numbers and dates in text, casing and sort order, the same for
+   * every viewer (`FormulaEngineOptions.calcLocale`). Left out means en-US;
+   * writers leave it out for en-US.
+   */
+  calcLocale?: string;
   /** Opaque host data, kept as is (at most 64 KB as JSON) */
   meta?: Record<string, unknown>;
 }
@@ -128,6 +135,8 @@ const MAX_PROBLEMS = 100;
 const SHEET_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const CELL_KEY = /^\d+:\d+$/;
 const COLUMN_KEY = /^\d+$/;
+/** A BCP-47 language tag, roughly: a language and subtags of letters and digits */
+const LANGUAGE_TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 const NUMBER_TYPES = new Set(['number', 'currency', 'percent', 'scientific', 'date']);
 const BOOLEAN_FORMAT_KEYS = ['bold', 'italic', 'underline', 'strikethrough', 'wrap'] as const;
 /**
@@ -569,6 +578,13 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
       if (structure !== undefined && typeof structure !== 'boolean') problem('protection.structure', 'must be true or false');
       out.protection = typeof structure === 'boolean' ? { structure } : {};
     }
+  }
+
+  const calcLocale = own(input, 'calcLocale');
+  if (calcLocale !== undefined) {
+    if (typeof calcLocale !== 'string' || calcLocale.length > 35 || !LANGUAGE_TAG.test(calcLocale)) {
+      problem('calcLocale', 'must be a language tag such as "tr-TR"');
+    } else out.calcLocale = calcLocale;
   }
 
   const bookMeta = meta(own(input, 'meta'), 'meta');

@@ -93,7 +93,7 @@ export class HeadlessWorkbook {
 
   /**
    * Check a workbook (`parseWorkbook()`, so it can come straight from JSON)
-   * and compute it.
+   * and compute it, in its calculation locale (`Workbook.calcLocale`).
    *
    * @param json - A `Workbook`, or anything that should be one
    * @throws {WorkbookError} If it is not a valid workbook
@@ -101,7 +101,7 @@ export class HeadlessWorkbook {
    */
   static load(json: unknown, options: HeadlessLoadOptions = {}): HeadlessWorkbook {
     const workbook = parseWorkbook(json, options.limits);
-    const engine = new FormulaEngine({ now: options.now });
+    const engine = new FormulaEngine({ now: options.now, calcLocale: workbook.calcLocale });
     for (const [name, entry] of Object.entries(options.functions ?? {})) {
       if (typeof entry === 'function') engine.registerFunction(name, entry);
       else engine.registerFunction(name, entry.fn, entry.options);

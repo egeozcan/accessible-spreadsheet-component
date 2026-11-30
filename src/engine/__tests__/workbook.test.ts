@@ -31,6 +31,7 @@ describe('parseWorkbook', () => {
       names: [{ name: 'Rate', refersTo: '=0.2', sheet: 'a', extra: true }],
       meta: { owner: 'x', nested: { list: [1, 2] } },
       protection: { structure: true },
+      calcLocale: 'tr-TR',
       sheets: [
         {
           id: 'a',
@@ -60,6 +61,7 @@ describe('parseWorkbook', () => {
       names: [{ name: 'Rate', refersTo: '=0.2', sheet: 'a' }],
       meta: { owner: 'x', nested: { list: [1, 2] } },
       protection: { structure: true },
+      calcLocale: 'tr-TR',
       sheets: [
         {
           id: 'a',

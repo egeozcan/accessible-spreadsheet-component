@@ -1,6 +1,6 @@
 /** Math and trigonometry built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
 import { ArgumentError, type Registrar, asArray, checkArraySize, numericArgs, power } from './functions.js';
-import { RangeValue, flattenDeep, isErrorCode, toBoolean, toNumber, toText } from './values.js';
+import { RangeValue, flattenDeep, isErrorCode, looseNumber, toBoolean, toNumber, toText } from './values.js';
 
 /** An optional numeric argument: omitted (undefined) means `fallback`. */
 const optional = (v: unknown, fallback: number): number => (v === undefined ? fallback : toNumber(v));
@@ -233,8 +233,8 @@ function numbersOf(items: AggItem[]): number[] {
   for (const { v, direct } of items) {
     if (typeof v === 'number') nums.push(v);
     else if (direct && typeof v === 'boolean') nums.push(v ? 1 : 0);
-    else if (direct && typeof v === 'string' && v.trim() !== '' && !isErrorCode(v) && !isNaN(Number(v))) {
-      nums.push(Number(v));
+    else if (direct && typeof v === 'string' && v.trim() !== '' && !isErrorCode(v) && !isNaN(looseNumber(v))) {
+      nums.push(looseNumber(v));
     }
   }
   return nums;

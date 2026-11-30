@@ -1,5 +1,5 @@
 /** Statistics built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
-import { type Registrar, asArray, cellMatchesCriteria, numericArgs } from './functions.js';
+import { type Registrar, asArray, cellMatchesCriteria, criterionText, numericArgs } from './functions.js';
 import { RangeValue, flattenDeep, isErrorCode, toNumber } from './values.js';
 
 /** Numbers in range or array arguments: text, booleans and blanks are skipped, an error is thrown. */
@@ -202,7 +202,7 @@ function matchingValues(target: unknown, pairs: unknown[]): unknown[] {
   for (let p = 0; p < pairs.length; p += 2) {
     const criteriaRange = asArray(pairs[p]);
     if (criteriaRange.rows !== shape.rows || criteriaRange.cols !== shape.cols) throw new Error('#VALUE!');
-    const criteria = String(pairs[p + 1]);
+    const criteria = criterionText(pairs[p + 1]);
     criteriaRange.values.forEach((v, i) => {
       if (keep[i] && !cellMatchesCriteria(v, criteria)) keep[i] = false;
     });
