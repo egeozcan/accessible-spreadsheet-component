@@ -152,6 +152,19 @@ describe('formatNumber', () => {
   it('does not display negative zero for percent format', () => {
     expect(formatNumber(-0.00001, { type: 'percent', decimals: 2 })).toBe('0.00%');
   });
+
+  it('clamps decimals to a whole number from 0 to 20, so saved data cannot make it throw', () => {
+    for (const type of ['number', 'currency', 'percent', 'scientific'] as const) {
+      expect(() => formatNumber(1.5, { type, decimals: 1000 }), type).not.toThrow();
+      expect(() => formatNumber(1.5, { type, decimals: -5 }), type).not.toThrow();
+    }
+    expect(formatNumber(1.5, { type: 'number', decimals: 1000 })).toBe((1.5).toFixed(20));
+    expect(formatNumber(1.5, { type: 'number', decimals: -5 })).toBe('2');
+    expect(formatNumber(1.5, { type: 'number', decimals: 2.9 })).toBe('1.50');
+    expect(formatNumber(1.5, { type: 'number', decimals: Infinity })).toBe((1.5).toFixed(20));
+    expect(formatNumber(1.5, { type: 'number', decimals: NaN })).toBe('1.50');
+    expect(formatNumber(1.5, { type: 'scientific', decimals: 1000 })).toBe((1.5).toExponential(20));
+  });
 });
 
 describe('formatsEqual with numberFormat', () => {

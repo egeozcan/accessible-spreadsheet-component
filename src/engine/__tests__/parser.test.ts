@@ -229,12 +229,39 @@ describe('parseFormula', () => {
   });
 
   it('fails cleanly on pathological nesting instead of overflowing the stack', () => {
-    const parens = '('.repeat(5000) + '1' + ')'.repeat(5000);
+    const parens = '('.repeat(4000) + '1' + ')'.repeat(4000);
     expect(() => parseFormula(parens)).toThrow('Formula is nested too deeply');
     expect(() => parseFormula('-'.repeat(5000) + '1')).toThrow('Formula is nested too deeply');
     expect(() => parseFormula('SUM('.repeat(1000) + '1' + ')'.repeat(1000))).toThrow('Formula is nested too deeply');
     // Reasonable nesting is fine
     expect(parseFormula('('.repeat(100) + '1' + ')'.repeat(100))).toEqual(num(1));
+  });
+
+  it('counts left-deep operator chains as depth, so a long chain fails cleanly too', () => {
+    const chains = [
+      '1+'.repeat(3000) + '1',
+      '1*'.repeat(3000) + '1',
+      '1^'.repeat(3000) + '1',
+      '1&'.repeat(3000) + '1',
+      '1='.repeat(3000) + '1',
+      '1' + '%'.repeat(3000),
+      '(A1)' + ':(A1)'.repeat(1500),
+      'LAMBDA(x,x)' + '(1)'.repeat(2000),
+    ];
+    for (const chain of chains) {
+      expect(() => parseFormula(chain), chain.slice(0, 12)).toThrow('Formula is nested too deeply');
+    }
+    // A long sum of cells, as people write them, is fine
+    const cells = Array.from({ length: 1000 }, (_, i) => `A${i + 1}`).join('+');
+    expect(parseFormula(cells)).toMatchObject({ t: 'bin', op: '+' });
+    // ...and nesting inside a long chain is counted on its own
+    expect(() => parseFormula(cells + '+' + '('.repeat(200) + '1' + ')'.repeat(200))).not.toThrow();
+  });
+
+  it('refuses formulas longer than 8192 characters', () => {
+    const long = 'A1+' + '"' + 'x'.repeat(8190) + '"';
+    expect(() => parseFormula(long)).toThrow('Formula is too long');
+    expect(parseFormula('"' + 'x'.repeat(8190) + '"')).toEqual({ t: 'str', v: 'x'.repeat(8190) });
   });
 });
 
@@ -383,6 +410,16 @@ describe('FormulaEngine – operators and literals', () => {
     expect(engine.evaluate(tooDeep)).toEqual({ displayValue: '#ERROR!', type: 'error' });
     expect(engine.evaluate('=' + '-'.repeat(5000) + '1')).toEqual({ displayValue: '#ERROR!', type: 'error' });
     expect(engine.evaluate('=' + 'SUM('.repeat(1000) + '1' + ')'.repeat(1000)).type).toBe('error');
+  });
+
+  it('turns a 50 000-operator chain into a parse error, not a stack overflow', () => {
+    const chain = '=' + '1+'.repeat(50000) + '1';
+    expect(() => parseFormula(chain.slice(1))).toThrow();
+    expect(engine.evaluate(chain)).toEqual({ displayValue: '#ERROR!', type: 'error' });
+    const data: GridData = new Map([['0:0', { rawValue: chain, displayValue: '', type: 'text' }]]);
+    engine.setData(data);
+    expect(() => engine.recalculate()).not.toThrow();
+    expect(data.get('0:0')).toMatchObject({ displayValue: '#ERROR!', type: 'error' });
   });
 
   it('ROW() and COLUMN() without arguments use the cell being evaluated', () => {

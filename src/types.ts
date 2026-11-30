@@ -698,7 +698,7 @@ function numberFormatEqual(a: NumberFormatOptions | undefined, b: NumberFormatOp
  * @returns The formatted string representation
  */
 export function formatNumber(value: number, opts: NumberFormatOptions): string {
-  const decimals = opts.decimals ?? 2;
+  const decimals = clampDecimals(opts.decimals);
   switch (opts.type) {
     case 'percent':
       return stripNegZero((value * 100).toFixed(decimals)) + '%';
@@ -720,6 +720,16 @@ export function formatNumber(value: number, opts: NumberFormatOptions): string {
     case 'date':
       return formatDateSerial(value, opts.datePattern ?? 'YYYY-MM-DD');
   }
+}
+
+/**
+ * Decimal places as `toFixed`/`toExponential` accept them: a whole number from
+ * 0 to 20 (2 when missing or not a number), so a format from saved data can
+ * never make them throw.
+ */
+function clampDecimals(decimals: number | undefined): number {
+  if (typeof decimals !== 'number' || Number.isNaN(decimals)) return 2;
+  return Math.min(20, Math.max(0, Math.trunc(decimals)));
 }
 
 /** Milliseconds timestamp of the date-serial epoch (serial 0 = 1899-12-30), in UTC. */

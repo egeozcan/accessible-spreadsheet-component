@@ -353,10 +353,23 @@ interface ParserState {
   tokens: Token[];
   pos: number;
   depth: number;
+  /** Operators of left-deep chains (`1+2+3`, `A1%%`, `f(1)(2)`) the current node is nested under. */
+  chain: number;
 }
 
 /** Nesting limit for the parser, so pathological input fails cleanly instead of overflowing the stack. */
 const MAX_PARSE_DEPTH = 256;
+
+/**
+ * Limit on chained operators along one path of the tree. A chain such as
+ * `A1+A2+…` is parsed in a loop but evaluated (and walked) recursively, one
+ * level per operator, so it counts as depth too; it has its own, larger limit
+ * because long sums of cells are ordinary.
+ */
+const MAX_CHAIN_DEPTH = 1024;
+
+/** Longest formula text accepted (without the `=`), as in Excel. */
+export const MAX_FORMULA_LENGTH = 8192;
 
 function peek(s: ParserState): Token {
   return s.tokens[s.pos];
@@ -382,7 +395,8 @@ function expect(s: ParserState, type: TokenType): Token {
  * @throws {Error} When the text is not a valid formula
  */
 export function parseFormula(input: string): Node {
-  const s: ParserState = { tokens: tokenizeFormula(input), pos: 0, depth: 0 };
+  if (input.length > MAX_FORMULA_LENGTH) throw new Error('Formula is too long');
+  const s: ParserState = { tokens: tokenizeFormula(input), pos: 0, depth: 0, chain: 0 };
   const node = parseComparison(s);
   if (peek(s).type !== 'EOF') {
     throw new Error(`Unexpected token: ${peek(s).value}`);
@@ -390,53 +404,73 @@ export function parseFormula(input: string): Node {
   return node;
 }
 
+/** Count one more link of a left-deep chain; the caller restores `s.chain` when its loop ends. */
+function chainLink(s: ParserState): void {
+  if (++s.chain > MAX_CHAIN_DEPTH) throw new Error('Formula is nested too deeply');
+}
+
 function parseComparison(s: ParserState): Node {
   if (++s.depth > MAX_PARSE_DEPTH) throw new Error('Formula is nested too deeply');
+  const chain = s.chain;
   try {
     let left = parseConcat(s);
     while (isOp(s, '=', '<>', '<', '>', '<=', '>=')) {
       const op = s.tokens[s.pos++].value;
+      chainLink(s);
       left = { t: 'bin', op, l: left, r: parseConcat(s) };
     }
     return left;
   } finally {
     s.depth--;
+    s.chain = chain;
   }
 }
 
 function parseConcat(s: ParserState): Node {
+  const chain = s.chain;
   let left = parseAdditive(s);
   while (isOp(s, '&')) {
     s.pos++;
+    chainLink(s);
     left = { t: 'bin', op: '&', l: left, r: parseAdditive(s) };
   }
+  s.chain = chain;
   return left;
 }
 
 function parseAdditive(s: ParserState): Node {
+  const chain = s.chain;
   let left = parseTerm(s);
   while (isOp(s, '+', '-')) {
     const op = s.tokens[s.pos++].value;
+    chainLink(s);
     left = { t: 'bin', op, l: left, r: parseTerm(s) };
   }
+  s.chain = chain;
   return left;
 }
 
 function parseTerm(s: ParserState): Node {
+  const chain = s.chain;
   let left = parsePower(s);
   while (isOp(s, '*', '/')) {
     const op = s.tokens[s.pos++].value;
+    chainLink(s);
     left = { t: 'bin', op, l: left, r: parsePower(s) };
   }
+  s.chain = chain;
   return left;
 }
 
 function parsePower(s: ParserState): Node {
+  const chain = s.chain;
   let left = parseUnary(s);
   while (isOp(s, '^')) {
     s.pos++;
+    chainLink(s);
     left = { t: 'bin', op: '^', l: left, r: parseUnary(s) };
   }
+  s.chain = chain;
   return left;
 }
 
@@ -454,20 +488,26 @@ function parseUnary(s: ParserState): Node {
 }
 
 function parsePostfix(s: ParserState): Node {
+  const chain = s.chain;
   let node = parseRange(s);
   while (isOp(s, '%')) {
     s.pos++;
+    chainLink(s);
     node = { t: 'unary', op: '%', x: node };
   }
+  s.chain = chain;
   return node;
 }
 
 function parseRange(s: ParserState): Node {
+  const chain = s.chain;
   let left = parsePrimary(s);
   while (peek(s).type === 'COLON') {
     s.pos++;
+    chainLink(s);
     left = { t: 'bin', op: ':', l: left, r: parsePrimary(s) };
   }
+  s.chain = chain;
   return left;
 }
 
@@ -542,9 +582,12 @@ function parsePrimary(s: ParserState): Node {
   }
 
   // LAMBDA(x, x + 1)(2): call whatever the expression returned
+  const chain = s.chain;
   while (callable && peek(s).type === 'LPAREN') {
+    chainLink(s);
     node = { t: 'invoke', callee: node, args: parseArgs(s) };
   }
+  s.chain = chain;
   return node;
 }
 
