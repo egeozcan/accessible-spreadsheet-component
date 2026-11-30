@@ -59,6 +59,8 @@ export type {
   FormatChangeDetail,
   OperationDetail,
   ApplyRemoteOptions,
+  Collaborator,
+  PresenceChangeDetail,
   NumberFormatType,
   NumberFormatOptions,
   DataChangeOperation,

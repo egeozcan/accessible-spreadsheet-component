@@ -53,6 +53,8 @@ import {
   type FormulaFunctionOptions,
   type OperationDetail,
   type ApplyRemoteOptions,
+  type Collaborator,
+  type PresenceChangeDetail,
   cellKey,
   colToLetter,
   coordToRef,
@@ -526,6 +528,22 @@ function todayText(locale?: LocaleDefinition | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+/** A collaborator's `"row:col"`, or null when it is not one. */
+function parsePresenceKey(key: string): CellCoord | null {
+  const m = /^(\d+):(\d+)$/.exec(typeof key === 'string' ? key : '');
+  return m ? { row: Number(m[1]), col: Number(m[2]) } : null;
+}
+
+/** Colours for collaborators without one, each with white text at 4.5:1 or more. */
+const PRESENCE_COLORS = ['#0b57d0', '#b3261e', '#146c2e', '#7b1fa2', '#9a4a00', '#00639b', '#a1195f', '#4d5b00'];
+
+/** A colour for a collaborator without one: always the same for the same id. */
+function presenceColor(id: string): string {
+  let hash = 0;
+  for (const ch of String(id)) hash = (hash * 31 + ch.codePointAt(0)!) >>> 0;
+  return PRESENCE_COLORS[hash % PRESENCE_COLORS.length];
+}
+
 /** Today's date as a date serial number, for conditional-format date rules. */
 function todaySerial(): number {
   const d = new Date();
@@ -568,6 +586,7 @@ function currentTimeText(): string {
  * @fires before-conditional-format-change - Before a user changes the conditional-format rules (cancelable)
  * @fires conditional-format-change - After the conditional-format rules change (also on undo/redo)
  * @fires locale-change - After the `locale` or `strings` property changed
+ * @fires presence-change - When the sheet shown, the active cell, the selection or whether a cell is edited changes
  *
  * @csspart editor - The inline cell editor input element
  * @csspart validation-message - The message shown under the editor when a value is rejected
@@ -650,6 +669,14 @@ export class Y11nSpreadsheet extends LitElement {
    * and the server; never the reader's `locale`. Default: `en-US`
    */
   @property({ type: String, attribute: 'calc-locale' }) calcLocale = 'en-US';
+  /**
+   * Where co-editors are: each gets an outline and a name tag on their
+   * active cell when their sheet is shown, read to screen readers on landing
+   * there (Alt+Shift+P reads everyone's position). Set a new array when
+   * anything changes; the grid never changes it. Your app fills it from the
+   * other grids' `presence-change` events. Default: none
+   */
+  @property({ attribute: false }) collaborators: Collaborator[] = [];
 
   // ─── Internal State ─────────────────────────────────
 
@@ -2479,6 +2506,23 @@ export class Y11nSpreadsheet extends LitElement {
     this._syncPendingData();
     const target = this._formulaEngine.referenceOf(reference, this._activeState.name);
     return !!target && this._goToRange(target, 'programmatic');
+  }
+
+  /**
+   * Go to where a co-editor is (`collaborators`): show their sheet and make
+   * their active cell the active cell, as a user's navigation does (an open
+   * edit is committed first).
+   *
+   * @returns False when there is no collaborator with that id, or their sheet or cell is not in this grid
+   */
+  goToCollaborator(id: string): boolean {
+    const who = this.collaborators.find((c) => c.id === id);
+    if (!who) return false;
+    const state = this._sheets.find((s) => s.uid === who.sheet);
+    const cell = parsePresenceKey(who.activeCell);
+    if (!state || !cell) return false;
+    this._syncPendingData();
+    return this._goToRange({ sheet: state.name, start: cell, end: cell }, 'user');
   }
 
   /**
@@ -8362,6 +8406,7 @@ export class Y11nSpreadsheet extends LitElement {
    * - Alt+Shift+S: announce the selection's Sum, Average and Count
    * - Ctrl+Alt+V: open Paste Special
    * - Alt+Shift+C: open the conditional-format rule manager
+   * - Alt+Shift+P: announce where the co-editors are
    */
   private _handleQuickShortcut(e: KeyboardEvent, ctrl: boolean, shift: boolean): boolean {
     const alt = e.altKey;
@@ -8379,6 +8424,10 @@ export class Y11nSpreadsheet extends LitElement {
     }
     if (alt && shift && !ctrl && e.code === 'KeyC') {
       void this.openConditionalFormatManager();
+      return true;
+    }
+    if (alt && shift && !ctrl && e.code === 'KeyP') {
+      this._announcePresence();
       return true;
     }
     // Alt+Shift+V: the values of a cell that holds several (also where Alt+Down opens a filter menu)
@@ -8586,6 +8635,93 @@ export class Y11nSpreadsheet extends LitElement {
     this._modeAnnouncement = summary.sum !== undefined
       ? this._t('summary', { sum: summary.sum, average: summary.average!, count: summary.count })
       : this._t('summaryCountOnly', { count: summary.count });
+  }
+
+  // ─── Presence ───────────────────────────────────────
+
+  /** What was last reported with `presence-change` (null before the first update) */
+  private _reportedPresence: string | null = null;
+  /** `collaborators` on the shown sheet by cell key, for `_renderCell` */
+  private _presenceCache: { from: Collaborator[]; sheet: string; at: Map<string, Collaborator[]> } | null = null;
+
+  /** The co-editors on a cell of the sheet shown, those editing first. */
+  private _presenceAt(key: string): Collaborator[] | undefined {
+    const sheet = this._activeState.uid;
+    let cache = this._presenceCache;
+    if (!cache || cache.from !== this.collaborators || cache.sheet !== sheet) {
+      const at = new Map<string, Collaborator[]>();
+      for (const c of this.collaborators ?? []) {
+        if (c.sheet !== sheet) continue;
+        const list = at.get(c.activeCell);
+        if (list) list.push(c);
+        else at.set(c.activeCell, [c]);
+      }
+      for (const list of at.values()) list.sort((a, b) => Number(!!b.editing) - Number(!!a.editing));
+      cache = this._presenceCache = { from: this.collaborators, sheet, at };
+    }
+    return cache.at.get(key);
+  }
+
+  /** Names as a list in the grid's language: `Ana, Bo, and Cem`. */
+  private _joinNames(names: string[]): string {
+    return new Intl.ListFormat(this._l10n.tag, { type: 'conjunction' }).format(names);
+  }
+
+  /** What a cell says about the co-editors on it, after its value: `, Bo is editing, Ana is here`. */
+  private _presenceLabel(list: Collaborator[]): string {
+    const editing = list.filter((c) => c.editing).map((c) => c.name);
+    const here = list.filter((c) => !c.editing).map((c) => c.name);
+    let text = '';
+    if (editing.length > 0) text += this._t('presenceEditing', { names: this._joinNames(editing), count: editing.length });
+    if (here.length > 0) text += this._t('presenceHere', { names: this._joinNames(here), count: here.length });
+    return text;
+  }
+
+  /** The outline, name tag and screen reader text of the co-editors on a cell. */
+  private _renderPresence(list: Collaborator[]) {
+    const first = list[0];
+    return html`<span
+        class="ls-presence ${first.editing ? 'editing' : ''}"
+        aria-hidden="true"
+        style=${inlineStyle({ '--_presence-color': first.color || presenceColor(first.id) })}
+        ><span class="ls-presence-tag">${this._t('presenceTag', { name: first.name, count: list.length - 1 })}</span></span
+      ><span class="sr-only ls-presence-label">${this._presenceLabel(list)}</span>`;
+  }
+
+  /** Alt+Shift+P: announce where every co-editor is. */
+  private _announcePresence(): void {
+    const all = this.collaborators ?? [];
+    if (all.length === 0) {
+      this._modeAnnouncement = this._t('presenceNobody');
+      return;
+    }
+    this._modeAnnouncement = all
+      .map((c) => {
+        const state = this._sheets.find((s) => s.uid === c.sheet);
+        const cell = parsePresenceKey(c.activeCell);
+        if (!state || !cell) return this._t('presencePositionUnknown', { name: c.name });
+        return this._t(c.editing ? 'presencePositionEditing' : 'presencePosition', {
+          name: c.name,
+          sheet: state.name,
+          ref: coordToRef(cell),
+        });
+      })
+      .join(' ');
+  }
+
+  /** Fire `presence-change` when the sheet, active cell, selection or editing changed since the last one. */
+  private _reportPresence(): void {
+    const editing = this._isEditing;
+    const editSheet = editing ? this._sheets.find((s) => s.id === this._editSheetId) : undefined;
+    const sheet = (editSheet ?? this._activeState).uid;
+    const active = editing && this._editingCellKey ? this._editingCellKey : cellKey(this._selection.activeCell.row, this._selection.activeCell.col);
+    const { start, end } = this._selection.range;
+    const range = { start: { row: start.row, col: start.col }, end: { row: end.row, col: end.col } };
+    const detail: PresenceChangeDetail = { sheet, activeCell: active, range, editing };
+    const signature = JSON.stringify(detail);
+    if (signature === this._reportedPresence) return;
+    this._reportedPresence = signature;
+    this.dispatchEvent(new CustomEvent<PresenceChangeDetail>('presence-change', { detail, bubbles: true, composed: true }));
   }
 
   private _renderStatusBar() {
@@ -10733,6 +10869,47 @@ export class Y11nSpreadsheet extends LitElement {
       }
     }
 
+    /*
+     * Co-editors (\`collaborators\`): an outline in their colour and a name tag
+     * inside the cell, so neither is clipped by headers or frozen panes. The
+     * tag carries who it is (never the colour alone); the cell's hidden
+     * label says it to screen readers.
+     */
+    .ls-presence {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      border: 2px solid var(--_presence-color);
+      pointer-events: none;
+    }
+
+    .ls-presence-tag {
+      position: absolute;
+      top: 0;
+      right: 0;
+      max-width: 100%;
+      padding: 0 3px;
+      font-size: 10px;
+      line-height: 12px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: #fff;
+      background-color: var(--_presence-color);
+    }
+
+    @media (forced-colors: active) {
+      .ls-presence {
+        border-style: dashed;
+        border-color: CanvasText;
+      }
+
+      .ls-presence-tag {
+        border: 1px solid CanvasText;
+      }
+    }
+
     /* Visually hidden live region for screen reader announcements */
     /* Co-editors' changes (applyRemote()): a live region of its own, apart from the grid's two */
     .sr-only,
@@ -11154,6 +11331,7 @@ export class Y11nSpreadsheet extends LitElement {
     const array = this._internalData.get(key)?.array;
     const hasPopup = filterHeader || !!array;
     const expanded = filterHeader ? this._filterMenu?.col === c : this._arrayCard?.key === key;
+    const presence = this._presenceAt(key);
 
     return html`
       <div
@@ -11186,6 +11364,7 @@ export class Y11nSpreadsheet extends LitElement {
         <span class="cell-text ${cf && this._cfHidesValue(cf) ? 'sr-only' : ''}">${display}</span>
         ${array ? html`<span class="sr-only ls-array-label">, ${describeArray(array, this._l10n)}</span>` : nothing}
         ${cf && cf.labels.length > 0 ? html`<span class="sr-only ls-cf-label">, ${cf.labels.join(', ')}</span>` : nothing}
+        ${presence ? this._renderPresence(presence) : nothing}
         ${filterHeader
           ? html`<span
               class="ls-filter-button ${filtered ? 'filtered' : ''}"
@@ -11304,6 +11483,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   protected updated(): void {
     this._reportHistory();
+    this._reportPresence();
     if (this._localeChanged) {
       this._localeChanged = false;
       // A toolbar and other parts that show the grid's language follow it

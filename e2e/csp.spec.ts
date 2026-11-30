@@ -12,7 +12,7 @@ const CSP = "default-src 'self'; script-src 'self'; style-src 'self'";
 const ORIGIN = 'http://localhost:4174';
 
 test.describe('Strict Content-Security-Policy', () => {
-  test('renders the grid, toolbar, conditional formats and sheet tabs without a violation', async ({ page }) => {
+  test('renders the grid, toolbar, conditional formats, sheet tabs and co-editors without a violation', async ({ page }) => {
     await page.addInitScript(() => {
       const seen: string[] = [];
       (window as unknown as { __cspViolations: string[] }).__cspViolations = seen;
@@ -55,6 +55,12 @@ test.describe('Strict Content-Security-Policy', () => {
     await expect(page.locator('y11n-spreadsheet').locator('.ls-cf-icon').first()).toBeAttached();
     await expect(page.locator('y11n-spreadsheet').locator('[role="tab"]')).toHaveCount(2);
     await expect(page.locator('y11n-toolbar').locator('.indicator').first()).toBeAttached();
+
+    // Co-editors' outlines in their colour (set through a custom property) with their name tags
+    const presence = page.locator('y11n-spreadsheet').locator('[data-row="0"][data-col="0"] .ls-presence');
+    await expect(presence.locator('.ls-presence-tag')).toHaveText('Ana');
+    expect(await presence.evaluate((el) => getComputedStyle(el).borderTopColor)).toBe('rgb(11, 87, 208)');
+    await expect(page.locator('y11n-spreadsheet').locator('[data-row="2"][data-col="1"] .ls-presence-tag')).toHaveText('Bo +1');
 
     // The rule manager lists the rules with their swatches
     await page.locator('y11n-spreadsheet').evaluate((el) =>

@@ -2,7 +2,8 @@
  * The page `csp.spec.ts` serves, built with `vite build`, under
  * `style-src 'self'`: it shows everything that sets inline styles (column
  * widths, frozen panes, virtual-scroll spacers, conditional-format bars,
- * meters and icons, sheet tabs, toolbar color indicators, the rule manager).
+ * meters and icons, sheet tabs, toolbar color indicators, the rule manager,
+ * co-editors' outlines and name tags).
  */
 import './page.css';
 import '../../src/index.js';
@@ -29,4 +30,11 @@ sheet.addConditionalFormat({ range: range(2), condition: { type: 'iconSet', icon
 sheet.setData(data);
 sheet.freezePanes(1, 1);
 sheet.addSheet('Second');
+// Co-editors: one in the frozen corner, two on the same scrolled cell
+const first = sheet.getSheetId('Sheet1');
+sheet.collaborators = [
+  { id: 'ana', name: 'Ana', color: '#0b57d0', sheet: first, activeCell: '0:0' },
+  { id: 'bo', name: 'Bo', sheet: first, activeCell: '2:1', editing: true },
+  { id: 'cem', name: 'Cem', color: '#146c2e', sheet: first, activeCell: '2:1' },
+];
 sheet.goTo('D1');

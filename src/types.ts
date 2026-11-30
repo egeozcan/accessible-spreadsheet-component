@@ -755,6 +755,39 @@ export interface ApplyRemoteOptions {
 }
 
 /**
+ * A co-editor and where they are, for the grid's `collaborators` property
+ * (what your app relays from the other grids' `presence-change` events).
+ */
+export interface Collaborator {
+  /** Stable id of the person or session, for `goToCollaborator()` */
+  id: string;
+  /** The name shown on their cell and read to screen readers */
+  name: string;
+  /** Their colour (any CSS colour that white text reads on); one is picked from the id when left out */
+  color?: string;
+  /** The sheet they are on: its id (`getSheetId()`, the workbook's sheet id) */
+  sheet: string;
+  /** Their active cell, `"row:col"` */
+  activeCell: string;
+  /** Their selection */
+  range?: SelectionRange;
+  /** Whether they are editing their active cell */
+  editing?: boolean;
+}
+
+/** Detail for the `presence-change` event: where this grid's user is now. */
+export interface PresenceChangeDetail {
+  /** The sheet shown (or the sheet of the cell being edited): its id */
+  sheet: string;
+  /** The active cell (or the cell being edited), `"row:col"` */
+  activeCell: string;
+  /** The selection */
+  range: SelectionRange;
+  /** Whether a cell is being edited */
+  editing: boolean;
+}
+
+/**
  * Detail for the `format-change` event, fired when cell formatting is modified.
  */
 export interface FormatChangeDetail {

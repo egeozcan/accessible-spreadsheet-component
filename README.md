@@ -103,6 +103,7 @@ sheet.setData(data);
 | `sheetTabs` | `sheet-tabs` | `boolean` | `false` | Show the sheet tabs even with a single sheet, so users can add sheets. With more than one sheet the tabs always show (see [Multiple sheets](#multiple-sheets)) |
 | `sheets` | - | `string[]` (read-only) | `['Sheet1']` | Names of the sheets, in tab order |
 | `activeSheet` | - | `string` | `'Sheet1'` | Name of the sheet being shown. Assign a sheet's name to show it |
+| `collaborators` | - | `Collaborator[]` | `[]` | Where co-editors are: an outline and a name tag on their cells, read to screen readers (see [Presence](#presence)) |
 
 With several sheets, `rows`, `cols`, `data`, `frozenRows` and `frozenCols` are those of the sheet being shown.
 
@@ -247,6 +248,8 @@ sheet.removeSheet('Sheet2')
 // Co-editing (see Collaboration (operations))
 sheet.clientId                                // this grid's id in the transactions it emits
 sheet.applyRemote(transaction, { author: 'Ana' }) // apply another grid's `operation`: no undo, no focus change
+sheet.collaborators = [{ id: 'u1', name: 'Ana', sheet: sheetId, activeCell: '2:1' }] // see Presence
+sheet.goToCollaborator('u1')                  // show Ana's sheet and make her cell the active one
 
 // Sheet protection (not undoable; programmatic calls are not restricted)
 sheet.setCellsUnlocked({ start: { row: 1, col: 2 }, end: { row: 9, col: 2 } }, true) // C2:C10 stay editable
@@ -845,6 +848,11 @@ sheet.addEventListener('operation', (e) => {
   socket.send(JSON.stringify(transaction));
 });
 
+// This grid's user moved, selected, started or ended an edit, or showed another sheet (see Presence)
+sheet.addEventListener('presence-change', (e) => {
+  const { sheet: sheetId, activeCell, range, editing } = e.detail;
+});
+
 // The locale or strings property changed (a connected toolbar follows it)
 sheet.addEventListener('locale-change', (e) => {
   console.log(e.detail.locale); // 'tr-TR', or null when unset
@@ -1119,6 +1127,7 @@ y11n-spreadsheet::part(editor) {
 | Ctrl/Cmd + F3 | Open the name manager. In it: Enter saves the form, Escape goes back from the form to the list and then closes the dialog |
 | Ctrl + Alt + L | Reapply the filter, after edits (on macOS use Ctrl+Option) |
 | Alt + Shift + C | Open the conditional-format rule manager (on macOS use Option) |
+| Alt + Shift + P | Announce where the co-editors are: their sheet and cell, and who is editing (see [Presence](#presence); on macOS use Option) |
 | Ctrl/Cmd + F | Find. In the find bar: Enter / Shift+Enter (or F3 / Shift+F3) next / previous match, Escape closes |
 | Ctrl+C / X / V | Copy / Cut / Paste |
 | Ctrl + Shift + V | Paste values only |
@@ -1222,7 +1231,22 @@ server.onTransaction((tx, author) => sheet.applyRemote(tx, { author: author.name
 
 `replaceSheetData(sheetId, data)` gives a local sheet the rows your app fetched for this viewer (by id, so a co-editor's rename cannot misroute them): only what differs is recalculated, nothing is emitted, the changes made on that sheet leave the undo history while every other sheet keeps its own, and the selection stays. Work in progress on another sheet, such as a paste, is not disturbed.
 
-Not done yet: undo while others edit (undo applies to the coordinates it recorded), proposals that wait for the server's confirmation, and showing where co-editors are.
+Not done yet: undo while others edit (undo applies to the coordinates it recorded) and proposals that wait for the server's confirmation.
+
+### Presence
+
+Where co-editors are is not part of the workbook: your app relays it. Each grid fires `presence-change` (bubbles, composed) when its own user's place changes: the sheet shown, the active cell, the selection, or an edit starting or ending; never when nothing changed, and once when the grid first renders. The detail (`PresenceChangeDetail`) is `{ sheet, activeCell, range, editing }`: `sheet` is the sheet's id (`getSheetId()`), `activeCell` a `"row:col"` key, and while a cell is edited they are the edited cell's, even when another sheet is shown to pick a reference. It can fire on every arrow key, so throttle what you send.
+
+```js
+sheet.addEventListener('presence-change', (e) => presenceChannel.send({ id: me.id, name: me.name, ...e.detail }));
+presenceChannel.onUpdate((everyoneElse) => {
+  sheet.collaborators = everyoneElse; // [{ id, name, color?, sheet, activeCell, range?, editing? }]
+});
+```
+
+`collaborators` (`Collaborator[]`, a property only) shows each co-editor whose sheet is shown with an outline in their colour around their active cell and a name tag in its top right corner ("Ana", or "Ana +1" when two are on one cell, someone editing first), so the colour never carries who it is alone. Both sit inside the cell, so they stay visible in frozen panes and at the sheet's edges, and they come and go with virtual rendering. A collaborator without a `color` gets one from their `id`; the tag's text is white, so pick colours it reads on. In forced-colours mode the outline is dashed and the tag bordered. Assign a new array when anything changes (the grid compares by identity and never changes yours); entries on another sheet, or a sheet or cell this grid does not have, are not drawn. `range` is not drawn yet.
+
+Screen readers hear who is on a cell when they land on it, after its value (", Ana is here", ", Bo is editing", ", Ana and Bo are here"); joining, leaving and moving are silent. Alt+Shift+P announces everyone's position ("Ana: Sheet1 B3, editing. Bo: Sheet2 A1.", or "No one else is here"). `goToCollaborator(id)` shows their sheet and makes their active cell the active one, as a user's navigation does (an open edit is committed first); it returns `false` for an unknown id, or a sheet or cell this grid does not have.
 
 ## Types
 
@@ -1297,6 +1321,8 @@ import type {
   NamesChangeDetail,     // { names: DefinedName[], source }
   OperationDetail,       // { transaction: Transaction, inverse?: Operation[] }: the operation event
   ApplyRemoteOptions,    // { author?, onSkip? }: applyRemote()
+  Collaborator,          // { id, name, color?, sheet, activeCell, range?, editing? }: collaborators
+  PresenceChangeDetail,  // { sheet, activeCell, range, editing }: the presence-change event
   SheetProtection,       // { allowFilter? }: setSheetProtection()
   ProtectionChangeDetail, // { kind: 'sheet' | 'cells' | 'structure', sheet, protection, structureProtected, range?, unlocked? }
   ListConversionDetail,  // { cellIds, toList, source }
