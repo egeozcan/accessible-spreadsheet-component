@@ -124,15 +124,16 @@ describe('Y11nSheetTabs', () => {
       expect(menu()).toBeNull();
     });
 
-    it('marks a protected sheet with a lock and ", protected" in its name, not in its title', async () => {
+    it('marks a protected sheet with a lock and ", protected" in its name', async () => {
       await setSheets([{ id: 1, name: 'Sheet1' }, { id: 2, name: 'Rates', protected: true }], 1);
       const lock = tab(2).querySelector('svg.lock')!;
       expect(lock.getAttribute('aria-hidden')).toBe('true');
-      expect(tab(2).querySelector('.sr-only')!.textContent).toBe(', protected');
-      expect(tab(2).textContent).toBe('Rates, protected');
+      // A label rather than hidden text: the name is a block, and browsers put a space after a block
+      expect(tab(2).getAttribute('aria-label')).toBe('Rates, protected');
+      expect(tab(2).textContent).toBe('Rates');
       expect(tab(2).title).toBe('Rates (protected)');
       expect(tab(1).querySelector('svg.lock')).toBeNull();
-      expect(tab(1).textContent!.trim()).toBe('Sheet1');
+      expect(tab(1).hasAttribute('aria-label')).toBe(false);
     });
 
     it('focusActiveTab() focuses the active tab', () => {

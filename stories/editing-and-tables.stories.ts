@@ -4,6 +4,7 @@ import validation from './examples/validation.js';
 import findAndFill from './examples/find-and-fill.js';
 import sorting from './examples/sorting.js';
 import filter from './examples/filter.js';
+import protectedSheet from './examples/protected-sheet.js';
 
 const meta: Meta = {
   title: 'Examples/Editing and Tables',
@@ -23,6 +24,12 @@ export const Validation: StoryObj = {
   name: 'Validation and locked cells',
   render: validation,
   parameters: example('validation', { height: 320 }),
+};
+
+export const ProtectedSheet: StoryObj = {
+  name: 'Protected sheet',
+  render: protectedSheet,
+  parameters: example('protected-sheet', { height: 360 }),
 };
 
 export const FindAndFill: StoryObj = {

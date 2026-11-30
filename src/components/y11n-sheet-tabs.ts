@@ -1175,16 +1175,17 @@ export class Y11nSheetTabs extends LitElement {
       aria-selected="${selected}"
       tabindex="${sheet.id === tabStop ? 0 : -1}"
       title="${sheet.protected ? `${sheet.name} (protected)` : sheet.name}"
+      aria-label="${sheet.protected ? `${sheet.name}, protected` : nothing}"
       @click="${() => this._select(sheet.id)}"
       @dblclick="${() => this.startRename(sheet.id)}"
       @keydown="${this._handleTabKeydown}"
       @pointerdown="${this._handleTabPointerDown}"
       @contextmenu="${this._handleTabContextMenu}"
     ><span class="tab-name" data-name="${sheet.name}">${sheet.name}</span>${sheet.protected
-      ? html`<svg class="lock" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false"
+        ? html`<svg class="lock" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false"
             ><rect x="3.5" y="7" width="9" height="7" rx="1" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"
-          /></svg><span class="sr-only">, protected</span>`
-      : nothing}</button>`;
+          /></svg>`
+        : nothing}</button>`;
   }
 
   private _renderMenu() {
