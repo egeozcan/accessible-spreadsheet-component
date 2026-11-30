@@ -43,12 +43,24 @@ while (queue.length) {
 const engine = await import('y11n-spreadsheet/engine');
 if (typeof globalThis.document !== 'undefined') fail('a DOM was present');
 
-const cells = (entries) =>
-  new Map(Object.entries(entries).map(([key, rawValue]) => [key, { rawValue, displayValue: '', type: 'text' }]));
-const formula = new engine.FormulaEngine();
-formula.setData(cells({ '0:0': '2', '1:0': '3', '2:0': '=SUM(A1:A2)*2' }));
-formula.recalculate();
-const shown = formula.getSheetData().get('2:0')?.displayValue;
-if (shown !== '10') fail(`=SUM(A1:A2)*2 gave ${JSON.stringify(shown)}, expected "10"`);
+const [sheet] = engine.renderWorkbook({
+  format: 'y11n-workbook',
+  version: 1,
+  sheets: [
+    {
+      id: 'a',
+      name: 'Sheet1',
+      rows: 10,
+      cols: 2,
+      cells: {
+        '0:0': { rawValue: '2' },
+        '1:0': { rawValue: '3' },
+        '2:0': { rawValue: '=SUM(A1:A2)*2', format: { numberFormat: { type: 'currency' } } },
+      },
+    },
+  ],
+});
+const shown = sheet.cells.find((c) => c.key === '2:0')?.display;
+if (shown !== '$10.00') fail(`=SUM(A1:A2)*2 showed ${JSON.stringify(shown)}, expected "$10.00"`);
 
 console.log(`check-engine-dist: ok (${seen.size} files, ${Object.keys(engine).length} exports)`);

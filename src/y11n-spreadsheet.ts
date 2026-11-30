@@ -72,10 +72,12 @@ import { parseInput } from './utils/input-parse.js';
 import { arrayToFormula, listItemsOf, listToFormula, listToText, looksLikeList, parseListText } from './utils/list.js';
 import { formatSeriesNumber, seriesFor } from './utils/series.js';
 import { FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
+import { applyDisplay, displayText, prepareCells } from './engine/display.js';
 import { sheetPrefix } from './engine/parser.js';
 import { foldCase } from './engine/values.js';
 import { nextSheetName, validateSheetName } from './utils/sheet-names.js';
 import { randomUuid } from './utils/ids.js';
+import { cloneCell, hasContent, storedCell } from './utils/cells.js';
 import { ClipboardManager, computedLiteral } from './controllers/clipboard-manager.js';
 import {
   ConditionalFormatEvaluator,
@@ -102,34 +104,6 @@ import './components/y11n-name-manager.js';
 import type { NameGoDetail, NameRemoveDetail, NameSaveDetail, Y11nNameManager } from './components/y11n-name-manager.js';
 
 type ChangeSource = NonNullable<DataChangeDetail['source']>;
-
-function cloneCell(cell: CellData): CellData {
-  const copy: CellData = { ...cell };
-  if (cell.format) {
-    copy.format = { ...cell.format };
-    if (cell.format.numberFormat) {
-      copy.format.numberFormat = { ...cell.format.numberFormat };
-    }
-  }
-  return copy;
-}
-
-/** Whether a cell shows something: a value of its own, or one spilled into it by another cell's formula. */
-function hasContent(cell: CellData | undefined): cell is CellData {
-  return cell !== undefined && (cell.rawValue !== '' || cell.spilledFrom !== undefined);
-}
-
-/**
- * The part of a cell that is stored rather than computed. A cell that only
- * shows a spilled value is nothing (or just its format): sorting, inserting
- * rows and replacing the data must not carry spilled values around, since the
- * formula that spills them recomputes them.
- */
-function storedCell(cell: CellData | undefined): CellData | undefined {
-  if (!cell || cell.spilledFrom === undefined || cell.rawValue !== '') return cell;
-  if (!keepsEmptyCell(cell)) return undefined;
-  return { rawValue: '', displayValue: '', type: 'text', ...keptCellFlags(cell) };
-}
 
 /**
  * Lay out a sorted list of rendered indices across `total` slots, emitting
@@ -1912,29 +1886,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Cells for a sheet that is not being shown: copies, with literal values displayed and formulas left to the engine. */
   private _prepareSheetData(data: GridData | undefined): GridData {
-    const out: GridData = new Map();
-    if (!data) return out;
-    for (const [key, cell] of data) {
-      const stored = storedCell(cell);
-      if (!stored) continue;
-      const copy = cloneCell(stored);
-      delete copy.spill;
-      delete copy.array;
-      if (copy.rawValue.startsWith('=')) {
-        // Computed (and number-formatted) by the next recalculation
-        copy.displayValue = '';
-        copy.type = 'text';
-      } else {
-        const evaluated = this._formulaEngine.evaluate(copy.rawValue);
-        copy.type = evaluated.type;
-        copy.displayValue =
-          evaluated.type === 'number' && copy.format?.numberFormat
-            ? formatNumber(Number(copy.rawValue), copy.format.numberFormat)
-            : evaluated.displayValue;
-      }
-      out.set(key, copy);
-    }
-    return out;
+    return prepareCells(this._formulaEngine, data);
   }
 
   /** Keep the view of the sheet being shown, before another one replaces it. */
@@ -3500,7 +3452,16 @@ export class Y11nSpreadsheet extends LitElement {
       this._recalcAffected(changedKeys);
       this._applyNumberFormatsToKeys(new Set(changedKeys));
     } else {
-      // Full reset: first load or complete replacement
+      // Full reset: first load or complete replacement. Literals are displayed
+      // from their raw value, as on every other sheet (`prepareCells`), not from
+      // whatever display the caller's copy carries.
+      for (const cell of this._internalData.values()) {
+        if (!cell.rawValue.startsWith('=')) {
+          const evaluated = this._formulaEngine.evaluate(cell.rawValue);
+          cell.displayValue = evaluated.displayValue;
+          cell.type = evaluated.type;
+        }
+      }
       this._formulaEngine.setData(this._internalData);
       this._recalcAll();
     }
@@ -3549,10 +3510,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (!data) continue;
       for (const key of keys) {
         const cell = data.get(key);
-        if (cell && cell.type === 'number' && cell.format?.numberFormat) {
-          const plain = this._formulaEngine.resultFor(key, cell.rawValue, name).displayValue;
-          cell.displayValue = formatNumber(Number(plain), cell.format.numberFormat);
-        }
+        if (cell) applyDisplay(this._formulaEngine, key, cell, name);
       }
     }
   }
@@ -3591,16 +3549,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Apply number formatting to a single cell using rawValue for robustness */
   private _applyNumberFormatToCell(key: string, cell: CellData): void {
-    if (cell.type === 'number' && cell.format?.numberFormat) {
-      cell.displayValue = formatNumber(this._plainNumber(key, cell), cell.format.numberFormat);
-    }
-  }
-
-  /** The number a number cell holds, whatever its display format: typed, computed, or spilled into it. */
-  private _plainNumber(key: string, cell: CellData): number {
-    return cell.rawValue.startsWith('=') || cell.spilledFrom !== undefined
-      ? Number(this._formulaEngine.resultFor(key, cell.rawValue).displayValue)
-      : Number(cell.rawValue);
+    applyDisplay(this._formulaEngine, key, cell);
   }
 
   // ─── Cell Access ────────────────────────────────────
@@ -3626,21 +3575,14 @@ export class Y11nSpreadsheet extends LitElement {
   private _setCellRaw(key: string, rawValue: string): void {
     const existing = this._internalData.get(key);
     const evaluated = this._formulaEngine.evaluate(rawValue, key);
-
-    // Apply number format to display value if the cell has one and the value is numeric
-    let displayValue = evaluated.displayValue;
-    const numFmt = existing?.format?.numberFormat;
-    if (numFmt && evaluated.type === 'number') {
-      displayValue = formatNumber(Number(evaluated.displayValue), numFmt);
-    }
-
     const cell: CellData = {
       rawValue,
-      displayValue,
+      displayValue: evaluated.displayValue,
       type: evaluated.type,
       format: existing?.format,
       ...(existing && keptCellFlags(existing)),
     };
+    applyDisplay(this._formulaEngine, key, cell);
     this._internalData.set(key, cell);
   }
 
@@ -3923,16 +3865,8 @@ export class Y11nSpreadsheet extends LitElement {
         return;
       }
     }
-    // Re-apply number format to display value
-    if (cell.type === 'number' && cell.format?.numberFormat) {
-      // For formula cells, get the unformatted result from the engine
-      // (displayValue may already be formatted, e.g., "$1,234.50")
-      cell.displayValue = formatNumber(this._plainNumber(cellId, cell), cell.format.numberFormat);
-    } else if (cell.type === 'number' && !cell.format?.numberFormat) {
-      // Remove number formatting — show the plain result
-      const evaluated = this._formulaEngine.resultFor(cellId, cell.rawValue);
-      cell.displayValue = evaluated.displayValue;
-    }
+    // The number in its new format, or plain when the format went
+    if (cell.type === 'number') cell.displayValue = displayText(this._formulaEngine, cellId, cell);
   }
 
   private _executeUserBatch(batch: CommandBatch): void {

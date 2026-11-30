@@ -118,6 +118,13 @@ export interface CellArray {
 }
 
 /**
+ * A cell's value as the engine computed it (`FormulaEngine.cellValue()`),
+ * with full precision: a number, text, a boolean, several values kept in
+ * the cell, an error (`{ error: '#DIV/0!' }`), or `null` for a blank cell.
+ */
+export type CellValue = number | string | boolean | null | CellArray | { error: string };
+
+/**
  * Sparse data map for the entire grid.
  * Keys use the format `"${row}:${col}"` (e.g. `"0:0"` for A1, `"2:3"` for D3).
  * Only cells with content are stored; absent keys represent empty cells.

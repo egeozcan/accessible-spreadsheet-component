@@ -9,6 +9,14 @@
  * `scripts/check-engine-dist.mjs` loads the built file in plain Node.
  */
 export { FormulaEngine, RangeValue, RefValue, LambdaValue, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
+export type { FormulaEngineOptions, EngineSheetInput } from './engine/formula-engine.js';
+export { HeadlessWorkbook, renderWorkbook } from './engine/headless.js';
+export type { HeadlessLoadOptions, HeadlessFunction, RenderedCell, RenderedSheet, SheetCellsInput } from './engine/headless.js';
+export { displayText, plainNumber } from './engine/display.js';
+export type { DisplayOptions } from './engine/display.js';
+export type { Workbook, WorkbookSheet, WorkbookCell, WorkbookName, SheetProtection } from './engine/workbook.js';
+export { literalCell } from './utils/literal.js';
+export type { LiteralCell, LiteralValue } from './utils/literal.js';
 export { parseFormula, tokenizeFormula, sheetPrefix } from './engine/parser.js';
 export { foldCase } from './engine/values.js';
 export type { Node as FormulaNode, Token as FormulaToken, RefInfo, RefEnd } from './engine/parser.js';
@@ -16,6 +24,7 @@ export type {
   CellCoord,
   CellData,
   CellFormat,
+  CellValue,
   GridData,
   SelectionRange,
   FormulaContext,

@@ -82,7 +82,29 @@ describe('the engine entry (y11n-spreadsheet/engine)', () => {
     expect(e.getSheetData().get('2:0')?.displayValue).toBe('10');
     expect(e.getSheetData().get('1:1')?.displayValue).toBe('2');
     expect(e.getSheetData('Other').get('0:0')?.displayValue).toBe('11');
-    expect(engine.formatNumber(1234.5, { type: 'currency' })).toBe('$1,234.50');
+  });
+
+  it('renders a workbook as the grid shows it', () => {
+    const [sheet] = engine.renderWorkbook({
+      format: 'y11n-workbook',
+      version: 1,
+      sheets: [
+        {
+          id: 'a',
+          name: 'Sales',
+          rows: 10,
+          cols: 3,
+          cells: {
+            '0:0': { rawValue: '1200', format: { numberFormat: { type: 'currency' } } },
+            '1:0': { rawValue: '=A1*2', format: { numberFormat: { type: 'currency' } } },
+            '0:1': { rawValue: '=SEQUENCE(20)' },
+          },
+        },
+      ],
+    });
+    const at = (key: string) => sheet.cells.find((c) => c.key === key);
+    expect(at('1:0')).toMatchObject({ ref: 'A2', display: '$2,400.00', value: 2400 });
+    expect(at('0:1')?.display).toBe('#SPILL!');
   });
 
   it('registers no custom elements', async () => {
