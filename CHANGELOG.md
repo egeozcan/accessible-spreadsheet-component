@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-30
+
 ### Added
 
 - Co-editing in the grid. Every change to the stored workbook fires an `operation` event, `{ transaction, inverse? }` (`OperationDetail`), whatever made it (user, undo, redo, code); `clientId` is the grid's part of `transaction.id`. Sorts go out as the permutation they made, reset widths as `null`, and row/column changes and sorts (and their undo and redo) with whatever replaying them would not restore, so every replica ends up equal. Nothing is emitted for loads, protection, filters, local sheets' content or remote changes.
