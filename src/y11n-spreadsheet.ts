@@ -2645,7 +2645,7 @@ export class Y11nSpreadsheet extends LitElement {
     const state = this._sheets.find((s) => s.id === e.detail.id);
     const newName = e.detail.name;
     if (!state || state.name === newName) return;
-    const problem = validateSheetName(newName, this.sheets.filter((n) => n !== state.name));
+    const problem = validateSheetName(newName, this.sheets.filter((n) => n !== state.name), this._l10n);
     if (problem) {
       this._modeAnnouncement = problem;
       return;
@@ -9813,6 +9813,7 @@ export class Y11nSpreadsheet extends LitElement {
     return html`
       <div class="ls-wrapper" lang="${this._loc ? this._loc.tag : nothing}">
         <y11n-formula-bar
+          .l10n=${this._l10n}
           cell-ref="${this._getActiveCellRef()}"
           raw-value="${activeRawValue}"
           display-value="${activeDisplayValue}"
@@ -9855,6 +9856,7 @@ export class Y11nSpreadsheet extends LitElement {
           ${this._arrayCard ? this._renderArrayCard(this._arrayCard) : nothing}
           ${this._nameManagerOpen
             ? html`<y11n-name-manager
+                .l10n=${this._l10n}
                 .names=${this.getNames()}
                 .sheets=${this.sheets}
                 active-sheet="${this._activeState.name}"
@@ -9869,6 +9871,7 @@ export class Y11nSpreadsheet extends LitElement {
             : nothing}
           ${this._cfManagerOpen
             ? html`<y11n-conditional-format-dialog
+                .l10n=${this._l10n}
                 .rules=${this._cfRules}
                 .selection=${this._selection.range}
                 .rows=${this.rows}
@@ -9906,6 +9909,7 @@ export class Y11nSpreadsheet extends LitElement {
 
         ${this.sheetTabs || this._sheets.length > 1
           ? html`<y11n-sheet-tabs
+              .l10n=${this._l10n}
               .sheets=${this._sheets.map((sheet) => ({ id: sheet.id, name: sheet.name, protected: sheet.protection !== null }))}
               .activeId=${this._activeSheetId}
               .readOnly=${this.readOnly || this.structureProtected}
