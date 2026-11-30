@@ -106,8 +106,17 @@ function toGridData(sheet: WorkbookSheet): GridData {
   return data;
 }
 
+async function mountByLoad(wb: Workbook): Promise<Y11nSpreadsheet> {
+  const el = document.createElement('y11n-spreadsheet') as Y11nSpreadsheet;
+  document.body.appendChild(el);
+  await el.updateComplete;
+  el.loadWorkbook(wb);
+  await el.updateComplete;
+  return el;
+}
+
 /** Mounts the workbook the way a host does with the per-sheet API. */
-async function mount(wb: Workbook): Promise<Y11nSpreadsheet> {
+async function mountByApi(wb: Workbook): Promise<Y11nSpreadsheet> {
   const el = document.createElement('y11n-spreadsheet') as Y11nSpreadsheet;
   const [first, ...rest] = wb.sheets;
   el.rows = first.rows;
@@ -140,7 +149,10 @@ describe('headless rendering matches the grid', () => {
     document.body.innerHTML = '';
   });
 
-  it('gives every cell of every sheet the same display text and type', async () => {
+  it.each([
+    ['loadWorkbook()', mountByLoad],
+    ['the per-sheet API', mountByApi],
+  ])('gives every cell of every sheet the same display text and type (grid filled by %s)', async (_how, mount) => {
     const el = await mount(FIXTURE);
     const rendered = renderWorkbook(FIXTURE, { now: () => NOW_SERIAL });
     expect(rendered.map((s) => s.name)).toEqual(el.sheets);

@@ -37,4 +37,12 @@ export { SelectionManager } from './controllers/selection-manager.js';
 export { ClipboardManager } from './controllers/clipboard-manager.js';
 export type { PasteUpdate, PasteOptions } from './controllers/clipboard-manager.js';
 export { findDataEdge } from './controllers/selection-manager.js';
-export type { CSVExportOptions, CSVImportOptions, FindOptions, PasteMode, PasteSpecialOptions } from './y11n-spreadsheet.js';
+export type {
+  CSVExportOptions,
+  CSVImportOptions,
+  FindOptions,
+  GetWorkbookOptions,
+  LoadWorkbookOptions,
+  PasteMode,
+  PasteSpecialOptions,
+} from './y11n-spreadsheet.js';

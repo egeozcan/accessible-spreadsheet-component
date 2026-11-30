@@ -22,7 +22,7 @@ import {
 import { parseA1Range } from '../utils/conditional-format.js';
 import { applyDisplay, prepareCells } from './display.js';
 import { FormulaEngine } from './formula-engine.js';
-import type { Workbook, WorkbookCell } from './workbook.js';
+import { type WorkbookCell, type WorkbookLimits, cellEntries, parseWorkbook } from './workbook.js';
 
 /** A sheet's cells as given to `load({ sheetCells })` or `setSheetCells()`: a `GridData` map or the JSON form. */
 export type SheetCellsInput = GridData | Record<string, WorkbookCell>;
@@ -38,6 +38,8 @@ export interface HeadlessLoadOptions {
   now?: () => number;
   /** Cells by sheet id that replace the stored ones (a local sheet's cells, which are never stored) */
   sheetCells?: Record<string, SheetCellsInput>;
+  /** Bounds for `parseWorkbook()`, which checks the workbook first */
+  limits?: Partial<WorkbookLimits>;
 }
 
 /** One cell as the grid would show it. */
@@ -77,14 +79,6 @@ interface HeadlessSheet {
   cols: number;
 }
 
-function toGridData(cells: SheetCellsInput): Iterable<[string, CellData]> {
-  if (cells instanceof Map) return cells;
-  return Object.entries(cells).map(([key, cell]): [string, CellData] => [
-    key,
-    { ...cell, displayValue: '', type: 'text' } as CellData,
-  ]);
-}
-
 function compareKeys(a: string, b: string): number {
   const pa = parseKey(a);
   const pb = parseKey(b);
@@ -98,11 +92,15 @@ export class HeadlessWorkbook {
   ) {}
 
   /**
-   * Compute a workbook.
+   * Check a workbook (`parseWorkbook()`, so it can come straight from JSON)
+   * and compute it.
    *
+   * @param json - A `Workbook`, or anything that should be one
+   * @throws {WorkbookError} If it is not a valid workbook
    * @throws {RangeError} If a `sheetCells` id is not a sheet of the workbook
    */
-  static load(workbook: Workbook, options: HeadlessLoadOptions = {}): HeadlessWorkbook {
+  static load(json: unknown, options: HeadlessLoadOptions = {}): HeadlessWorkbook {
+    const workbook = parseWorkbook(json, options.limits);
     const engine = new FormulaEngine({ now: options.now });
     for (const [name, entry] of Object.entries(options.functions ?? {})) {
       if (typeof entry === 'function') engine.registerFunction(name, entry);
@@ -117,7 +115,7 @@ export class HeadlessWorkbook {
     engine.replaceSheets(
       workbook.sheets.map((s) => ({
         name: s.name,
-        data: prepareCells(engine, toGridData(sheetCells[s.id] ?? s.cells)),
+        data: prepareCells(engine, cellEntries(sheetCells[s.id] ?? s.cells)),
         rows: s.rows,
         cols: s.cols,
       })),
@@ -146,7 +144,7 @@ export class HeadlessWorkbook {
    */
   setSheetCells(sheetId: string, cells: SheetCellsInput): void {
     const sheet = this._require(sheetId, 'setSheetCells');
-    this._engine.setData(prepareCells(this._engine, toGridData(cells)), sheet.name);
+    this._engine.setData(prepareCells(this._engine, cellEntries(cells)), sheet.name);
     this._recalculate();
   }
 
@@ -229,6 +227,6 @@ export class HeadlessWorkbook {
 }
 
 /** Compute a workbook and give every sheet with every cell, as the grid shows them. */
-export function renderWorkbook(workbook: Workbook, options?: HeadlessLoadOptions): RenderedSheet[] {
+export function renderWorkbook(workbook: unknown, options?: HeadlessLoadOptions): RenderedSheet[] {
   return HeadlessWorkbook.load(workbook, options).render();
 }

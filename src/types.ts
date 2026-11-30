@@ -603,6 +603,13 @@ export interface AddSheetOptions {
    * sheets. Default: a random UUID
    */
   id?: string;
+  /**
+   * A local sheet holds data the host fills for each viewer: `getWorkbook()`
+   * never stores its cells. Default: false
+   */
+  local?: boolean;
+  /** Host data kept with the sheet and saved in the workbook (`WorkbookSheet.meta`) */
+  meta?: Record<string, unknown>;
 }
 
 /** A sheet's id and name, as `getSheetInfo()` lists them. */
@@ -610,6 +617,16 @@ export interface SheetInfo {
   /** Stays the same through renames and moves (`AddSheetOptions.id`) */
   id: string;
   name: string;
+  /** Set for a local sheet (`AddSheetOptions.local`) */
+  local?: true;
+}
+
+/** Detail for the `workbook-load` event, fired after `loadWorkbook()` replaced the workbook. */
+export interface WorkbookLoadDetail {
+  /** The sheets now in the workbook, in tab order */
+  sheets: SheetInfo[];
+  /** The sheet now shown */
+  activeSheet: string;
 }
 
 /** Detail for the `sheet-change` event, fired after another sheet is shown. */

@@ -14,7 +14,16 @@ export { HeadlessWorkbook, renderWorkbook } from './engine/headless.js';
 export type { HeadlessLoadOptions, HeadlessFunction, RenderedCell, RenderedSheet, SheetCellsInput } from './engine/headless.js';
 export { displayText, plainNumber } from './engine/display.js';
 export type { DisplayOptions } from './engine/display.js';
-export type { Workbook, WorkbookSheet, WorkbookCell, WorkbookName, SheetProtection } from './engine/workbook.js';
+export { parseWorkbook, migrateWorkbook, WorkbookError, WORKBOOK_VERSION, DEFAULT_WORKBOOK_LIMITS } from './engine/workbook.js';
+export type {
+  Workbook,
+  WorkbookSheet,
+  WorkbookCell,
+  WorkbookName,
+  WorkbookLimits,
+  WorkbookProblem,
+  SheetProtection,
+} from './engine/workbook.js';
 export { literalCell } from './utils/literal.js';
 export type { LiteralCell, LiteralValue } from './utils/literal.js';
 export { parseFormula, tokenizeFormula, sheetPrefix } from './engine/parser.js';
@@ -36,6 +45,7 @@ export type {
   ListConversionDetail,
   AddSheetOptions,
   SheetInfo,
+  WorkbookLoadDetail,
   SheetChangeDetail,
   SheetsChangeDetail,
   DefinedName,
