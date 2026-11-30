@@ -102,6 +102,7 @@ import { conditionalIcon, conditionalIconStyles } from './components/conditional
 import './components/y11n-sheet-tabs.js';
 import './components/y11n-name-manager.js';
 import type { NameGoDetail, NameRemoveDetail, NameSaveDetail, Y11nNameManager } from './components/y11n-name-manager.js';
+import type { ToolbarAction, ToolbarItem } from './components/y11n-toolbar.js';
 
 type ChangeSource = NonNullable<DataChangeDetail['source']>;
 
@@ -2994,6 +2995,58 @@ export class Y11nSpreadsheet extends LitElement {
     this._modeAnnouncement = message;
   }
 
+  /**
+   * Whether a user command would be allowed now, for toolbars and menus to
+   * disable what is not: read-only mode, the protection of the sheet shown
+   * (on a protected sheet, commands that write cells need an unlocked cell
+   * in the selection; inserting, deleting and conditional formats are not
+   * allowed) and whether the step to undo or redo is allowed.
+   * `<y11n-toolbar>` reads it after the events it follows, `protection-change`
+   * among them. It does not run the command, which may still find nothing
+   * to do or be cancelled by a `before-…` listener.
+   *
+   * @param command - A toolbar item or action: `'bold'`, `'insertRowAbove'`, `'filter'`, ...
+   */
+  isCommandAllowed(command: ToolbarItem | ToolbarAction): boolean {
+    const protection = this._activeState.protection;
+    switch (command) {
+      case 'copy':
+      case 'find':
+      case 'names':
+      case 'autoFit':
+      case 'freeze':
+      case 'freezeFirstRow':
+      case 'freezeFirstColumn':
+      case 'unfreeze':
+        return true;
+      case 'filter':
+      case 'reapplyFilter':
+        return protection?.allowFilter !== false;
+    }
+    if (this.readOnly) return false;
+    switch (command) {
+      case 'undo':
+      case 'redo': {
+        const stack = command === 'undo' ? this._undoStack : this._redoStack;
+        const last = stack[stack.length - 1];
+        return last !== undefined && this._protectedSheetOf(last) === null;
+      }
+      case 'conditionalFormat':
+      case 'insert':
+      case 'delete':
+      case 'insertRowAbove':
+      case 'insertRowBelow':
+      case 'insertColumnLeft':
+      case 'insertColumnRight':
+      case 'deleteRow':
+      case 'deleteColumn':
+        return protection === null;
+      default:
+        // The rest write to the selected cells
+        return protection === null || this._selectionHasUnlockedCell();
+    }
+  }
+
   private _changeStructureAtSelection(axis: 'row' | 'col', kind: 'insert' | 'delete', after = false): boolean {
     if (this._pasteInProgress) return false;
     if (this.readOnly) {
@@ -4146,9 +4199,17 @@ export class Y11nSpreadsheet extends LitElement {
    * rules, or a filter that is not allowed. Says so when it does.
    */
   private _refuseHistoryStep(batch: CommandBatch, what: 'undo' | 'redo'): boolean {
+    const state = this._protectedSheetOf(batch);
+    if (!state) return false;
+    this._modeAnnouncement = `Cannot ${what}: ${state.name} is protected`;
+    return true;
+  }
+
+  /** The sheet whose protection keeps a batch from being undone or redone, or null when nothing does. */
+  private _protectedSheetOf(batch: CommandBatch): SheetState | null {
     const state = batch.sheetId === undefined ? this._activeState : this._sheets.find((s) => s.id === batch.sheetId);
     const protection = state?.protection;
-    if (!state || !protection) return false;
+    if (!state || !protection) return null;
     const locked = (id: string) => this._isLockedOn(state, id);
     const allowed =
       !batch.structure &&
@@ -4156,9 +4217,34 @@ export class Y11nSpreadsheet extends LitElement {
       (!batch.filter || protection.allowFilter !== false) &&
       !batch.sort?.cells.some((c) => locked(c.id)) &&
       !batch.deltas.some((d) => locked(d.id));
-    if (allowed) return false;
-    this._modeAnnouncement = `Cannot ${what}: ${state.name} is protected`;
-    return true;
+    return allowed ? null : state;
+  }
+
+  /**
+   * On a protected sheet: whether the selection has a cell the user can
+   * change, leaving out rows hidden by the filter (which user changes skip).
+   * Only stored cells can be unlocked, so a selection larger than the stored
+   * cells is checked through those.
+   */
+  private _selectionHasUnlockedCell(): boolean {
+    const { start, end } = this._selection.range;
+    const area = (end.row - start.row + 1) * (end.col - start.col + 1);
+    if (area > this._internalData.size) {
+      for (const [key, cell] of this._internalData) {
+        if (cell.unlocked !== true || cell.readOnly) continue;
+        const { row, col } = parseKey(key);
+        if (row >= start.row && row <= end.row && col >= start.col && col <= end.col && !this._isRowHidden(row)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    for (const r of this._visibleRowsBetween(start.row, end.row)) {
+      for (let c = start.col; c <= end.col; c++) {
+        if (!this._isCellLocked(cellKey(r, c))) return true;
+      }
+    }
+    return false;
   }
 
   /** Refuse a user filter change on a protected sheet that does not allow filtering, saying so. */

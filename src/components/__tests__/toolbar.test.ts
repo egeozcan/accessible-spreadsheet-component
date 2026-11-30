@@ -527,6 +527,26 @@ describe('Y11nToolbar', () => {
       expect(toolbar.canUndo).toBe(true);
     });
 
+    it("disables the controls its target's isCommandAllowed refuses, and follows protection-change", async () => {
+      const grid = fakeGrid();
+      const refused = new Set(['bold', 'insert', 'filter']);
+      grid.isCommandAllowed = (item: string) => !refused.has(item);
+      toolbar.target = grid as never;
+      await toolbar.updateComplete;
+      await settle();
+      expect(button('Bold').disabled).toBe(true);
+      expect(button('Insert rows or columns').disabled).toBe(true);
+      expect(button('Filter').disabled).toBe(true);
+      expect(button('Italic').disabled).toBe(false);
+      expect(toolbar.readOnly).toBe(false);
+
+      refused.clear();
+      grid.dispatchEvent(new Event('protection-change'));
+      await settle();
+      expect(button('Bold').disabled).toBe(false);
+      expect(button('Filter').disabled).toBe(false);
+    });
+
     it('finds its target by id with the for attribute', async () => {
       const grid = fakeGrid();
       grid.id = 'the-grid';

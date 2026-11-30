@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { CellData, GridData, ProtectionChangeDetail } from '../types.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
 import '../y11n-spreadsheet.js';
+import { TOOLBAR_ITEMS, type Y11nToolbar } from '../components/y11n-toolbar.js';
+import '../components/y11n-toolbar.js';
 
 /** Sheet protection: locked by default, `unlocked` cells stay editable, structure protection for the workbook. */
 
@@ -503,6 +505,77 @@ describe('sheet protection', () => {
       expect(await said(sheet)).toBe('Cannot change names: the workbook structure is protected');
       sheet.defineName('Rate', '=0.2');
       expect(sheet.getNames().map((n) => n.name)).toEqual(['Rate']);
+    });
+  });
+
+  describe('isCommandAllowed and the toolbar', () => {
+    it('allows everything on a sheet that is not protected, and only viewing in read-only mode', async () => {
+      sheet = await createSpreadsheet();
+      sheet.setData(data({ '0:0': 'a' }));
+      await go(sheet, 'A1');
+      await type(sheet, 'b');
+      const allowed = () => TOOLBAR_ITEMS.filter((item) => sheet.isCommandAllowed(item));
+      expect(allowed()).toEqual(TOOLBAR_ITEMS.filter((item) => item !== 'redo'));
+      sheet.readOnly = true;
+      expect(allowed()).toEqual(['copy', 'autoFit', 'filter', 'reapplyFilter', 'freeze', 'find', 'names']);
+    });
+
+    it('on a protected sheet, allows writing to the selection only where it has an unlocked cell', async () => {
+      sheet = await protectedSheet();
+      const allowed = () => TOOLBAR_ITEMS.filter((item) => sheet.isCommandAllowed(item));
+      const viewing = ['copy', 'autoFit', 'filter', 'reapplyFilter', 'freeze', 'find', 'names'];
+      await go(sheet, 'A1:A2');
+      expect(allowed()).toEqual(viewing);
+      await go(sheet, 'A1:B1');
+      const writing = allowed().filter((item) => !viewing.includes(item));
+      expect(writing).toEqual([
+        'cut', 'paste', 'pasteSpecial', 'bold', 'italic', 'underline', 'strikethrough', 'fontSize', 'textColor',
+        'backgroundColor', 'textAlign', 'verticalAlign', 'wrap', 'numberFormat', 'decreaseDecimals',
+        'increaseDecimals', 'clearFormat', 'sortAscending', 'sortDescending', 'list', 'autoSum',
+      ]);
+      expect(sheet.isCommandAllowed('insertRowAbove')).toBe(false);
+      expect(sheet.isCommandAllowed('deleteColumn')).toBe(false);
+      sheet.setSheetProtection('Sheet1', { allowFilter: false });
+      expect(sheet.isCommandAllowed('filter')).toBe(false);
+      expect(sheet.isCommandAllowed('reapplyFilter')).toBe(false);
+    });
+
+    it('allows undo only when the step to undo is allowed', async () => {
+      sheet = await protectedSheet();
+      await go(sheet, 'B1');
+      await type(sheet, 'new');
+      expect(sheet.isCommandAllowed('undo')).toBe(true);
+      sheet.setCellsUnlocked(range(0, 1, 0, 1), false);
+      expect(sheet.isCommandAllowed('undo')).toBe(false);
+      expect(sheet.canUndo).toBe(true);
+    });
+
+    it('disables the toolbar controls the grid does not allow, following protection-change', async () => {
+      sheet = await protectedSheet();
+      const toolbar = document.createElement('y11n-toolbar') as Y11nToolbar;
+      document.body.appendChild(toolbar);
+      try {
+        toolbar.target = sheet;
+        await go(sheet, 'A1');
+        await new Promise((resolve) => setTimeout(resolve));
+        await toolbar.updateComplete;
+        const enabled = () =>
+          [...toolbar.shadowRoot!.querySelectorAll<HTMLElement>('[data-item]')]
+            .filter((el) => !el.matches(':disabled'))
+            .map((el) => el.getAttribute('aria-label'));
+        expect(enabled()).toEqual(['Copy', 'Fit column width', 'Filter', 'Freeze panes', 'Find', 'Name manager']);
+        sheet.setSheetProtection('Sheet1', { allowFilter: false });
+        await new Promise((resolve) => setTimeout(resolve));
+        await toolbar.updateComplete;
+        expect(enabled()).not.toContain('Filter');
+        sheet.setSheetProtection('Sheet1', null);
+        await new Promise((resolve) => setTimeout(resolve));
+        await toolbar.updateComplete;
+        expect(enabled()).toContain('Insert rows or columns');
+        expect(enabled()).toContain('Bold');
+      } finally {
+        toolbar.remove();
+      }
     });
   });
 });
