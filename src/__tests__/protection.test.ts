@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
-import type { CellData, GridData } from '../types.js';
+import type { CellData, GridData, ProtectionChangeDetail } from '../types.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
 import '../y11n-spreadsheet.js';
 
@@ -27,6 +27,45 @@ async function createSpreadsheet(rows = 20, cols = 6): Promise<Y11nSpreadsheet> 
 }
 
 const grid = (el: Y11nSpreadsheet) => el.shadowRoot!.querySelector('.ls-grid') as HTMLElement;
+const announcement = (el: Y11nSpreadsheet) => el.shadowRoot!.querySelector('[role="log"]')!.textContent!.trim();
+const raw = (el: Y11nSpreadsheet, key: string) => el.getData().get(key)?.rawValue ?? '';
+const cellEl = (el: Y11nSpreadsheet, key: string) =>
+  el.shadowRoot!.querySelector(`.ls-cell[data-key="${key}"]`) as HTMLElement;
+const editor = (el: Y11nSpreadsheet) => el.shadowRoot!.querySelector('#editor') as HTMLInputElement;
+const isEditing = (el: Y11nSpreadsheet) => (el as unknown as { _isEditing: boolean })._isEditing;
+
+/** Select like the Name Box does, and let its focus move settle before typing. */
+async function go(el: Y11nSpreadsheet, ref: string) {
+  el.goTo(ref);
+  await el.updateComplete;
+  await new Promise((resolve) => setTimeout(resolve));
+}
+
+async function type(el: Y11nSpreadsheet, text: string) {
+  await press(el, 'F2');
+  editor(el).value = text;
+  editor(el).dispatchEvent(new Event('input', { bubbles: true }));
+  await el.updateComplete;
+  editor(el).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+  await el.updateComplete;
+}
+
+/** A1:B2 filled, B1 and an empty B3 unlocked, Sheet1 protected. */
+async function protectedSheet(): Promise<Y11nSpreadsheet> {
+  const el = await createSpreadsheet();
+  el.setData(
+    data({
+      '0:0': 'a',
+      '0:1': { rawValue: 'b', unlocked: true },
+      '1:0': '1',
+      '1:1': '2',
+      '2:1': { rawValue: '', unlocked: true },
+    })
+  );
+  el.setSheetProtection('Sheet1', {});
+  await el.updateComplete;
+  return el;
+}
 const range = (r1: number, c1: number, r2: number, c2: number) => ({
   start: { row: r1, col: c1 },
   end: { row: r2, col: c2 },
@@ -46,7 +85,7 @@ describe('sheet protection', () => {
     it('stays on a cell whose value is cleared', async () => {
       sheet = await createSpreadsheet();
       sheet.setData(data({ '0:0': { rawValue: 'a', unlocked: true } }));
-      sheet.goTo('A1');
+      await go(sheet, 'A1');
       await press(sheet, 'Delete');
       expect(sheet.getData().get('0:0')).toMatchObject({ rawValue: '', unlocked: true });
     });
@@ -72,6 +111,203 @@ describe('sheet protection', () => {
       const cells = sheet.getData();
       expect(cells.get('0:1')).toMatchObject({ rawValue: 'x', unlocked: true });
       expect(cells.get('1:1')?.unlocked).toBeUndefined();
+    });
+  });
+
+  describe('API', () => {
+    it('protects and unprotects a sheet, firing protection-change', async () => {
+      sheet = await createSpreadsheet();
+      const events: ProtectionChangeDetail[] = [];
+      sheet.addEventListener('protection-change', (e) => events.push((e as CustomEvent<ProtectionChangeDetail>).detail));
+      expect(sheet.getSheetProtection('Sheet1')).toBeNull();
+      sheet.setSheetProtection('sheet1', { allowFilter: false });
+      expect(sheet.getSheetProtection('Sheet1')).toEqual({ allowFilter: false });
+      // A copy
+      sheet.getSheetProtection('Sheet1')!.allowFilter = true;
+      expect(sheet.getSheetProtection('Sheet1')).toEqual({ allowFilter: false });
+      sheet.setSheetProtection('Sheet1', null);
+      expect(sheet.getSheetProtection('Sheet1')).toBeNull();
+      expect(events).toEqual([
+        { kind: 'sheet', sheet: 'Sheet1', protection: { allowFilter: false }, structureProtected: false },
+        { kind: 'sheet', sheet: 'Sheet1', protection: null, structureProtected: false },
+      ]);
+      expect(() => sheet.setSheetProtection('Nope', {})).toThrow(RangeError);
+      expect(() => sheet.getSheetProtection('Nope')).toThrow(RangeError);
+    });
+
+    it('protects a sheet that is not shown, and keeps the protection through sheet switches and renames', async () => {
+      sheet = await createSpreadsheet();
+      sheet.addSheet('Data');
+      sheet.setSheetProtection('Data', {});
+      expect(sheet.getSheetProtection('Sheet1')).toBeNull();
+      sheet.activeSheet = 'Data';
+      expect(sheet.getSheetProtection('Data')).toEqual({});
+      sheet.renameSheet('Data', 'Rates');
+      sheet.activeSheet = 'Sheet1';
+      expect(sheet.getSheetProtection('Rates')).toEqual({});
+    });
+
+    it('drops the undo history of the sheet whose protection changes, not that of others', async () => {
+      sheet = await createSpreadsheet();
+      sheet.addSheet('Other', { activate: true });
+      sheet.setCellsUnlocked(range(0, 0, 0, 0), true);
+      await go(sheet, 'A1');
+      await type(sheet, 'x');
+      sheet.activeSheet = 'Sheet1';
+      await go(sheet, 'A1');
+      await type(sheet, 'y');
+      expect(sheet.canUndo).toBe(true);
+      sheet.setSheetProtection('Sheet1', {});
+      // Only Other's edit is left
+      expect(sheet.undo()).toBe(true);
+      expect(sheet.activeSheet).toBe('Other');
+      expect(sheet.canUndo).toBe(false);
+      expect(raw(sheet, '0:0')).toBe('');
+    });
+
+    it('unlocks and locks cells, keeping empty unlocked cells, without an undo step', async () => {
+      sheet = await createSpreadsheet();
+      sheet.setData(data({ '0:0': 'a', '1:1': { rawValue: '', format: { bold: true } } }));
+      const events: ProtectionChangeDetail[] = [];
+      sheet.addEventListener('protection-change', (e) => events.push((e as CustomEvent<ProtectionChangeDetail>).detail));
+      sheet.setCellsUnlocked(range(0, 0, 1, 1), true);
+      const cells = sheet.getData();
+      expect(cells.get('0:0')).toMatchObject({ rawValue: 'a', unlocked: true });
+      expect(cells.get('0:1')).toMatchObject({ rawValue: '', unlocked: true });
+      expect(cells.get('1:1')).toMatchObject({ format: { bold: true }, unlocked: true });
+      expect(sheet.canUndo).toBe(false);
+      sheet.setCellsUnlocked(range(0, 0, 1, 1), false);
+      const after = sheet.getData();
+      expect(after.get('0:0')).toEqual(expect.not.objectContaining({ unlocked: true }));
+      expect(after.has('0:1')).toBe(false);
+      expect(after.get('1:1')).toEqual({ rawValue: '', displayValue: '', type: 'text', format: { bold: true } });
+      expect(events.map((e) => [e.kind, e.sheet, e.range, e.unlocked])).toEqual([
+        ['cells', 'Sheet1', range(0, 0, 1, 1), true],
+        ['cells', 'Sheet1', range(0, 0, 1, 1), false],
+      ]);
+      expect(() => sheet.setCellsUnlocked(range(0, 0, 99, 0), true)).toThrow(RangeError);
+    });
+
+    it('unlocks cells on a sheet that is not shown', async () => {
+      sheet = await createSpreadsheet();
+      sheet.addSheet('Data', { rows: 5, cols: 2 });
+      sheet.setCellsUnlocked(range(4, 1, 4, 1), true, 'Data');
+      expect(sheet.getSheetData('Data').get('4:1')).toMatchObject({ unlocked: true });
+      expect(sheet.getData().has('4:1')).toBe(false);
+      expect(() => sheet.setCellsUnlocked(range(5, 0, 5, 0), true, 'Data')).toThrow(RangeError);
+    });
+  });
+
+  describe('cells on a protected sheet', () => {
+    it('refuses to edit a locked cell, also an empty one, and says the sheet is protected', async () => {
+      sheet = await protectedSheet();
+      await go(sheet, 'A1');
+      await press(sheet, 'x');
+      expect(isEditing(sheet)).toBe(false);
+      expect(announcement(sheet)).toBe('A1 is locked: Sheet1 is protected');
+      await go(sheet, 'C5');
+      await press(sheet, 'F2');
+      expect(isEditing(sheet)).toBe(false);
+    });
+
+    it('edits an unlocked cell, also an empty one', async () => {
+      sheet = await protectedSheet();
+      await go(sheet, 'B1');
+      await type(sheet, 'new');
+      expect(raw(sheet, '0:1')).toBe('new');
+      expect(sheet.getData().get('0:1')?.unlocked).toBe(true);
+      await go(sheet, 'B3');
+      await type(sheet, '5');
+      expect(raw(sheet, '2:1')).toBe('5');
+    });
+
+    it('leaves locked cells alone when clearing, pasting or filling over them, and says why', async () => {
+      sheet = await protectedSheet();
+      await go(sheet, 'A1:B2');
+      await press(sheet, 'Delete');
+      expect(raw(sheet, '0:0')).toBe('a');
+      expect(raw(sheet, '0:1')).toBe('');
+      expect(raw(sheet, '1:1')).toBe('2');
+      expect(announcement(sheet)).toBe('3 locked cells were not changed: Sheet1 is protected');
+      await go(sheet, 'A2:A3');
+      await press(sheet, 'd', { ctrlKey: true });
+      expect(raw(sheet, '2:0')).toBe('');
+      expect(announcement(sheet)).toBe('1 locked cell was not changed: Sheet1 is protected');
+    });
+
+    it('formats only the unlocked cells', async () => {
+      sheet = await protectedSheet();
+      await go(sheet, 'A1:B1');
+      sheet.toggleFormat('bold');
+      await sheet.updateComplete;
+      expect(sheet.getCellFormat('0:0')).toBeUndefined();
+      expect(sheet.getCellFormat('0:1')).toEqual({ bold: true });
+      expect(announcement(sheet)).toBe('1 locked cell was not changed: Sheet1 is protected');
+    });
+
+    it('marks locked cells and the formula bar read-only, and hides the fill handle on a locked cell', async () => {
+      sheet = await protectedSheet();
+      await go(sheet, 'A1');
+      await sheet.updateComplete;
+      expect(cellEl(sheet, '0:0').getAttribute('aria-readonly')).toBe('true');
+      expect(cellEl(sheet, '0:1').getAttribute('aria-readonly')).toBe('false');
+      expect(cellEl(sheet, '4:4').getAttribute('aria-readonly')).toBe('true');
+      expect(cellEl(sheet, '2:1').getAttribute('aria-readonly')).toBe('false');
+      expect(sheet.shadowRoot!.querySelector('.ls-fill-handle')).toBeNull();
+      const bar = sheet.shadowRoot!.querySelector('y11n-formula-bar') as unknown as { readOnly: boolean };
+      expect(bar.readOnly).toBe(true);
+      await go(sheet, 'B1');
+      await sheet.updateComplete;
+      expect(bar.readOnly).toBe(false);
+      expect(cellEl(sheet, '0:1').querySelector('.ls-fill-handle')).not.toBeNull();
+      // Unprotected: nothing is read-only
+      sheet.setSheetProtection('Sheet1', null);
+      await sheet.updateComplete;
+      expect(cellEl(sheet, '0:0').getAttribute('aria-readonly')).toBe('false');
+    });
+
+    it('marks the grid read-only when no cell of a protected sheet is unlocked', async () => {
+      sheet = await protectedSheet();
+      expect(grid(sheet).getAttribute('aria-readonly')).toBe('false');
+      sheet.setCellsUnlocked(range(0, 0, 19, 5), false);
+      await sheet.updateComplete;
+      expect(grid(sheet).getAttribute('aria-readonly')).toBe('true');
+      sheet.setCellsUnlocked(range(3, 3, 3, 3), true);
+      await sheet.updateComplete;
+      expect(grid(sheet).getAttribute('aria-readonly')).toBe('false');
+      sheet.setSheetProtection('Sheet1', null);
+      sheet.setCellsUnlocked(range(0, 0, 19, 5), false);
+      await sheet.updateComplete;
+      expect(grid(sheet).getAttribute('aria-readonly')).toBe('false');
+    });
+
+    it('cancels an edit of a cell that becomes locked', async () => {
+      sheet = await createSpreadsheet();
+      await go(sheet, 'A1');
+      await press(sheet, 'F2');
+      expect(isEditing(sheet)).toBe(true);
+      sheet.setSheetProtection('Sheet1', {});
+      await sheet.updateComplete;
+      expect(isEditing(sheet)).toBe(false);
+      expect(raw(sheet, '0:0')).toBe('');
+    });
+
+    it('says a sheet is protected when the user switches to it', async () => {
+      sheet = await createSpreadsheet();
+      sheet.addSheet('Rates');
+      sheet.setSheetProtection('Rates', {});
+      await sheet.updateComplete;
+      await press(sheet, 'PageDown', { ctrlKey: true });
+      expect(sheet.activeSheet).toBe('Rates');
+      expect(announcement(sheet)).toBe('Rates, sheet 2 of 2, protected');
+    });
+
+    it('lets programmatic changes through', async () => {
+      sheet = await protectedSheet();
+      sheet.setCellFormat('0:0', { bold: true });
+      sheet.insertRows(0);
+      expect(sheet.getCellFormat('1:0')).toEqual({ bold: true });
+      expect(raw(sheet, '1:0')).toBe('a');
     });
   });
 });

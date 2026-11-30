@@ -641,6 +641,38 @@ export interface SheetsChangeDetail {
   source: 'user' | 'programmatic';
 }
 
+/**
+ * How a sheet is protected (`setSheetProtection()`). On a protected sheet
+ * every cell is locked except those marked `unlocked`, and users cannot
+ * insert or delete rows or columns or change conditional formats.
+ * Protection is a matter of the user interface, not security: there is no
+ * password, and programmatic calls are not restricted.
+ */
+export interface SheetProtection {
+  /** Whether users can still filter (and sort, where every moved cell is unlocked). Default: true */
+  allowFilter?: boolean;
+}
+
+/** Detail for the `protection-change` event, fired after protection changed (never by a user). */
+export interface ProtectionChangeDetail {
+  /**
+   * What changed: a sheet's protection (`setSheetProtection()`), which of its
+   * cells are unlocked (`setCellsUnlocked()`), or the workbook's structure
+   * protection (`structureProtected`)
+   */
+  kind: 'sheet' | 'cells' | 'structure';
+  /** The sheet, for `sheet` and `cells`; null for `structure` */
+  sheet: string | null;
+  /** The sheet's protection after the change (null when not protected); null for `structure` */
+  protection: SheetProtection | null;
+  /** Whether the workbook's structure is protected, after the change */
+  structureProtected: boolean;
+  /** For `cells`: the cells that were unlocked or locked */
+  range?: SelectionRange;
+  /** For `cells`: whether they were unlocked (true) or locked (false) */
+  unlocked?: boolean;
+}
+
 /** A defined name: a name formulas can use for a range, a constant or a LAMBDA. */
 export interface DefinedName {
   name: string;

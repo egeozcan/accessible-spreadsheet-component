@@ -45,6 +45,8 @@ import {
   type SheetInfo,
   type SheetChangeDetail,
   type SheetsChangeDetail,
+  type SheetProtection,
+  type ProtectionChangeDetail,
   type DefinedName,
   type NamesChangeDetail,
   type FormulaFunctionOptions,
@@ -377,16 +379,18 @@ interface FilterMenuState {
 }
 
 /**
- * One sheet of the workbook. For the sheet being shown only `id` and `name`
- * are current: its data and view live in the component's own fields
- * (`_internalData`, `rows`, `_filter`, ...) and are stored here when another
- * sheet is shown.
+ * One sheet of the workbook. For the sheet being shown only `id`, `uid`,
+ * `name` and `protection` are current: its data and view live in the
+ * component's own fields (`_internalData`, `rows`, `_filter`, ...) and are
+ * stored here when another sheet is shown.
  */
 interface SheetState {
   /** Internal per-instance number (batches, tabs); `uid` is the public, stable id. */
   id: number;
   uid: string;
   name: string;
+  /** Sheet protection (`setSheetProtection()`); null when the sheet is not protected */
+  protection: SheetProtection | null;
   data: GridData;
   rows: number;
   cols: number;
@@ -406,6 +410,7 @@ function newSheetState(id: number, uid: string, name: string, data: GridData, ro
     id,
     uid,
     name,
+    protection: null,
     data,
     rows,
     cols,
@@ -535,6 +540,22 @@ export class Y11nSpreadsheet extends LitElement {
   @property({ attribute: false }) data: GridData = new Map();
   /** When true, all editing is disabled. Default: false */
   @property({ type: Boolean, attribute: 'read-only', reflect: true }) readOnly = false;
+  /**
+   * Protects the workbook's structure: users cannot add, delete, rename or
+   * move sheets, or change defined names. Programmatic calls are not
+   * restricted. Setting it fires `protection-change`. Default: false
+   */
+  @property({ type: Boolean, attribute: 'structure-protected', reflect: true })
+  get structureProtected(): boolean {
+    return this._structureProtected;
+  }
+  set structureProtected(value: boolean) {
+    const next = !!value;
+    if (next === this._structureProtected) return;
+    this._structureProtected = next;
+    this._dispatchProtectionChange({ kind: 'structure', sheet: null, protection: null });
+  }
+  private _structureProtected = false;
   /** Accessible label for the grid. Default: 'Spreadsheet' */
   @property({ type: String, attribute: 'grid-label' }) gridLabel = 'Spreadsheet';
   /** Record of custom formula functions to register, keyed by name. */
@@ -693,6 +714,10 @@ export class Y11nSpreadsheet extends LitElement {
    * dispatch to detect a listener that changed the grid reentrantly.
    */
   private _mutationCount = 0;
+  /** Bumped when a sheet's protection or its unlocked cells change */
+  private _protectionRevision = 0;
+  /** `_hasUnlockedCell()` for the sheet, data and protection it was worked out for */
+  private _unlockedCache: { key: string; value: boolean } | null = null;
   /** `_selectionSummary()` result for the selection and data it was computed for */
   private _summaryCache: { key: string; value: SelectionSummary | null } | null = null;
 
@@ -1531,6 +1556,94 @@ export class Y11nSpreadsheet extends LitElement {
     this.requestUpdate();
   }
 
+  // ─── Protection API ──────────────────────────────────
+
+  /**
+   * Protect a sheet, or with `null` stop protecting it. On a protected sheet
+   * every cell is locked except those marked `unlocked` (`setCellsUnlocked()`),
+   * and users cannot insert or delete rows or columns or change conditional
+   * formats; they can still select, copy, filter (unless `allowFilter` is
+   * false), freeze panes and resize columns. Not undoable: the sheet's undo
+   * history is dropped. Fires `protection-change`. Programmatic calls are not
+   * restricted, and there is no password: a host that must enforce it does
+   * so on its server.
+   *
+   * @throws {RangeError} If there is no sheet of that name
+   * @throws {TypeError} If `protection` is neither an object nor null
+   */
+  setSheetProtection(name: string, protection: SheetProtection | null): void {
+    const state = this._requireSheet(name, 'setSheetProtection');
+    if (protection !== null && (typeof protection !== 'object' || Array.isArray(protection))) {
+      throw new TypeError('setSheetProtection: protection must be an object or null');
+    }
+    this._syncPendingData();
+    state.protection =
+      protection === null
+        ? null
+        : protection.allowFilter === undefined
+          ? {}
+          : { allowFilter: protection.allowFilter !== false };
+    this._dropHistoryOf(state.id);
+    this._afterProtectionChange(state);
+    this._dispatchProtectionChange({ kind: 'sheet', sheet: state.name, protection: state.protection });
+  }
+
+  /**
+   * A sheet's protection (a copy), or null when it is not protected.
+   *
+   * @throws {RangeError} If there is no sheet of that name
+   */
+  getSheetProtection(name: string): SheetProtection | null {
+    const protection = this._requireSheet(name, 'getSheetProtection').protection;
+    return protection && { ...protection };
+  }
+
+  /**
+   * Mark cells as unlocked (editable while their sheet is protected) or
+   * locked again, setting or removing `CellData.unlocked`. Works whether or
+   * not the sheet is protected. Not undoable; fires `protection-change`.
+   *
+   * @param range - The cells
+   * @param unlocked - True to unlock, false to lock
+   * @param sheet - Default: the sheet being shown
+   * @throws {RangeError} If there is no such sheet or the range is outside it
+   */
+  setCellsUnlocked(range: SelectionRange, unlocked: boolean, sheet?: string): void {
+    const state = sheet === undefined ? this._activeState : this._requireSheet(sheet, 'setCellsUnlocked');
+    const active = state.id === this._activeSheetId;
+    if (active) this._syncPendingData();
+    const { start, end } = active
+      ? this._normalizeRange(range, 'setCellsUnlocked')
+      : this._normalizeRange(range, 'setCellsUnlocked', state.rows, state.cols);
+    const cells = this._sheetCells(state);
+    if (unlocked) {
+      for (let r = start.row; r <= end.row; r++) {
+        for (let c = start.col; c <= end.col; c++) {
+          const key = cellKey(r, c);
+          const cell = cells.get(key);
+          if (cell) cell.unlocked = true;
+          else cells.set(key, { rawValue: '', displayValue: '', type: 'text', unlocked: true });
+        }
+      }
+    } else {
+      for (const [key, cell] of cells) {
+        if (!cell.unlocked) continue;
+        const { row, col } = parseKey(key);
+        if (row < start.row || row > end.row || col < start.col || col > end.col) continue;
+        delete cell.unlocked;
+        if (cell.rawValue === '' && cell.spilledFrom === undefined && !keepsEmptyCell(cell)) cells.delete(key);
+      }
+    }
+    this._afterProtectionChange(state);
+    this._dispatchProtectionChange({
+      kind: 'cells',
+      sheet: state.name,
+      protection: state.protection && { ...state.protection },
+      range: { start: { ...start }, end: { ...end } },
+      unlocked: !!unlocked,
+    });
+  }
+
   // ─── Names API ───────────────────────────────────────
 
   /**
@@ -2006,7 +2119,9 @@ export class Y11nSpreadsheet extends LitElement {
     this.closeCellValues(false);
     this._switchSheetView(state, source);
     if (source !== 'programmatic') {
-      this._modeAnnouncement = `${state.name}, sheet ${this._sheets.indexOf(state) + 1} of ${this._sheets.length}`;
+      this._modeAnnouncement = `${state.name}, sheet ${this._sheets.indexOf(state) + 1} of ${this._sheets.length}${
+        state.protection !== null ? ', protected' : ''
+      }`;
     }
     return true;
   }
@@ -3975,9 +4090,85 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Read-only cells, validation, before-change ─────
 
-  /** Whether a cell is individually marked read-only (`CellData.readOnly`). */
+  /**
+   * Whether the user cannot change a cell of the sheet being shown: it is
+   * marked read-only (`CellData.readOnly`), or its sheet is protected and the
+   * cell, stored or not, is not `unlocked`. Every user change to cells asks
+   * this; programmatic calls don't.
+   */
   private _isCellLocked(key: string): boolean {
-    return this._internalData.get(key)?.readOnly === true;
+    return this._isLockedOn(this._activeState, key);
+  }
+
+  /** `_isCellLocked()` for any sheet. */
+  private _isLockedOn(state: SheetState, key: string): boolean {
+    const cell = this._sheetCells(state).get(key);
+    return cell?.readOnly === true || (state.protection !== null && cell?.unlocked !== true);
+  }
+
+  /** A sheet's cells: the component's own map for the sheet being shown. */
+  private _sheetCells(state: SheetState): GridData {
+    return state.id === this._activeSheetId ? this._internalData : state.data;
+  }
+
+  /** What to say when the user tries to change a locked cell. */
+  private _lockedCellMessage(key: string): string {
+    const ref = coordToRef(parseKey(key));
+    const state = this._activeState;
+    return state.protection !== null && !this._internalData.get(key)?.readOnly
+      ? `${ref} is locked: ${state.name} is protected`
+      : `${ref} is read-only`;
+  }
+
+  /**
+   * Whether a protected sheet being shown has a cell the user can change, for
+   * the grid's `aria-readonly`. Cached: it scans the stored cells.
+   */
+  private _hasUnlockedCell(): boolean {
+    const key = `${this._activeSheetId}:${this._mutationCount}:${this._protectionRevision}`;
+    if (this._unlockedCache?.key !== key) {
+      let value = false;
+      for (const cell of this._internalData.values()) {
+        if (cell.unlocked === true && !cell.readOnly) {
+          value = true;
+          break;
+        }
+      }
+      this._unlockedCache = { key, value };
+    }
+    return this._unlockedCache.value;
+  }
+
+  /** After a sheet's protection or unlocked cells changed: an edit of a cell that is now locked ends. */
+  private _afterProtectionChange(state: SheetState): void {
+    this._protectionRevision++;
+    if (
+      this._isEditing &&
+      this._editSheetId === state.id &&
+      this._editingCellKey !== null &&
+      this._isLockedOn(state, this._editingCellKey)
+    ) {
+      this._exitRefMode();
+      this._cancelEdit();
+    }
+    if (state.id === this._activeSheetId && state.protection?.allowFilter === false) this._closeFilterMenu(false);
+    this.requestUpdate();
+  }
+
+  private _dispatchProtectionChange(
+    detail: Omit<ProtectionChangeDetail, 'structureProtected'>
+  ): void {
+    this.dispatchEvent(
+      new CustomEvent<ProtectionChangeDetail>('protection-change', {
+        detail: {
+          ...detail,
+          protection: detail.protection && { ...detail.protection },
+          structureProtected: this._structureProtected,
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
   /** Run `validateCell`; returns the rejection message, or null if valid. */
@@ -3994,7 +4185,12 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _announceSkipped(locked: number, errors: ValidationErrorDetail['errors']): void {
     const parts: string[] = [];
-    if (locked > 0) {
+    const state = this._activeState;
+    if (locked > 0 && state.protection !== null) {
+      parts.push(
+        `${locked === 1 ? '1 locked cell was' : `${locked} locked cells were`} not changed: ${state.name} is protected`
+      );
+    } else if (locked > 0) {
       parts.push(locked === 1 ? '1 read-only cell was not changed' : `${locked} read-only cells were not changed`);
     }
     if (errors.length === 1) {
@@ -4637,7 +4833,7 @@ export class Y11nSpreadsheet extends LitElement {
   // ─── Filtering ──────────────────────────────────────
 
   /** Normalize a range given to an API method; throws if it isn't inside the grid. */
-  private _normalizeRange(range: SelectionRange, method: string): SelectionRange {
+  private _normalizeRange(range: SelectionRange, method: string, rows = this.rows, cols = this.cols): SelectionRange {
     const start = range?.start;
     const end = range?.end;
     const isIndex = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0;
@@ -4648,8 +4844,8 @@ export class Y11nSpreadsheet extends LitElement {
       start: { row: Math.min(start.row, end.row), col: Math.min(start.col, end.col) },
       end: { row: Math.max(start.row, end.row), col: Math.max(start.col, end.col) },
     };
-    if (normalized.end.row >= this.rows || normalized.end.col >= this.cols) {
-      throw new RangeError(`${method}: the range is outside the grid (${this.rows} rows, ${this.cols} columns)`);
+    if (normalized.end.row >= rows || normalized.end.col >= cols) {
+      throw new RangeError(`${method}: the range is outside the grid (${rows} rows, ${cols} columns)`);
     }
     return normalized;
   }
@@ -5946,7 +6142,7 @@ export class Y11nSpreadsheet extends LitElement {
     const { row, col } = this._selection.activeCell;
     const key = cellKey(row, col);
     if (this._isCellLocked(key)) {
-      this._modeAnnouncement = `${coordToRef({ row, col })} is read-only`;
+      this._modeAnnouncement = this._lockedCellMessage(key);
       return;
     }
 
@@ -8051,7 +8247,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
 
     if (this._isCellLocked(targetKey)) {
-      this._modeAnnouncement = `${coordToRef(parseKey(targetKey))} is read-only`;
+      this._modeAnnouncement = this._lockedCellMessage(targetKey);
       return false;
     }
     const oldValue = this._internalData.get(targetKey)?.rawValue ?? '';
@@ -8509,6 +8705,11 @@ export class Y11nSpreadsheet extends LitElement {
       background: var(--ls-readonly-cell-bg, transparent);
     }
 
+    /* On a protected sheet: the cells the user can change */
+    .ls-cell.unlocked-cell:not([aria-selected='true']) {
+      background: var(--ls-unlocked-cell-bg, transparent);
+    }
+
     .ls-cell.fill-preview {
       background: var(--ls-fill-preview-bg, rgba(26, 115, 232, 0.08));
       outline: 1px dashed var(--ls-fill-preview-border, #1a73e8);
@@ -8707,6 +8908,11 @@ export class Y11nSpreadsheet extends LitElement {
     .ls-cell.frozen-row.read-only-cell:not([aria-selected='true']),
     .ls-cell.frozen-col.read-only-cell:not([aria-selected='true']) {
       background: linear-gradient(var(--ls-readonly-cell-bg, transparent), var(--ls-readonly-cell-bg, transparent)), var(--_cell-bg);
+    }
+
+    .ls-cell.frozen-row.unlocked-cell:not([aria-selected='true']),
+    .ls-cell.frozen-col.unlocked-cell:not([aria-selected='true']) {
+      background: linear-gradient(var(--ls-unlocked-cell-bg, transparent), var(--ls-unlocked-cell-bg, transparent)), var(--_cell-bg);
     }
 
     .ls-cell.frozen-row.fill-preview,
@@ -9159,7 +9365,7 @@ export class Y11nSpreadsheet extends LitElement {
             aria-label="${this.gridLabel}"
             aria-rowcount="${this.rows + 1}"
             aria-colcount="${this.cols + 1}"
-            aria-readonly="${this.readOnly}"
+            aria-readonly="${this.readOnly || (this._activeState.protection !== null && !this._hasUnlockedCell())}"
             aria-multiselectable="true"
             style=${inlineStyle({
               '--cols': String(this.cols),
@@ -9443,9 +9649,11 @@ export class Y11nSpreadsheet extends LitElement {
     const display = this._getCellDisplay(row, c);
     const key = cellKey(row, c);
     const locked = this._isCellLocked(key);
+    const stored = this._internalData.get(key);
     const range = this._selection.range;
+    // Not on a locked cell: what it would fill starts there
     const showFillHandle =
-      !this.readOnly && !this._isEditing && row === range.end.row && c === range.end.col;
+      !this.readOnly && !this._isEditing && !locked && row === range.end.row && c === range.end.col;
     const preview = this._fillPreview;
     const inFillPreview =
       preview !== null &&
@@ -9467,7 +9675,7 @@ export class Y11nSpreadsheet extends LitElement {
 
     return html`
       <div
-        class="ls-cell ${isActive ? 'active-cell' : ''} ${isRefTarget ? 'ref-highlight' : ''} ${locked ? 'read-only-cell' : ''} ${inFillPreview ? 'fill-preview' : ''} ${filterHeader ? 'filter-header' : ''} ${cf ? this._cfClasses(cf) : ''} ${cellStyles['background-color'] ? 'has-fill' : ''} ${array ? 'array-cell' : ''} ${this._spillClasses(row, c)} ${this._frozenClasses(row, c)}"
+        class="ls-cell ${isActive ? 'active-cell' : ''} ${isRefTarget ? 'ref-highlight' : ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''} ${inFillPreview ? 'fill-preview' : ''} ${filterHeader ? 'filter-header' : ''} ${cf ? this._cfClasses(cf) : ''} ${cellStyles['background-color'] ? 'has-fill' : ''} ${array ? 'array-cell' : ''} ${this._spillClasses(row, c)} ${this._frozenClasses(row, c)}"
         role="gridcell"
         aria-colindex="${c + 2}"
         aria-selected="${isSelected}"
