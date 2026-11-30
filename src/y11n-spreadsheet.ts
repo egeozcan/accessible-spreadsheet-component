@@ -43,6 +43,7 @@ import {
   type ListConversionDetail,
   type AddSheetOptions,
   type SheetInfo,
+  type SheetSizeOptions,
   type WorkbookLoadDetail,
   type SheetChangeDetail,
   type SheetsChangeDetail,
@@ -100,7 +101,7 @@ import { sheetPrefix } from './engine/parser.js';
 import { foldCase } from './engine/values.js';
 import { nextSheetName, validateSheetName } from './utils/sheet-names.js';
 import { randomUuid } from './utils/ids.js';
-import { cloneCell, hasContent, storedCell } from './utils/cells.js';
+import { cloneCell, hasContent, sheetSizeFor, storedCell } from './utils/cells.js';
 import { ClipboardManager, computedLiteral } from './controllers/clipboard-manager.js';
 import {
   ConditionalFormatEvaluator,
@@ -368,7 +369,7 @@ interface CellUpdate {
 /** Options for `toCSV()`. */
 /** Options for `loadWorkbook()`. */
 export interface LoadWorkbookOptions {
-  /** Cells by sheet id that replace the stored ones: a local sheet's cells, which are never stored */
+  /** Cells by sheet id that replace the stored ones: a local sheet's cells, which are never stored. A sheet grows to hold them */
   sheetCells?: Record<string, GridData | Record<string, WorkbookCell>>;
   /** Keep the shown sheet, and each sheet's selection and scroll position, where the sheet still exists */
   preserveView?: boolean;
@@ -1973,7 +1974,9 @@ export class Y11nSpreadsheet extends LitElement {
       const old = previous.get(sheet.id);
       const data = this._prepareSheetData(new Map(cellEntries(sheetCells[sheet.id] ?? sheet.cells)));
       // A sheet that stays keeps its internal id, so its undo history and its tab still find it
-      const state = newSheetState(old?.id ?? this._nextSheetId++, sheet.id, sheet.name, data, sheet.rows, sheet.cols);
+      // A local sheet grows to hold the cells given for it (`sheetCells`), as `replaceSheetData()` grows it
+      const { rows, cols } = sheetSizeFor(data, sheet);
+      const state = newSheetState(old?.id ?? this._nextSheetId++, sheet.id, sheet.name, data, rows, cols);
       state.frozenRows = sheet.frozenRows ?? 0;
       state.frozenCols = sheet.frozenCols ?? 0;
       for (const [col, width] of Object.entries(sheet.colWidths ?? {})) state.colWidths.set(Number(col), this._clampWidth(width));
@@ -1982,7 +1985,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (sheet.meta) state.meta = sheet.meta;
       state.protection = sheet.protection ? { ...sheet.protection } : null;
       if (options.preserveView && old) {
-        const clamp = (c: CellCoord) => ({ row: Math.min(c.row, sheet.rows - 1), col: Math.min(c.col, sheet.cols - 1) });
+        const clamp = (c: CellCoord) => ({ row: Math.min(c.row, rows - 1), col: Math.min(c.col, cols - 1) });
         const sel = old.selection;
         state.selection = { anchor: clamp(sel.anchor), head: clamp(sel.head), active: sel.active && clamp(sel.active) };
         state.scrollTop = old.scrollTop;
@@ -2151,13 +2154,21 @@ export class Y11nSpreadsheet extends LitElement {
    * and the selection stays. Work in progress on another sheet (a paste) is
    * not disturbed.
    *
+   * The sheet takes the size given (`size.rows`, `size.cols`), shown or not,
+   * keeps its size where none is given, and grows to hold every cell of
+   * `data`. Whole-column references on any sheet (`=SUM(Data!B:B)`) end at
+   * that size, so they read every row the host gives. A sheet made smaller
+   * keeps its selection inside it. The size is this viewer's, like the rows:
+   * not emitted and not undoable.
+   *
    * @param sheetId - The sheet's id (`getSheetId()`): unlike its name, a co-editor cannot change it
+   * @param size - The sheet's rows and columns (e.g. a header row plus the rows fetched)
    * @throws {RangeError} If there is no sheet with that id
    * @throws {TypeError} If the sheet is not local (`addSheet(name, { local: true })`): a shared
    *   sheet's cells belong to the workbook, and replacing them without emitting would leave
    *   co-editors with other content
    */
-  replaceSheetData(sheetId: string, data: GridData): void {
+  replaceSheetData(sheetId: string, data: GridData, size: SheetSizeOptions = {}): void {
     const state = this._sheets.find((s) => s.uid === sheetId);
     if (!state) throw new RangeError(`replaceSheetData: there is no sheet with the id "${sheetId}"`);
     // A shared sheet's cells are the workbook's: replacing them here would leave co-editors behind
@@ -2165,6 +2176,12 @@ export class Y11nSpreadsheet extends LitElement {
       throw new TypeError(`replaceSheetData: the sheet "${state.name}" is not local; use setSheetData() or loadWorkbook() for a shared sheet`);
     }
     if (this._isShown(state)) {
+      this._syncPendingData();
+      const { rows, cols } = sheetSizeFor(data, { rows: this.rows, cols: this.cols }, size);
+      // Before the data: a recalculation of it sees the new size (`_recalcAffected`)
+      this.rows = rows;
+      this.cols = cols;
+      this._selection.setBounds(rows, cols);
       this.setData(data);
       return;
     }
@@ -2172,6 +2189,14 @@ export class Y11nSpreadsheet extends LitElement {
     const { data: next, changedKeys } = this._incomingCells(state.data, data);
     const full = state.data.size === 0;
     state.data = next;
+    const { rows, cols } = sheetSizeFor(next, state, size);
+    state.rows = rows;
+    state.cols = cols;
+    const clamp = (c: CellCoord): CellCoord => ({ row: Math.min(c.row, rows - 1), col: Math.min(c.col, cols - 1) });
+    const { anchor, head, active } = state.selection;
+    state.selection = { anchor: clamp(anchor), head: clamp(head), active: active && clamp(active) };
+    // The size bounds whole-column references, also those on other sheets: compute everything again
+    const resized = this._formulaEngine.setSheetSize(rows, cols, state.name);
     this._dropHistoryOf(state.id);
     this._bumpGeneration(state.id);
     this._mutationCount++;
@@ -2186,7 +2211,7 @@ export class Y11nSpreadsheet extends LitElement {
         cell.type = evaluated.type;
       }
     }
-    if (full || changedKeys.length === 0) {
+    if (full || changedKeys.length === 0 || resized) {
       engine.setData(next, state.name);
       this._recalcAll();
     } else {

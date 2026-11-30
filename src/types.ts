@@ -625,6 +625,17 @@ export interface AddSheetOptions {
   meta?: Record<string, unknown>;
 }
 
+/**
+ * The size to give a local sheet whose cells are replaced (`replaceSheetData()`,
+ * `HeadlessWorkbook.setSheetCells()`). Whole-column and whole-row references
+ * (`Data!B:B`) end at a sheet's size. A dimension not given keeps the sheet's
+ * size there; either way the sheet grows to hold every cell it is given.
+ */
+export interface SheetSizeOptions {
+  rows?: number;
+  cols?: number;
+}
+
 /** A sheet's id and name, as `getSheetInfo()` lists them. */
 export interface SheetInfo {
   /** Stays the same through renames and moves (`AddSheetOptions.id`) */

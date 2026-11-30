@@ -242,7 +242,7 @@ sheet.renameSheet('Sheet1', 'Summary')        // formulas that refer to it are r
 sheet.moveSheet('Summary', 0)                 // make it the first tab
 sheet.getSheetData('Orders')                  // like getData(), for any sheet
 sheet.setSheetData('Orders', data)            // like setData(), for any sheet
-sheet.replaceSheetData(sheetId, data)         // by id: a local sheet's rows (see Collaboration); emits nothing; TypeError for a shared sheet
+sheet.replaceSheetData(sheetId, data, size?)  // by id: a local sheet's rows (see Collaboration); size { rows?, cols? }; emits nothing; TypeError for a shared sheet
 sheet.setSheetMeta('Orders', { query: 'open' }) // a sheet's host data, by name or id (null removes it)
 sheet.removeSheet('Sheet2')
 
@@ -1174,7 +1174,7 @@ const book = HeadlessWorkbook.load(JSON.parse(body), {
 });
 book.cell(sheetId, 'B6');          // { key: '5:1', ref: 'B6', raw: '=SUM(B2:B4)', value: 49.5, type: 'number', display: '$49.50' }
 book.cells(sheetId, 'A1:F50');     // the cells in a range, row by row: read a large sheet a page at a time
-book.setSheetCells(sheetId, rows); // new rows for a sheet; formulas are computed again once
+book.setSheetCells(sheetId, rows, { rows: n + 1 }); // new rows for a sheet, and its size; formulas are computed again once
 book.render();                     // every sheet: { id, name, rows, cols, cells: RenderedCell[] }
 renderWorkbook(workbook, options); // the same in one call
 ```
@@ -1235,7 +1235,9 @@ server.onTransaction((tx, author) => sheet.applyRemote(tx, { author: author.name
 
 `applyRemote(transaction, { author?, onSkip? })` applies another grid's transaction (checked with `parseOperations()` first; an `OperationError` changes nothing) as `applyOperations()` would: on whichever sheet it names, shown or not, skipping what does not fit (`onSkip(op, reason)`) and ignoring operations on a local sheet's content. It is not the user's change: nothing goes into the undo history, nothing is emitted, and `read-only`, protection, read-only cells and `validateCell` do not apply. The grid stays out of the user's way: the focus stays where it is; the selection, an open edit and the scroll position follow their cells through inserted and deleted rows and columns; an edit survives a write to its cell (the user's commit comes later and wins) and is cancelled, with an assertive announcement, when its row, column or sheet is deleted. Changes that concern the user (their active cell, rows and columns of the sheet shown, a sort there, the sheet shown renamed or deleted) are announced in a polite live region of their own, at most one announcement a second ("C13 changed by Ana", "Ana inserted 2 rows above row 5"). The events of the sheet shown fire with `source: 'remote'`. A transaction that arrives during a progressive paste (a large paste or fill applied over several frames) waits for it, and `applyRemote()` returns `false`; a row or column change makes a paste still waiting for the clipboard give up, as a local one does.
 
-`replaceSheetData(sheetId, data)` gives a local sheet the rows your app fetched for this viewer (by id, so a co-editor's rename cannot misroute them): only what differs is recalculated, nothing is emitted, the changes made on that sheet leave the undo history while every other sheet keeps its own, and the selection stays. Work in progress on another sheet, such as a paste, is not disturbed.
+`replaceSheetData(sheetId, data, size?)` gives a local sheet the rows your app fetched for this viewer (by id, so a co-editor's rename cannot misroute them): only what differs is recalculated, nothing is emitted, the changes made on that sheet leave the undo history while every other sheet keeps its own, and the selection stays. Work in progress on another sheet, such as a paste, is not disturbed.
+
+The sheet is sized too, whether it is shown or not: it takes `size.rows` and `size.cols` (`SheetSizeOptions`), keeps its size where none is given, and always grows to hold every cell of `data`. Whole-column references end at a sheet's size, so `=SUM(Orders!B:B)` on another sheet reads every row you give, even while that sheet is not shown. Pass the size to make the sheet smaller when fewer rows come back (`{ rows: rows.length + 1 }` for a header row); a smaller sheet keeps its selection inside it. The size is this viewer's, like the rows: it is not emitted and not undoable. `HeadlessWorkbook.setSheetCells(sheetId, cells, size?)` sizes a sheet the same way, and the cells given to `loadWorkbook()` and `HeadlessWorkbook.load()` as `sheetCells` grow their sheets to hold them.
 
 `replaceSheetData()` throws a `TypeError` for a sheet that is not local: a shared sheet's cells are the workbook's, and replacing them without emitting would leave co-editors with other content (use `setSheetData()` or `loadWorkbook()`). A change your listener makes while a remote transaction is applied (say, on `data-change` with `source: 'remote'`) is this grid's own: it is emitted and recorded for undo like any other local change. Filters, sheet protection and read-only or unlocked flags are each reader's own and are never replicated: protection is enforced by your server (it refuses what a user may not change), and a filter is the reader's view.
 
@@ -1337,6 +1339,7 @@ import type {
   ConditionalColorStop,         // ConditionalThreshold & { color }
   ConditionalIconSetName,       // 'arrows3' | 'arrows5' | 'shapes3' | 'symbols3' | 'bars5'
   AddSheetOptions,       // { data?, rows?, cols?, index?, activate?, id?, local?, meta? }
+  SheetSizeOptions,      // { rows?, cols? }: replaceSheetData() and HeadlessWorkbook.setSheetCells()
   SheetInfo,             // { id, name, local? }
   Workbook,              // { format: 'y11n-workbook', version: 1, sheets, names?, protection?, meta? }
   WorkbookSheet,         // { id, name, rows, cols, cells, local?, frozenRows?, frozenCols?, colWidths?, filter?, conditionalFormats?, protection?, meta? }

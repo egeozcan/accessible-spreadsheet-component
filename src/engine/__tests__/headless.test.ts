@@ -122,6 +122,32 @@ describe('HeadlessWorkbook', () => {
     expect(wb.cell('s3', '0:0')?.value).toBe(120);
   });
 
+  it('grows a local sheet to the rows it is given, so whole columns read all of them', () => {
+    const rows = (n: number) => grid(Object.fromEntries(Array.from({ length: n }, (_, r) => [`${r}:0`, '10'])));
+    const total = book({
+      sheets: [
+        { id: 'local', name: 'Rows', rows: 2, cols: 1, cells: {}, local: true },
+        { id: 'sum', name: 'Sum', rows: 5, cols: 5, cells: { '0:0': { rawValue: '=SUM(Rows!A:A)' } } },
+      ],
+      names: [],
+    });
+    const wb = HeadlessWorkbook.load(total, { sheetCells: { local: rows(7) } });
+    expect(wb.sheets[0]).toMatchObject({ rows: 7, cols: 1 });
+    expect(wb.cell('sum', 'A1')?.value).toBe(70);
+    wb.setSheetCells('local', rows(40));
+    expect(wb.sheets[0]).toMatchObject({ rows: 40, cols: 1 });
+    expect(wb.cell('sum', 'A1')?.value).toBe(400);
+    // Fewer rows keep the size, unless one is given; never smaller than the cells
+    wb.setSheetCells('local', rows(3));
+    expect(wb.sheets[0]).toMatchObject({ rows: 40, cols: 1 });
+    wb.setSheetCells('local', rows(3), { rows: 4, cols: 2 });
+    expect(wb.sheets[0]).toMatchObject({ rows: 4, cols: 2 });
+    wb.setSheetCells('local', rows(9), { rows: 1 });
+    expect(wb.sheets[0]).toMatchObject({ rows: 9, cols: 2 });
+    expect(wb.cell('sum', 'A1')?.value).toBe(90);
+    expect(wb.render()[0]).toMatchObject({ rows: 9, cols: 2 });
+  });
+
   it('renders every cell with its key, reference, raw value, typed value and display', () => {
     const [data] = renderWorkbook(book());
     expect(data).toMatchObject({ id: 's1', name: 'Data', rows: 10, cols: 4 });
