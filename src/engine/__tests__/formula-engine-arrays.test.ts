@@ -647,17 +647,20 @@ describe('FormulaEngine – spilling', () => {
   });
 
   it('a spill passing over an empty cell keeps what the cell holds besides a value', () => {
-    const data = makeData({ A1: '3', C1: '=SEQUENCE(A1)' });
+    const data = makeData({ A1: '4', C1: '=SEQUENCE(A1)' });
     data.set(key('C2'), { rawValue: '', displayValue: '', type: 'text', format: { bold: true } });
     data.set(key('C3'), { rawValue: '', displayValue: '', type: 'text', readOnly: true });
+    data.set(key('C4'), { rawValue: '', displayValue: '', type: 'text', unlocked: true });
     engine.setData(data);
     engine.recalculate();
     expect(data.get(key('C2'))).toMatchObject({ displayValue: '2', spilledFrom: key('C1'), format: { bold: true } });
     expect(data.get(key('C3'))).toMatchObject({ displayValue: '3', spilledFrom: key('C1'), readOnly: true });
+    expect(data.get(key('C4'))).toMatchObject({ displayValue: '4', spilledFrom: key('C1'), unlocked: true });
 
     engine.recalculateAffected([write(data, 'A1', '1')]);
     expect(data.get(key('C2'))).toEqual({ rawValue: '', displayValue: '', type: 'text', format: { bold: true } });
     expect(data.get(key('C3'))).toEqual({ rawValue: '', displayValue: '', type: 'text', readOnly: true });
+    expect(data.get(key('C4'))).toEqual({ rawValue: '', displayValue: '', type: 'text', unlocked: true });
   });
 
   it('removes the spilled cells when the formula is deleted', () => {

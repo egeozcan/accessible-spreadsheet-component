@@ -86,6 +86,15 @@ export interface CellData {
    */
   readOnly?: boolean;
   /**
+   * Leaves the cell editable while its sheet is protected
+   * (`setSheetProtection()`), where every other cell is locked. Ignored on a
+   * sheet that is not protected; `readOnly` wins over it. Set it with
+   * `setCellsUnlocked()` or in the data. Like `readOnly`, it stays with the
+   * cell's position when its value is cleared or replaced, and moves with the
+   * cell when rows or columns are inserted or deleted, or the cells are sorted.
+   */
+  unlocked?: true;
+  /**
    * Computed, like `displayValue`: set on a formula cell whose array result
    * spills into neighbouring cells, giving the size of the spilled range
    * (the cell itself is its top-left corner).
@@ -673,20 +682,21 @@ export interface FormatChangeDetail {
 
 /**
  * Whether a cell without a value must still be stored, for what else it
- * holds: its format or read-only flag. Everything that empties or drops cells
- * (the engine when a spill moves away, clearing, removing a format, leaving
- * spilled values out of stored data) asks this, so a new per-cell flag is
+ * holds: its format, its read-only flag or its `unlocked` flag. Everything
+ * that empties or drops cells (the engine when a spill moves away, clearing,
+ * removing a format, leaving spilled values out of stored data) asks this, so a new per-cell flag is
  * added here and in `keptCellFlags()`, not at every one of those places.
  */
 export function keepsEmptyCell(cell: CellData | undefined): boolean {
-  return !!cell && (!!cell.format || !!cell.readOnly);
+  return !!cell && (!!cell.format || !!cell.readOnly || cell.unlocked === true);
 }
 
 /** What of a cell outlives its value (see `keepsEmptyCell()`), to copy onto the cell that replaces it. */
-export function keptCellFlags(cell: CellData): Pick<CellData, 'format' | 'readOnly'> {
-  const kept: Pick<CellData, 'format' | 'readOnly'> = {};
+export function keptCellFlags(cell: CellData): Pick<CellData, 'format' | 'readOnly' | 'unlocked'> {
+  const kept: Pick<CellData, 'format' | 'readOnly' | 'unlocked'> = {};
   if (cell.format) kept.format = cell.format;
   if (cell.readOnly) kept.readOnly = true;
+  if (cell.unlocked === true) kept.unlocked = true;
   return kept;
 }
 

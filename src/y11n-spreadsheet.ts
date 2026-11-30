@@ -4225,7 +4225,8 @@ export class Y11nSpreadsheet extends LitElement {
         after &&
         before.rawValue === after.rawValue &&
         formatsEqual(before.format, after.format) &&
-        !!before.readOnly === !!after.readOnly
+        !!before.readOnly === !!after.readOnly &&
+        before.unlocked === after.unlocked
       ) {
         continue;
       }
@@ -4502,7 +4503,8 @@ export class Y11nSpreadsheet extends LitElement {
           after &&
           before.rawValue === after.rawValue &&
           formatsEqual(before.format, after.format) &&
-          !!before.readOnly === !!after.readOnly
+          !!before.readOnly === !!after.readOnly &&
+          before.unlocked === after.unlocked
         ) {
           continue;
         }

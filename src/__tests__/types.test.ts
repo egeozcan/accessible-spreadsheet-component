@@ -8,6 +8,7 @@ import {
   coordToRef,
   formatNumber,
   keepsEmptyCell,
+  keptCellFlags,
   formatsEqual,
   dateSerialToDate,
   dateToSerial,
@@ -234,5 +235,15 @@ describe('keepsEmptyCell', () => {
     expect(keepsEmptyCell({ ...empty, format: { bold: true } })).toBe(true);
     expect(keepsEmptyCell({ ...empty, readOnly: true })).toBe(true);
     expect(keepsEmptyCell({ ...empty, readOnly: false })).toBe(false);
+  });
+
+  it('keeps an empty cell that is unlocked for sheet protection, and carries the flag over', () => {
+    expect(keepsEmptyCell({ ...empty, unlocked: true })).toBe(true);
+    expect(keptCellFlags({ ...empty, unlocked: true })).toEqual({ unlocked: true });
+    expect(keptCellFlags({ ...empty, rawValue: 'x', readOnly: true, unlocked: true, format: { bold: true } })).toEqual({
+      readOnly: true,
+      unlocked: true,
+      format: { bold: true },
+    });
   });
 });
