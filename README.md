@@ -106,6 +106,8 @@ With several sheets, `rows`, `cols`, `data`, `frozenRows` and `frozenCols` are t
 ```js
 sheet.getData()          // Returns a copy of the grid data (of the sheet being shown)
 sheet.setData(data)      // Replaces grid data (clears undo/redo)
+sheet.getWorkbook()      // the whole workbook as plain data to save (see Saving and loading workbooks)
+sheet.loadWorkbook(json) // checks it and replaces the whole workbook; fires workbook-load
 sheet.registerFunction('DOUBLE', (ctx, val) => Number(val) * 2)
 sheet.registerFunction('NET', (ctx, gross) => gross / 1.19, { args: ['number'] }) // called once per element of a range
 
@@ -463,9 +465,9 @@ sheet.activeSheet               // 'Summary'; B1 shows 165
 sheet.activateSheet('Orders');  // show the other sheet
 ```
 
-**What is per sheet.** Each sheet has its own data, size, selection, scroll position, column widths, frozen panes, filter and conditional formats. `data`, `rows`, `cols`, the selection and every method that takes cell keys or ranges work on the sheet being shown; `getSheetData(name)` and `setSheetData(name, data)` reach the other sheets. Defined names, custom functions and the undo history belong to the whole workbook. `addSheet(name, options)` takes the new sheet's `data`, `rows` and `cols` (default: the size of the sheet being shown), its `index` among the tabs (default: last), `activate` to show it, and its `id`.
+**What is per sheet.** Each sheet has its own data, size, selection, scroll position, column widths, frozen panes, filter and conditional formats. `data`, `rows`, `cols`, the selection and every method that takes cell keys or ranges work on the sheet being shown; `getSheetData(name)` and `setSheetData(name, data)` reach the other sheets. Defined names, custom functions and the undo history belong to the whole workbook. `addSheet(name, options)` takes the new sheet's `data`, `rows` and `cols` (default: the size of the sheet being shown), its `index` among the tabs (default: last), `activate` to show it, its `id`, `local` (see [Saving and loading workbooks](#saving-and-loading-workbooks)) and `meta`, host data saved with the sheet. `setSheetsData({ Orders: data, Rates: data2 })` replaces the data of several sheets with one recalculation.
 
-**Sheet ids.** Every sheet has an id that stays the same when it is renamed or moved, for hosts that store, sync or co-edit a workbook and need to tell sheets apart over time. It is a random UUID (the first sheet's too) unless `addSheet()` was given one in `options.id`, which must be a non-empty string no other sheet has (`TypeError` / `RangeError` otherwise). `getSheetId(name)` returns a sheet's id and `getSheetInfo()` lists `{ id, name }` for every sheet in tab order. Conditional-format rules added without an id likewise get one with a random part (`cf-1-3f9a0c2e`), so rules from different sessions don't collide.
+**Sheet ids.** Every sheet has an id that stays the same when it is renamed or moved, for hosts that store, sync or co-edit a workbook and need to tell sheets apart over time. It is a random UUID (the first sheet's too) unless `addSheet()` was given one in `options.id`, which must be a non-empty string no other sheet has (`TypeError` / `RangeError` otherwise). `getSheetId(name)` returns a sheet's id and `getSheetInfo()` lists `{ id, name }` for every sheet in tab order (with `local: true` for a local sheet). Conditional-format rules added without an id likewise get one with a random part (`cf-1-3f9a0c2e`), so rules from different sessions don't collide.
 
 **Sheet tabs.** The tabs (`<y11n-sheet-tabs>`) appear under the grid when there is more than one sheet, or always with the `sheet-tabs` attribute, which lets users add the second sheet. They are a tab list: Left / Right and Home / End move between the tabs and show each sheet as they go. F2 or a double-click renames a sheet in place (Enter commits, Escape cancels, and a name that isn't allowed shows why), Delete asks for confirmation and then deletes the sheet, and Ctrl+Shift+Left / Right moves it. A tab can also be dragged to another position: with the mouse once it has moved a little sideways, with a finger or pen after resting on it briefly. A line shows where the tab will land, and Escape during the drag puts it back. The `+` button adds a sheet, and the Sheet options menu has Rename, Delete, Move left and Move right for the active sheet. From the grid, Ctrl+PageDown / PageUp show the next / previous sheet; Alt+PageDown / PageUp do the same, since browsers keep Ctrl+PageDown / PageUp for their own tabs. In read-only mode the tabs switch sheets but don't add, rename, delete or move them.
 
@@ -485,7 +487,7 @@ sheet.addEventListener('before-sheets-change', (e) => {
 });
 ```
 
-To save a workbook, store `getSheetData(name)` for each of `sheet.sheets` (with `getSheetId(name)` to restore it through `addSheet(name, { id })`), plus `getNames()`. `getColumnWidths()`, `getFilter()` and `getConditionalFormats()` return those of the sheet being shown.
+To save and restore a whole workbook, use `getWorkbook()` and `loadWorkbook()` ([Saving and loading workbooks](#saving-and-loading-workbooks)). `getColumnWidths()`, `getFilter()` and `getConditionalFormats()` return those of the sheet being shown.
 
 ### Defined names
 
@@ -522,6 +524,33 @@ sheet.addEventListener('before-names-change', (e) => {
   if (!e.detail.names.some((n) => n.name === 'tax')) e.preventDefault();
 });
 ```
+
+### Saving and loading workbooks
+
+`getWorkbook()` gives the whole workbook as plain data to store (`JSON.stringify()` it), and `loadWorkbook()` puts it back:
+
+```js
+const saved = JSON.stringify(sheet.getWorkbook());
+// ... later, in this grid or another one
+sheet.loadWorkbook(JSON.parse(saved));
+```
+
+A workbook (`Workbook`) is `{ format: 'y11n-workbook', version: 1, sheets, names?, protection?, meta? }`. Each sheet (`WorkbookSheet`) has its `id` (the stable sheet id), `name`, `rows`, `cols`, `cells` and, when set, `frozenRows`, `frozenCols`, `colWidths` (px by column index), `filter` (`{ range, columns }`), `conditionalFormats`, `protection`, `local` and `meta`. `cells` holds what was typed or set, by `"row:col"` key: `{ rawValue, format?, readOnly? }`. Names refer to sheets by id (`{ name, refersTo, sheet }`, `sheet: null` for a name based on no sheet), so they survive renames. Computed values are never stored: no `displayValue`, no spilled values, no `spill` or `array`. Neither are the selection, scroll positions, which sheet is shown, or which rows a filter hides (worked out again on load). `meta`, on the workbook and on each sheet, is yours: any JSON object up to 64 KB, saved and loaded as it is.
+
+**Loading** checks the workbook first (`parseWorkbook()`, below) and throws a `WorkbookError` without changing anything when it isn't valid. Then an edit in progress is discarded, open dialogs close, every sheet is replaced, formulas are computed once, filters hide their rows again, the first sheet is shown and the undo history starts afresh. It fires `workbook-load` (`{ sheets, activeSheet }`). It returns `false`, and does nothing, while a paste is in progress. Options:
+
+| Option | Description |
+|--------|-------------|
+| `sheetCells` | Cells by sheet id (`GridData`, or the `cells` form), used instead of the stored ones: the cells of local sheets |
+| `preserveView` | Keep the sheet shown, and each sheet's selection and scroll position, for sheets that are still there |
+| `preserveHistory` | Keep the undo history of sheets that are still there |
+| `limits` | Bounds for the check, see below |
+
+**Local sheets** hold data your app fetches for each viewer (rows from your own database, say): add one with `addSheet(name, { local: true })` (or `local: true` in the workbook). `getWorkbook()` never stores its cells, so the saved workbook has the sheet, its formats and its `meta` (where you can keep what to fetch) but not the rows; give them to `loadWorkbook(workbook, { sheetCells: { [id]: data } })`, or later to `setSheetData()`. `getWorkbook({ omitCells: [id, ...] })` leaves out the cells of further sheets.
+
+**Checking untrusted workbooks.** `parseWorkbook(json, limits?)` (also in `y11n-spreadsheet/engine`) returns a clean copy of a workbook from anywhere: unknown fields are dropped, every known one is checked, and anything wrong throws a `WorkbookError` whose `problems` list each one with its path (`sheets[0].cells["4:2"].format.decimals`). Sheet names follow the [sheet name rules](#multiple-sheets), ids are 1 to 64 letters, digits, `_` and `-`, colours must be CSS colour values (`#rgb`, `#rrggbb`, `rgb()`, `hsl()` or a name), `decimals` 0 to 20, `fontSize` 6 to 96, a currency symbol at most 8 characters, a date pattern at most 64, and conditional formats are checked like `addConditionalFormat()` does. Default limits (`DEFAULT_WORKBOOK_LIMITS`, each can be changed through `limits`): 64 sheets, sizes up to 1,048,576 rows and 16,384 columns, 250,000 stored cells per sheet and 1,000,000 in all, 32,767 characters per value and 8,192 per formula, 10,000 names, 1,000 conditional formats per sheet, 64 KB of `meta`. A workbook of a newer `version` than this release reads is refused; older ones are brought up to date by `migrateWorkbook()`.
+
+The workbook's and the sheets' `protection` and the cells' `unlocked` are checked and, for `protection`, kept through a load and save; the grid does not act on them yet.
 
 ### Cell formats
 
@@ -682,6 +711,11 @@ sheet.addEventListener('sheets-change', (e) => {
 // The defined names changed: from code, by the user (Name Box, name manager), or when inserted or deleted rows/columns move their references
 sheet.addEventListener('names-change', (e) => {
   const { names, source } = e.detail; // names: [{ name, refersTo, sheet }]
+});
+
+// loadWorkbook() replaced the workbook
+sheet.addEventListener('workbook-load', (e) => {
+  const { sheets, activeSheet } = e.detail; // sheets: [{ id, name, local? }]
 });
 ```
 
@@ -976,6 +1010,41 @@ Drag the right border of a column header to resize the column (Escape during the
 
 With the mouse, drag the square at the bottom-right corner of the selection (the fill handle) to fill adjacent cells. A run of two or more numbers continues its linear trend (`1, 2` → `3, 4, 5`; `10, 20` → `30, 40`), a single date steps by a day, day and month names continue and wrap (`Mon` → `Tue`, `Nov, Dec` → `Jan`, keeping their case), and text ending in a number counts up (`Item 1` → `Item 2`, `Q09` → `Q10`; `Row 1, Row 3` → `Row 5`). Other text, formulas and single numbers repeat, with relative references shifted. Double-click the fill handle to fill down as far as the column to the left (or right) has data, stopping above any filled cell. From the keyboard, select the cells to continue plus the empty cells after them and press Ctrl+Alt+D (down) or Ctrl+Alt+R (right); Ctrl+D / Ctrl+R copy instead of continuing a series.
 
+### Using the engine on a server
+
+`y11n-spreadsheet/engine` is everything that works without a browser: the formula engine, the workbook format, the types and the helpers, with no custom elements, no Lit and no DOM. It runs in Node, Deno, Bun and workers, and computes a workbook exactly as the grid shows it: number formats are applied by the same code.
+
+```js
+import { HeadlessWorkbook, renderWorkbook } from 'y11n-spreadsheet/engine';
+
+const book = HeadlessWorkbook.load(JSON.parse(body), {
+  functions: { VAT: (ctx, net) => Number(net) * 0.2 }, // the custom functions your grids register
+  now: () => serialNowInTheUsersTimezone(),            // for NOW() and TODAY(); default: the server's clock
+  sheetCells: { [ordersSheetId]: rows },               // the cells of local sheets
+});
+book.cell(sheetId, 'B6');          // { key: '5:1', ref: 'B6', raw: '=SUM(B2:B4)', value: 49.5, type: 'number', display: '$49.50' }
+book.cells(sheetId, 'A1:F50');     // the cells in a range, row by row: read a large sheet a page at a time
+book.setSheetCells(sheetId, rows); // new rows for a sheet; formulas are computed again once
+book.render();                     // every sheet: { id, name, rows, cols, cells: RenderedCell[] }
+renderWorkbook(workbook, options); // the same in one call
+```
+
+`load()` checks the workbook with `parseWorkbook()` first (pass `limits` to change its bounds), so it can take a request body as it is. A rendered cell (`RenderedCell`) is `{ key, ref, raw, value, type, display, error?, spilledFrom?, spill? }`: `display` is the text the grid shows, number format applied, and `value` the value with full precision (`FormulaEngine.cellValue()`: a number, text, a boolean, `CellArray`, `{ error }` or `null`). Blank cells are left out.
+
+Checking a workbook does not bound the work of computing it: `=SEQUENCE(1000000, 10)` is a valid formula. Compute workbooks you don't trust in a `worker_threads` Worker with a timeout and `resourceLimits`, and terminate it when it runs out. The entry resolves with `import.meta.resolve('y11n-spreadsheet/engine')`, for a Worker started from source.
+
+To write values from your own data into cells so they read back exactly, use `literalCell(value, format?)`: text stays text (`00123`, `TRUE` and `=A1` included, written as a text formula), numbers keep every digit, booleans become `TRUE` / `FALSE`, a `Date` becomes a date serial with a date format, and `null` an empty cell.
+
+```js
+import { literalCell } from 'y11n-spreadsheet/engine';
+
+literalCell('00123')                  // { rawValue: '="00123"' }
+literalCell(1234.5, { bold: true })   // { rawValue: '1234.5', format: { bold: true } }
+literalCell(new Date(2026, 10, 30))   // { rawValue: '46356', format: { numberFormat: { type: 'date', datePattern: 'YYYY-MM-DD' } } }
+```
+
+Text that is an error code (`#N/A`) is the one exception: it reads back as that error, which shows the same text.
+
 ## Types
 
 All types are exported for TypeScript consumers:
@@ -1026,7 +1095,23 @@ import type {
   ConditionalThreshold,         // { type: 'min' | 'max' | 'number' | 'percent' | 'percentile', value? }
   ConditionalColorStop,         // ConditionalThreshold & { color }
   ConditionalIconSetName,       // 'arrows3' | 'arrows5' | 'shapes3' | 'symbols3' | 'bars5'
-  AddSheetOptions,       // { data?, rows?, cols?, index?, activate? }
+  AddSheetOptions,       // { data?, rows?, cols?, index?, activate?, id?, local?, meta? }
+  SheetInfo,             // { id, name, local? }
+  Workbook,              // { format: 'y11n-workbook', version: 1, sheets, names?, protection?, meta? }
+  WorkbookSheet,         // { id, name, rows, cols, cells, local?, frozenRows?, frozenCols?, colWidths?, filter?, conditionalFormats?, protection?, meta? }
+  WorkbookCell,          // { rawValue, format?, readOnly?, unlocked? }
+  WorkbookName,          // { name, refersTo, sheet: sheet id | null }
+  WorkbookLimits,        // { sheets, rows, cols, cellsPerSheet, cells, rawValueLength, formulaLength, names, conditionalFormatsPerSheet, metaBytes }
+  WorkbookProblem,       // { path, message }: one entry of WorkbookError.problems
+  WorkbookLoadDetail,    // { sheets: SheetInfo[], activeSheet }
+  LoadWorkbookOptions,   // { sheetCells?, preserveView?, preserveHistory?, limits? }
+  GetWorkbookOptions,    // { omitCells? }
+  CellValue,             // number | string | boolean | null | CellArray | { error }: FormulaEngine.cellValue()
+  RenderedCell,          // { key, ref, raw, value, type, display, error?, spilledFrom?, spill? }
+  RenderedSheet,         // { id, name, rows, cols, cells: RenderedCell[] }
+  HeadlessLoadOptions,   // { functions?, now?, sheetCells?, limits? }
+  FormulaEngineOptions,  // { now? }
+  LiteralValue,          // string | number | boolean | Date | null | undefined
   SheetChangeDetail,     // { sheet, previous, source }
   SheetsChangeDetail,    // { sheets, kind: 'add' | 'remove' | 'rename' | 'move', sheet, previous?, source }
   DefinedName,           // { name, refersTo, sheet }
@@ -1094,6 +1179,8 @@ mapFormulaReferences('=Data!A1+B2', (ref, text) => text.sheet + '$' + formatRefe
 
 ## Exports
 
+The package has two entries. `y11n-spreadsheet` registers the custom elements and exports everything. `y11n-spreadsheet/engine` exports only what works without a browser (no custom elements, no Lit, no DOM): the formula engine, `HeadlessWorkbook` and `renderWorkbook`, `parseWorkbook`, `migrateWorkbook`, `WorkbookError`, `DEFAULT_WORKBOOK_LIMITS`, `literalCell`, `displayText`, `plainNumber`, the types and every helper below except `SelectionManager`, `ClipboardManager` and `findDataEdge`. See [Using the engine on a server](#using-the-engine-on-a-server).
+
 The package also exports internal modules if you need them standalone:
 
 ```ts
@@ -1118,7 +1205,7 @@ import { foldCase } from 'y11n-spreadsheet';
 `FormulaEngine` works without the component, on one or more `GridData` maps:
 
 ```ts
-const engine = new FormulaEngine();        // starts with one sheet, 'Sheet1'
+const engine = new FormulaEngine();        // starts with one sheet, 'Sheet1'; new FormulaEngine({ now }) sets the clock of NOW() and TODAY()
 engine.setData(data);                      // the cells of the active sheet
 engine.setSheetSize(100, 26);              // bounds spills and whole-column references
 engine.addSheet('Data', otherData);
@@ -1135,6 +1222,9 @@ engine.evaluateValue('=SUM(A1:A3)')        // 6: the value instead of its text
 engine.evaluateValue('=A1:A3*2')           // a RangeValue: { values: [2, 4, 6], rows: 3, cols: 1 }
 engine.evaluateValue('=1/0')               // '#DIV/0!'
 engine.evaluateCommitted('=A1>0')          // against the results of the last recalculation: precedents are not computed again
+engine.cellValue('0:0')                    // the cell's value with full precision: 0.1 + 0.2 is 0.30000000000000004, its text '0.3'
+engine.replaceSheets([{ name: 'A', data, rows: 100, cols: 26 }], [{ name: 'tax', formula: '=0.19', sheet: 'A' }])
+                                           // every sheet and name at once, keeping custom functions
 ```
 
 `setData()`, `updateData()`, `recalculateAffected()`, `evaluate()` and `evaluateValue()` take a sheet name as an optional argument (default: the active sheet, set with `setActiveSheet()`). `<y11n-sheet-tabs>` holds no sheets itself: give it `sheets` (`[{ id, name }]`) and `activeId`, and apply the `sheet-select`, `sheet-add`, `sheet-rename`, `sheet-remove` and `sheet-move` events it fires (their detail types are exported as `SheetSelectDetail`, `SheetRenameDetail`, `SheetRemoveDetail` and `SheetMoveDetail`).
@@ -1189,7 +1279,8 @@ npm run typecheck        # TypeScript type checking
 
 ```
 src/
-  index.ts                          # Barrel exports
+  index.ts                          # Barrel exports: engine.ts plus the components
+  engine.ts                         # The DOM-free entry, y11n-spreadsheet/engine
   types.ts                          # Types & coordinate utilities
   y11n-spreadsheet.ts               # Main component
   components/
@@ -1209,7 +1300,12 @@ src/
     parser.ts                       # Formula tokenizer and parser (text to syntax tree)
     values.ts                       # Value types (RangeValue, RefValue, LambdaValue) and coercions
     functions.ts                    # Built-in functions
+    display.ts                      # What a cell shows: number formats applied, for the grid and headless alike
+    workbook.ts                     # The workbook JSON format: types, parseWorkbook, migrateWorkbook
+    headless.ts                     # HeadlessWorkbook / renderWorkbook: a workbook computed without a grid
   utils/
+    cells.ts                        # Copying cells, stored versus computed (storedCell, cloneCell)
+    literal.ts                      # literalCell: values written so they read back exactly
     delimited.ts                    # CSV/TSV parsing and serialization
     references.ts                   # Formula reference rewriting for row/column insert/delete
     list.ts                         # Lists in cells: conversion between items, list text and the stored formula
@@ -1233,7 +1329,7 @@ stories/
 npm run build  # Outputs ES module to dist/
 ```
 
-The build externalizes `lit` as a peer dependency and produces `dist/index.js` with TypeScript declarations and source maps.
+The build externalizes `lit` as a peer dependency and produces `dist/index.js` and `dist/engine.js` (code they share is in `dist/chunks/`) with TypeScript declarations. `node scripts/check-engine-dist.mjs` then loads `y11n-spreadsheet/engine` from `dist/` in plain Node and fails if it reaches Lit or defines elements; `npm run typecheck` also compiles `src/engine.ts` without the DOM library (`tsconfig.engine.json`).
 
 ## License
 
