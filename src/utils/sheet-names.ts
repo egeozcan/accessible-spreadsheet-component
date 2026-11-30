@@ -1,4 +1,5 @@
 /** Rules for sheet names, shared by the spreadsheet and its sheet tabs. */
+import { foldCase } from '../engine/values.js';
 
 /** Longest sheet name allowed (as in Excel). */
 export const MAX_SHEET_NAME_LENGTH = 31;
@@ -18,16 +19,16 @@ export function validateSheetName(name: string, others: readonly string[]): stri
   if (name.length > MAX_SHEET_NAME_LENGTH) return `A sheet name cannot be longer than ${MAX_SHEET_NAME_LENGTH} characters`;
   if (/[:\\/?*[\]]/.test(name)) return 'A sheet name cannot contain : \\ / ? * [ or ]';
   if (name.startsWith("'") || name.endsWith("'")) return 'A sheet name cannot start or end with an apostrophe';
-  const lower = name.toLowerCase();
-  if (others.some((other) => other.toLowerCase() === lower)) return `There is already a sheet named "${name}"`;
+  const lower = foldCase(name);
+  if (others.some((other) => foldCase(other) === lower)) return `There is already a sheet named "${name}"`;
   return null;
 }
 
 /** The first of `Sheet1`, `Sheet2`, ... that no sheet is named yet. */
 export function nextSheetName(existing: readonly string[]): string {
-  const taken = new Set(existing.map((n) => n.toLowerCase()));
+  const taken = new Set(existing.map(foldCase));
   for (let i = existing.length + 1; ; i++) {
     const name = `Sheet${i}`;
-    if (!taken.has(name.toLowerCase())) return name;
+    if (!taken.has(foldCase(name))) return name;
   }
 }

@@ -67,6 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Range statistics (averages, top/bottom cut-offs, duplicate counts, scale bounds) are cached per rule and recomputed only when a cell inside the rule's range changes.
   - New CSS custom properties `--ls-data-bar-color` and `--ls-data-bar-negative-color`. New exports: `ConditionalFormatEvaluator`, `normalizeConditionalRule()`, `describeCondition()`, `conditionalFormatPreset()`, `adjustRulesForStructureChange()`, `clearRulesInRange()`, `rangeToA1()`, `parseA1Range()`, `Y11nConditionalFormatDialog` and the `ConditionalFormat*` types.
 
+- `foldCase(text)`: the locale-independent case fold the engine compares text with.
+
 ### Changed
 
 - `<y11n-format-toolbar>` is now `<y11n-toolbar>` and its class `Y11nToolbar` (was `Y11nFormatToolbar`), since it is no longer only about formats. Rename the element in your markup and the import, if you use the class.
@@ -85,6 +87,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Aggregates skip a blank cell given as a single reference, as they do in ranges: `=COUNT(A1)` and `=COUNTA(A1)` are 0 for an empty `A1`, and `=AVERAGE(A1, B1)` ignores an empty cell.
 
 ### Fixed
+
+- Text comparisons that ignore case treat Turkish `İ` as `i` in every locale: `MATCH("istanbul", {"İSTANBUL"}, 0)`, `VLOOKUP`, `XMATCH`, `COUNTIF` / `SUMIF` and the other criteria functions, `=` and `<>`, `SEARCH`, `UNIQUE`, `SORT`, `SWITCH`, `TEXTSPLIT` / `TEXTBEFORE` / `TEXTAFTER`, conditional-format text and duplicate rules, and sheet and name lookups used to miss it, because `"İ".toLowerCase()` is two characters (`i` and a combining dot); wildcards such as `"İst*"` matched nothing. The dotless `ı` stays a letter of its own.
+- A sheet named `İstanbul` is found by `'istanbul'!A1` and counts as taken for `istanbul`.
+- `TEXT(x, "#,##0.00")` no longer uses the browser's number formatting, so it gives the same text everywhere (unchanged in browsers that formatted en-US as expected).
 
 - Selected cells with a background color of their own (from a format, and now from a conditional format) show the selection tint over the fill. The inline background used to hide it, leaving only the active cell's outline.
 

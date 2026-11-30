@@ -1,6 +1,6 @@
 /** Logical, information and lookup built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
 import { type Registrar, ArgumentError, asArray, checkArraySize } from './functions.js';
-import { RangeValue, flattenDeep, isErrorCode, toBoolean, toNumber } from './values.js';
+import { RangeValue, flattenDeep, foldCase, isErrorCode, toBoolean, toNumber } from './values.js';
 
 /** A captured argument error: thrown only by the function that uses the argument. */
 function used(value: unknown): unknown {
@@ -15,8 +15,8 @@ function used(value: unknown): unknown {
 function orderOf(a: unknown, b: unknown): number {
   if (typeof a === 'number' && typeof b === 'number') return a - b;
   if (typeof a === 'string' && typeof b === 'string') {
-    const x = a.toLowerCase();
-    const y = b.toLowerCase();
+    const x = foldCase(a);
+    const y = foldCase(b);
     return x < y ? -1 : x > y ? 1 : 0;
   }
   if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b);
@@ -35,7 +35,7 @@ const ERROR_NUMBERS = new Map<string, number>([
 
 /** Excel's `=` for a SWITCH match: text ignoring case, numbers and booleans by value, nothing across kinds. */
 export function sameValue(a: unknown, b: unknown): boolean {
-  if (typeof a === 'string' && typeof b === 'string') return a.toLowerCase() === b.toLowerCase();
+  if (typeof a === 'string' && typeof b === 'string') return foldCase(a) === foldCase(b);
   return typeof a === typeof b && a === b;
 }
 

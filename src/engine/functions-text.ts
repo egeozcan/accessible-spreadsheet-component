@@ -8,7 +8,7 @@ import {
   findSegment,
   wildcardSegments,
 } from './functions.js';
-import { RangeValue, flattenDeep, isErrorCode, toBoolean, toNumber, toText } from './values.js';
+import { RangeValue, flattenDeep, foldCase, isErrorCode, toBoolean, toNumber, toText } from './values.js';
 
 /** Excel's longest cell text; ARRAYTOTEXT stops building past it. */
 const MAX_TEXT = 32767;
@@ -70,13 +70,13 @@ function search(findV: unknown, withinV: unknown, startV: unknown): number {
   const from = startV === undefined ? 1 : Math.trunc(toNumber(startV));
   if (from < 1 || from > Math.max(within.length, 1)) throw new Error('#VALUE!');
   const tokens = compileWildcard(find);
-  const lowerWithin = within.toLowerCase();
   if (!tokens) {
-    const at = lowerWithin.indexOf(find.toLowerCase(), from - 1);
+    const at = foldCase(within).indexOf(foldCase(find), from - 1);
     if (at < 0) throw new Error('#VALUE!');
     return at + 1;
   }
-  return wildcardSearch(tokens, [...lowerWithin], from - 1) + 1;
+  // One code point at a time, as the pattern is folded
+  return wildcardSearch(tokens, [...within].map(foldCase), from - 1) + 1;
 }
 
 /** FIND: case-sensitive, literal; 1-based position or #VALUE!. */
@@ -105,8 +105,8 @@ function occurrences(text: string, delim: string, ignoreCase: boolean, matchEnd:
   if (delim === '') {
     for (let p = 0; p <= text.length; p++) found.push({ pos: p, len: 0 });
   } else {
-    const hay = ignoreCase ? text.toLowerCase() : text;
-    const needle = ignoreCase ? delim.toLowerCase() : delim;
+    const hay = ignoreCase ? foldCase(text) : text;
+    const needle = ignoreCase ? foldCase(delim) : delim;
     for (let p = hay.indexOf(needle); p !== -1; p = hay.indexOf(needle, p + needle.length)) {
       found.push({ pos: p, len: needle.length });
     }

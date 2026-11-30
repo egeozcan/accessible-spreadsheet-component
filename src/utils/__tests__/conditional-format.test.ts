@@ -211,6 +211,13 @@ describe('value rules', () => {
     expect(matches(values, { type: 'text', operator: 'endsWith', text: '20' })).toEqual([3]);
   });
 
+  it('folds Turkish İ in text rules and duplicates, keeping ı apart', () => {
+    const values: Cell[] = ['İSTANBUL', 'istanbul', 'ıstanbul', 'İzmir'];
+    expect(matches(values, { type: 'text', operator: 'beginsWith', text: 'ist' })).toEqual([0, 1]);
+    expect(matches(values, { type: 'text', operator: 'contains', text: 'İZ' })).toEqual([3]);
+    expect(matches(values, { type: 'duplicates' })).toEqual([0, 1]);
+  });
+
   it('tests blanks and errors', () => {
     const values: Cell[] = [1, '', '  ', { error: true }, 'x'];
     expect(matches(values, { type: 'blanks' })).toEqual([1, 2]);

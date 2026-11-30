@@ -491,7 +491,7 @@ sheet.defineName('withTax', '=LAMBDA(amount, amount * (1 + tax))');
 // In cells: =SUM(sales), =B2*(1+tax), =withTax(B5)
 ```
 
-A name is made of letters, digits, `_` and `.`, doesn't start with a digit, and can't look like a cell reference (`A1`) or be `TRUE` or `FALSE`; `defineName()` throws a `RangeError` otherwise. Names are not case-sensitive and belong to the whole workbook; defining an existing name replaces it. The leading `=` of `refersTo` is optional. References without a sheet name point to the sheet given as the third argument (default: the sheet being shown). A name that is not defined is `#NAME?`.
+A name is made of letters, digits, `_` and `.`, doesn't start with a digit, and can't look like a cell reference (`A1`) or be `TRUE` or `FALSE`; `defineName()` throws a `RangeError` otherwise. Names are not case-sensitive (Turkish `İ` matches `i`, while `ı` and `i` are different letters) and belong to the whole workbook; defining an existing name replaces it. The leading `=` of `refersTo` is optional. References without a sheet name point to the sheet given as the third argument (default: the sheet being shown). A name that is not defined is `#NAME?`.
 
 The references a name holds move when rows or columns are inserted or deleted (and move back on undo), and follow a renamed sheet. Defining, changing and removing names is not undoable, whether it is done from code or by the user, and names survive `setData()`. `names-change` (`{ names, source }`) fires after every change, including when rows or columns move a name's references and when a sheet a name is based on or refers to is renamed or removed: save the names with `getNames()` and restore them with `setNames()`. A name whose sheet was removed has `sheet: ''`: it keeps working as a constant or with sheet-qualified references, its references without a sheet name are `#REF!`, and `setNames()` restores it like that instead of basing it on another sheet.
 
@@ -765,6 +765,8 @@ Formulas start with `=`. A formula is parsed once into a syntax tree and evaluat
 | Information | `ISBLANK`, `ISNUMBER`, `ISTEXT`, `ISLOGICAL`, `ISERROR`, `ISERR`, `ISNA`, `NA` |
 
 The functions take their arguments in Excel's order. Omitted arguments use their defaults, e.g. `=XLOOKUP(75, A1:A9, B1:B9, , -1)`. Criteria in `SUMIF`/`COUNTIF`/`AVERAGEIF` and the `*IFS` functions accept operators (`">5"`, `"<>x"`) and wildcards (`*`, `?`, `~` to escape). `XLOOKUP` supports match modes `0`, `-1`, `1` (not wildcard mode `2`) and search modes `1`/`-1`, as does `XMATCH`. `XLOOKUP` returns a single value, or the whole matching row (or column) when the return range has several columns (or rows).
+
+Text that is compared ignoring case (`=` and `<>`, lookups, criteria, wildcards, `SEARCH`, `UNIQUE`, `SORT`, `SWITCH`, conditional formats, and sheet and name lookups) is compared the same way in every browser locale, and Turkish `İ` counts as `i`: `="İSTANBUL"="istanbul"` is `TRUE`, and `"İst*"` matches `istanbul`. The dotless `ı` is a letter of its own, so `"ISTANBUL"="ıstanbul"` is `FALSE`. `EXACT` and `FIND` stay case-sensitive, and `LOWER` and `UPPER` don't depend on the locale either (`LOWER("İ")` is `i` with a combining dot). The fold is exported as `foldCase(text)`.
 
 **Arrays.** Operators and single-value functions work element by element on ranges and arrays, and a result that is an array spills (see [Dynamic arrays](#dynamic-arrays)): `=A1:A3*2`, `=IF(A1:A3>1, "yes", "no")`, `=SUMPRODUCT((A1:A3>1)*A1:A3)`. `HAS`, `HASANY`, `HASALL` and `FLATTEN` are described under [Lists and arrays in cells](#lists-and-arrays-in-cells).
 
@@ -1101,6 +1103,9 @@ import { ConditionalFormatEvaluator, normalizeConditionalRule, describeCondition
 
 // The values formulas compute with: arrays, references and LAMBDA functions
 import { RangeValue, RefValue, LambdaValue } from 'y11n-spreadsheet';
+
+// How text is compared ignoring case: foldCase('İSTANBUL') === foldCase('istanbul')
+import { foldCase } from 'y11n-spreadsheet';
 ```
 
 `FormulaEngine` works without the component, on one or more `GridData` maps:

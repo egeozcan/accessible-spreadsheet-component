@@ -23,6 +23,7 @@ import {
   parseKey,
   refToCoord,
 } from '../types.js';
+import { foldCase } from '../engine/values.js';
 import { adjustFormulaForStructureChange, shiftFormulaReferences, type StructureChange } from './references.js';
 import { compareSortValues, type SortValue } from './sort.js';
 
@@ -641,7 +642,7 @@ function duplicateKey(value: SortValue): string | null {
     case 'number':
       return `n:${value.value}`;
     case 'text':
-      return value.value.trim() === '' ? null : `t:${value.value.toLowerCase()}`;
+      return value.value.trim() === '' ? null : `t:${foldCase(value.value)}`;
     case 'boolean':
       return `b:${value.value}`;
     default:
@@ -906,8 +907,8 @@ export class ConditionalFormatEvaluator {
       }
       case 'text': {
         if (isBlank(value) || value.kind === 'error') return false;
-        const hay = textOf(value).toLowerCase();
-        const needle = c.text.toLowerCase();
+        const hay = foldCase(textOf(value));
+        const needle = foldCase(c.text);
         switch (c.operator) {
           case 'contains':
             return hay.includes(needle);
