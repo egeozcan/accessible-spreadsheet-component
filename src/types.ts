@@ -754,6 +754,18 @@ export interface ApplyRemoteOptions {
   onSkip?: (op: Operation, reason: string) => void;
 }
 
+/** Options for `rejectTransaction()`. */
+export interface RejectTransactionOptions {
+  /**
+   * Why: `'stale'`, made on a workbook that changed since (a proposal is made
+   * again on the workbook as it is now); `'denied'`, not allowed (the
+   * default); `'gave-up'`, the host stopped retrying it.
+   */
+  reason?: 'stale' | 'denied' | 'gave-up';
+  /** For applied transactions: what puts back what they changed (default: their `inverse`, newest first) */
+  restore?: Operation[];
+}
+
 /**
  * Detail for the `format-change` event, fired when cell formatting is modified.
  */

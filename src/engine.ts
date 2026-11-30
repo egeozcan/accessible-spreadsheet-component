@@ -59,6 +59,7 @@ export type {
   FormatChangeDetail,
   OperationDetail,
   ApplyRemoteOptions,
+  RejectTransactionOptions,
   NumberFormatType,
   NumberFormatOptions,
   DataChangeOperation,
