@@ -10450,7 +10450,9 @@ export class Y11nSpreadsheet extends LitElement {
     }
 
     /* Visually hidden live region for screen reader announcements */
-    .sr-only {
+    /* Co-editors' changes (applyRemote()): a live region of its own, apart from the grid's two */
+    .sr-only,
+    .ls-remote-live {
       position: absolute;
       width: 1px;
       height: 1px;
@@ -10588,7 +10590,7 @@ export class Y11nSpreadsheet extends LitElement {
         <div class="sr-only" role="log" aria-live="assertive" aria-atomic="true">
           ${this._modeAnnouncement}
         </div>
-        <div class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-remote-announcements>
+        <div class="ls-remote-live" aria-live="polite" aria-atomic="true" data-remote-announcements>
           ${this._remoteAnnouncement}
         </div>
       </div>
