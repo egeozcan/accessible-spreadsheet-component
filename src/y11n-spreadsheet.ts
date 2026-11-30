@@ -43,6 +43,7 @@ import {
   type ListConversionDetail,
   type AddSheetOptions,
   type SheetInfo,
+  type WorkbookLoadDetail,
   type SheetChangeDetail,
   type SheetsChangeDetail,
   type SheetProtection,
@@ -74,10 +75,21 @@ import { parseInput } from './utils/input-parse.js';
 import { arrayToFormula, listItemsOf, listToFormula, listToText, looksLikeList, parseListText } from './utils/list.js';
 import { formatSeriesNumber, seriesFor } from './utils/series.js';
 import { FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
+import { applyDisplay, displayText, prepareCells } from './engine/display.js';
+import {
+  type Workbook,
+  type WorkbookCell,
+  type WorkbookLimits,
+  type WorkbookSheet,
+  WORKBOOK_VERSION,
+  cellEntries,
+  parseWorkbook,
+} from './engine/workbook.js';
 import { sheetPrefix } from './engine/parser.js';
 import { foldCase } from './engine/values.js';
 import { nextSheetName, validateSheetName } from './utils/sheet-names.js';
 import { randomUuid } from './utils/ids.js';
+import { cloneCell, hasContent, storedCell } from './utils/cells.js';
 import { ClipboardManager, computedLiteral } from './controllers/clipboard-manager.js';
 import {
   ConditionalFormatEvaluator,
@@ -105,34 +117,6 @@ import type { NameGoDetail, NameRemoveDetail, NameSaveDetail, Y11nNameManager } 
 import type { ToolbarAction, ToolbarItem } from './components/y11n-toolbar.js';
 
 type ChangeSource = NonNullable<DataChangeDetail['source']>;
-
-function cloneCell(cell: CellData): CellData {
-  const copy: CellData = { ...cell };
-  if (cell.format) {
-    copy.format = { ...cell.format };
-    if (cell.format.numberFormat) {
-      copy.format.numberFormat = { ...cell.format.numberFormat };
-    }
-  }
-  return copy;
-}
-
-/** Whether a cell shows something: a value of its own, or one spilled into it by another cell's formula. */
-function hasContent(cell: CellData | undefined): cell is CellData {
-  return cell !== undefined && (cell.rawValue !== '' || cell.spilledFrom !== undefined);
-}
-
-/**
- * The part of a cell that is stored rather than computed. A cell that only
- * shows a spilled value is nothing (or just its format): sorting, inserting
- * rows and replacing the data must not carry spilled values around, since the
- * formula that spills them recomputes them.
- */
-function storedCell(cell: CellData | undefined): CellData | undefined {
-  if (!cell || cell.spilledFrom === undefined || cell.rawValue !== '') return cell;
-  if (!keepsEmptyCell(cell)) return undefined;
-  return { rawValue: '', displayValue: '', type: 'text', ...keptCellFlags(cell) };
-}
 
 /**
  * Lay out a sorted list of rendered indices across `total` slots, emitting
@@ -265,6 +249,24 @@ interface CellUpdate {
 }
 
 /** Options for `toCSV()`. */
+/** Options for `loadWorkbook()`. */
+export interface LoadWorkbookOptions {
+  /** Cells by sheet id that replace the stored ones: a local sheet's cells, which are never stored */
+  sheetCells?: Record<string, GridData | Record<string, WorkbookCell>>;
+  /** Keep the shown sheet, and each sheet's selection and scroll position, where the sheet still exists */
+  preserveView?: boolean;
+  /** Keep the undo history of sheets that still exist (for a host reloading the same workbook) */
+  preserveHistory?: boolean;
+  /** Bounds for the check (`parseWorkbook()`) */
+  limits?: Partial<WorkbookLimits>;
+}
+
+/** Options for `getWorkbook()`. */
+export interface GetWorkbookOptions {
+  /** Ids of sheets whose cells are left out (local sheets' cells always are) */
+  omitCells?: string[];
+}
+
 export interface CSVExportOptions {
   /** Range to export. Default: from A1 to the last row/column that has content. */
   range?: SelectionRange;
@@ -403,6 +405,10 @@ interface SheetState {
   selection: SelectionSnapshot;
   scrollTop: number;
   scrollLeft: number;
+  /** A local sheet's cells are never stored in the workbook (`AddSheetOptions.local`) */
+  local: boolean;
+  /** Host data saved with the sheet */
+  meta?: Record<string, unknown>;
 }
 
 function newSheetState(id: number, uid: string, name: string, data: GridData, rows: number, cols: number): SheetState {
@@ -423,6 +429,7 @@ function newSheetState(id: number, uid: string, name: string, data: GridData, ro
     selection: { anchor: origin, head: origin, active: null },
     scrollTop: 0,
     scrollLeft: 0,
+    local: false,
   };
 }
 
@@ -672,6 +679,8 @@ export class Y11nSpreadsheet extends LitElement {
   private _sheets: SheetState[] = [newSheetState(1, randomUuid(), 'Sheet1', new Map(), 100, 26)];
   private _activeSheetId = 1;
   private _nextSheetId = 2;
+  /** The workbook's `meta`, kept as loaded and saved with it */
+  private _workbookMeta: Record<string, unknown> | undefined;
 
   /** Track which cell started editing for commit logic */
   private _editingCellKey: string | null = null;
@@ -1426,7 +1435,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Id and name of each sheet, in tab order. Ids stay the same through renames and moves. */
   getSheetInfo(): SheetInfo[] {
-    return this._sheets.map((s) => ({ id: s.uid, name: s.name }));
+    return this._sheets.map((s) => (s.local ? { id: s.uid, name: s.name, local: true } : { id: s.uid, name: s.name }));
   }
 
   /**
@@ -1485,6 +1494,9 @@ export class Y11nSpreadsheet extends LitElement {
     }
     if (id !== undefined && this._sheets.some((s) => s.uid === id)) {
       throw new RangeError(`addSheet: there is already a sheet with the id "${id}"`);
+    }
+    if (options.meta !== undefined && (typeof options.meta !== 'object' || options.meta === null || Array.isArray(options.meta))) {
+      throw new TypeError('addSheet: meta must be an object');
     }
     return this._addSheet(sheetName, options, 'programmatic');
   }
@@ -1644,6 +1656,211 @@ export class Y11nSpreadsheet extends LitElement {
       range: { start: { ...start }, end: { ...end } },
       unlocked: !!unlocked,
     });
+  }
+
+  /**
+   * Replace the data of several sheets (by name) with one recalculation, like
+   * `setSheetData()` for each. Changes made on those sheets leave the undo history.
+   *
+   * @throws {RangeError} If there is no sheet of one of the names (nothing is changed then)
+   */
+  setSheetsData(sheets: Record<string, GridData>): void {
+    this._syncPendingData();
+    const targets = Object.entries(sheets).map(([name, data]) => [this._requireSheet(name, 'setSheetsData'), data] as const);
+    for (const [state, data] of targets) {
+      const prepared = this._prepareSheetData(data);
+      if (state.id === this._activeSheetId) {
+        this._internalData = prepared;
+        this.data = data;
+        this._lastSyncedDataRef = data;
+      } else {
+        state.data = prepared;
+      }
+      this._dropHistoryOf(state.id);
+      this._formulaEngine.setData(prepared, state.name);
+    }
+    if (targets.length === 0) return;
+    this._dataGeneration++;
+    this._mutationCount++;
+    this._recalcAll();
+    this.requestUpdate();
+  }
+
+  // ─── Workbook API ────────────────────────────────────
+
+  /**
+   * The whole workbook as plain data to save (`JSON.stringify()` it): every
+   * sheet in tab order with its stored cells, size, frozen panes, column
+   * widths, filter and conditional formats, the defined names, and `meta`.
+   * Computed values, spilled values, the selection, scroll positions and the
+   * sheet shown are not part of it. Local sheets' cells are left out.
+   *
+   * @param options.omitCells - Ids of further sheets whose cells to leave out
+   */
+  getWorkbook(options: GetWorkbookOptions = {}): Workbook {
+    this._syncPendingData();
+    this._stashSheet(this._activeState);
+    const omit = new Set(options.omitCells ?? []);
+    const workbook: Workbook = {
+      format: 'y11n-workbook',
+      version: WORKBOOK_VERSION,
+      sheets: this._sheets.map((s) => this._workbookSheet(s, s.local || omit.has(s.uid))),
+    };
+    const idOf = new Map(this._sheets.map((s) => [foldCase(s.name), s.uid]));
+    const names = this.getNames().map((n) => ({ name: n.name, refersTo: n.refersTo, sheet: idOf.get(foldCase(n.sheet)) ?? null }));
+    if (names.length > 0) workbook.names = names;
+    if (this._structureProtected) workbook.protection = { structure: true };
+    if (this._workbookMeta) workbook.meta = JSON.parse(JSON.stringify(this._workbookMeta)) as Record<string, unknown>;
+    return workbook;
+  }
+
+  /**
+   * Replace the whole workbook with a saved one (`getWorkbook()`, or JSON
+   * from anywhere: it is checked with `parseWorkbook()` first). An edit or
+   * dialog that is open is cancelled. Formulas are computed once, filters
+   * hide their rows again, and the first sheet is shown. Fires `workbook-load`.
+   *
+   * @param workbook - The workbook, as data or parsed JSON
+   * @param options - Cells for local sheets (`sheetCells`, by sheet id), and whether to keep the view and the undo history
+   * @returns False when it couldn't be loaded right now (a paste is in progress)
+   * @throws {WorkbookError} If it is not a valid workbook (nothing is changed then)
+   * @throws {RangeError} If `sheetCells` names a sheet the workbook doesn't have
+   */
+  loadWorkbook(workbook: unknown, options: LoadWorkbookOptions = {}): boolean {
+    const wb = parseWorkbook(workbook, options.limits);
+    const sheetCells = options.sheetCells ?? {};
+    for (const id of Object.keys(sheetCells)) {
+      if (!wb.sheets.some((s) => s.id === id)) throw new RangeError(`loadWorkbook: there is no sheet with the id "${id}"`);
+    }
+    if (this._pasteInProgress) return false;
+    this._syncPendingData();
+    if (this._isEditing) {
+      // Discarded without moving the focus: the load may come from a control outside the grid
+      this._refMode = false;
+      this._isEditing = false;
+      this._editingCellKey = null;
+      this._editListMode = false;
+      this._validationMessage = '';
+    }
+    this._closeFilterMenu(false);
+    this._closePasteSpecial(false);
+    this.closeConditionalFormatManager(false);
+    this.closeCellValues(false);
+    this.closeNameManager(false);
+    this._fillPreview = null;
+    this._stashSheet(this._activeState);
+
+    const previous = new Map(this._sheets.map((s) => [s.uid, s]));
+    const shownUid = this._activeState.uid;
+    const states = wb.sheets.map((sheet) => {
+      const old = previous.get(sheet.id);
+      const data = this._prepareSheetData(new Map(cellEntries(sheetCells[sheet.id] ?? sheet.cells)));
+      // A sheet that stays keeps its internal id, so its undo history and its tab still find it
+      const state = newSheetState(old?.id ?? this._nextSheetId++, sheet.id, sheet.name, data, sheet.rows, sheet.cols);
+      state.frozenRows = sheet.frozenRows ?? 0;
+      state.frozenCols = sheet.frozenCols ?? 0;
+      for (const [col, width] of Object.entries(sheet.colWidths ?? {})) state.colWidths.set(Number(col), this._clampWidth(width));
+      state.cfRules = sheet.conditionalFormats ?? [];
+      state.local = !!sheet.local;
+      if (sheet.meta) state.meta = sheet.meta;
+      state.protection = sheet.protection ? { ...sheet.protection } : null;
+      if (options.preserveView && old) {
+        const clamp = (c: CellCoord) => ({ row: Math.min(c.row, sheet.rows - 1), col: Math.min(c.col, sheet.cols - 1) });
+        const sel = old.selection;
+        state.selection = { anchor: clamp(sel.anchor), head: clamp(sel.head), active: sel.active && clamp(sel.active) };
+        state.scrollTop = old.scrollTop;
+        state.scrollLeft = old.scrollLeft;
+      }
+      return state;
+    });
+    const nameOf = new Map(wb.sheets.map((s) => [s.id, s.name]));
+    this._formulaEngine.replaceSheets(
+      states.map((s) => ({ name: s.name, data: s.data, rows: s.rows, cols: s.cols })),
+      // A name whose sheet is unknown keeps no sheet: its unqualified references are #REF!
+      (wb.names ?? []).map((n) => ({ name: n.name, formula: n.refersTo, sheet: (n.sheet !== null && nameOf.get(n.sheet)) || '' }))
+    );
+
+    const active = (options.preserveView && states.find((s) => s.uid === shownUid)) || states[0];
+    this._sheets = states;
+    this._activeSheetId = active.id;
+    this._workbookMeta = wb.meta;
+    this.structureProtected = wb.protection?.structure === true;
+    const kept = new Set(states.map((s) => s.id));
+    this._undoStack = options.preserveHistory ? this._undoStack.filter((b) => b.sheetId === undefined || kept.has(b.sheetId)) : [];
+    this._redoStack = options.preserveHistory ? this._redoStack.filter((b) => b.sheetId === undefined || kept.has(b.sheetId)) : [];
+    this._loadSheet(active);
+    this._lastSyncedDataRef = this.data;
+    this._dataGeneration++;
+    this._mutationCount++;
+    this._recalcAll();
+
+    // Which rows a filter hides is worked out again from the loaded values
+    wb.sheets.forEach((sheet, i) => {
+      if (!sheet.filter) return;
+      const state = states[i];
+      const criteria = new Map(sheet.filter.columns.map((c) => [c.col, new Set(c.values)]));
+      const filter = this._evaluateFilter(sheet.filter.range, criteria, state.data, state.rows);
+      if (state === active) this._filter = filter;
+      else state.filter = filter;
+    });
+    this._filterRevision++;
+    const cell = this._selection.activeCell;
+    if (this._isRowHidden(cell.row)) {
+      const visible = { row: this._nearestVisibleRow(cell.row), col: cell.col };
+      this._selection.setSelection(visible, visible, null);
+    }
+    this._summaryCache = null;
+
+    const bar = this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar');
+    bar?.resetDraft();
+    bar?.resetNameBox();
+    this.dispatchEvent(
+      new CustomEvent<WorkbookLoadDetail>('workbook-load', {
+        detail: { sheets: this.getSheetInfo(), activeSheet: active.name },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    this._dispatchSelectionChange();
+    this.requestUpdate();
+    this.updateComplete.then(() => {
+      if (this._activeSheetId !== active.id || !this._grid) return;
+      this._grid.scrollTop = active.scrollTop;
+      this._grid.scrollLeft = active.scrollLeft;
+    });
+    return true;
+  }
+
+  /** A sheet as `getWorkbook()` stores it (call `_stashSheet()` for the shown sheet first). */
+  private _workbookSheet(state: SheetState, omitCells: boolean): WorkbookSheet {
+    const sheet: WorkbookSheet = { id: state.uid, name: state.name, rows: state.rows, cols: state.cols, cells: {} };
+    if (state.local) sheet.local = true;
+    if (!omitCells) {
+      for (const [key, cell] of state.data) {
+        const stored = storedCell(cell);
+        if (!stored) continue;
+        const out: WorkbookCell = { rawValue: stored.rawValue };
+        // Through JSON: no undefined fields, nothing shared with the grid
+        const format = stored.format && (JSON.parse(JSON.stringify(stored.format)) as CellFormat);
+        if (format && Object.keys(format).length > 0) out.format = format;
+        if (stored.readOnly) out.readOnly = true;
+        if (stored.unlocked) out.unlocked = true;
+        if (out.rawValue === '' && !out.format && !out.readOnly && !out.unlocked) continue;
+        sheet.cells[key] = out;
+      }
+    }
+    if (state.frozenRows > 0) sheet.frozenRows = state.frozenRows;
+    if (state.frozenCols > 0) sheet.frozenCols = state.frozenCols;
+    const widths = [...state.colWidths].filter(([col]) => col < state.cols).sort((a, b) => a[0] - b[0]);
+    if (widths.length > 0) sheet.colWidths = Object.fromEntries(widths.map(([col, w]) => [String(col), w]));
+    if (state.filter) {
+      const { range, columns } = this._filterInfo(state.filter);
+      sheet.filter = { range, columns };
+    }
+    if (state.cfRules.length > 0) sheet.conditionalFormats = state.cfRules.map(cloneConditionalRule);
+    if (state.protection) sheet.protection = { ...state.protection };
+    if (state.meta) sheet.meta = JSON.parse(JSON.stringify(state.meta)) as Record<string, unknown>;
+    return sheet;
   }
 
   // ─── Names API ───────────────────────────────────────
@@ -2028,29 +2245,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Cells for a sheet that is not being shown: copies, with literal values displayed and formulas left to the engine. */
   private _prepareSheetData(data: GridData | undefined): GridData {
-    const out: GridData = new Map();
-    if (!data) return out;
-    for (const [key, cell] of data) {
-      const stored = storedCell(cell);
-      if (!stored) continue;
-      const copy = cloneCell(stored);
-      delete copy.spill;
-      delete copy.array;
-      if (copy.rawValue.startsWith('=')) {
-        // Computed (and number-formatted) by the next recalculation
-        copy.displayValue = '';
-        copy.type = 'text';
-      } else {
-        const evaluated = this._formulaEngine.evaluate(copy.rawValue);
-        copy.type = evaluated.type;
-        copy.displayValue =
-          evaluated.type === 'number' && copy.format?.numberFormat
-            ? formatNumber(Number(copy.rawValue), copy.format.numberFormat)
-            : evaluated.displayValue;
-      }
-      out.set(key, copy);
-    }
-    return out;
+    return prepareCells(this._formulaEngine, data);
   }
 
   /** Keep the view of the sheet being shown, before another one replaces it. */
@@ -2198,6 +2393,8 @@ export class Y11nSpreadsheet extends LitElement {
     const cols = Math.max(1, Math.round(options.cols ?? this.cols));
     const uid = options.id ?? randomUuid();
     const state = newSheetState(this._nextSheetId++, uid, name, this._prepareSheetData(options.data), rows, cols);
+    state.local = !!options.local;
+    if (options.meta) state.meta = JSON.parse(JSON.stringify(options.meta)) as Record<string, unknown>;
     const index = Math.max(0, Math.min(Math.trunc(options.index ?? this._sheets.length), this._sheets.length));
     const sheets = [...this._sheets];
     sheets.splice(index, 0, state);
@@ -3686,7 +3883,16 @@ export class Y11nSpreadsheet extends LitElement {
       this._recalcAffected(changedKeys);
       this._applyNumberFormatsToKeys(new Set(changedKeys));
     } else {
-      // Full reset: first load or complete replacement
+      // Full reset: first load or complete replacement. Literals are displayed
+      // from their raw value, as on every other sheet (`prepareCells`), not from
+      // whatever display the caller's copy carries.
+      for (const cell of this._internalData.values()) {
+        if (!cell.rawValue.startsWith('=')) {
+          const evaluated = this._formulaEngine.evaluate(cell.rawValue);
+          cell.displayValue = evaluated.displayValue;
+          cell.type = evaluated.type;
+        }
+      }
       this._formulaEngine.setData(this._internalData);
       this._recalcAll();
     }
@@ -3735,10 +3941,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (!data) continue;
       for (const key of keys) {
         const cell = data.get(key);
-        if (cell && cell.type === 'number' && cell.format?.numberFormat) {
-          const plain = this._formulaEngine.resultFor(key, cell.rawValue, name).displayValue;
-          cell.displayValue = formatNumber(Number(plain), cell.format.numberFormat);
-        }
+        if (cell) applyDisplay(this._formulaEngine, key, cell, name);
       }
     }
   }
@@ -3777,16 +3980,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Apply number formatting to a single cell using rawValue for robustness */
   private _applyNumberFormatToCell(key: string, cell: CellData): void {
-    if (cell.type === 'number' && cell.format?.numberFormat) {
-      cell.displayValue = formatNumber(this._plainNumber(key, cell), cell.format.numberFormat);
-    }
-  }
-
-  /** The number a number cell holds, whatever its display format: typed, computed, or spilled into it. */
-  private _plainNumber(key: string, cell: CellData): number {
-    return cell.rawValue.startsWith('=') || cell.spilledFrom !== undefined
-      ? Number(this._formulaEngine.resultFor(key, cell.rawValue).displayValue)
-      : Number(cell.rawValue);
+    applyDisplay(this._formulaEngine, key, cell);
   }
 
   // ─── Cell Access ────────────────────────────────────
@@ -3812,21 +4006,14 @@ export class Y11nSpreadsheet extends LitElement {
   private _setCellRaw(key: string, rawValue: string): void {
     const existing = this._internalData.get(key);
     const evaluated = this._formulaEngine.evaluate(rawValue, key);
-
-    // Apply number format to display value if the cell has one and the value is numeric
-    let displayValue = evaluated.displayValue;
-    const numFmt = existing?.format?.numberFormat;
-    if (numFmt && evaluated.type === 'number') {
-      displayValue = formatNumber(Number(evaluated.displayValue), numFmt);
-    }
-
     const cell: CellData = {
       rawValue,
-      displayValue,
+      displayValue: evaluated.displayValue,
       type: evaluated.type,
       format: existing?.format,
       ...(existing && keptCellFlags(existing)),
     };
+    applyDisplay(this._formulaEngine, key, cell);
     this._internalData.set(key, cell);
   }
 
@@ -4109,16 +4296,8 @@ export class Y11nSpreadsheet extends LitElement {
         return;
       }
     }
-    // Re-apply number format to display value
-    if (cell.type === 'number' && cell.format?.numberFormat) {
-      // For formula cells, get the unformatted result from the engine
-      // (displayValue may already be formatted, e.g., "$1,234.50")
-      cell.displayValue = formatNumber(this._plainNumber(cellId, cell), cell.format.numberFormat);
-    } else if (cell.type === 'number' && !cell.format?.numberFormat) {
-      // Remove number formatting — show the plain result
-      const evaluated = this._formulaEngine.resultFor(cellId, cell.rawValue);
-      cell.displayValue = evaluated.displayValue;
-    }
+    // The number in its new format, or plain when the format went
+    if (cell.type === 'number') cell.displayValue = displayText(this._formulaEngine, cellId, cell);
   }
 
   private _executeUserBatch(batch: CommandBatch): void {
@@ -4997,8 +5176,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** The displayed value a filter compares for a cell. */
-  private _filterValue(row: number, col: number): string {
-    return this._internalData.get(cellKey(row, col))?.displayValue ?? '';
+  private _filterValue(row: number, col: number, data: GridData = this._internalData): string {
+    return data.get(cellKey(row, col))?.displayValue ?? '';
   }
 
   /**
@@ -5006,25 +5185,35 @@ export class Y11nSpreadsheet extends LitElement {
    * column out. A cell that holds several values matches when any one of
    * them is kept, so a list can be filtered by its items.
    */
-  private _rowMatches(row: number, criteria: Map<number, Set<string>>, ignoreCol = -1): boolean {
+  private _rowMatches(
+    row: number,
+    criteria: Map<number, Set<string>>,
+    ignoreCol = -1,
+    data: GridData = this._internalData
+  ): boolean {
     for (const [col, values] of criteria) {
       if (col === ignoreCol) continue;
-      const array = this._internalData.get(cellKey(row, col))?.array;
+      const array = data.get(cellKey(row, col))?.array;
       if (array) {
         if (!arrayScalars(array).some((item) => values.has(arrayItemText(item)))) return false;
-      } else if (!values.has(this._filterValue(row, col))) {
+      } else if (!values.has(this._filterValue(row, col, data))) {
         return false;
       }
     }
     return true;
   }
 
-  /** A filter with the rows it hides worked out from the current data. */
-  private _evaluateFilter(range: SelectionRange, criteria: Map<number, Set<string>>): FilterState {
+  /** A filter with the rows it hides worked out from the current data (of the sheet shown, unless given). */
+  private _evaluateFilter(
+    range: SelectionRange,
+    criteria: Map<number, Set<string>>,
+    data: GridData = this._internalData,
+    rows = this.rows
+  ): FilterState {
     const hidden = new Set<number>();
     if (criteria.size > 0) {
-      for (let r = range.start.row + 1; r <= Math.min(range.end.row, this.rows - 1); r++) {
-        if (!this._rowMatches(r, criteria)) hidden.add(r);
+      for (let r = range.start.row + 1; r <= Math.min(range.end.row, rows - 1); r++) {
+        if (!this._rowMatches(r, criteria, -1, data)) hidden.add(r);
       }
     }
     return { range: { start: { ...range.start }, end: { ...range.end } }, criteria, hidden };

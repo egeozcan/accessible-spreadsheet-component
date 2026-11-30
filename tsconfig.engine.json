@@ -1,0 +1,14 @@
+{
+  // The engine entry (`y11n-spreadsheet/engine`) runs in Node and workers: it is
+  // compiled here without the DOM library and without @types, so a DOM global
+  // (document, window, crypto, ...) reached from it fails to compile.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2021"],
+    "types": [],
+    "noEmit": true,
+    "paths": {}
+  },
+  "include": [],
+  "files": ["src/engine.ts"]
+}

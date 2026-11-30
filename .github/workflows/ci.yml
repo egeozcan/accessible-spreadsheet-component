@@ -29,7 +29,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck (src, tests, e2e, stories)
+      - name: Typecheck (src, tests, e2e, stories; the engine entry without the DOM)
         run: npm run typecheck
 
       - name: Typecheck (library build config)
@@ -41,4 +41,5 @@ jobs:
       - name: Build
         run: npm run build
 
-      # TODO(W1): node scripts/check-engine-dist.mjs once the engine entry exists.
+      - name: Engine entry loads in plain Node
+        run: node scripts/check-engine-dist.mjs

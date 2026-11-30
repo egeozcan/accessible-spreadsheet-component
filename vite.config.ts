@@ -7,12 +7,19 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   build: {
     lib: {
-      entry: resolve(__dirname, 'src/index.ts'),
+      // `engine` is the DOM-free entry (`y11n-spreadsheet/engine`); what both share goes into chunks/
+      entry: {
+        index: resolve(__dirname, 'src/index.ts'),
+        engine: resolve(__dirname, 'src/engine.ts'),
+      },
       formats: ['es'],
-      fileName: 'index',
+      fileName: (_format, name) => `${name}.js`,
     },
     rolldownOptions: {
       external: /^lit/,
+      output: {
+        chunkFileNames: 'chunks/[name]-[hash].js',
+      },
     },
   },
   test: {

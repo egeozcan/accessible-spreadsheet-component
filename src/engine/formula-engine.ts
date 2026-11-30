@@ -1,6 +1,7 @@
 import {
   type CellArray,
   type CellData,
+  type CellValue,
   type FormulaArgumentKind,
   type FormulaContext,
   type FormulaFunction,
@@ -268,6 +269,21 @@ export function isValidName(name: string): boolean {
   return !/^(true|false)$/i.test(name);
 }
 
+/** Options for `new FormulaEngine()`. */
+export interface FormulaEngineOptions {
+  /** The current date and time as a date serial (days since 1899-12-30), for NOW() and TODAY() */
+  now?: () => number;
+}
+
+/** A sheet as `FormulaEngine.replaceSheets()` takes it. */
+export interface EngineSheetInput {
+  name: string;
+  data: GridData;
+  /** Grid size, which bounds spills and whole-column references. Default: the largest grid */
+  rows?: number;
+  cols?: number;
+}
+
 export class FormulaEngine {
   private _functions: Map<string, FunctionEntry> = new Map();
   private _builtinFunctionNames: Set<string> = new Set();
@@ -325,9 +341,14 @@ export class FormulaEngine {
    */
   changes: Map<string, Set<string>> = new Map();
 
-  constructor() {
+  /**
+   * @param options.now - The current date and time as a date serial, for
+   *   NOW() and TODAY() (default: the local wall-clock time). A server passes
+   *   the time in the workbook's timezone, so its results match the users'.
+   */
+  constructor(options: FormulaEngineOptions = {}) {
     this._active = this._createSheet('Sheet1', new Map());
-    this._registerBuiltins();
+    this._registerBuiltins(options.now);
     this._builtinFunctionNames = new Set(this._functions.keys());
   }
 
@@ -487,6 +508,36 @@ export class FormulaEngine {
   }
 
   /**
+   * Replace every sheet and defined name at once, keeping the registered
+   * functions. The first sheet becomes the active one. Call `recalculate()`
+   * afterwards.
+   *
+   * @param sheets - The sheets in order; names must be unique ignoring case
+   * @param names - Defined names; `sheet` is the name of the sheet their unqualified references point to
+   * @throws {Error} If there are no sheets, or two have the same name
+   */
+  replaceSheets(sheets: EngineSheetInput[], names: Array<{ name: string; formula: string; sheet?: string }> = []): void {
+    if (sheets.length === 0) throw new Error('A workbook needs at least one sheet');
+    const seen = new Set<string>();
+    for (const sheet of sheets) {
+      if (seen.has(foldCase(sheet.name))) throw new Error(`Sheet already exists: ${sheet.name}`);
+      seen.add(foldCase(sheet.name));
+    }
+    this._sheets = [];
+    this._sheetsByName.clear();
+    this._sheetsById.clear();
+    this._nextSheetId = 1;
+    for (const sheet of sheets) {
+      this._createSheet(sheet.name, sheet.data);
+      this.setSheetSize(sheet.rows ?? MAX_ROWS, sheet.cols ?? MAX_COLS, sheet.name);
+    }
+    this._active = this._sheets[0];
+    this._reset();
+    this.changes = new Map();
+    this.setNames(names);
+  }
+
+  /**
    * Set a sheet's grid size, which whole-column/row references and spills are bounded by.
    *
    * @returns Whether the size changed
@@ -620,6 +671,33 @@ export class FormulaEngine {
   }
 
   // ─── Evaluation API ─────────────────────────────────
+
+  /**
+   * A cell's value with its type and full precision (its display text is
+   * rounded to 15 digits): a literal as it reads, a formula's result as the
+   * last recalculation computed it, a spilled value, or `null` for a blank
+   * cell. A formula that was not computed yet is evaluated without
+   * recording anything.
+   *
+   * @param key - Cell key in `"row:col"` format
+   * @param sheet - Sheet name (default: the active sheet)
+   */
+  cellValue(key: string, sheet?: string): CellValue {
+    const s = this._sheet(sheet);
+    const { row, col } = parseKey(key);
+    const id = cellId(s, row, col);
+    const raw = s.data.get(key)?.rawValue ?? '';
+    if (raw === '') {
+      const anchor = this._ghosts.get(id);
+      const full = anchor === undefined ? undefined : this._results.get(anchor)?.full;
+      if (anchor === undefined || !full) return null;
+      return toCellValue(full.get(row - idRow(anchor), col - idCol(anchor)));
+    }
+    if (!raw.startsWith('=')) return toCellValue(literalValue(raw));
+    let result = this._results.get(id);
+    if (!result || result.raw !== raw) result = this._evaluateRaw(raw, undefined, s.name, { row, col });
+    return result.error !== undefined ? { error: result.error } : toCellValue(result.value);
+  }
 
   /**
    * The unformatted result of a cell's raw value: for a formula, the result
@@ -2736,7 +2814,7 @@ export class FormulaEngine {
     return { rows: 1, cols: 1 };
   }
 
-  private _registerBuiltins(): void {
+  private _registerBuiltins(now: (() => number) | undefined): void {
     const registrar: Registrar = {
       def: (name, spec, fn, opts) => {
         this._functions.set(name, { fn, ...parseKinds(spec), arity: opts?.arity, volatile: opts?.volatile });
@@ -2746,7 +2824,7 @@ export class FormulaEngine {
         this._functions.set(name, { agg: fn, kinds: [], repeat: ['a'], propagate: opts?.propagate });
       },
     };
-    registerPureBuiltins(registrar);
+    registerPureBuiltins(registrar, now);
 
     // ADDRESS(row, column, [abs], [a1], [sheet]): the text of a cell reference
     registrar.def('ADDRESS', 'nnnnt', (_ctx, row, col, abs?, _a1?, sheet?) => {
@@ -2766,6 +2844,19 @@ export class FormulaEngine {
       if (!this._functions.has(name)) this._functions.set(name, { kinds: [], repeat: ['a'], fn: () => 0 });
     }
   }
+}
+
+/** A value as `cellValue()` reports it: errors as `{ error }`, arrays as `CellArray`, blank as null. */
+function toCellValue(value: unknown): CellValue {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'number') {
+    if (Number.isNaN(value)) return { error: '#VALUE!' };
+    return Number.isFinite(value) ? value : { error: '#NUM!' };
+  }
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') return isErrorCode(value) ? { error: value } : value;
+  if (value instanceof RangeValue) return toCellArray(value);
+  return { error: '#VALUE!' };
 }
 
 /**

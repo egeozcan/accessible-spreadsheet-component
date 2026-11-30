@@ -178,7 +178,7 @@ export function defineLocale(tag: string, def: Omit<LocaleDefinition, 'tag'>): L
   }
   if (f.arrayCol === f.arrayRow) throw new RangeError('The array column and row separators must differ');
   if (def.number.decimal === def.number.group) throw new RangeError('The decimal and thousands separators must differ');
-  const locale = deepFreeze(structuredClone({ ...def, tag }));
+  const locale = deepFreeze(JSON.parse(JSON.stringify({ ...def, tag })) as LocaleDefinition);
   registry.set(tag.toLowerCase(), locale);
   return locale;
 }

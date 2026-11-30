@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Saving and loading whole workbooks: `getWorkbook()` gives every sheet (stored cells, size, frozen panes, column widths, filter, conditional formats), the defined names and host `meta` as plain JSON-ready data (`Workbook`), and `loadWorkbook(workbook, { sheetCells, preserveView, preserveHistory, limits })` puts it back with one recalculation, re-filtering and a `workbook-load` event. Computed values, the selection and the sheet shown are not stored; names refer to sheets by id.
+  - `parseWorkbook(json, limits?)` checks a workbook from outside and returns a clean copy, or throws a `WorkbookError` listing every problem with its path. Bounded sizes, counts and lengths (`DEFAULT_WORKBOOK_LIMITS`), CSS colour values only, keys checked as own properties. `migrateWorkbook()` is the version chain; a newer version is refused.
+  - Local sheets: `addSheet(name, { local: true })` for data the host fills per viewer. `getWorkbook()` never stores their cells; `loadWorkbook(wb, { sheetCells })` takes them. `addSheet(name, { meta })` keeps host data with a sheet, and `getSheetInfo()` marks local sheets.
+  - `setSheetsData({ name: data, ... })` replaces several sheets with one recalculation.
+- `y11n-spreadsheet/engine`: a second entry with everything that works without a browser (the formula engine, the workbook format, the types and helpers), with no custom elements, Lit or DOM, for Node, workers and servers. The main entry still exports everything.
+  - `HeadlessWorkbook.load(workbook, { functions, now, sheetCells, limits })` and `renderWorkbook()` compute a workbook and give each cell as the grid shows it (`RenderedCell`: `key`, `ref`, `raw`, typed `value`, `type`, `display`, `error`, spill fields), by cell, by range (`cells(sheetId, 'A1:F50')`) or all at once. `setSheetCells()` replaces a sheet's cells.
+  - `new FormulaEngine({ now })` sets the clock NOW() and TODAY() read, so a server can compute in the users' timezone. `engine.cellValue(key, sheet)` gives a cell's value with full precision (`CellValue`); `engine.replaceSheets(sheets, names)` replaces every sheet and name, keeping custom functions.
+  - `literalCell(value, format?)` writes host data so it reads back exactly: `00123`, `TRUE` and `=A1` stay text, numbers keep every digit, dates become a serial with a date format.
+  - `displayText()` and `plainNumber()`: the display rules the grid uses.
+
 - The toolbar, now `<y11n-toolbar>`, covers what the grid can do, wires itself to a grid, and shows only the controls you choose.
   - `target` (or the `for` attribute with the grid's id) connects it: the controls show the state of the selection, follow undo, the filter, frozen panes and read-only mode, and act on the selection. Without a target it works as before: it shows its properties and fires events.
   - New controls: undo and redo; cut, copy, paste and Paste Special; vertical alignment and wrap; a Number format select with decrease / increase decimals; Insert and Delete menus for rows and columns; fit column width; sort ascending / descending; filter and reapply filter; list in cell; AutoSum; a Freeze panes menu; find; the name manager.
@@ -99,6 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Aggregates skip a blank cell given as a single reference, as they do in ranges: `=COUNT(A1)` and `=COUNTA(A1)` are 0 for an empty `A1`, and `=AVERAGE(A1, B1)` ignores an empty cell.
 
 ### Fixed
+
+- `setData()` on an empty grid (and the first `data` assignment) kept the `displayValue` and `type` the caller's copy carried for literal cells, so `'95'` given as `type: 'text'` stayed text and its number format never applied; they are now derived from `rawValue`, as `setSheetData()` and later `setData()` calls already did.
 
 - The grid, toolbar, sheet tabs and rule manager work under a strict Content-Security-Policy (`style-src 'self'` without `'unsafe-inline'`). Their inline styles (column widths, frozen panes, virtual-scroll spacers, cell formats, conditional-format bars, meters and icons, color indicators, the tab drop indicator) were set as `style` attributes, which such a policy refuses, so the grid collapsed into one column. They are now set through the CSSOM.
 - Saved data can no longer crash the grid: a number format with `decimals` outside 0..20 is clamped instead of throwing during recalculation, and a formula with a very long operator chain (`=1+1+1+…`, tens of thousands deep) or over 8192 characters is `#ERROR!` instead of overflowing the stack.

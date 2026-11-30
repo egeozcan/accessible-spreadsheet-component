@@ -9,7 +9,7 @@ import {
 import { parseDelimited, quoteDelimitedField } from '../utils/delimited.js';
 import { shiftFormulaReferences } from '../utils/references.js';
 import { arrayToFormula } from '../utils/list.js';
-import { ERROR_CODE_LIST } from '../engine/parser.js';
+import { literalFor } from '../utils/literal.js';
 
 /** Maps the index of a pasted row to the grid row it goes to (-1 drops it). */
 export type RowMapper = (index: number) => number;
@@ -53,21 +53,6 @@ function transposeRows<T>(rows: T[][], empty: () => T): T[][] {
  * ClipboardManager - Handles copy, cut, and paste operations
  * using the system clipboard API with TSV and HTML table formats.
  */
-/**
- * What to write into a cell so it holds a computed value as a value. Text
- * that would be read back as something else (`00456` as a number, `TRUE`,
- * `#N/A`, `=A1`) is written as a text formula, `="00456"`, so it stays text.
- */
-function literalFor(value: string, type: CellData['type']): string {
-  if (type !== 'text' || value === '') return value;
-  const readsAsOther =
-    value.startsWith('=') ||
-    (value.trim() !== '' && !isNaN(Number(value))) ||
-    /^(true|false)$/i.test(value) ||
-    ERROR_CODE_LIST.includes(value);
-  return readsAsOther ? `="${value.replace(/"/g, '""')}"` : value;
-}
-
 /**
  * What to write into a cell so it holds what `cell` computed (or what was
  * spilled into it): several values as an array constant, anything else as a literal.

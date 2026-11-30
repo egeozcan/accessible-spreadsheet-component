@@ -23,6 +23,20 @@ import {
   toText,
 } from './values.js';
 
+/**
+ * Serial of the local wall-clock time: what NOW() gives unless the engine
+ * was given a clock. Computed from date fields rather than a timestamp
+ * difference, so the timezone offset in effect in 1899 (often a non-whole-hour
+ * local mean time) doesn't skew the result.
+ */
+function localNowSerial(): number {
+  const now = new Date();
+  return (
+    dateToSerial(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()) +
+    now.getMilliseconds() / 86_400_000
+  );
+}
+
 /** A captured argument error; the function rethrows it only if it uses the argument. */
 export class ArgumentError {
   constructor(readonly code: string) {}
@@ -662,7 +676,7 @@ function splitText(text: string, delimiters: string[], ignoreCase: boolean): str
   return out;
 }
 
-export function registerPureBuiltins(reg: Registrar): void {
+export function registerPureBuiltins(reg: Registrar, now: () => number = localNowSerial): void {
   const { def, agg } = reg;
   registerMathBuiltins(reg);
   registerStatsBuiltins(reg);
@@ -1401,33 +1415,9 @@ export function registerPureBuiltins(reg: Registrar): void {
     return Math.round(diff / (1000 * 60 * 60 * 24));
   });
 
-  def(
-    'NOW',
-    'n',
-    () => {
-      // Serial of the local wall-clock time. Computed from date fields rather
-      // than a timestamp difference, so the timezone offset in effect in 1899
-      // (often a non-whole-hour local mean time) doesn't skew the result.
-      const now = new Date();
-      return (
-        dateToSerial(
-          now.getFullYear(), now.getMonth(), now.getDate(),
-          now.getHours(), now.getMinutes(), now.getSeconds()
-        ) + now.getMilliseconds() / 86_400_000
-      );
-    },
-    { volatile: true }
-  );
+  def('NOW', 'n', () => now(), { volatile: true });
 
-  def(
-    'TODAY',
-    'n',
-    () => {
-      const now = new Date();
-      return dateToSerial(now.getFullYear(), now.getMonth(), now.getDate());
-    },
-    { volatile: true }
-  );
+  def('TODAY', 'n', () => Math.floor(now()), { volatile: true });
 
   def('YEAR', 'n', (_ctx, serial) => serialArg(serial).getUTCFullYear());
   def('MONTH', 'n', (_ctx, serial) => serialArg(serial).getUTCMonth() + 1);

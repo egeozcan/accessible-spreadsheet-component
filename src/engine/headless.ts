@@ -1,0 +1,232 @@
+/**
+ * A workbook computed without a grid: what a server uses to read a saved
+ * workbook (for an AI assistant, an export, a check). It computes and
+ * displays every cell exactly as `<y11n-spreadsheet>` does, through the same
+ * engine and `display.ts`.
+ *
+ * Validation does not bound compute: a legal formula like
+ * `=SEQUENCE(1000000, 10)` is expensive. Run it in a `worker_threads`
+ * Worker with a timeout and `resourceLimits` when the workbook is untrusted.
+ */
+import {
+  type CellData,
+  type CellValue,
+  type FormulaFunction,
+  type FormulaFunctionOptions,
+  type GridData,
+  type SelectionRange,
+  coordToRef,
+  parseKey,
+  refToCoord,
+} from '../types.js';
+import { parseA1Range } from '../utils/conditional-format.js';
+import { applyDisplay, prepareCells } from './display.js';
+import { FormulaEngine } from './formula-engine.js';
+import { type WorkbookCell, type WorkbookLimits, cellEntries, parseWorkbook } from './workbook.js';
+
+/** A sheet's cells as given to `load({ sheetCells })` or `setSheetCells()`: a `GridData` map or the JSON form. */
+export type SheetCellsInput = GridData | Record<string, WorkbookCell>;
+
+/** A custom function, as `registerFunction()` takes it. */
+export type HeadlessFunction = FormulaFunction | { fn: FormulaFunction; options?: FormulaFunctionOptions };
+
+/** Options for `HeadlessWorkbook.load()` and `renderWorkbook()`. */
+export interface HeadlessLoadOptions {
+  /** Custom functions, by name: the same ones the grids register, or results differ */
+  functions?: Record<string, HeadlessFunction>;
+  /** The current date and time as a date serial, for NOW() and TODAY() (default: the local time) */
+  now?: () => number;
+  /** Cells by sheet id that replace the stored ones (a local sheet's cells, which are never stored) */
+  sheetCells?: Record<string, SheetCellsInput>;
+  /** Bounds for `parseWorkbook()`, which checks the workbook first */
+  limits?: Partial<WorkbookLimits>;
+}
+
+/** One cell as the grid would show it. */
+export interface RenderedCell {
+  /** `"row:col"` */
+  key: string;
+  /** `"A1"` */
+  ref: string;
+  /** The stored raw value (`''` for a cell that shows a spilled value) */
+  raw: string;
+  /** The value with full precision (`FormulaEngine.cellValue()`) */
+  value: CellValue;
+  type: CellData['type'];
+  /** The text the grid shows, number format applied */
+  display: string;
+  /** The error code, when `type` is `'error'` */
+  error?: string;
+  /** For a cell that shows a spilled value: the key of the formula that spills it */
+  spilledFrom?: string;
+  /** For a formula that spills: the size of the range */
+  spill?: { rows: number; cols: number };
+}
+
+/** A sheet as `render()` gives it: every cell that shows something or is stored, row by row. */
+export interface RenderedSheet {
+  id: string;
+  name: string;
+  rows: number;
+  cols: number;
+  cells: RenderedCell[];
+}
+
+interface HeadlessSheet {
+  id: string;
+  name: string;
+  rows: number;
+  cols: number;
+}
+
+function compareKeys(a: string, b: string): number {
+  const pa = parseKey(a);
+  const pb = parseKey(b);
+  return pa.row - pb.row || pa.col - pb.col;
+}
+
+export class HeadlessWorkbook {
+  private constructor(
+    private readonly _engine: FormulaEngine,
+    private readonly _sheets: HeadlessSheet[]
+  ) {}
+
+  /**
+   * Check a workbook (`parseWorkbook()`, so it can come straight from JSON)
+   * and compute it.
+   *
+   * @param json - A `Workbook`, or anything that should be one
+   * @throws {WorkbookError} If it is not a valid workbook
+   * @throws {RangeError} If a `sheetCells` id is not a sheet of the workbook
+   */
+  static load(json: unknown, options: HeadlessLoadOptions = {}): HeadlessWorkbook {
+    const workbook = parseWorkbook(json, options.limits);
+    const engine = new FormulaEngine({ now: options.now });
+    for (const [name, entry] of Object.entries(options.functions ?? {})) {
+      if (typeof entry === 'function') engine.registerFunction(name, entry);
+      else engine.registerFunction(name, entry.fn, entry.options);
+    }
+    const sheetCells = options.sheetCells ?? {};
+    for (const id of Object.keys(sheetCells)) {
+      if (!workbook.sheets.some((s) => s.id === id)) throw new RangeError(`load: there is no sheet with the id "${id}"`);
+    }
+    const sheets = workbook.sheets.map((s) => ({ id: s.id, name: s.name, rows: s.rows, cols: s.cols }));
+    const nameOf = new Map(workbook.sheets.map((s) => [s.id, s.name]));
+    engine.replaceSheets(
+      workbook.sheets.map((s) => ({
+        name: s.name,
+        data: prepareCells(engine, cellEntries(sheetCells[s.id] ?? s.cells)),
+        rows: s.rows,
+        cols: s.cols,
+      })),
+      // A name whose sheet is unknown keeps no sheet: its unqualified references are #REF!
+      (workbook.names ?? []).map((n) => ({
+        name: n.name,
+        formula: n.refersTo,
+        sheet: (n.sheet !== null && nameOf.get(n.sheet)) || '',
+      }))
+    );
+    const book = new HeadlessWorkbook(engine, sheets);
+    book._recalculate();
+    return book;
+  }
+
+  /** The sheets in tab order. */
+  get sheets(): Array<{ id: string; name: string; rows: number; cols: number }> {
+    return this._sheets.map((s) => ({ ...s }));
+  }
+
+  /**
+   * Replace a sheet's cells (a local sheet's rows, fetched again), then
+   * recalculate once.
+   *
+   * @throws {RangeError} If there is no sheet with that id
+   */
+  setSheetCells(sheetId: string, cells: SheetCellsInput): void {
+    const sheet = this._require(sheetId, 'setSheetCells');
+    this._engine.setData(prepareCells(this._engine, cellEntries(cells)), sheet.name);
+    this._recalculate();
+  }
+
+  /**
+   * One cell, by key (`"2:0"`) or reference (`"A3"`); null when it is blank.
+   *
+   * @throws {RangeError} If there is no sheet with that id, or the cell is not a key or reference
+   */
+  cell(sheetId: string, cell: string): RenderedCell | null {
+    const sheet = this._require(sheetId, 'cell');
+    let key = cell;
+    if (!/^\d+:\d+$/.test(cell)) {
+      let coord;
+      try {
+        coord = refToCoord(cell);
+      } catch {
+        throw new RangeError(`cell: "${cell}" is neither a cell key nor a reference`);
+      }
+      key = `${coord.row}:${coord.col}`;
+    }
+    const data = this._engine.getSheetData(sheet.name).get(key);
+    return data ? this._render(sheet, key, data) : null;
+  }
+
+  /**
+   * The cells of a sheet that show something or are stored, row by row; with
+   * a range (`"A1:C20"` or a `SelectionRange`), only those inside it, so a
+   * large sheet can be read a page at a time.
+   *
+   * @throws {RangeError} If there is no sheet with that id, or the range is not one
+   */
+  cells(sheetId: string, range?: SelectionRange | string): RenderedCell[] {
+    const sheet = this._require(sheetId, 'cells');
+    const area = typeof range === 'string' ? parseA1Range(range) : range;
+    if (range !== undefined && !area) throw new RangeError(`cells: "${String(range)}" is not a range`);
+    const out: Array<[string, CellData]> = [];
+    for (const [key, cell] of this._engine.getSheetData(sheet.name)) {
+      if (area) {
+        const { row, col } = parseKey(key);
+        if (row < area.start.row || row > area.end.row || col < area.start.col || col > area.end.col) continue;
+      }
+      out.push([key, cell]);
+    }
+    out.sort(([a], [b]) => compareKeys(a, b));
+    return out.map(([key, cell]) => this._render(sheet, key, cell));
+  }
+
+  /** Every sheet with every cell, as the grid shows them. */
+  render(): RenderedSheet[] {
+    return this._sheets.map((s) => ({ ...s, cells: this.cells(s.id) }));
+  }
+
+  private _require(sheetId: string, method: string): HeadlessSheet {
+    const sheet = this._sheets.find((s) => s.id === sheetId);
+    if (!sheet) throw new RangeError(`${method}: there is no sheet with the id "${sheetId}"`);
+    return sheet;
+  }
+
+  private _recalculate(): void {
+    this._engine.recalculate();
+    for (const sheet of this._sheets) {
+      for (const [key, cell] of this._engine.getSheetData(sheet.name)) applyDisplay(this._engine, key, cell, sheet.name);
+    }
+  }
+
+  private _render(sheet: HeadlessSheet, key: string, cell: CellData): RenderedCell {
+    const rendered: RenderedCell = {
+      key,
+      ref: coordToRef(parseKey(key)),
+      raw: cell.rawValue,
+      value: this._engine.cellValue(key, sheet.name),
+      type: cell.type,
+      display: cell.displayValue,
+    };
+    if (cell.type === 'error') rendered.error = cell.displayValue;
+    if (cell.spilledFrom !== undefined) rendered.spilledFrom = cell.spilledFrom;
+    if (cell.spill) rendered.spill = { ...cell.spill };
+    return rendered;
+  }
+}
+
+/** Compute a workbook and give every sheet with every cell, as the grid shows them. */
+export function renderWorkbook(workbook: unknown, options?: HeadlessLoadOptions): RenderedSheet[] {
+  return HeadlessWorkbook.load(workbook, options).render();
+}

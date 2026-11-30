@@ -213,6 +213,7 @@ const SYNC_EVENTS = [
   'structure-change',
   'sheet-change',
   'protection-change',
+  'workbook-load',
 ];
 
 // Letters and digits in the icons are drawn as paths: text in a button would
