@@ -464,6 +464,25 @@ function inRange(range: SelectionRange, row: number, col: number): boolean {
   return row >= range.start.row && row <= range.end.row && col >= range.start.col && col <= range.end.col;
 }
 
+/** Apply `fn` to every formula in conditional-format rules; returns the same array when nothing changes. */
+export function mapRuleFormulas(
+  rules: readonly ConditionalFormatRule[],
+  fn: (formula: string) => string
+): readonly ConditionalFormatRule[] {
+  let changed = false;
+  const next = rules.map((rule) => {
+    const json = JSON.stringify(rule);
+    if (!json.includes('"=')) return rule;
+    const mapped = JSON.parse(json, (_key, value) =>
+      typeof value === 'string' && value.startsWith('=') ? fn(value) : value
+    ) as ConditionalFormatRule;
+    if (JSON.stringify(mapped) === json) return rule;
+    changed = true;
+    return mapped;
+  });
+  return changed ? next : rules;
+}
+
 /**
  * The rules after rows or columns are inserted or deleted. A rule's range
  * moves with its cells like a range reference and grows when rows/columns are

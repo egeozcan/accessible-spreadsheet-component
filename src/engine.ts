@@ -8,7 +8,7 @@
  * library, `src/__tests__/engine-entry.test.ts` walks its imports, and
  * `scripts/check-engine-dist.mjs` loads the built file in plain Node.
  */
-export { FormulaEngine, RangeValue, RefValue, LambdaValue, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
+export { FormulaEngine, RangeValue, RefValue, LambdaValue, isValidName } from './engine/formula-engine.js';
 export type { FormulaEngineOptions, EngineSheetInput } from './engine/formula-engine.js';
 export { HeadlessWorkbook, renderWorkbook } from './engine/headless.js';
 export type { HeadlessLoadOptions, HeadlessFunction, RenderedCell, RenderedSheet, SheetCellsInput } from './engine/headless.js';
@@ -98,6 +98,8 @@ export {
   mapFormulaReferences,
   formatReference,
   renameNameInFormula,
+  renameSheetInFormula,
+  shiftIndex,
 } from './utils/references.js';
 export type { StructureChange, ReferenceScope } from './utils/references.js';
 export { listToFormula, arrayToFormula, listItemsOf, listToText, parseListText, looksLikeList } from './utils/list.js';
@@ -127,3 +129,38 @@ export {
   HIGHLIGHT_STYLES,
 } from './utils/conditional-format.js';
 export type { ConditionalFormatSource } from './utils/conditional-format.js';
+export {
+  isSequenced,
+  parseOperations,
+  transformOperation,
+  transformContext,
+  invertOperation,
+  OperationError,
+  DEFAULT_OPERATION_LIMITS,
+} from './collab/operations.js';
+export type {
+  Operation,
+  LwwOperation,
+  SequencedOperation,
+  CellWrite,
+  SetCellsOperation,
+  SetColumnWidthsOperation,
+  SetFrozenOperation,
+  SetConditionalFormatsOperation,
+  SetSheetMetaOperation,
+  StructureOperation,
+  SortOperation,
+  AddSheetOperation,
+  RemoveSheetOperation,
+  RenameSheetOperation,
+  MoveSheetOperation,
+  SetNameOperation,
+  RemoveNameOperation,
+  RenameNameOperation,
+  Transaction,
+  TransactionSource,
+  OperationLimits,
+  TransformContext,
+} from './collab/operations.js';
+export { applyOperations } from './collab/apply.js';
+export type { ApplyOptions } from './collab/apply.js';
