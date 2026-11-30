@@ -60,6 +60,8 @@ export type {
   OperationDetail,
   ApplyRemoteOptions,
   RejectTransactionOptions,
+  Collaborator,
+  PresenceChangeDetail,
   NumberFormatType,
   NumberFormatOptions,
   DataChangeOperation,

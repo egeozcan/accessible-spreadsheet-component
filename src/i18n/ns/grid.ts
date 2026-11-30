@@ -300,6 +300,22 @@ export interface GridStrings {
   statusCount: Message;
   statusSum: Message;
 
+  // ─── Presence (co-editors' cells and Alt+Shift+P) ───
+  /** The name tag on a co-editor's cell: `{name}` is the first one there, `{count}` how many more */
+  presenceTag: Message;
+  /** After a cell's value, read on landing there: `{names}` is a list of co-editors' names ("Ana and Bo") */
+  presenceHere: Message;
+  /** The same, for co-editors editing that cell */
+  presenceEditing: Message;
+  /** Alt+Shift+P with nobody else in the workbook */
+  presenceNobody: Message;
+  /** Alt+Shift+P, one sentence per co-editor: `{sheet}` is a sheet name, `{ref}` a cell reference */
+  presencePosition: Message;
+  /** The same, for one who is editing */
+  presencePositionEditing: Message;
+  /** The same, for one on a sheet this grid does not have */
+  presencePositionUnknown: Message;
+
   // ─── Clipboard ───
   cutStale: Message;
   cutBusy: Message;
@@ -557,6 +573,13 @@ export const gridEn: GridStrings = {
   statusAverage: 'Average: {value}',
   statusCount: 'Count: {value}',
   statusSum: 'Sum: {value}',
+  presenceTag: { zero: '{name}', one: '{name} +{count}', other: '{name} +{count}' },
+  presenceHere: { one: ', {names} is here', other: ', {names} are here' },
+  presenceEditing: { one: ', {names} is editing', other: ', {names} are editing' },
+  presenceNobody: 'No one else is here',
+  presencePosition: '{name}: {sheet} {ref}.',
+  presencePositionEditing: '{name}: {sheet} {ref}, editing.',
+  presencePositionUnknown: '{name}: on a sheet not shown here.',
 
   cutStale: 'Cut not applied because the data changed',
   cutBusy: 'Cut not applied because another change is in progress',
@@ -802,6 +825,13 @@ export const gridTr: GridStrings = {
   statusAverage: 'Ortalama: {value}',
   statusCount: 'Sayı: {value}',
   statusSum: 'Toplam: {value}',
+  presenceTag: { zero: '{name}', one: '{name} +{count}', other: '{name} +{count}' },
+  presenceHere: { one: ', {names} burada', other: ', {names} buradalar' },
+  presenceEditing: { one: ', {names} düzenliyor', other: ', {names} düzenliyorlar' },
+  presenceNobody: 'Burada başka kimse yok',
+  presencePosition: '{name}: {sheet} {ref}.',
+  presencePositionEditing: '{name}: {sheet} {ref}, düzenliyor.',
+  presencePositionUnknown: '{name}: burada gösterilmeyen bir sayfada.',
 
   cutStale: 'Veriler değiştiği için kesme uygulanmadı',
   cutBusy: 'Başka bir değişiklik sürdüğü için kesme uygulanmadı',
