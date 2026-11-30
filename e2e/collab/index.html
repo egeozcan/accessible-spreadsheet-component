@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>y11n-spreadsheet co-editing</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; padding: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    h2 { font-size: 1rem; margin-bottom: 8px; }
+    .pane { height: 420px; border: 1px solid #ccc; }
+    y11n-spreadsheet { width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <!-- Two grids wired to each other: what one emits, the other applies (e2e/collab.spec.ts) -->
+  <section>
+    <h2 id="a-label">Grid A</h2>
+    <div class="pane"><y11n-spreadsheet id="a" grid-label="Grid A" rows="40" cols="8"></y11n-spreadsheet></div>
+  </section>
+  <section>
+    <h2 id="b-label">Grid B</h2>
+    <div class="pane"><y11n-spreadsheet id="b" grid-label="Grid B" rows="40" cols="8"></y11n-spreadsheet></div>
+  </section>
+
+  <script type="module">
+    import '/src/index.ts';
+
+    const a = document.getElementById('a');
+    const b = document.getElementById('b');
+    const workbook = {
+      format: 'y11n-workbook',
+      version: 1,
+      sheets: [
+        {
+          id: 'main',
+          name: 'Main',
+          rows: 40,
+          cols: 8,
+          cells: {
+            '0:0': { rawValue: 'Item' },
+            '0:1': { rawValue: 'Qty' },
+            '1:0': { rawValue: 'Pen' },
+            '1:1': { rawValue: '12' },
+            '2:0': { rawValue: 'Ink' },
+            '2:1': { rawValue: '30' },
+            '3:1': { rawValue: '=SUM(B2:B3)' },
+          },
+        },
+      ],
+    };
+    await customElements.whenDefined('y11n-spreadsheet');
+    a.loadWorkbook(workbook);
+    b.loadWorkbook(workbook);
+    // The wire: each grid's operations go to the other, as a server would relay them
+    a.addEventListener('operation', (e) => b.applyRemote(e.detail.transaction, { author: 'Ana' }));
+    b.addEventListener('operation', (e) => a.applyRemote(e.detail.transaction, { author: 'Bo' }));
+    window.collabReady = true;
+  </script>
+</body>
+</html>

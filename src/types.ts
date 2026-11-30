@@ -1,4 +1,5 @@
 import type { LocaleDefinition } from './locale/locale.js';
+import type { Operation, Transaction } from './collab/operations.js';
 import { numberToText } from './engine/values.js';
 
 /**
@@ -245,7 +246,7 @@ export interface DataChangeDetail {
   /** Array of cell updates, each with a cell key and new raw value */
   updates: Array<{ id: string; value: string }>;
   /** What triggered the change */
-  source?: 'user' | 'undo' | 'redo' | 'programmatic';
+  source?: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
   /** The type of operation that caused the change */
   operation?: DataChangeOperation;
 }
@@ -329,7 +330,7 @@ export interface StructureChangeDetail {
   /** Number of rows/columns inserted or deleted */
   count: number;
   /** What triggered the change */
-  source: 'user' | 'undo' | 'redo' | 'programmatic';
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }
 
 /** Sort order: `'ascending'` (A to Z, smallest first) or `'descending'`. */
@@ -362,7 +363,7 @@ export interface SortDetail {
   /** Whether the range's first row was kept in place as a header */
   hasHeader: boolean;
   /** What triggered the sort */
-  source: 'user' | 'undo' | 'redo' | 'programmatic';
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }
 
 /**
@@ -374,7 +375,7 @@ export interface ColumnResizeDetail {
   /** The columns whose width changes, with their new width in px */
   columns: Array<{ col: number; width: number }>;
   /** What triggered the resize */
-  source: 'user' | 'undo' | 'redo' | 'programmatic';
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }
 
 /**
@@ -388,7 +389,7 @@ export interface FreezeChangeDetail {
   /** Number of frozen columns at the left */
   cols: number;
   /** What triggered the change */
-  source: 'user' | 'undo' | 'redo' | 'programmatic';
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }
 
 /** One column's filter: the displayed values whose rows stay visible. */
@@ -422,7 +423,7 @@ export interface FilterChangeDetail {
   /** Rows the filter hides, ascending */
   hiddenRows: number[];
   /** What triggered the change */
-  source: 'user' | 'undo' | 'redo' | 'programmatic';
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }
 
 /**
@@ -595,7 +596,7 @@ export interface ConditionalFormatChangeDetail {
   /** All rules in priority order */
   rules: ConditionalFormatRule[];
   /** What triggered the change */
-  source: 'user' | 'undo' | 'redo' | 'programmatic';
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }
 
 /** Options for `addSheet()`. */
@@ -648,7 +649,7 @@ export interface SheetChangeDetail {
   /** Name of the sheet shown before */
   previous: string;
   /** What triggered the change (undo/redo show the sheet they change) */
-  source: 'user' | 'undo' | 'redo' | 'programmatic';
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }
 
 /**
@@ -665,7 +666,7 @@ export interface SheetsChangeDetail {
   /** For `rename`: the old name */
   previous?: string;
   /** What triggered the change */
-  source: 'user' | 'programmatic';
+  source: 'user' | 'programmatic' | 'remote';
 }
 
 /**
@@ -714,7 +715,7 @@ export interface NamesChangeDetail {
   /** All defined names */
   names: DefinedName[];
   /** What triggered the change */
-  source: 'user' | 'undo' | 'redo' | 'programmatic';
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }
 
 /** Detail for the `list-change` event, fired when cells are turned into lists or lists into text. */
@@ -728,6 +729,32 @@ export interface ListConversionDetail {
 }
 
 /**
+ * Detail for the `operation` event: what one change did to the stored
+ * workbook, as operations another grid (`applyRemote()`) or a server
+ * (`applyOperations()`) can replay. Fired for every change by the user, undo,
+ * redo or a programmatic call, never for `applyRemote()`, loads (`setData()`,
+ * `setSheetData()`, `replaceSheetData()`, `loadWorkbook()`), protection, the
+ * filter, or the content of a local sheet.
+ */
+export interface OperationDetail {
+  transaction: Transaction;
+  /**
+   * Operations that undo it, for a transaction of last-writer-wins operations
+   * only (cells, widths, frozen panes, conditional formats, sheet meta): what
+   * a host sends to roll it back when its server refuses it
+   */
+  inverse?: Operation[];
+}
+
+/** Options for `applyRemote()`. */
+export interface ApplyRemoteOptions {
+  /** Who made the change, for what is announced to screen readers ("B3 changed by Ana") */
+  author?: string;
+  /** Called for each operation that does not fit the workbook and is skipped, as `applyOperations()` skips it */
+  onSkip?: (op: Operation, reason: string) => void;
+}
+
+/**
  * Detail for the `format-change` event, fired when cell formatting is modified.
  */
 export interface FormatChangeDetail {
@@ -736,7 +763,7 @@ export interface FormatChangeDetail {
   /** The format properties that were applied (empty object for clear) */
   format: CellFormat;
   /** What triggered the format change */
-  source: 'user' | 'undo' | 'redo' | 'programmatic';
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }
 
 /**
