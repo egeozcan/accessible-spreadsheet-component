@@ -26,6 +26,10 @@ const config: StorybookConfig = {
         // The examples import the package by its name, exactly as an app does
         alias: [
           { find: /^y11n-spreadsheet$/, replacement: fileURLToPath(new URL('../src/index.ts', import.meta.url)) },
+          {
+            find: /^y11n-spreadsheet\/engine$/,
+            replacement: fileURLToPath(new URL('../src/engine.ts', import.meta.url)),
+          },
         ],
       },
     });

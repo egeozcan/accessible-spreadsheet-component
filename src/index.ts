@@ -1,3 +1,5 @@
+// Everything that works without a browser (`y11n-spreadsheet/engine`), plus the components
+export * from './engine.js';
 export { Y11nSpreadsheet } from './y11n-spreadsheet.js';
 export { Y11nFormulaBar } from './components/y11n-formula-bar.js';
 export {
@@ -31,103 +33,8 @@ export type {
   ToolbarGroup,
   ToolbarItemSpec,
 } from './components/y11n-toolbar.js';
-export { FormulaEngine, RangeValue, RefValue, LambdaValue, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
-export { parseFormula, tokenizeFormula, sheetPrefix } from './engine/parser.js';
-export { foldCase } from './engine/values.js';
-export type { Node as FormulaNode, Token as FormulaToken, RefInfo, RefEnd } from './engine/parser.js';
 export { SelectionManager } from './controllers/selection-manager.js';
 export { ClipboardManager } from './controllers/clipboard-manager.js';
 export type { PasteUpdate, PasteOptions } from './controllers/clipboard-manager.js';
-export type {
-  CellCoord,
-  CellData,
-  CellFormat,
-  GridData,
-  SelectionRange,
-  FormulaContext,
-  FormulaFunction,
-  FormulaArgumentKind,
-  FormulaFunctionOptions,
-  CellArray,
-  CellArrayItem,
-  ListConversionDetail,
-  AddSheetOptions,
-  SheetInfo,
-  SheetChangeDetail,
-  SheetsChangeDetail,
-  DefinedName,
-  NamesChangeDetail,
-  CellChangeDetail,
-  SelectionChangeDetail,
-  SelectionInfo,
-  HistoryChangeDetail,
-  DataChangeDetail,
-  FormatChangeDetail,
-  NumberFormatType,
-  NumberFormatOptions,
-  DataChangeOperation,
-  CellEditStartDetail,
-  ProposedChange,
-  BeforeChangeDetail,
-  CellValidator,
-  ValidationErrorDetail,
-  StructureChangeDetail,
-  SortDirection,
-  SortKey,
-  SortOptions,
-  SortDetail,
-  ColumnResizeDetail,
-  FreezeChangeDetail,
-  FilterColumn,
-  FilterInfo,
-  FilterChangeDetail,
-  ConditionalFormatRule,
-  ConditionalFormatRuleInput,
-  ConditionalFormatCondition,
-  ConditionalFormatStyle,
-  ConditionalFormatResult,
-  ConditionalFormatPreset,
-  ConditionalFormatChangeDetail,
-  ConditionalOperand,
-  ConditionalComparison,
-  ConditionalTextOperator,
-  ConditionalDatePeriod,
-  ConditionalThreshold,
-  ConditionalColorStop,
-  ConditionalIconSetName,
-} from './types.js';
-export { cellKey, parseKey, colToLetter, letterToCol, refToCoord, coordToRef, formatsEqual, formatNumber, dateToSerial, dateSerialToDate } from './types.js';
-export { parseDelimited, serializeDelimited, quoteDelimitedField } from './utils/delimited.js';
 export { findDataEdge } from './controllers/selection-manager.js';
-export {
-  adjustFormulaForStructureChange,
-  shiftFormulaReferences,
-  mapFormulaReferences,
-  formatReference,
-  renameNameInFormula,
-} from './utils/references.js';
-export type { StructureChange, ReferenceScope } from './utils/references.js';
-export { listToFormula, arrayToFormula, listItemsOf, listToText, parseListText, looksLikeList } from './utils/list.js';
-export type { ListItem } from './utils/list.js';
-export { validateSheetName, nextSheetName, MAX_SHEET_NAME_LENGTH } from './utils/sheet-names.js';
-export { compareSortValues, sortValueOf } from './utils/sort.js';
-export type { SortValue } from './utils/sort.js';
 export type { CSVExportOptions, CSVImportOptions, FindOptions, PasteMode, PasteSpecialOptions } from './y11n-spreadsheet.js';
-export { parseInput } from './utils/input-parse.js';
-export type { ParsedInput } from './utils/input-parse.js';
-export { seriesFor } from './utils/series.js';
-export type { SeriesCell } from './utils/series.js';
-export {
-  ConditionalFormatEvaluator,
-  normalizeConditionalRule,
-  describeCondition,
-  conditionalFormatPreset,
-  adjustRulesForStructureChange,
-  clearRulesInRange,
-  rangeToA1,
-  parseA1Range,
-  ICON_SET_LABELS,
-  ICON_SET_NAMES,
-  HIGHLIGHT_STYLES,
-} from './utils/conditional-format.js';
-export type { ConditionalFormatSource } from './utils/conditional-format.js';
