@@ -70,8 +70,14 @@ export interface Registrar {
    * An aggregate: receives every value of its arguments in one list (arrays
    * and nested arrays flattened, blanks dropped). `propagate` makes an error
    * anywhere in the arguments the result.
+   *
+   * As in Excel, only direct arguments are coerced: of the values that come
+   * through a reference or an array, only numbers and errors reach `fn`
+   * (text such as `1.5`, or `1,5` in a tr workbook, and booleans in a range
+   * never count). `allValues` passes them all, for the functions that count
+   * text and booleans in ranges (the A-variants, COUNTA, CONCAT).
    */
-  agg(name: string, fn: (values: unknown[]) => unknown, opts?: { propagate?: boolean }): void;
+  agg(name: string, fn: (values: unknown[]) => unknown, opts?: { propagate?: boolean; allValues?: boolean }): void;
 }
 
 /**
@@ -805,9 +811,9 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     args.filter((v) => typeof v === 'number' || (!isNaN(looseNumber(v)) && String(v).trim() !== '')).length
   );
 
-  agg('COUNTA', (args) => args.filter((v) => v !== '' && v !== null && v !== undefined).length);
+  agg('COUNTA', (args) => args.filter((v) => v !== '' && v !== null && v !== undefined).length, { allValues: true });
 
-  agg('CONCAT', (args) => args.map(toText).join(''), { propagate: true });
+  agg('CONCAT', (args) => args.map(toText).join(''), { propagate: true, allValues: true });
 
   agg(
     'PRODUCT',
