@@ -52,6 +52,11 @@ describe('localizeFormula / canonicalizeFormula in tr', () => {
     expect(canon('=SUM(A1,B1)').problems).toEqual([{ code: 'stray-decimal-separator', index: 7 }]);
     expect(canon('=A1 ,5').problems).toHaveLength(1);
     expect(canon('=1,5+,5').problems).toEqual([]);
+    // A comma after digits is a decimal separator only when a digit follows it
+    expect(canon('=AND($A2>0,$B2<2)').problems).toEqual([{ code: 'stray-decimal-separator', index: 10 }]);
+    expect(canon('=SUM(1,A1)').problems).toEqual([{ code: 'stray-decimal-separator', index: 6 }]);
+    expect(canon('=X(0,$B$2)').problems).toEqual([{ code: 'stray-decimal-separator', index: 4 }]);
+    expect(canon('=SUM(1, 2)').problems).toEqual([{ code: 'stray-decimal-separator', index: 6 }]);
   });
 
   it('converts half-typed and invalid formulas as far as they go', () => {

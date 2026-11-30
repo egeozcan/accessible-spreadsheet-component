@@ -33,6 +33,13 @@ function sameSyntax(a: FormulaSyntax, b: FormulaSyntax): boolean {
   return a.decimal === b.decimal && a.argSep === b.argSep && a.arrayCol === b.arrayCol && a.arrayRow === b.arrayRow;
 }
 
+/** Whether a value (an operand, not an operator or a closing bracket) starts at `i`, after any spaces. */
+function startsValueAfter(text: string, i: number): boolean {
+  while (i < text.length && /\s/.test(text[i])) i++;
+  if (i >= text.length) return false;
+  return !/[)}+\-*/^&=<>%;:,!\\]/.test(text[i]);
+}
+
 /** Index after a literal opened by `quote` at `start` (a doubled quote escapes it), or the end of an unterminated one. */
 function skipQuoted(text: string, start: number, quote: string): number {
   let i = start + 1;
@@ -101,7 +108,10 @@ function convert(text: string, from: FormulaSyntax, to: FormulaSyntax, problems?
     if (isDigit(ch) || (ch === from.decimal && isDigit(text[i + 1]) && !afterOperand)) {
       let j = i;
       while (isDigit(text[j])) j++;
-      if (text[j] === from.decimal) {
+      // A decimal separator belongs to the number when a digit follows it, or
+      // when what follows cannot start another value (`1,)`, `1,+2`): tr
+      // `0,$B2` and `1, 2` are a number and a stray `,`, not `0.` and `$B2`
+      if (text[j] === from.decimal && (isDigit(text[j + 1]) || /^[eE][+-]?[0-9]/.test(text.slice(j + 1, j + 4)) || !startsValueAfter(text, j + 1))) {
         j++;
         while (isDigit(text[j])) j++;
       }
