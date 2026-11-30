@@ -99,6 +99,7 @@ sheet.setData(data);
 | `hideStatusBar` | `hide-status-bar` | `boolean` | `false` | Hide the status bar under the grid |
 | `locale` | `locale` | `string` | unset | The reader's locale (BCP-47; built in: `en-US`, `tr-TR`): how numbers, dates and formulas are shown and typed, and the language of the grid's text. Unset: exactly as without localisation (see [Localisation](#localisation)) |
 | `strings` | - | `SpreadsheetStringsOverride` | - | Messages to replace, by part, over the locale's own |
+| `collaborative` | `collaborative` | `boolean` | `false` | The user's sequenced actions (rows, columns, sorts, their undo, sheets, names) are proposals the server confirms (see [Collaboration](#collaboration-operations)) |
 | `calcLocale` | `calc-locale` | `string` | `'en-US'` | The workbook's calculation locale: how formulas turn text into numbers and numbers into text. Stored in the workbook, the same for every reader |
 | `sheetTabs` | `sheet-tabs` | `boolean` | `false` | Show the sheet tabs even with a single sheet, so users can add sheets. With more than one sheet the tabs always show (see [Multiple sheets](#multiple-sheets)) |
 | `sheets` | - | `string[]` (read-only) | `['Sheet1']` | Names of the sheets, in tab order |
@@ -241,13 +242,18 @@ sheet.renameSheet('Sheet1', 'Summary')        // formulas that refer to it are r
 sheet.moveSheet('Summary', 0)                 // make it the first tab
 sheet.getSheetData('Orders')                  // like getData(), for any sheet
 sheet.setSheetData('Orders', data)            // like setData(), for any sheet
-sheet.replaceSheetData(sheetId, data)         // by id: a local sheet's rows (see Collaboration); emits nothing
+sheet.replaceSheetData(sheetId, data)         // by id: a local sheet's rows (see Collaboration); emits nothing; TypeError for a shared sheet
 sheet.setSheetMeta('Orders', { query: 'open' }) // a sheet's host data, by name or id (null removes it)
 sheet.removeSheet('Sheet2')
 
 // Co-editing (see Collaboration (operations))
 sheet.clientId                                // this grid's id in the transactions it emits
 sheet.applyRemote(transaction, { author: 'Ana' }) // apply another grid's `operation`: no undo, no focus change
+sheet.onOperation((detail) => send(detail.transaction)) // listen to `operation`; returns the unsubscribe
+sheet.confirmTransaction(id)                  // the server took it: a proposal (collaborative mode) is made now
+sheet.rejectTransaction(id, { reason: 'stale' }) // 'stale' proposes again; 'denied' / 'gave-up' drop it or roll back
+sheet.pendingProposal                         // the id of the proposal waiting, or null
+sheet.announceCollaboration('dropped', 3)     // say that 3 cell changes were dropped on a reload (CollabSession does)
 sheet.collaborators = [{ id: 'u1', name: 'Ana', sheet: sheetId, activeCell: '2:1' }] // see Presence
 sheet.goToCollaborator('u1')                  // show Ana's sheet and make her cell the active one
 
@@ -1231,7 +1237,39 @@ server.onTransaction((tx, author) => sheet.applyRemote(tx, { author: author.name
 
 `replaceSheetData(sheetId, data)` gives a local sheet the rows your app fetched for this viewer (by id, so a co-editor's rename cannot misroute them): only what differs is recalculated, nothing is emitted, the changes made on that sheet leave the undo history while every other sheet keeps its own, and the selection stays. Work in progress on another sheet, such as a paste, is not disturbed.
 
-Not done yet: undo while others edit (undo applies to the coordinates it recorded) and proposals that wait for the server's confirmation.
+`replaceSheetData()` throws a `TypeError` for a sheet that is not local: a shared sheet's cells are the workbook's, and replacing them without emitting would leave co-editors with other content (use `setSheetData()` or `loadWorkbook()`). A change your listener makes while a remote transaction is applied (say, on `data-change` with `source: 'remote'`) is this grid's own: it is emitted and recorded for undo like any other local change. Filters, sheet protection and read-only or unlocked flags are each reader's own and are never replicated: protection is enforced by your server (it refuses what a user may not change), and a filter is the reader's view.
+
+**Undo while others edit.** Undo covers only the user's own changes, and never overwrites a co-editor's:
+
+- Undo and redo of cell edits, formats, column widths and conditional formats write each field (a cell's value, its format, a width, the rules) only where it still holds what the change left there. What a co-editor changed since stays; redo then holds only what was undone. When nothing is left, nothing happens and the user hears why ("Nothing undone: Ana changed those cells since"; "Undone, except 2 cells Ana changed since" when part was).
+- A co-editor's row/column change or sort on a sheet moves the user's history there with the cells (keys, formulas, widths, rules), down to the user's own newest row/column change or sort on that sheet: that one and everything older on the sheet are dropped, as are the sheet's redo steps.
+- Undo of a row/column change or a sort is applied to the cells as they are now, so co-editors' writes in moved rows move with them; it is sent as the inverse structural operation followed by the writes that put back what the change destroyed (deleted cells, formulas it turned into `#REF!`, rules, widths), each only where it is still as the change left it.
+
+**Collaborative mode.** With a server that orders changes (below), set `collaborative` (property or attribute). The user's sequenced actions (inserting or deleting rows or columns, sorting, the undo and redo of those, adding, renaming, moving or deleting sheets, changing names) are then proposals: emitted with `applied: false` and made only when `confirmTransaction(id)` says the server took them, recorded for undo and announced then. Another sequenced action waits behind one that is proposed. `rejectTransaction(id, { reason })` with `'stale'` proposes it again, made on the workbook as it is now (an insertion moved below rows a co-editor inserted above it, a sort computed again), under a new id; when it no longer fits (its rows were deleted) it is dropped and the user hears so, as for `'denied'` and `'gave-up'`. Cell edits, formats, widths, frozen panes and rules still apply at once; a refused one is rolled back with `rejectTransaction(ids, { reason: 'denied', restore? })` (by default its `inverse`), taken out of the undo history and announced. Programmatic calls (`insertRows()`, `sort()`, `addSheet()`, …) apply at once (`applied: true`) in every mode, so the grid never has to roll back a structural change it showed the user, except that a programmatic one a server refuses can only be undone by reloading.
+
+**`CollabSession`** wires a grid to such a server; it is in both entries, transport-agnostic and DOM-free (it drives the grid through the `CollabGrid` interface, which the element implements, so it can be tested without a browser):
+
+```js
+import { CollabSession } from 'y11n-spreadsheet';
+
+sheet.collaborative = true;
+sheet.loadWorkbook(doc.snapshot);                // the workbook at doc.head
+const session = new CollabSession(sheet, {
+  connectionId: hello.connectionId,
+  head: doc.head,
+  lastStructuralSeq: doc.lastStructuralSeq,
+  submit: (s) => fetch(`/spreadsheets/${id}/transactions`, { method: 'POST', body: JSON.stringify(s) }),
+  authorName: (userId) => people.get(userId)?.name,
+  onResyncNeeded: async () => session.resync(await loadSnapshot()), // { workbook, head, lastStructuralSeq }
+});
+stream.onMessage((message) => session.receive(message));     // { type: 'tx' | 'reject' | 'resync', … }
+```
+
+The server it expects (ERP ADR-0089, ADR-0091): a submission is `{ connectionId, txId, base, sequenced, ops }`; it is refused if `base > head`, if `base < lastStructuralSeq` (any operation: its coordinates are stale) or if it is sequenced and `base < head`, and otherwise gets `seq = head + 1`. Every accepted transaction comes back on the stream as `{ type: 'tx', seq, base, txId, sequenced, ops, author }`, the submitter's own included (that is its confirmation); a refusal, `{ type: 'reject', txId, reason, head, lastStructuralSeq }`, only to the submitter, after every lower-numbered `tx`; `{ type: 'resync' }` when the client must reload. Resending a `txId` that was taken answers with that transaction again rather than taking it twice.
+
+What the session does: one transaction in flight, the cell changes made meanwhile sent together after it; a co-editor's write to a field that a change still waiting also writes is held back (the waiting change comes after it and wins) and is what a refused change gives way to; each structural operation received moves the waiting changes, their inverses and what is held back; a proposal not sent yet is made again after anything arrives; a change refused as stale (`isRetriable`, by default `STALE_BASE` and `STALE_STRUCTURE`) is resent, moved, up to `maxRetries` (5) times, then rolled back with an announcement; any other refusal rolls it back (a proposal is dropped). A gap in the stream, `resync`, or a programmatic structural change overtaken by others calls `onResyncNeeded`; `resync(snapshot)` loads it with `loadWorkbook(…, { preserveView: true })` and makes the waiting cell changes again on it, or drops them, announced, when structural changes it never saw came between; the change that was in flight is resent under the same `txId` and shown again once the server answers (it may be in the snapshot already). A programmatic structural change refused or overtaken is lost with the reload, and so are the cell changes made after it.
+
+`createMemorySequencer(initialWorkbook, { manual?, authorize? })` is that server in memory, for tests, demos and grids on one page: `connect({ author, onMessage, manual? })` gives each client a connection (`submit`, `deliver(n)`); `process(n)` takes held submissions, `rejectNext(reason?, connectionId?)` forces a refusal, `requestResync(connectionId)` asks for a reload, and `log`, `workbook()` and `snapshot()` show what it holds.
 
 ### Presence
 

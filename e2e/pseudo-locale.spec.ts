@@ -9,7 +9,7 @@ import { test, expect } from './fixtures';
  */
 
 /** Data in this page: the demo's cell values and what the test adds. */
-const DATA = new Set(['Item', 'Qty', 'Price', 'Total', 'Widget A', 'Widget B', 'Widget C', 'Grand Total', 'Sheet1', 'Sheet2', 'Rate', 'Ann', 'Bob',
+const DATA = new Set(['Item', 'Qty', 'Price', 'Total', 'Widget A', 'Widget B', 'Widget C', 'Grand Total', 'Sheet1', 'Sheet2', 'Rate', 'Ann', 'Bob', 'Ana', 'Sheet3',
   // The rule manager's and the rule form's preview samples
   'Aa',
   'AaBbCc 123']);
@@ -162,6 +162,26 @@ test.describe('pseudo-locale sweep', () => {
     await check('name form');
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
+
+    // Co-editors' changes (the polite region for them), and an undo they made stale
+    await spreadsheet.clickCell(1, 1);
+    await page.keyboard.type('7');
+    await page.keyboard.press('Enter');
+    await spreadsheet.clickCell(1, 1);
+    await page.evaluate(() => {
+      const sheet = document.querySelector('y11n-spreadsheet') as any;
+      const id = sheet.getSheetId('Sheet1');
+      const tx = (n: number, ops: unknown[]) => ({ id: `other:${n}`, ops, sequenced: ops.some((o: any) => o.type !== 'setCells'), source: 'user', applied: true });
+      sheet.applyRemote(tx(1, [{ type: 'setCells', sheet: id, cells: [{ key: '1:1', value: '9' }] }]), { author: 'Ana' });
+      sheet.applyRemote(tx(2, [{ type: 'structure', sheet: id, axis: 'row', kind: 'insert', index: 5, count: 2 }]), { author: 'Ana' });
+      sheet.applyRemote(tx(3, [{ type: 'structure', sheet: id, axis: 'col', kind: 'delete', index: 6, count: 1 }]));
+      sheet.applyRemote(tx(4, [{ type: 'renameSheet', sheet: id, name: 'Sheet3' }]), { author: 'Ana' });
+    });
+    await check('remote change');
+    await page.waitForTimeout(1100);
+    await check('remote changes, coalesced');
+    await page.keyboard.press('ControlOrMeta+z');
+    await check('nothing undone');
 
     // Sheet tab menu
     await page.locator('y11n-sheet-tabs [role="tab"]').first().click({ button: 'right' });

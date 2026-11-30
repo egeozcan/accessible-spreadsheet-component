@@ -73,6 +73,7 @@
     "@storybook/addon-docs": "^10.6.6",
     "@storybook/web-components": "^10.6.6",
     "@storybook/web-components-vite": "^10.6.6",
+    "fast-check": "^3.23.2",
     "jsdom": "^31.0.0",
     "lit": "^3.3.3",
     "remark-gfm": "^4.0.1",

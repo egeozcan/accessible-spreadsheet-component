@@ -170,3 +170,19 @@ export type {
 } from './collab/operations.js';
 export { applyOperations } from './collab/apply.js';
 export type { ApplyOptions } from './collab/apply.js';
+export { CollabSession, operationFields } from './collab/session.js';
+export type {
+  CollabGrid,
+  CollabSessionOptions,
+  SequencedTransaction,
+  SequencerMessage,
+  SessionSnapshot,
+  Submission,
+} from './collab/session.js';
+export { createMemorySequencer } from './collab/memory-sequencer.js';
+export type {
+  MemoryConnection,
+  MemoryConnectOptions,
+  MemorySequencer,
+  MemorySequencerOptions,
+} from './collab/memory-sequencer.js';

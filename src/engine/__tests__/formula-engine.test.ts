@@ -2063,21 +2063,33 @@ describe('FormulaEngine', () => {
 
   describe('recalculateAffected', () => {
     it('handles a very large batch of changed keys in linear time', () => {
-      // A non-empty dependency graph takes the BFS path rather than a full recalculate
-      const data = makeData({ '0:0': '1', '0:1': '=A1+1' });
-      const keys: string[] = [];
-      for (let r = 1; r <= 400_000; r++) {
-        const key = `${r}:0`;
-        data.set(key, cell(String(r), 'number'));
-        keys.push(key);
-      }
-      engine.setData(data);
-      engine.recalculate();
-      const start = performance.now();
-      engine.recalculateAffected(keys);
-      // Quadratic queue handling took seconds here
-      expect(performance.now() - start).toBeLessThan(1500);
-    });
+      // A non-empty dependency graph takes the BFS path rather than a full recalculate.
+      // Compared with a quarter of the batch, the fastest of three runs each, so a
+      // loaded machine slows both alike: linear is about 4x, quadratic about 16x
+      // (quadratic queue handling took seconds here).
+      const timeFor = (count: number) => {
+        const local = new FormulaEngine();
+        const data = makeData({ '0:0': '1', '0:1': '=A1+1' });
+        const keys: string[] = [];
+        for (let r = 1; r <= count; r++) {
+          const key = `${r}:0`;
+          data.set(key, cell(String(r), 'number'));
+          keys.push(key);
+        }
+        local.setData(data);
+        local.recalculate();
+        let best = Infinity;
+        for (let i = 0; i < 3; i++) {
+          const start = performance.now();
+          local.recalculateAffected(keys);
+          best = Math.min(best, performance.now() - start);
+        }
+        return best;
+      };
+      const quarter = Math.max(timeFor(100_000), 1);
+      const full = timeFor(400_000);
+      expect(full / quarter).toBeLessThan(9);
+    }, 60_000);
 
     it('recalculates a direct dependent when input changes', () => {
       const data = makeData({ '0:0': '10', '0:1': '=A1*2' });

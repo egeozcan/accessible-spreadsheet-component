@@ -6,13 +6,16 @@
  * actions as proposals, confirmed, proposed again or dropped; refused cell
  * changes rolled back).
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OperationDetail } from '../types.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
 import '../y11n-spreadsheet.js';
 import type { Workbook } from '../engine/workbook.js';
 import { applyOperations } from '../collab/apply.js';
 import type { Transaction } from '../collab/operations.js';
+
+// Several grids each: slow on a loaded machine, not wrong
+vi.setConfig({ testTimeout: 30_000 });
 
 const INITIAL: Workbook = {
   format: 'y11n-workbook',
@@ -272,6 +275,28 @@ describe('undo and redo while others edit', () => {
     expect(raw(a, 'Main', '3:1')).toBe('8');
     expect(b.getWorkbook()).toEqual(a.getWorkbook());
     expect(applyOperations(INITIAL, log)).toEqual(a.getWorkbook());
+  });
+});
+
+describe('remote announcements in the grid\'s language', () => {
+  it('says co-editors\' changes in Turkish', async () => {
+    const a = await mount({ locale: 'tr-TR' });
+    const b = await mount();
+    await select(a, 1, 1);
+    const region = () => a.shadowRoot!.querySelector('[data-remote-announcements]')!.textContent!.trim();
+    await type(b, 1, 1, '5');
+    await relay(b, a, 'Ana');
+    await a.updateComplete;
+    expect(region()).toBe('B2, Ana tarafından değiştirildi');
+    b.insertRows(4, 2);
+    b.deleteColumns(5, 1);
+    b.renameSheet('Main', 'Ana sayfa');
+    await relay(b, a, 'Ana');
+    await new Promise((r) => setTimeout(r, 1050));
+    await a.updateComplete;
+    expect(region()).toBe(
+      'Ana, 5. satırın üstüne 2 satır ekledi. Ana, F sütununu sildi. Ana, Main sayfasının adını Ana sayfa olarak değiştirdi'
+    );
   });
 });
 

@@ -2005,6 +2005,13 @@ export class Y11nSpreadsheet extends LitElement {
     const kept = new Set(states.map((s) => s.id));
     this._undoStack = options.preserveHistory ? this._undoStack.filter((b) => b.sheetId === undefined || kept.has(b.sheetId)) : [];
     this._redoStack = options.preserveHistory ? this._redoStack.filter((b) => b.sheetId === undefined || kept.has(b.sheetId)) : [];
+    // A proposal made on the workbook that was replaced no longer fits it
+    if (this._proposal || this._intents.length > 0) {
+      const intent = this._proposal?.intent ?? this._intents[0];
+      this._proposal = null;
+      this._intents = [];
+      this._modeAnnouncement = this._tc('proposalDiscarded', { action: this._tc(intentAction(intent)) });
+    }
     this._loadSheet(active);
     this._lastSyncedDataRef = this.data;
     this._bumpGeneration();
@@ -2222,6 +2229,16 @@ export class Y11nSpreadsheet extends LitElement {
 
 
   // ─── Collaborative mode: proposals ──────────────────
+
+  /**
+   * Listen to `operation` events: what `CollabSession` (and any host)
+   * needs, as a function. Returns the function that stops listening.
+   */
+  onOperation(listener: (detail: OperationDetail) => void): () => void {
+    const handler = (e: Event) => listener((e as CustomEvent<OperationDetail>).detail);
+    this.addEventListener('operation', handler);
+    return () => this.removeEventListener('operation', handler);
+  }
 
   /**
    * The id of the proposal waiting for the server (`collaborative` mode), or
