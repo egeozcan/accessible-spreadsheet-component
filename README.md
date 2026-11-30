@@ -365,6 +365,15 @@ canonicalizeFormula('=IF(A1>0,1,2)', tr)   // problems: a comma that cannot be a
 - `compareSortValues(a, b, direction, textOrder)` takes an `Intl.Collator` (or any `{ compare }`). Conditional formats compare text with `FOLDED_TEXT_ORDER`, the same in every browser, so co-editors see the same highlights.
 - `defineLocale(tag, definition)` adds a locale (`LocaleDefinition`: separators, percent and currency placement, date order and names, formula syntax, list separator). It refuses a formula syntax that could not be read back, such as a decimal separator that is also the argument separator. The tr array separators (`\` between columns, `;` between rows) are still to be confirmed on Turkish Excel.
 
+**Calculation locale.** Text inside formulas is data, so it cannot be converted at the edges: `VALUE("1,5")`, `="Toplam: "&A1` and `COUNTIF(A:A, ">1,5")` mean what the workbook's calculation locale says. It is workbook data (`calcLocale` in the workbook JSON, left out for en-US), the same for every viewer and the server, never the viewer's locale: `new FormulaEngine({ calcLocale: 'tr-TR' })`, `engine.setCalcLocale(tag)` (then `recalculate()`), `engine.calcLocale`. In tr-TR:
+
+- text reads as Turkish numbers in arithmetic, functions and criteria (`"1,5"*2` is 3, `"1.234,5"` is 1234.5; `"1.5"` is text, as when typed), and VALUE also takes `%15`, `₺1.200` and `1.200 TL`; NUMBERVALUE keeps its explicit separators
+- numbers become Turkish text in `&` and text functions (`"Toplam: "&1.5` is `Toplam: 1,5`); TEXT takes Turkish format codes (`TEXT(1234.5, "#.##0,00")` is `1.234,50`); FIXED and DOLLAR write `1.234,50` and `₺1.234,50`
+- DATEVALUE and date text read `30.11.2026`, `30/11/26` and `30 Kasım 2026` instead of US dates
+- UPPER, LOWER and PROPER use Turkish casing (`UPPER("istanbul")` is `İSTANBUL`), and SORT and SORTBY the Turkish alphabet (`ç` after `c`, `ı` before `i`)
+
+Stored values, display values and the formulas themselves stay canonical; only text that formulas build or read changes.
+
 ### Status bar
 
 The bar under the grid shows the Average, Count and Sum of the selection when two or more of its cells are filled. Count counts non-empty cells; Sum and Average cover the number cells, formula results included, and use the number format of the first one. Rows hidden by a filter are left out. The bar isn't a live region, so it doesn't interrupt screen reader users as the selection moves: Alt+Shift+S announces the same figures. Hide it with `hide-status-bar`, or style it with `::part(status-bar)`, `--ls-status-bg` and `--ls-status-color`.
@@ -631,7 +640,7 @@ const saved = JSON.stringify(sheet.getWorkbook());
 sheet.loadWorkbook(JSON.parse(saved));
 ```
 
-A workbook (`Workbook`) is `{ format: 'y11n-workbook', version: 1, sheets, names?, protection?, meta? }`. Each sheet (`WorkbookSheet`) has its `id` (the stable sheet id), `name`, `rows`, `cols`, `cells` and, when set, `frozenRows`, `frozenCols`, `colWidths` (px by column index), `filter` (`{ range, columns }`), `conditionalFormats`, `protection`, `local` and `meta`. `cells` holds what was typed or set, by `"row:col"` key: `{ rawValue, format?, readOnly?, unlocked? }`. Names refer to sheets by id (`{ name, refersTo, sheet }`, `sheet: null` for a name based on no sheet), so they survive renames. Computed values are never stored: no `displayValue`, no spilled values, no `spill` or `array`. Neither are the selection, scroll positions, which sheet is shown, or which rows a filter hides (worked out again on load). `meta`, on the workbook and on each sheet, is yours: any JSON object up to 64 KB, saved and loaded as it is.
+A workbook (`Workbook`) is `{ format: 'y11n-workbook', version: 1, sheets, names?, protection?, calcLocale?, meta? }` (`calcLocale`: the [calculation locale](#localisation-primitives), absent for en-US). Each sheet (`WorkbookSheet`) has its `id` (the stable sheet id), `name`, `rows`, `cols`, `cells` and, when set, `frozenRows`, `frozenCols`, `colWidths` (px by column index), `filter` (`{ range, columns }`), `conditionalFormats`, `protection`, `local` and `meta`. `cells` holds what was typed or set, by `"row:col"` key: `{ rawValue, format?, readOnly?, unlocked? }`. Names refer to sheets by id (`{ name, refersTo, sheet }`, `sheet: null` for a name based on no sheet), so they survive renames. Computed values are never stored: no `displayValue`, no spilled values, no `spill` or `array`. Neither are the selection, scroll positions, which sheet is shown, or which rows a filter hides (worked out again on load). `meta`, on the workbook and on each sheet, is yours: any JSON object up to 64 KB, saved and loaded as it is.
 
 **Loading** checks the workbook first (`parseWorkbook()`, below) and throws a `WorkbookError` without changing anything when it isn't valid. Then an edit in progress is discarded, open dialogs close, every sheet is replaced, formulas are computed once, filters hide their rows again, the first sheet is shown and the undo history starts afresh. It fires `workbook-load` (`{ sheets, activeSheet }`). It returns `false`, and does nothing, while a paste is in progress. Options:
 
@@ -1348,7 +1357,7 @@ import { localizeFormula, canonicalizeFormula, FOLDED_TEXT_ORDER } from 'y11n-sp
 `FormulaEngine` works without the component, on one or more `GridData` maps:
 
 ```ts
-const engine = new FormulaEngine();        // starts with one sheet, 'Sheet1'; new FormulaEngine({ now }) sets the clock of NOW() and TODAY()
+const engine = new FormulaEngine();        // starts with one sheet, 'Sheet1'; new FormulaEngine({ now }) sets the clock of NOW() and TODAY(), { calcLocale: 'tr-TR' } the calculation locale
 engine.setData(data);                      // the cells of the active sheet
 engine.setSheetSize(100, 26);              // bounds spills and whole-column references
 engine.addSheet('Data', otherData);

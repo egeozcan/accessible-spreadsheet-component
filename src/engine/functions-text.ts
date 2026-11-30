@@ -8,7 +8,17 @@ import {
   findSegment,
   wildcardSegments,
 } from './functions.js';
-import { RangeValue, flattenDeep, foldCase, isErrorCode, toBoolean, toNumber, toText } from './values.js';
+import {
+  RangeValue,
+  calcConventions,
+  flattenDeep,
+  foldCase,
+  isErrorCode,
+  localNumberText,
+  toBoolean,
+  toNumber,
+  toText,
+} from './values.js';
 
 /** Excel's longest cell text; ARRAYTOTEXT stops building past it. */
 const MAX_TEXT = 32767;
@@ -159,7 +169,13 @@ function fixedParts(value: unknown, decimalsArg: unknown, noCommas: boolean) {
   const rounded = roundDigits(n, decimals);
   const [intPart, frac] = Math.abs(rounded).toFixed(Math.max(decimals, 0)).split('.');
   const grouped = noCommas ? intPart : intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return { negative: rounded < 0 && /[1-9]/.test(intPart + (frac ?? '')), body: frac === undefined ? grouped : `${grouped}.${frac}` };
+  const body = frac === undefined ? grouped : `${grouped}.${frac}`;
+  // In the calculation locale's separators (Turkish 1.234,50)
+  const conventions = calcConventions();
+  return {
+    negative: rounded < 0 && /[1-9]/.test(intPart + (frac ?? '')),
+    body: conventions.canonical ? body : localNumberText(body, conventions.locale),
+  };
 }
 
 /** Text of a number as a plain scalar or array element (booleans are TRUE/FALSE). */
@@ -202,13 +218,14 @@ export function registerTextBuiltins(reg: Registrar): void {
 
   def('EXACT', 'tt', (_ctx, a, b) => textOf(a) === textOf(b));
 
-  // Capital letter at the start of each word (a run of letters), lower case elsewhere
+  // Capital letter at the start of each word (a run of letters), lower case elsewhere, in the calculation locale's casing
   def('PROPER', 't', (_ctx, value) => {
+    const { upper, lower } = calcConventions();
     let out = '';
     let inWord = false;
     for (const ch of textOf(value)) {
       const letter = /\p{L}/u.test(ch);
-      out += letter ? (inWord ? ch.toLowerCase() : ch.toUpperCase()) : ch;
+      out += letter ? (inWord ? lower(ch) : upper(ch)) : ch;
       inWord = letter;
     }
     return out;
@@ -376,7 +393,14 @@ export function registerTextBuiltins(reg: Registrar): void {
     'nn',
     (_ctx, value, decimals) => {
       const parts = fixedParts(value, decimals, false);
-      return parts.negative ? `($${parts.body})` : `$${parts.body}`;
+      const { canonical, locale } = calcConventions();
+      if (canonical) return parts.negative ? `($${parts.body})` : `$${parts.body}`;
+      // The locale's currency symbol where its currency formats put it, with a minus sign as they write it (-₺1.234,50)
+      const symbol = locale.currency.symbol;
+      const placement = /\p{L}/u.test(symbol) ? locale.currency.alphabetic : locale.currency.sign;
+      const space = placement.space ? '\u00a0' : '';
+      const text = placement.position === 'before' ? `${symbol}${space}${parts.body}` : `${parts.body}${space}${symbol}`;
+      return parts.negative ? `-${text}` : text;
     },
     { arity: [1, 2] }
   );
