@@ -146,6 +146,8 @@ interface FunctionEntry {
   repeat: ArgKind[];
   agg?: (values: unknown[]) => unknown;
   propagate?: boolean;
+  /** An aggregate that sees text and booleans from references and arrays too (`Registrar.agg`) */
+  allValues?: boolean;
   arity?: [number, number];
   volatile?: boolean;
   /** Registered by the host, so it replaces a built-in of the same name */
@@ -2320,17 +2322,22 @@ export class FormulaEngine {
 
   private _aggregate(entry: FunctionEntry, argNodes: Array<Node | null>, ctx: EvalCtx): unknown {
     const flat: unknown[] = [];
+    // What a reference or an array holds counts only when it is a number (Excel, in every
+    // calcLocale): coercing it would read number text such as "1,5" in a tr workbook. Errors
+    // are kept for `propagate` and for the function to see.
+    const counts = (v: unknown) => entry.allValues || typeof v === 'number' || isErrorCode(v);
     for (const node of argNodes) {
       if (node === null) continue;
-      const value = this._value(node, ctx);
+      const evaluated = this._eval(node, ctx);
+      const value = this._deref(evaluated);
       if (value instanceof RangeValue) {
         // Empty cells are skipped
         for (const v of flattenDeep(value)) {
-          if (v !== undefined) flat.push(v);
+          if (v !== undefined && counts(v)) flat.push(v);
         }
       } else if (value instanceof LambdaValue) {
         throw new Error('#VALUE!');
-      } else if (value !== undefined) {
+      } else if (value !== undefined && (!(evaluated instanceof RefValue) || counts(value))) {
         flat.push(value);
       }
     }
@@ -2874,7 +2881,7 @@ export class FormulaEngine {
         if (opts?.volatile) this._volatileNames.add(name);
       },
       agg: (name, fn, opts) => {
-        this._functions.set(name, { agg: fn, kinds: [], repeat: ['a'], propagate: opts?.propagate });
+        this._functions.set(name, { agg: fn, kinds: [], repeat: ['a'], propagate: opts?.propagate, allValues: opts?.allValues });
       },
     };
     registerPureBuiltins(registrar, now);

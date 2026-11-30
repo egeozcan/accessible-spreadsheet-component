@@ -407,3 +407,98 @@ describe('arrays written as text in a tr workbook', () => {
     expect(valueIn(en())('=ARRAYTOTEXT({1.5,2;3,"a"})')).toBe('1.5, 2, 3, a');
   });
 });
+
+describe('text in a range or reference never counts in aggregates, whatever the calcLocale', () => {
+  // A1 holds number text of the locale (a formula result, so it is text in both locales),
+  // A2 a number, A3 TRUE. Excel ignores text and booleans that come through a reference
+  // in every locale; only direct arguments are coerced.
+  const cases = [
+    { name: 'en-US', engine: en, text: '1.5' },
+    { name: 'tr-TR', engine: tr, text: '1,5' },
+  ];
+  for (const { name, engine: make, text } of cases) {
+    it(`ignores "${text}" in ranges and references in ${name}`, () => {
+      const engine = make();
+      engine.setData(makeData({ A1: `="${text}"`, A2: '2', A3: '=TRUE' }));
+      engine.recalculate();
+      expect(engine.cellValue(key('A1'))).toBe(text);
+      const v = valueIn(engine);
+      for (const range of ['A1:A3', 'A1,A2,A3', 'A1:A2']) {
+        expect(v(`=SUM(${range})`), `SUM(${range})`).toBe(2);
+        expect(v(`=AVERAGE(${range})`), `AVERAGE(${range})`).toBe(2);
+        expect(v(`=MIN(${range})`), `MIN(${range})`).toBe(2);
+        expect(v(`=MAX(${range})`), `MAX(${range})`).toBe(2);
+        expect(v(`=COUNT(${range})`), `COUNT(${range})`).toBe(1);
+        expect(v(`=PRODUCT(${range})`), `PRODUCT(${range})`).toBe(2);
+        expect(v(`=MEDIAN(${range})`), `MEDIAN(${range})`).toBe(2);
+        expect(v(`=SUMSQ(${range})`), `SUMSQ(${range})`).toBe(4);
+        expect(v(`=GEOMEAN(${range})`), `GEOMEAN(${range})`).toBe(2);
+        expect(v(`=DEVSQ(${range})`), `DEVSQ(${range})`).toBe(0);
+      }
+      expect(v('=SUM(A1)')).toBe(0);
+      expect(v('=COUNT(A1)')).toBe(0);
+      expect(v('=VAR(A1:A3)')).toBe('#DIV/0!');
+      expect(v('=STDEV.P(A1:A3)')).toBe(0);
+      // The same for text in an array: only direct arguments are coerced
+      expect(v(`=SUM({"${text}",2})`)).toBe(2);
+      // Criteria functions never matched number text against a number criterion
+      expect(v('=SUMIF(A1:A3,">0")')).toBe(2);
+      expect(v('=COUNTIF(A1:A3,">0")')).toBe(1);
+      expect(v('=AVERAGEIF(A1:A3,">0")')).toBe(2);
+      expect(v('=SUMPRODUCT(A1:A3)')).toBe(2);
+      // The A-variants count text in a range as 0 and TRUE as 1 (Excel)
+      expect(v('=AVERAGEA(A1:A3)')).toBe(1);
+      expect(v('=MAXA(A1:A3)')).toBe(2);
+      expect(v('=MINA(A1:A3)')).toBe(0);
+      expect(v('=COUNTA(A1:A3)')).toBe(3);
+    });
+
+    it(`coerces "${text}" given directly in ${name}`, () => {
+      const engine = make();
+      engine.setData(makeData({ A1: `="${text}"`, A2: '2' }));
+      engine.recalculate();
+      const v = valueIn(engine);
+      expect(v(`=SUM("${text}")`)).toBe(1.5);
+      expect(v(`=SUM("${text}",A1:A2)`)).toBe(3.5);
+      expect(v(`=AVERAGE("${text}",A2)`)).toBe(1.75);
+      expect(v(`=MIN("${text}",A1:A2)`)).toBe(1.5);
+      expect(v(`=MAX("${text}",1)`)).toBe(1.5);
+      expect(v(`=COUNT("${text}",A1)`)).toBe(1);
+      expect(v(`=PRODUCT("${text}",A1:A2)`)).toBe(3);
+      // An expression is a direct argument, even when it reads a cell
+      expect(v('=SUM(A1&"")')).toBe(1.5);
+      expect(v('=SUM(A1:A2*1)')).toBe(3.5);
+      expect(v('=SUM(TRUE,A2)')).toBe(3);
+    });
+  }
+
+  it('in a HeadlessWorkbook with calcLocale tr-TR', () => {
+    const book = HeadlessWorkbook.load({
+      format: 'y11n-workbook',
+      version: 1,
+      calcLocale: 'tr-TR',
+      sheets: [
+        {
+          id: 's1',
+          name: 'Satış',
+          rows: 10,
+          cols: 3,
+          cells: {
+            '0:0': { rawValue: '="1,5"' },
+            '1:0': { rawValue: '2' },
+            '0:1': { rawValue: '=SUM(A1:A2)' },
+            '1:1': { rawValue: '=SUM(A1)' },
+            '2:1': { rawValue: '=AVERAGE(A1:A2)' },
+            '3:1': { rawValue: '=COUNT(A1:A2)' },
+            '4:1': { rawValue: '=SUM("1,5",A2)' },
+          },
+        },
+      ],
+    });
+    expect(book.cell('s1', 'B1')?.value).toBe(2);
+    expect(book.cell('s1', 'B2')?.value).toBe(0);
+    expect(book.cell('s1', 'B3')?.value).toBe(2);
+    expect(book.cell('s1', 'B4')?.value).toBe(1);
+    expect(book.cell('s1', 'B5')?.value).toBe(3.5);
+  });
+});

@@ -373,7 +373,7 @@ canonicalizeFormula('=IF(A1>0,1,2)', tr)   // problems: a comma that cannot be a
 
 **Calculation locale.** Text inside formulas is data, so it cannot be converted at the edges: `VALUE("1,5")`, `="Toplam: "&A1` and `COUNTIF(A:A, ">1,5")` mean what the workbook's calculation locale says. It is workbook data (`calcLocale` in the workbook JSON, left out for en-US), the same for every viewer and the server, never the viewer's locale: `new FormulaEngine({ calcLocale: 'tr-TR' })`, `engine.setCalcLocale(tag)` (then `recalculate()`), `engine.calcLocale`. In tr-TR:
 
-- text reads as Turkish numbers in arithmetic, functions and criteria (`"1,5"*2` is 3, `"1.234,5"` is 1234.5; `"1.5"` is text, as when typed), and VALUE also takes `%15`, `₺1.200` and `1.200 TL`; NUMBERVALUE keeps its explicit separators
+- text reads as Turkish numbers in arithmetic, functions and criteria (`"1,5"*2` is 3, `"1.234,5"` is 1234.5; `"1.5"` is text, as when typed); as in Excel in every locale, aggregates read only arguments given directly that way (`SUM("1,5")` is 1.5), never text in a range or reference (`SUM(A1:A3)` skips a cell holding the text `1,5`), and VALUE also takes `%15`, `₺1.200` and `1.200 TL`; NUMBERVALUE keeps its explicit separators
 - numbers become Turkish text in `&` and text functions (`"Toplam: "&1.5` is `Toplam: 1,5`); TEXT takes Turkish format codes (`TEXT(1234.5, "#.##0,00")` is `1.234,50`); FIXED and DOLLAR write `1.234,50` and `₺1.234,50`
 - DATEVALUE and date text read `30.11.2026`, `30/11/26` and `30 Kasım 2026` instead of US dates
 - UPPER, LOWER and PROPER use Turkish casing (`UPPER("istanbul")` is `İSTANBUL`), and SORT and SORTBY the Turkish alphabet (`ç` after `c`, `ı` before `i`)
@@ -955,7 +955,7 @@ Text that is compared ignoring case (`=` and `<>`, lookups, criteria, wildcards,
 =BYROW(A1:C3, LAMBDA(row, SUM(row)))
 ```
 
-**Errors and blanks.** A name or function that is not defined is `#NAME?`. A formula that can't be parsed is `#ERROR!`. `#SPILL!` and `#CALC!` (for example a `FILTER` that keeps nothing) come with arrays. A blank cell is `""` to `&` and equal to both `0` and `""`. Aggregates skip a blank cell, whether it is in a range or given on its own: `=COUNT(A1)` and `=COUNTA(A1)` are 0 for an empty `A1`. Error text typed into a cell (`#N/A`) is an error to the formulas that read it, `AND` and `OR` over a range that holds an error give that error, and a result too large for a number is `#NUM!` (`=2^1024`).
+**Errors and blanks.** A name or function that is not defined is `#NAME?`. A formula that can't be parsed is `#ERROR!`. `#SPILL!` and `#CALC!` (for example a `FILTER` that keeps nothing) come with arrays. A blank cell is `""` to `&` and equal to both `0` and `""`. Aggregates skip a blank cell, whether it is in a range or given on its own: `=COUNT(A1)` and `=COUNTA(A1)` are 0 for an empty `A1`. `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `PRODUCT` and the other numeric aggregates count only the numbers in a reference, range or array, skipping text (even `1.5` as text) and `TRUE`/`FALSE`; given directly, `"1.5"` and `TRUE` count (`=SUM("1.5",TRUE)` is 2.5). The A-variants (`AVERAGEA`, `MAXA`, …) count text in a range as 0 and `TRUE` as 1. Error text typed into a cell (`#N/A`) is an error to the formulas that read it, `AND` and `OR` over a range that holds an error give that error, and a result too large for a number is `#NUM!` (`=2^1024`).
 
 **Custom functions**:
 
