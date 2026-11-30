@@ -93,7 +93,8 @@ const CELL_RE = /^(\$?)([A-Za-z]{1,3})(\$?)([0-9]+)$/;
 const COL_RE = /^(\$?)([A-Za-z]{1,3})$/;
 const ROW_RANGE_RE = /(\$?)([0-9]+):(\$?)([0-9]+)(?![A-Za-z0-9_.$])/y;
 const NUMBER_RE = /(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/y;
-const IDENT_RE = /[\p{L}_$\\][\p{L}\p{N}_$.]*/uy;
+/** An identifier (name, function, reference part): sticky, so set `lastIndex` before `exec`. */
+export const IDENT_RE = /[\p{L}_$\\][\p{L}\p{N}_$.]*/uy;
 const QUOTED_SHEET_RE = /'((?:[^']|'')+)'!/y;
 const SHEET_RE = /([\p{L}_][\p{L}\p{N}_.]*)!/uy;
 

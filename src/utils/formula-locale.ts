@@ -1,0 +1,184 @@
+/**
+ * Formula text in a locale's syntax and back. Stored formulas are canonical
+ * (`=SUM(A1,1.5)`, `{1,2;3,4}`); a Turkish reader writes `=SUM(A1;1,5)` and
+ * `{1\2;3\4}`. Only number literals and separators change: strings, quoted
+ * sheet names, identifiers (`T.TEST`, `KDV_Oranı`), error literals, function
+ * names and TRUE/FALSE are copied as they are.
+ *
+ * The scanner is lenient and never throws, because half-typed and invalid
+ * formulas are stored too.
+ */
+import { ERROR_CODE_LIST, IDENT_RE } from '../engine/parser.js';
+import { CANONICAL_FORMULA_SYNTAX, type FormulaSyntax, type LocaleDefinition } from '../locale/locale.js';
+
+/** Something in locale formula text that has no canonical meaning. */
+export interface FormulaTextProblem {
+  /**
+   * `stray-decimal-separator`: the locale's decimal separator outside a
+   * number, typically an argument separator pasted from en-US
+   * (`=IF(A1>0,1,2)` in tr)
+   */
+  code: 'stray-decimal-separator';
+  /** Offset of the character in the text */
+  index: number;
+}
+
+const IDENT = new RegExp(IDENT_RE.source, IDENT_RE.flags);
+
+function isDigit(ch: string | undefined): boolean {
+  return ch !== undefined && ch >= '0' && ch <= '9';
+}
+
+function sameSyntax(a: FormulaSyntax, b: FormulaSyntax): boolean {
+  return a.decimal === b.decimal && a.argSep === b.argSep && a.arrayCol === b.arrayCol && a.arrayRow === b.arrayRow;
+}
+
+/** Index after a literal opened by `quote` at `start` (a doubled quote escapes it), or the end of an unterminated one. */
+function skipQuoted(text: string, start: number, quote: string): number {
+  let i = start + 1;
+  while (i < text.length) {
+    if (text[i] === quote) {
+      if (text[i + 1] === quote) {
+        i += 2;
+        continue;
+      }
+      return i + 1;
+    }
+    i++;
+  }
+  return i;
+}
+
+/**
+ * Rewrite formula text from one syntax to the other. `problems`, when given,
+ * collects the `from` decimal separators found outside numbers.
+ */
+function convert(text: string, from: FormulaSyntax, to: FormulaSyntax, problems?: FormulaTextProblem[]): string {
+  let out = '';
+  let i = 0;
+  /** Open `(` and `{`, innermost last: separators inside `{` are array separators */
+  const stack: string[] = [];
+  /** Whether the last significant thing was an operand, after which a value cannot start */
+  let afterOperand = false;
+
+  while (i < text.length) {
+    const ch = text[i];
+    const inArray = stack[stack.length - 1] === '{';
+
+    if (/\s/.test(ch)) {
+      out += ch;
+      i++;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      const end = skipQuoted(text, i, ch);
+      out += text.slice(i, end);
+      i = end;
+      // A quoted sheet name is followed by `!` and a reference; a string is a value
+      afterOperand = ch === '"';
+      continue;
+    }
+
+    // Separators. In an array, a separator that could also start an identifier
+    // (`\` in tr) is one only after a value: `{1\2}` but `{\name}`.
+    if (inArray && (ch === from.arrayCol || ch === from.arrayRow)) {
+      IDENT.lastIndex = i;
+      if (afterOperand || !IDENT.test(text)) {
+        out += ch === from.arrayCol ? to.arrayCol : to.arrayRow;
+        i++;
+        afterOperand = false;
+        continue;
+      }
+    } else if (!inArray && ch === from.argSep) {
+      out += to.argSep;
+      i++;
+      afterOperand = false;
+      continue;
+    }
+
+    // Numbers: digits, or the decimal separator and a digit where a value can start
+    if (isDigit(ch) || (ch === from.decimal && isDigit(text[i + 1]) && !afterOperand)) {
+      let j = i;
+      while (isDigit(text[j])) j++;
+      if (text[j] === from.decimal) {
+        j++;
+        while (isDigit(text[j])) j++;
+      }
+      let number = text.slice(i, j);
+      const exp = /^[eE][+-]?[0-9]+/.exec(text.slice(j));
+      if (exp) j += exp[0].length;
+      number = number.replace(from.decimal, to.decimal) + (exp ? exp[0] : '');
+      out += number;
+      i = j;
+      afterOperand = true;
+      continue;
+    }
+
+    if (ch === from.decimal) {
+      problems?.push({ code: 'stray-decimal-separator', index: i });
+      out += ch;
+      i++;
+      afterOperand = false;
+      continue;
+    }
+
+    if (ch === '#') {
+      const rest = text.slice(i, i + 8).toUpperCase();
+      const code = ERROR_CODE_LIST.find((c) => rest.startsWith(c));
+      const length = code ? code.length : 1;
+      out += text.slice(i, i + length);
+      i += length;
+      // An error literal is a value; a lone `#` is the spill operator after one (`A1#`)
+      afterOperand = !!code || afterOperand;
+      continue;
+    }
+
+    IDENT.lastIndex = i;
+    const ident = IDENT.exec(text);
+    if (ident) {
+      out += ident[0];
+      i += ident[0].length;
+      afterOperand = true;
+      continue;
+    }
+
+    if (ch === '(' || ch === '{') {
+      stack.push(ch);
+    } else if (ch === ')' || ch === '}') {
+      const at = stack.lastIndexOf(ch === ')' ? '(' : '{');
+      if (at >= 0) stack.length = at;
+    }
+    out += ch;
+    i++;
+    afterOperand = ch === ')' || ch === '}' || ch === '%';
+  }
+  return out;
+}
+
+/**
+ * A canonical formula as a reader of `locale` writes it: `=SUM(A1,1.5)` is
+ * `=SUM(A1;1,5)` in tr, `={1,2;3,4}` is `={1\2;3\4}`. Text that is not a
+ * formula (no leading `=`) is returned as it is, and so is everything in
+ * en-US.
+ */
+export function localizeFormula(canonical: string, locale: LocaleDefinition): string {
+  if (!canonical.startsWith('=') || sameSyntax(locale.formula, CANONICAL_FORMULA_SYNTAX)) return canonical;
+  return convert(canonical, CANONICAL_FORMULA_SYNTAX, locale.formula);
+}
+
+/**
+ * Formula text written in `locale`'s syntax as the canonical formula to store,
+ * with what in it has no canonical meaning. Never throws: invalid and
+ * half-typed formulas are converted as far as they go. In tr, a `,` that
+ * cannot be a decimal separator (`=IF(A1>0,1,2)`, pasted from en-US) is kept
+ * as `,` and reported, so an editor can ask for `;` instead of storing it.
+ */
+export function canonicalizeFormula(
+  text: string,
+  locale: LocaleDefinition
+): { text: string; problems: FormulaTextProblem[] } {
+  if (!text.startsWith('=') || sameSyntax(locale.formula, CANONICAL_FORMULA_SYNTAX)) return { text, problems: [] };
+  const problems: FormulaTextProblem[] = [];
+  return { text: convert(text, locale.formula, CANONICAL_FORMULA_SYNTAX, problems), problems };
+}
