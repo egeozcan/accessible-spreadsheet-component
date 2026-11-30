@@ -1,6 +1,7 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
+import { DEFAULT_LOCALIZATION, type Localization } from '../i18n/messages.js';
 
 /** Display mode for the formula bar input. */
 export type FormulaBarMode = 'raw' | 'formatted';
@@ -57,6 +58,8 @@ export class Y11nFormulaBar extends LitElement {
   @property({ type: String, attribute: 'selection-label' }) selectionLabel = '';
   /** Defined names, offered as suggestions in the Name Box */
   @property({ attribute: false }) names: string[] = [];
+  /** Language of the labels; the grid passes its own */
+  @property({ attribute: false }) l10n: Localization = DEFAULT_LOCALIZATION;
 
   @state() private _draft = '';
   @state() private _nameDraft = '';
@@ -250,6 +253,8 @@ export class Y11nFormulaBar extends LitElement {
   }
 
   render() {
+    const l10n = this.l10n;
+    const text = l10n.strings.formulaBar;
     return html`
       <input
         class="cell-ref name-box"
@@ -257,8 +262,8 @@ export class Y11nFormulaBar extends LitElement {
         list="name-list"
         autocomplete="off"
         spellcheck="false"
-        aria-label="Name box"
-        title="Name box: type a cell, a range or a name and press Enter"
+        aria-label="${l10n.t(text.nameBox)}"
+        title="${l10n.t(text.nameBoxTitle)}"
         .value="${live(this._nameDraft)}"
         @input="${this._onNameInput}"
         @keydown="${this._onNameKeydown}"
@@ -268,20 +273,20 @@ export class Y11nFormulaBar extends LitElement {
       <datalist id="name-list">
         ${this.names.map((name) => html`<option value="${name}"></option>`)}
       </datalist>
-      <div class="mode-toggle" role="group" aria-label="Formula bar mode">
+      <div class="mode-toggle" role="group" aria-label="${l10n.t(text.modeGroup)}">
         <button
           type="button"
           aria-pressed="${this.mode === 'raw'}"
           @click="${() => this._setMode('raw')}"
         >
-          Raw
+          ${l10n.t(text.modeRaw)}
         </button>
         <button
           type="button"
           aria-pressed="${this.mode === 'formatted'}"
           @click="${() => this._setMode('formatted')}"
         >
-          Formatted
+          ${l10n.t(text.modeFormatted)}
         </button>
       </div>
       <input
@@ -293,7 +298,7 @@ export class Y11nFormulaBar extends LitElement {
         @input="${this._onInput}"
         @keydown="${this._onKeydown}"
         @blur="${this._onBlur}"
-        aria-label="Formula bar"
+        aria-label="${l10n.t(text.input)}"
       />
     `;
   }

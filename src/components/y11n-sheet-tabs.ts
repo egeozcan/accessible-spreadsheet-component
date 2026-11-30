@@ -4,6 +4,8 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { inlineStyle } from '../directives/inline-style.js';
 import { MAX_SHEET_NAME_LENGTH, validateSheetName } from '../utils/sheet-names.js';
+import { DEFAULT_LOCALIZATION, type Localization, type MessageParams } from '../i18n/messages.js';
+import type { SheetTabsStrings } from '../i18n/ns/sheetTabs.js';
 
 /** Detail for the `sheet-select` event: the sheet to switch to. */
 export interface SheetSelectDetail {
@@ -59,11 +61,11 @@ const DRAG_SCROLL_EDGE = 24;
 /** Fastest scroll during a drag, in px per frame */
 const DRAG_SCROLL_SPEED = 12;
 
-const MENU: Array<[MenuAction, string]> = [
-  ['rename', 'Rename'],
-  ['delete', 'Delete'],
-  ['left', 'Move left'],
-  ['right', 'Move right'],
+const MENU: Array<[MenuAction, keyof SheetTabsStrings]> = [
+  ['rename', 'menuRename'],
+  ['delete', 'menuDelete'],
+  ['left', 'menuMoveLeft'],
+  ['right', 'menuMoveRight'],
 ];
 
 /**
@@ -100,8 +102,10 @@ export class Y11nSheetTabs extends LitElement {
   @property({ type: Number, attribute: 'active-id' }) activeId = 0;
   /** No adding, renaming, deleting or moving; switching sheets still works */
   @property({ type: Boolean, attribute: 'read-only', reflect: true }) readOnly = false;
-  /** Accessible name of the tab list */
-  @property({ type: String }) label = 'Sheets';
+  /** Accessible name of the tab list; empty for the localised default ("Sheets") */
+  @property({ type: String }) label = '';
+  /** Language of the labels, messages and sheet name errors; the grid passes its own */
+  @property({ attribute: false }) l10n: Localization = DEFAULT_LOCALIZATION;
 
   /** Sheet whose tab is a name field at the moment */
   @state() private _renamingId: number | null = null;
@@ -564,6 +568,11 @@ export class Y11nSheetTabs extends LitElement {
     else this._runAfterRender(() => (this._tab(id) ?? this._renameInput())?.focus());
   }
 
+  /** A message of this component as text. */
+  private _t(key: keyof SheetTabsStrings, params?: MessageParams): string {
+    return this.l10n.t(this.l10n.strings.sheetTabs[key], params);
+  }
+
   private _announce(text: string): void {
     // A live region only speaks when its text changes: make a repeat differ
     this._status = text === this._status ? `${text} ` : text;
@@ -691,7 +700,7 @@ export class Y11nSheetTabs extends LitElement {
     const name = this.sheets[index].name;
     this._movedId = id;
     this._emit<SheetMoveDetail>('sheet-move', { id, index: target });
-    this._announce(`Moved ${name} ${delta < 0 ? 'left' : 'right'}`);
+    this._announce(this._t(delta < 0 ? 'movedLeft' : 'movedRight', { name }));
   }
 
   private _handleTabKeydown(e: KeyboardEvent): void {
@@ -905,7 +914,7 @@ export class Y11nSheetTabs extends LitElement {
     const total = this.sheets.length;
     this._movedId = id;
     this._emit<SheetMoveDetail>('sheet-move', { id, index });
-    this._announce(`Moved ${name} to position ${index + 1} of ${total}`);
+    this._announce(this._t('movedTo', { name, position: index + 1, total }));
   }
 
   /** Escape: put the tab back. The press is still followed, so that its release does nothing. */
@@ -975,7 +984,8 @@ export class Y11nSheetTabs extends LitElement {
     }
     const error = validateSheetName(
       name,
-      this.sheets.filter((s) => s.id !== id).map((s) => s.name)
+      this.sheets.filter((s) => s.id !== id).map((s) => s.name),
+      this.l10n
     );
     if (error) {
       this._renameError = error;
@@ -1015,7 +1025,7 @@ export class Y11nSheetTabs extends LitElement {
   private _requestDelete(id: number): void {
     if (this.readOnly || !this._sheet(id)) return;
     if (this.sheets.length <= 1) {
-      this._announce('The only sheet cannot be deleted');
+      this._announce(this._t('onlySheet'));
       return;
     }
     this._closeMenu(false);
@@ -1156,7 +1166,7 @@ export class Y11nSheetTabs extends LitElement {
         autocomplete="off"
         spellcheck="false"
         data-sheet-id="${sheet.id}"
-        aria-label="Rename sheet ${sheet.name}"
+        aria-label="${this._t('renameLabel', { name: sheet.name })}"
         aria-invalid="${invalid ? 'true' : nothing}"
         aria-describedby="${invalid ? 'sheet-rename-error' : nothing}"
         .value="${sheet.name}"
@@ -1174,8 +1184,8 @@ export class Y11nSheetTabs extends LitElement {
       data-sheet-id="${sheet.id}"
       aria-selected="${selected}"
       tabindex="${sheet.id === tabStop ? 0 : -1}"
-      title="${sheet.protected ? `${sheet.name} (protected)` : sheet.name}"
-      aria-label="${sheet.protected ? `${sheet.name}, protected` : nothing}"
+      title="${sheet.protected ? this._t('protectedTitle', { name: sheet.name }) : sheet.name}"
+      aria-label="${sheet.protected ? this._t('protectedLabel', { name: sheet.name }) : nothing}"
       @click="${() => this._select(sheet.id)}"
       @dblclick="${() => this.startRename(sheet.id)}"
       @keydown="${this._handleTabKeydown}"
@@ -1195,7 +1205,7 @@ export class Y11nSheetTabs extends LitElement {
       class="popover menu"
       role="menu"
       tabindex="-1"
-      aria-label="${active ? `Options for ${active.name}` : 'Sheet options'}"
+      aria-label="${active ? this._t('menuLabel', { name: active.name }) : this._t('sheetOptions')}"
       data-anchor=".menu-button"
       @keydown="${this._handleMenuKeydown}"
     >
@@ -1207,7 +1217,7 @@ export class Y11nSheetTabs extends LitElement {
           data-action="${action}"
           aria-disabled="${this._menuDisabled(action)}"
           @click="${() => this._chooseMenuItem(action)}"
-        >${text}</button>`
+        >${this._t(text)}</button>`
       )}
     </div>`;
   }
@@ -1217,15 +1227,15 @@ export class Y11nSheetTabs extends LitElement {
       class="popover confirm"
       role="alertdialog"
       aria-modal="true"
-      aria-label="Delete sheet"
+      aria-label="${this._t('deleteLabel')}"
       aria-describedby="sheet-delete-text"
       data-anchor="#sheet-tab-${sheet.id}"
       @keydown="${this._handleConfirmKeydown}"
     >
-      <p id="sheet-delete-text">Delete "${sheet.name}"? This cannot be undone.</p>
+      <p id="sheet-delete-text">${this._t('deleteQuestion', { name: sheet.name })}</p>
       <div class="confirm-buttons">
-        <button id="sheet-delete-confirm" type="button" class="danger" @click="${this._confirmDelete}">Delete</button>
-        <button id="sheet-delete-cancel" type="button" @click="${this._closeConfirm}">Cancel</button>
+        <button id="sheet-delete-confirm" type="button" class="danger" @click="${this._confirmDelete}">${this._t('deleteConfirm')}</button>
+        <button id="sheet-delete-cancel" type="button" @click="${this._closeConfirm}">${this._t('deleteCancel')}</button>
       </div>
     </div>`;
   }
@@ -1234,11 +1244,11 @@ export class Y11nSheetTabs extends LitElement {
     const tabStop = this._tabStopId();
     const confirming = this._confirmId === null ? undefined : this._sheet(this._confirmId);
     return html`
-      <div class="bar ${this._dragId !== null ? 'reordering' : ''}">
+      <div class="bar ${this._dragId !== null ? 'reordering' : ''}" lang="${this.l10n.explicit ? this.l10n.tag : nothing}">
         <div
           class="tabs"
           role="tablist"
-          aria-label="${this.label}"
+          aria-label="${this.label || this._t('tabList')}"
           aria-orientation="horizontal"
           @touchmove="${this._touchMoveListener}"
         >
@@ -1251,16 +1261,16 @@ export class Y11nSheetTabs extends LitElement {
         ${this.readOnly
           ? nothing
           : html`
-              <button class="icon-button add-button" type="button" aria-label="Add sheet" title="Add sheet" @click="${this._add}">
+              <button class="icon-button add-button" type="button" aria-label="${this._t('addSheet')}" title="${this._t('addSheet')}" @click="${this._add}">
                 <span aria-hidden="true">+</span>
               </button>
               <button
                 class="icon-button menu-button"
                 type="button"
-                aria-label="Sheet options"
+                aria-label="${this._t('sheetOptions')}"
                 aria-haspopup="menu"
                 aria-expanded="${this._menuOpen}"
-                title="Sheet options"
+                title="${this._t('sheetOptions')}"
                 @click="${() => (this._menuOpen ? this._closeMenu(false) : this._openMenu())}"
                 @keydown="${this._handleMenuButtonKeydown}"
               >
