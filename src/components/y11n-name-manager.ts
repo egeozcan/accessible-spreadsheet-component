@@ -6,6 +6,9 @@ import type { DefinedName } from '../types.js';
 import { isValidName } from '../engine/formula-engine.js';
 import { foldCase } from '../engine/values.js';
 import { parseFormula } from '../engine/parser.js';
+import { DEFAULT_LOCALIZATION, type Localization, type MessageParams } from '../i18n/messages.js';
+import type { NameManagerStrings } from '../i18n/ns/nameManager.js';
+import { canonicalizeFormula, localizeFormula } from '../utils/formula-locale.js';
 
 /** Detail for the name manager's `name-save` event: a new name, or a changed one. */
 export interface NameSaveDetail {
@@ -44,9 +47,8 @@ interface FormErrors {
   refersTo?: string;
 }
 
-const INVALID_NAME =
-  'A name starts with a letter or underscore, has only letters, digits, underscores and periods, and is not a cell reference';
-const INVALID_REFERS_TO = 'Refers to is not a valid formula';
+/** Example formulas of the "Refers to" hint, canonical. */
+const HINT_EXAMPLES = { range: '=Sheet1!$A$1:$A$10', constant: '=0.19', lambda: '=LAMBDA(x, x * 2)' };
 
 /** What was typed in "Refers to" as a formula with its `=`, or null when it is empty or does not parse. */
 function normalizeRefersTo(text: string): string | null {
@@ -92,6 +94,12 @@ export class Y11nNameManager extends LitElement {
   @property({ type: Boolean, attribute: 'read-only', reflect: true }) readOnly = false;
   /** Outcome of the last change, set by the parent; announced in the dialog's status region */
   @property({ type: String }) status = '';
+  /**
+   * Language of the dialog. With an explicit locale, "Refers to" is shown and
+   * typed in the locale's formula syntax (`=SUM(A1;1,5)` in tr); the names
+   * and the events always carry canonical formulas.
+   */
+  @property({ attribute: false }) l10n: Localization = DEFAULT_LOCALIZATION;
 
   @state() private _draft: Draft | null = null;
   @state() private _errors: FormErrors = {};
@@ -422,6 +430,16 @@ export class Y11nNameManager extends LitElement {
     return this._query('#name-new') ?? this._query('button[data-action="go"]') ?? this._query('#name-close');
   }
 
+  /** A message of this dialog as text. */
+  private _t(key: keyof NameManagerStrings, params?: MessageParams): string {
+    return this.l10n.t(this.l10n.strings.nameManager[key], params);
+  }
+
+  /** A canonical formula as the user reads and types it. */
+  private _shown(formula: string): string {
+    return this.l10n.explicit ? localizeFormula(formula, this.l10n.locale) : formula;
+  }
+
   private _query(selector: string): HTMLElement | null {
     return this.renderRoot.querySelector<HTMLElement>(selector);
   }
@@ -541,10 +559,10 @@ export class Y11nNameManager extends LitElement {
       ? {
           previous: existing.name,
           name: existing.name,
-          refersTo: existing.refersTo,
+          refersTo: this._shown(existing.refersTo),
           sheet: this._sheetFor(existing.sheet),
         }
-      : { previous: null, name: '', refersTo: this.selectionRef, sheet: this._sheetFor(undefined) };
+      : { previous: null, name: '', refersTo: this._shown(this.selectionRef), sheet: this._sheetFor(undefined) };
     this._errors = {};
     this._focusAfterUpdate(() => this._query('#name-name'));
   }
@@ -587,10 +605,11 @@ export class Y11nNameManager extends LitElement {
 
   private _renderRow(entry: DefinedName) {
     const { name, refersTo, sheet } = entry;
+    const shown = this._shown(refersTo);
     return html`
       <tr data-name="${name}" class="${this._confirmName === name ? 'confirming' : ''}">
         <th scope="row"><span class="clip" title="${name}">${name}</span></th>
-        <td><span class="clip" title="${refersTo}">${refersTo}</span></td>
+        <td><span class="clip" title="${shown}">${shown}</span></td>
         <td><span class="clip" title="${sheet}">${sheet}</span></td>
         <td>
           <div class="actions">
@@ -598,25 +617,25 @@ export class Y11nNameManager extends LitElement {
               type="button"
               data-name="${name}"
               data-action="go"
-              aria-label="Go to ${name}"
+              aria-label="${this._t('goToLabel', { name })}"
               @click="${() => this._go(name)}"
-            >Go to</button>
+            >${this._t('goTo')}</button>
             ${this.readOnly
               ? nothing
               : html`<button
                     type="button"
                     data-name="${name}"
                     data-action="edit"
-                    aria-label="Edit ${name}"
+                    aria-label="${this._t('editLabel', { name })}"
                     @click="${() => this._openForm(entry)}"
-                  >Edit</button>
+                  >${this._t('edit')}</button>
                   <button
                     type="button"
                     data-name="${name}"
                     data-action="delete"
-                    aria-label="Delete ${name}"
+                    aria-label="${this._t('deleteLabel', { name })}"
                     @click="${() => this._requestDelete(name)}"
-                  >Delete</button>`}
+                  >${this._t('delete')}</button>`}
           </div>
         </td>
       </tr>
@@ -625,11 +644,11 @@ export class Y11nNameManager extends LitElement {
 
   private _renderConfirm(name: string) {
     return html`
-      <div class="confirm" role="alertdialog" aria-modal="true" aria-label="Delete name" aria-describedby="name-delete-text">
-        <p id="name-delete-text">Delete the name "${name}"? Formulas that use it will show a #NAME? error.</p>
+      <div class="confirm" role="alertdialog" aria-modal="true" aria-label="${this._t('deleteDialogLabel')}" aria-describedby="name-delete-text">
+        <p id="name-delete-text">${this._t('deleteQuestion', { name })}</p>
         <div class="buttons">
-          <button id="name-delete-confirm" type="button" class="danger" @click="${this._confirmDelete}">Delete</button>
-          <button id="name-delete-cancel" type="button" @click="${this._closeConfirm}">Cancel</button>
+          <button id="name-delete-confirm" type="button" class="danger" @click="${this._confirmDelete}">${this._t('deleteConfirm')}</button>
+          <button id="name-delete-cancel" type="button" @click="${this._closeConfirm}">${this._t('cancel')}</button>
         </div>
       </div>
     `;
@@ -638,11 +657,11 @@ export class Y11nNameManager extends LitElement {
   private _renderList() {
     const names = this._sorted();
     return html`
-      <h2 id="name-title">Name manager</h2>
+      <h2 id="name-title">${this._t('title')}</h2>
       ${names.length === 0
-        ? html`<p class="empty">No names yet.</p>`
+        ? html`<p class="empty">${this._t('empty')}</p>`
         : html`<div class="list">
-            <table aria-label="Defined names">
+            <table aria-label="${this._t('tableLabel')}">
               <colgroup>
                 <col class="col-name" />
                 <col />
@@ -651,10 +670,10 @@ export class Y11nNameManager extends LitElement {
               </colgroup>
               <thead>
                 <tr>
-                  <th scope="col">Name</th>
-                  <th scope="col">Refers to</th>
-                  <th scope="col">Sheet</th>
-                  <th scope="col">Actions</th>
+                  <th scope="col">${this._t('name')}</th>
+                  <th scope="col">${this._t('refersTo')}</th>
+                  <th scope="col">${this._t('sheet')}</th>
+                  <th scope="col">${this._t('actions')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -689,17 +708,27 @@ export class Y11nNameManager extends LitElement {
 
     const name = draft.name.trim();
     if (!isValidName(name)) {
-      errors.name = INVALID_NAME;
+      errors.name = this._t('invalidName');
     } else {
       const other = this.names.find((n) => sameName(n.name, name));
       // Its own name is fine, in any case: "sales" can become "Sales"
       if (other && !(draft.previous !== null && sameName(other.name, draft.previous))) {
-        errors.name = `There is already a name ${other.name}`;
+        errors.name = this._t('duplicateName', { name: other.name });
       }
     }
 
-    const refersTo = normalizeRefersTo(draft.refersTo);
-    if (refersTo === null) errors.refersTo = INVALID_REFERS_TO;
+    let typed = draft.refersTo;
+    let strayComma = false;
+    if (this.l10n.explicit) {
+      // Typed in the locale's syntax: stored canonical. The text gets its `=` first, which is optional here
+      const trimmed = typed.trim();
+      const converted = canonicalizeFormula(trimmed.startsWith('=') ? trimmed : `=${trimmed}`, this.l10n.locale);
+      typed = converted.text;
+      strayComma = converted.problems.some((p) => p.code === 'stray-decimal-separator');
+    }
+    const refersTo = strayComma ? null : normalizeRefersTo(typed);
+    if (strayComma) errors.refersTo = this._t('argumentSeparator', { separator: this.l10n.locale.formula.argSep });
+    else if (refersTo === null) errors.refersTo = this._t('invalidRefersTo');
 
     if (errors.name !== undefined || refersTo === null) {
       this._errors = errors;
@@ -728,10 +757,10 @@ export class Y11nNameManager extends LitElement {
     // A sheet the list doesn't have (no list was passed in) can still be kept
     const sheets = draft.sheet === '' || this.sheets.includes(draft.sheet) ? this.sheets : [...this.sheets, draft.sheet];
     return html`
-      <h2 id="name-title">${draft.previous === null ? 'New name' : 'Edit name'}</h2>
+      <h2 id="name-title">${this._t(draft.previous === null ? 'newTitle' : 'editTitle')}</h2>
       <form novalidate @submit="${this._handleSubmit}">
         <div class="field">
-          <label for="name-name">Name</label>
+          <label for="name-name">${this._t('name')}</label>
           <input
             id="name-name"
             type="text"
@@ -746,7 +775,7 @@ export class Y11nNameManager extends LitElement {
           ${this._renderError('name-name-error', nameError)}
         </div>
         <div class="field">
-          <label for="name-refers">Refers to</label>
+          <label for="name-refers">${this._t('refersTo')}</label>
           <input
             id="name-refers"
             type="text"
@@ -759,19 +788,22 @@ export class Y11nNameManager extends LitElement {
             @input="${this._text('refersTo')}"
           />
           ${this._renderError('name-refers-error', refersError)}
-          <span class="hint" id="name-refers-hint">A range, a constant or a function, such as =Sheet1!$A$1:$A$10, =0.19 or
-            =LAMBDA(x, x * 2)</span>
+          <span class="hint" id="name-refers-hint">${this._t('refersToHint', {
+            range: this._shown(HINT_EXAMPLES.range),
+            constant: this._shown(HINT_EXAMPLES.constant),
+            lambda: this._shown(HINT_EXAMPLES.lambda),
+          })}</span>
         </div>
         <div class="field">
-          <label for="name-sheet">Sheet</label>
+          <label for="name-sheet">${this._t('sheet')}</label>
           <select id="name-sheet" aria-describedby="name-sheet-hint" @change="${this._text('sheet')}">
             ${sheets.map((sheet) => html`<option value="${sheet}" ?selected=${draft.sheet === sheet}>${sheet}</option>`)}
           </select>
-          <span class="hint" id="name-sheet-hint">Sheet that references without a sheet name point to</span>
+          <span class="hint" id="name-sheet-hint">${this._t('sheetHint')}</span>
         </div>
         <div class="buttons">
-          <button id="name-save" type="submit" class="primary">Save</button>
-          <button id="name-cancel" type="button" @click="${this._closeForm}">Cancel</button>
+          <button id="name-save" type="submit" class="primary">${this._t('save')}</button>
+          <button id="name-cancel" type="button" @click="${this._closeForm}">${this._t('cancel')}</button>
         </div>
       </form>
     `;
@@ -780,7 +812,14 @@ export class Y11nNameManager extends LitElement {
   protected render() {
     const draft = this._draft;
     return html`
-      <div class="dialog" role="dialog" aria-modal="true" aria-label="Name manager" @keydown="${this._handleKeydown}">
+      <div
+        class="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="${this._t('title')}"
+        lang="${this.l10n.explicit ? this.l10n.tag : nothing}"
+        @keydown="${this._handleKeydown}"
+      >
         ${draft ? this._renderForm(draft) : this._renderList()}
         <div class="status ${draft ? 'offscreen' : ''}" id="name-status" role="status">${this.status}</div>
         ${draft
@@ -793,8 +832,8 @@ export class Y11nNameManager extends LitElement {
                     type="button"
                     class="primary"
                     @click="${() => this._openForm(null)}"
-                  >New name</button>`}
-              <button id="name-close" type="button" @click="${() => this._emit('name-close')}">Close</button>
+                  >${this._t('newName')}</button>`}
+              <button id="name-close" type="button" @click="${() => this._emit('name-close')}">${this._t('close')}</button>
             </div>`}
       </div>
     `;
