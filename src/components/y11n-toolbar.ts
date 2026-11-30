@@ -4,6 +4,9 @@ import { live } from 'lit/directives/live.js';
 import { inlineStyle } from '../directives/inline-style.js';
 import type { CellFormat, ConditionalFormatPreset, NumberFormatOptions, SelectionRange } from '../types.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
+import { DEFAULT_LOCALIZATION, resolveLocalization, type Localization, type Message } from '../i18n/messages.js';
+import type { SpreadsheetStringsOverride } from '../i18n/strings.js';
+import type { ToolbarStrings } from '../i18n/ns/toolbar.js';
 
 /**
  * What the Conditional formatting menu asks for: a one-step rule for the
@@ -146,58 +149,78 @@ export const TOOLBAR_ITEMS: readonly ToolbarItem[] = Object.values(TOOLBAR_GROUP
 /** What `items` accepts: items, group names, and `'|'` for a separator. */
 export type ToolbarItemSpec = ToolbarItem | ToolbarGroup | '|';
 
-const GROUP_LABELS: Record<ToolbarGroup, string> = {
-  history: 'History',
-  clipboard: 'Clipboard',
-  font: 'Font',
-  alignment: 'Alignment',
-  number: 'Numbers',
-  styles: 'Styles',
-  cells: 'Rows and columns',
-  data: 'Data',
-  view: 'View',
+/** The message naming each group (its key in `ToolbarStrings`). */
+const GROUP_LABELS: Record<ToolbarGroup, keyof ToolbarStrings> = {
+  history: 'groupHistory',
+  clipboard: 'groupClipboard',
+  font: 'groupFont',
+  alignment: 'groupAlignment',
+  number: 'groupNumber',
+  styles: 'groupStyles',
+  cells: 'groupCells',
+  data: 'groupData',
+  view: 'groupView',
 };
 
-type MenuEntry<T extends string> = { action: T; label: string; disabled?: boolean } | null;
+/** A menu item: its action and the message that labels it; null for a separator. */
+type MenuEntry<T extends string> = { action: T; label: keyof ToolbarStrings; disabled?: boolean } | null;
 
 const CONDITIONAL_MENU: Array<MenuEntry<ConditionalFormatMenuAction>> = [
-  { action: 'duplicates', label: 'Highlight duplicate values' },
-  { action: 'unique', label: 'Highlight unique values' },
-  { action: 'aboveAverage', label: 'Highlight above average' },
-  { action: 'belowAverage', label: 'Highlight below average' },
-  { action: 'top10', label: 'Highlight top 10' },
-  { action: 'bottom10', label: 'Highlight bottom 10' },
+  { action: 'duplicates', label: 'highlightDuplicates' },
+  { action: 'unique', label: 'highlightUnique' },
+  { action: 'aboveAverage', label: 'highlightAboveAverage' },
+  { action: 'belowAverage', label: 'highlightBelowAverage' },
+  { action: 'top10', label: 'highlightTop10' },
+  { action: 'bottom10', label: 'highlightBottom10' },
   null,
-  { action: 'colorScale', label: 'Color scale' },
-  { action: 'dataBar', label: 'Data bars' },
-  { action: 'iconSet', label: 'Icon set' },
+  { action: 'colorScale', label: 'colorScale' },
+  { action: 'dataBar', label: 'dataBars' },
+  { action: 'iconSet', label: 'iconSet' },
   null,
-  { action: 'clear', label: 'Clear rules from selection' },
-  { action: 'manage', label: 'Manage rules…' },
+  { action: 'clear', label: 'clearRules' },
+  { action: 'manage', label: 'manageRules' },
 ];
 
 const INSERT_MENU: Array<MenuEntry<ToolbarAction>> = [
-  { action: 'insertRowAbove', label: 'Insert row above' },
-  { action: 'insertRowBelow', label: 'Insert row below' },
+  { action: 'insertRowAbove', label: 'insertRowAbove' },
+  { action: 'insertRowBelow', label: 'insertRowBelow' },
   null,
-  { action: 'insertColumnLeft', label: 'Insert column left' },
-  { action: 'insertColumnRight', label: 'Insert column right' },
+  { action: 'insertColumnLeft', label: 'insertColumnLeft' },
+  { action: 'insertColumnRight', label: 'insertColumnRight' },
 ];
 
 const DELETE_MENU: Array<MenuEntry<ToolbarAction>> = [
-  { action: 'deleteRow', label: 'Delete row' },
-  { action: 'deleteColumn', label: 'Delete column' },
+  { action: 'deleteRow', label: 'deleteRow' },
+  { action: 'deleteColumn', label: 'deleteColumn' },
 ];
 
-/** The Number format select: [value, label, format]. The formats are those of Ctrl+Shift+1/3/4/5. */
-const NUMBER_FORMATS: Array<[string, string, NumberFormatOptions | undefined]> = [
-  ['general', 'General', undefined],
-  ['number', 'Number', { type: 'number', decimals: 2, thousandsSep: true }],
-  ['currency', 'Currency', { type: 'currency', decimals: 2 }],
-  ['percent', 'Percent', { type: 'percent', decimals: 0 }],
-  ['scientific', 'Scientific', { type: 'scientific', decimals: 2 }],
-  ['date', 'Date', { type: 'date', datePattern: 'YYYY-MM-DD' }],
-];
+/**
+ * The Number format select: [value, label, format]. The formats are those of
+ * Ctrl+Shift+1/3/4/5; with a locale asked for, Currency takes the locale's
+ * symbol and Date its pattern (`₺`, `DD.MM.YYYY` in Turkish).
+ */
+function numberFormats(l10n: Localization): Array<[string, keyof ToolbarStrings, NumberFormatOptions | undefined]> {
+  const currency: NumberFormatOptions = { type: 'currency', decimals: 2 };
+  if (l10n.explicit) currency.currencySymbol = l10n.locale.currency.symbol;
+  return [
+    ['general', 'formatGeneral', undefined],
+    ['number', 'formatNumber', { type: 'number', decimals: 2, thousandsSep: true }],
+    ['currency', 'formatCurrency', currency],
+    ['percent', 'formatPercent', { type: 'percent', decimals: 0 }],
+    ['scientific', 'formatScientific', { type: 'scientific', decimals: 2 }],
+    ['date', 'formatDate', { type: 'date', datePattern: l10n.explicit ? l10n.locale.date.pattern : 'YYYY-MM-DD' }],
+  ];
+}
+
+/** The message naming each alignment button. */
+const ALIGN_LABELS = {
+  left: 'alignLeft',
+  center: 'alignCenter',
+  right: 'alignRight',
+  top: 'alignTop',
+  middle: 'alignMiddle',
+  bottom: 'alignBottom',
+} as const satisfies Record<string, keyof ToolbarStrings>;
 
 const FONT_SIZES = [8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36];
 
@@ -214,6 +237,7 @@ const SYNC_EVENTS = [
   'sheet-change',
   'protection-change',
   'workbook-load',
+  'locale-change',
 ];
 
 // Letters and digits in the icons are drawn as paths: text in a button would
@@ -301,6 +325,9 @@ const colorInputValue = (color: string, fallback: string) => (/^#[0-9a-f]{6}$/i.
  * to do something else instead. Without a target the toolbar only fires
  * the events and shows what its properties say, so it can be wired by hand.
  *
+ * Its labels are in the language of its `locale` (or, without one, of its
+ * target grid's `locale`), with `strings` replacing any of them.
+ *
  * @fires format-action - A formatting control was used: `{ action, value }`
  * @fires conditional-format-action - An item of the Conditional formatting menu was picked: `{ action }`
  * @fires toolbar-action - Any other control was used: `{ action }`
@@ -323,8 +350,21 @@ export class Y11nToolbar extends LitElement {
   /** The id of the grid to act on and to follow, looked up next to the toolbar. */
   @property({ type: String, attribute: 'for' }) htmlFor = '';
 
-  /** The toolbar's accessible name. Give each toolbar its own when a page has several. */
-  @property({ type: String }) label = 'Spreadsheet toolbar';
+  /**
+   * The toolbar's accessible name. Give each toolbar its own when a page has
+   * several. Not set (or null): "Spreadsheet toolbar", in the toolbar's language.
+   */
+  @property({ type: String }) label: string | null = null;
+
+  /**
+   * The language of the toolbar's labels (BCP-47: `'tr'`, `'en-US'`), and the
+   * locale its Currency and Date formats take their symbol and pattern from.
+   * Not set: the target grid's `locale`; with neither, English and today's formats.
+   */
+  @property({ type: String }) locale: string | undefined = undefined;
+
+  /** Messages to use instead of the built-in ones (`{ toolbar: { undo: '…' } }`). Not set: the target grid's `strings`. */
+  @property({ attribute: false }) strings: SpreadsheetStringsOverride | undefined = undefined;
 
   // ─── State shown by the controls (set from the target, if there is one) ───
 
@@ -361,6 +401,11 @@ export class Y11nToolbar extends LitElement {
   @state() private _menuAtEnd = false;
   /** Whether the open menu is above its button (no room below, as for a toolbar under the grid) */
   @state() private _menuAbove = false;
+  /** The target grid's `locale` and `strings`, used where the toolbar has none of its own */
+  @state() private _targetLocale: string | undefined = undefined;
+  @state() private _targetStrings: SpreadsheetStringsOverride | undefined = undefined;
+  /** What the toolbar shows its text in (resolved in `willUpdate`) */
+  private _l10n: Localization = DEFAULT_LOCALIZATION;
   private _menuCleanup: (() => void) | null = null;
 
   /** The control that Tab enters the toolbar on */
@@ -393,6 +438,14 @@ export class Y11nToolbar extends LitElement {
 
   protected willUpdate(changed: Map<string, unknown>): void {
     if (changed.has('target') || changed.has('htmlFor')) this._attach();
+    if (
+      changed.has('locale') ||
+      changed.has('strings') ||
+      changed.has('_targetLocale') ||
+      changed.has('_targetStrings')
+    ) {
+      this._l10n = resolveLocalization(this.locale || this._targetLocale, this.strings ?? this._targetStrings);
+    }
     // The control that has the focus, in case this update disables it
     const focused = (this.renderRoot as ShadowRoot).activeElement as HTMLElement | null;
     // For an item of an open menu: the menu's button
@@ -748,14 +801,21 @@ export class Y11nToolbar extends LitElement {
     this._disconnectTarget?.();
     this._disconnectTarget = null;
     this._connected = next;
-    if (!next) return null;
+    if (!next) {
+      this._targetLocale = undefined;
+      this._targetStrings = undefined;
+      return null;
+    }
 
     const sync = () => this._queueSync();
     for (const type of SYNC_EVENTS) next.addEventListener(type, sync);
     // Properties that are set without an event; all three are reflected as attributes
     const observer =
       typeof MutationObserver === 'undefined' ? null : new MutationObserver(sync);
-    observer?.observe(next, { attributes: true, attributeFilter: ['read-only', 'frozen-rows', 'frozen-cols'] });
+    observer?.observe(next, {
+      attributes: true,
+      attributeFilter: ['read-only', 'frozen-rows', 'frozen-cols', 'locale'],
+    });
     this._disconnectTarget = () => {
       for (const type of SYNC_EVENTS) next.removeEventListener(type, sync);
       observer?.disconnect();
@@ -777,6 +837,10 @@ export class Y11nToolbar extends LitElement {
   private _sync(): void {
     const grid = this._connected;
     if (!grid) return;
+    // Read defensively: older grids (and look-alikes) have no locale or strings
+    const { locale, strings } = grid as { locale?: unknown; strings?: unknown };
+    this._targetLocale = typeof locale === 'string' && locale !== '' ? locale : undefined;
+    this._targetStrings = strings && typeof strings === 'object' ? (strings as SpreadsheetStringsOverride) : undefined;
     if (typeof grid.getSelectionFormat !== 'function') {
       // Named by `for` before <y11n-spreadsheet> was defined (or not a grid at all)
       if (grid.localName.includes('-')) {
@@ -809,6 +873,13 @@ export class Y11nToolbar extends LitElement {
   }
 
   // ─── Actions ───────────────────────────────────────────
+
+  /** A toolbar message as text, in the toolbar's language. */
+  private _t(key: keyof ToolbarStrings, params?: Record<string, string | number>): string {
+    const message: Message = this._l10n.strings.toolbar[key];
+    return this._l10n.t(message, params);
+  }
+
 
   /** Fire a cancelable event; true unless a listener called preventDefault(). */
   private _fire<T>(type: string, detail: T): boolean {
@@ -1106,13 +1177,14 @@ export class Y11nToolbar extends LitElement {
 
   private _renderMenu<T extends string>(
     item: ToolbarItem,
-    label: string,
+    labelKey: keyof ToolbarStrings,
     iconName: keyof typeof ICONS,
     entries: Array<MenuEntry<T>>,
     choose: (action: T) => void,
     disabled: boolean
   ) {
     const open = this._menu === item && !disabled;
+    const label = this._t(labelKey);
     return html`
       <div
         class="tip menu-wrapper ${open ? 'open' : ''}"
@@ -1153,7 +1225,7 @@ export class Y11nToolbar extends LitElement {
                         this._closeMenu((this.renderRoot as ShadowRoot).activeElement !== null);
                         choose(entry.action);
                       }}
-                    >${entry.label}</button>`
+                    >${this._t(entry.label)}</button>`
               )}
             </div>`
           : nothing}
@@ -1185,7 +1257,7 @@ export class Y11nToolbar extends LitElement {
         open = null;
       } else if (Object.prototype.hasOwnProperty.call(TOOLBAR_GROUPS, spec)) {
         const items = TOOLBAR_GROUPS[spec as ToolbarGroup].filter(take);
-        if (items.length > 0) groups.push({ label: GROUP_LABELS[spec as ToolbarGroup], items });
+        if (items.length > 0) groups.push({ label: this._t(GROUP_LABELS[spec as ToolbarGroup]), items });
         open = null;
       } else if ((TOOLBAR_ITEMS as readonly string[]).includes(spec)) {
         if (!take(spec as ToolbarItem)) continue;
@@ -1201,12 +1273,13 @@ export class Y11nToolbar extends LitElement {
 
   private _button(
     item: ToolbarItem,
-    label: string,
+    labelKey: keyof ToolbarStrings,
     content: unknown,
     onClick: () => void,
     options: { disabled?: boolean; pressed?: boolean; shortcut?: string; className?: string } = {}
   ) {
-    const title = options.shortcut ? `${label} (${options.shortcut})` : label;
+    const label = this._t(labelKey);
+    const title = options.shortcut ? this._t('withShortcut', { label, shortcut: options.shortcut }) : label;
     const disabled = options.disabled ?? false;
     return this._tip(
       title,
@@ -1237,62 +1310,62 @@ export class Y11nToolbar extends LitElement {
     const d = this.readOnly || this._disallowed.has(item);
     switch (item) {
       case 'undo':
-        return this._button(item, 'Undo', icon('undo'), () => this._act('undo'), {
+        return this._button(item, 'undo', icon('undo'), () => this._act('undo'), {
           disabled: d || !this.canUndo,
           shortcut: 'Ctrl+Z',
         });
       case 'redo':
-        return this._button(item, 'Redo', icon('redo'), () => this._act('redo'), {
+        return this._button(item, 'redo', icon('redo'), () => this._act('redo'), {
           disabled: d || !this.canRedo,
           shortcut: 'Ctrl+Y',
         });
       case 'cut':
-        return this._button(item, 'Cut', icon('cut'), () => this._act('cut'), { disabled: d, shortcut: 'Ctrl+X' });
+        return this._button(item, 'cut', icon('cut'), () => this._act('cut'), { disabled: d, shortcut: 'Ctrl+X' });
       case 'copy':
-        return this._button(item, 'Copy', icon('copy'), () => this._act('copy'), { shortcut: 'Ctrl+C' });
+        return this._button(item, 'copy', icon('copy'), () => this._act('copy'), { shortcut: 'Ctrl+C' });
       case 'paste':
-        return this._button(item, 'Paste', icon('paste'), () => this._act('paste'), { disabled: d, shortcut: 'Ctrl+V' });
+        return this._button(item, 'paste', icon('paste'), () => this._act('paste'), { disabled: d, shortcut: 'Ctrl+V' });
       case 'pasteSpecial':
-        return this._button(item, 'Paste Special', icon('pasteSpecial'), () => this._act('pasteSpecial'), {
+        return this._button(item, 'pasteSpecial', icon('pasteSpecial'), () => this._act('pasteSpecial'), {
           disabled: d,
           shortcut: 'Ctrl+Alt+V',
         });
 
       case 'bold':
-        return this._button(item, 'Bold', 'B', () => this._format('bold', !this.bold), {
+        return this._button(item, 'bold', this._t('boldGlyph'), () => this._format('bold', !this.bold), {
           disabled: d,
           pressed: this.bold,
           shortcut: 'Ctrl+B',
           className: 'bold-btn',
         });
       case 'italic':
-        return this._button(item, 'Italic', 'I', () => this._format('italic', !this.italic), {
+        return this._button(item, 'italic', this._t('italicGlyph'), () => this._format('italic', !this.italic), {
           disabled: d,
           pressed: this.italic,
           shortcut: 'Ctrl+I',
           className: 'italic-btn',
         });
       case 'underline':
-        return this._button(item, 'Underline', 'U', () => this._format('underline', !this.underline), {
+        return this._button(item, 'underline', this._t('underlineGlyph'), () => this._format('underline', !this.underline), {
           disabled: d,
           pressed: this.underline,
           shortcut: 'Ctrl+U',
           className: 'underline-btn',
         });
       case 'strikethrough':
-        return this._button(item, 'Strikethrough', 'S', () => this._format('strikethrough', !this.strikethrough), {
+        return this._button(item, 'strikethrough', this._t('strikethroughGlyph'), () => this._format('strikethrough', !this.strikethrough), {
           disabled: d,
           pressed: this.strikethrough,
           className: 'strikethrough-btn',
         });
       case 'fontSize':
-        return this._tip('Font size', d, html`<select
+        return this._tip(this._t('fontSize'), d, html`<select
           class="font-size-select"
           data-item="${item}"
           .value=${live(String(this.fontSize))}
           ?disabled=${d}
-          aria-label="Font size"
-          title="Font size"
+          aria-label="${this._t('fontSize')}"
+          title="${this._t('fontSize')}"
           @change=${(e: Event) => this._format('fontSize', Number((e.target as HTMLSelectElement).value))}
         >
           ${FONT_SIZES.map(
@@ -1300,22 +1373,22 @@ export class Y11nToolbar extends LitElement {
           )}
         </select>`);
       case 'textColor':
-        return html`<div class="tip color-wrapper ${d ? 'disabled' : ''}" title="${d ? 'Text color' : nothing}">
+        return html`<div class="tip color-wrapper ${d ? 'disabled' : ''}" title="${d ? this._t('textColor') : nothing}">
           <div class="color-swatch" aria-hidden="true">
-            A<span class="indicator" style=${inlineStyle({ 'background-color': this.textColor || 'currentColor' })}></span>
+            ${this._t('textColorGlyph')}<span class="indicator" style=${inlineStyle({ 'background-color': this.textColor || 'currentColor' })}></span>
           </div>
           <input
             type="color"
             data-item="${item}"
             .value=${live(colorInputValue(this.textColor, '#000000'))}
             ?disabled=${d}
-            aria-label="Text color"
-            title="Text color"
+            aria-label="${this._t('textColor')}"
+            title="${this._t('textColor')}"
             @change=${(e: Event) => this._format('textColor', (e.target as HTMLInputElement).value)}
           />
         </div>`;
       case 'backgroundColor':
-        return html`<div class="tip color-wrapper ${d ? 'disabled' : ''}" title="${d ? 'Background color' : nothing}">
+        return html`<div class="tip color-wrapper ${d ? 'disabled' : ''}" title="${d ? this._t('backgroundColor') : nothing}">
           <div class="color-swatch" aria-hidden="true">
             <span class="indicator fill" style=${inlineStyle({ 'background-color': this.backgroundColor || 'transparent' })}></span>
           </div>
@@ -1324,25 +1397,25 @@ export class Y11nToolbar extends LitElement {
             data-item="${item}"
             .value=${live(colorInputValue(this.backgroundColor, '#ffffff'))}
             ?disabled=${d}
-            aria-label="Background color"
-            title="Background color"
+            aria-label="${this._t('backgroundColor')}"
+            title="${this._t('backgroundColor')}"
             @change=${(e: Event) => this._format('backgroundColor', (e.target as HTMLInputElement).value)}
           />
         </div>`;
 
       case 'textAlign':
-        return html`<div class="button-group" role="group" aria-label="Text alignment">
+        return html`<div class="button-group" role="group" aria-label="${this._t('textAlignment')}">
           ${(['left', 'center', 'right'] as const).map(
             (align) =>
               this._tip(
-                `Align ${align}`,
+                this._t(ALIGN_LABELS[align]),
                 d,
                 html`<button
                   type="button"
                   data-item="${item}-${align}"
                   aria-pressed="${this.textAlign === align}"
-                  aria-label="Align ${align}"
-                  title="Align ${align}"
+                  aria-label="${this._t(ALIGN_LABELS[align])}"
+                  title="${this._t(ALIGN_LABELS[align])}"
                   ?disabled=${d}
                   @click=${() => this._format('textAlign', align)}
                 >${icon(align)}</button>`
@@ -1350,18 +1423,18 @@ export class Y11nToolbar extends LitElement {
           )}
         </div>`;
       case 'verticalAlign':
-        return html`<div class="button-group" role="group" aria-label="Vertical alignment">
+        return html`<div class="button-group" role="group" aria-label="${this._t('verticalAlignment')}">
           ${(['top', 'middle', 'bottom'] as const).map(
             (align) =>
               this._tip(
-                `Align ${align}`,
+                this._t(ALIGN_LABELS[align]),
                 d,
                 html`<button
                   type="button"
                   data-item="${item}-${align}"
                   aria-pressed="${this.verticalAlign === align}"
-                  aria-label="Align ${align}"
-                  title="Align ${align}"
+                  aria-label="${this._t(ALIGN_LABELS[align])}"
+                  title="${this._t(ALIGN_LABELS[align])}"
                   ?disabled=${d}
                   @click=${() => this._format('verticalAlign', align)}
                 >${icon(align)}</button>`
@@ -1369,35 +1442,37 @@ export class Y11nToolbar extends LitElement {
           )}
         </div>`;
       case 'wrap':
-        return this._button(item, 'Wrap text', icon('wrap'), () => this._format('wrap', !this.wrap), {
+        return this._button(item, 'wrapText', icon('wrap'), () => this._format('wrap', !this.wrap), {
           disabled: d,
           pressed: this.wrap,
         });
 
-      case 'numberFormat':
-        return this._tip('Number format', d, html`<select
+      case 'numberFormat': {
+        const formats = numberFormats(this._l10n);
+        return this._tip(this._t('numberFormat'), d, html`<select
           class="number-format-select"
           data-item="${item}"
           .value=${live(this.numberFormat?.type ?? 'general')}
           ?disabled=${d}
-          aria-label="Number format"
-          title="Number format"
+          aria-label="${this._t('numberFormat')}"
+          title="${this._t('numberFormat')}"
           @change=${(e: Event) => {
-            const chosen = NUMBER_FORMATS.find(([value]) => value === (e.target as HTMLSelectElement).value);
+            const chosen = formats.find(([value]) => value === (e.target as HTMLSelectElement).value);
             if (chosen) this._format('numberFormat', chosen[2]);
           }}
         >
-          ${NUMBER_FORMATS.map(
+          ${formats.map(
             ([value, label]) =>
-              html`<option value=${value} ?selected=${(this.numberFormat?.type ?? 'general') === value}>${label}</option>`
+              html`<option value=${value} ?selected=${(this.numberFormat?.type ?? 'general') === value}>${this._t(label)}</option>`
           )}
         </select>`);
+      }
       case 'decreaseDecimals':
-        return this._button(item, 'Decrease decimals', icon('decreaseDecimals'), () => this._act('decreaseDecimals'), {
+        return this._button(item, 'decreaseDecimals', icon('decreaseDecimals'), () => this._act('decreaseDecimals'), {
           disabled: d,
         });
       case 'increaseDecimals':
-        return this._button(item, 'Increase decimals', icon('increaseDecimals'), () => this._act('increaseDecimals'), {
+        return this._button(item, 'increaseDecimals', icon('increaseDecimals'), () => this._act('increaseDecimals'), {
           disabled: d,
         });
 
@@ -1405,54 +1480,54 @@ export class Y11nToolbar extends LitElement {
         // One-step rules, clear, and the rule manager
         return this._renderMenu(
           item,
-          'Conditional formatting',
+          'conditionalFormatting',
           'conditionalFormat',
           CONDITIONAL_MENU,
           (action) => this._conditional(action),
           d
         );
       case 'clearFormat':
-        return this._button(item, 'Clear formatting', icon('clearFormat'), () => this._format('clearFormat'), {
+        return this._button(item, 'clearFormatting', icon('clearFormat'), () => this._format('clearFormat'), {
           disabled: d,
         });
 
       case 'insert':
-        return this._renderMenu(item, 'Insert rows or columns', 'insert', INSERT_MENU, (action) => this._act(action), d);
+        return this._renderMenu(item, 'insertMenu', 'insert', INSERT_MENU, (action) => this._act(action), d);
       case 'delete':
-        return this._renderMenu(item, 'Delete rows or columns', 'delete', DELETE_MENU, (action) => this._act(action), d);
+        return this._renderMenu(item, 'deleteMenu', 'delete', DELETE_MENU, (action) => this._act(action), d);
       case 'autoFit':
-        return this._button(item, 'Fit column width', icon('autoFit'), () => this._act('autoFit'), {
+        return this._button(item, 'autoFit', icon('autoFit'), () => this._act('autoFit'), {
           shortcut: 'Alt+Shift+0',
         });
 
       case 'sortAscending':
-        return this._button(item, 'Sort ascending', icon('sortAscending'), () => this._act('sortAscending'), {
+        return this._button(item, 'sortAscending', icon('sortAscending'), () => this._act('sortAscending'), {
           disabled: d,
           shortcut: 'Alt+Shift+Up',
         });
       case 'sortDescending':
-        return this._button(item, 'Sort descending', icon('sortDescending'), () => this._act('sortDescending'), {
+        return this._button(item, 'sortDescending', icon('sortDescending'), () => this._act('sortDescending'), {
           disabled: d,
           shortcut: 'Alt+Shift+Down',
         });
       case 'filter':
-        return this._button(item, 'Filter', icon('filter'), () => this._act('filter'), {
+        return this._button(item, 'filter', icon('filter'), () => this._act('filter'), {
           disabled: this._disallowed.has(item),
           pressed: this.filtered,
           shortcut: 'Ctrl+Shift+L',
         });
       case 'reapplyFilter':
-        return this._button(item, 'Reapply filter', icon('reapplyFilter'), () => this._act('reapplyFilter'), {
+        return this._button(item, 'reapplyFilter', icon('reapplyFilter'), () => this._act('reapplyFilter'), {
           disabled: !this.filtered || this._disallowed.has(item),
           shortcut: 'Ctrl+Alt+L',
         });
       case 'list':
-        return this._button(item, 'List in cell', icon('list'), () => this._act('list'), {
+        return this._button(item, 'listInCell', icon('list'), () => this._act('list'), {
           disabled: d,
           shortcut: 'Ctrl+J',
         });
       case 'autoSum':
-        return this._button(item, 'AutoSum', 'Σ', () => this._act('autoSum'), {
+        return this._button(item, 'autoSum', 'Σ', () => this._act('autoSum'), {
           disabled: d,
           shortcut: 'Alt+=',
           className: 'sum-btn',
@@ -1461,22 +1536,22 @@ export class Y11nToolbar extends LitElement {
       case 'freeze':
         return this._renderMenu<ToolbarAction>(
           item,
-          'Freeze panes',
+          'freezePanes',
           'freeze',
           [
-            { action: 'freeze', label: 'Freeze up to the active cell' },
-            { action: 'freezeFirstRow', label: 'Freeze first row' },
-            { action: 'freezeFirstColumn', label: 'Freeze first column' },
+            { action: 'freeze', label: 'freezeAtActiveCell' },
+            { action: 'freezeFirstRow', label: 'freezeFirstRow' },
+            { action: 'freezeFirstColumn', label: 'freezeFirstColumn' },
             null,
-            { action: 'unfreeze', label: 'Unfreeze panes', disabled: !this.frozen },
+            { action: 'unfreeze', label: 'unfreezePanes', disabled: !this.frozen },
           ],
           (action) => this._act(action),
           false
         );
       case 'find':
-        return this._button(item, 'Find', icon('find'), () => this._act('find'), { shortcut: 'Ctrl+F' });
+        return this._button(item, 'find', icon('find'), () => this._act('find'), { shortcut: 'Ctrl+F' });
       case 'names':
-        return this._button(item, 'Name manager', icon('names'), () => this._act('names'), { shortcut: 'Ctrl+F3' });
+        return this._button(item, 'nameManager', icon('names'), () => this._act('names'), { shortcut: 'Ctrl+F3' });
     }
   }
 
@@ -1486,7 +1561,8 @@ export class Y11nToolbar extends LitElement {
       <div
         class="toolbar"
         role="toolbar"
-        aria-label="${this.label}"
+        aria-label="${this.label ?? this._t('toolbarLabel')}"
+        lang="${this._l10n.explicit ? this._l10n.tag : nothing}"
         @keydown=${this._handleToolbarKeydown}
         @focusin=${this._handleToolbarFocusin}
         @mousedown=${this._handleToolbarMousedown}
