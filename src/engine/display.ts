@@ -2,15 +2,64 @@
  * What a cell shows: the one place where number formats turn values into
  * display text. The grid (every path that writes `displayValue` with a
  * format in play) and the headless workbook both come here, so a server
- * renders exactly what users see. Localised display (W3) is added here too.
+ * renders exactly what users see. Localised text is made here too, from the
+ * canonical `displayValue`, which itself never changes with the reader.
  */
-import { type CellData, type GridData, formatNumber } from '../types.js';
+import { type CellArray, type CellArrayItem, type CellData, type GridData, formatNumber } from '../types.js';
+import { type LocaleDefinition, resolveLocale } from '../locale/locale.js';
 import { cloneCell, storedCell } from '../utils/cells.js';
 import type { FormulaEngine } from './formula-engine.js';
 
-/** How to display values. `locale` is reserved for localised number text; it is not used yet. */
+/**
+ * How to display values. `locale` (a definition or a BCP-47 tag) asks for
+ * the text a reader of that locale sees (`1.234,5`, `%15`); without it the
+ * text is canonical, as stored in `displayValue`.
+ */
 export interface DisplayOptions {
-  locale?: string;
+  locale?: LocaleDefinition | string;
+}
+
+function localeOf(opts: DisplayOptions | undefined): LocaleDefinition | null {
+  if (!opts?.locale) return null;
+  return typeof opts.locale === 'string' ? resolveLocale(opts.locale) : opts.locale;
+}
+
+/** Whether a locale writes numbers and lists exactly as canonical text does. */
+function writesCanonically(locale: LocaleDefinition): boolean {
+  return locale.number.decimal === '.' && locale.listSeparator === ', ';
+}
+
+/** Canonical number text (`1234.5`, `1.5E-7`) with the locale's decimal separator, ungrouped. */
+function localGeneral(text: string, locale: LocaleDefinition): string {
+  return text.replace('.', locale.number.decimal);
+}
+
+/**
+ * One value of an array as a reader of `locale` sees it: numbers with its
+ * decimal separator, nested arrays in braces.
+ */
+export function localArrayItemText(item: CellArrayItem, locale: LocaleDefinition | null): string {
+  if (item === null) return '';
+  if (typeof item === 'object') return `{${localArrayText(item, locale)}}`;
+  if (typeof item === 'boolean') return item ? 'TRUE' : 'FALSE';
+  if (typeof item === 'number' && locale) return localGeneral(String(item), locale);
+  return String(item);
+}
+
+/**
+ * The values of an array as one text: canonically `1, 2; 3, 4` (a column as
+ * a plain list). A locale that writes numbers with a decimal comma separates
+ * the values with its list separator (`1,5; 2`) and the rows with ` | `.
+ */
+export function localArrayText(array: CellArray, locale: LocaleDefinition | null): string {
+  const canonical = !locale || writesCanonically(locale);
+  const itemSep = canonical ? ', ' : locale!.listSeparator;
+  const rowSep = canonical ? '; ' : ' | ';
+  const rows: string[] = [];
+  for (let r = 0; r < array.rows; r++) {
+    rows.push(array.values.slice(r * array.cols, (r + 1) * array.cols).map((v) => localArrayItemText(v, locale)).join(itemSep));
+  }
+  return array.cols === 1 ? rows.join(itemSep) : rows.join(rowSep);
 }
 
 /**
@@ -37,19 +86,24 @@ export function displayText(
   key: string,
   cell: CellData,
   sheet?: string,
-  // Localised number text is added here (W3)
-  _opts?: DisplayOptions
+  opts?: DisplayOptions
 ): string {
-  if (cell.type !== 'number') return cell.displayValue;
+  const locale = localeOf(opts);
+  if (cell.type !== 'number') {
+    // Several values in one cell: their numbers are written in the locale too
+    return locale && cell.array && !writesCanonically(locale) ? localArrayText(cell.array, locale) : cell.displayValue;
+  }
   const format = cell.format?.numberFormat;
-  if (format) return formatNumber(plainNumber(engine, key, cell, sheet), format);
-  return engine.resultFor(key, cell.rawValue, sheet).displayValue;
+  if (format) return formatNumber(plainNumber(engine, key, cell, sheet), format, locale ?? undefined);
+  const text = engine.resultFor(key, cell.rawValue, sheet).displayValue;
+  return locale ? localGeneral(text, locale) : text;
 }
 
 /**
  * Write the display text of a number cell that has a number format (others
  * show what the engine wrote). Call after the engine computed the cell, and
- * after a literal's type and plain text were set.
+ * after a literal's type and plain text were set. `displayValue` is always
+ * canonical: a `locale` in `opts` is ignored here.
  */
 export function applyDisplay(
   engine: FormulaEngine,
@@ -59,7 +113,7 @@ export function applyDisplay(
   opts?: DisplayOptions
 ): void {
   if (cell.type === 'number' && cell.format?.numberFormat) {
-    cell.displayValue = displayText(engine, key, cell, sheet, opts);
+    cell.displayValue = displayText(engine, key, cell, sheet, { ...opts, locale: undefined });
   }
 }
 

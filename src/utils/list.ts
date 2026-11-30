@@ -90,31 +90,34 @@ export function listItemsOf(rawValue: string): ListItem[] | null {
 }
 
 /** Whether an item must be quoted in list text to read back as the same text. */
-function needsQuotes(text: string, separator: string): boolean {
+function needsQuotes(text: string, separator: string, decimal: string): boolean {
   if (text === '' || text !== text.trim() || text.includes(separator) || text.includes('"')) return true;
   // Text that starts like a formula would be taken for one when the list is edited
   if (text.startsWith('=')) return true;
   // Text that would read back as a number or boolean
-  return typeof parseListItem(text) !== 'string';
+  return typeof parseListItem(text, decimal) !== 'string';
 }
 
 /**
  * The text a list is typed and edited as: items separated by `", "`, with
- * items quoted where needed (`"Smith, J"`, `"007"`).
+ * items quoted where needed (`"Smith, J"`, `"007"`). A locale passes its own
+ * separator and decimal separator (tr: `;` and `,`, so `1,5; Ann`).
  */
-export function listToText(items: ListItem[], separator = ','): string {
+export function listToText(items: ListItem[], separator = ',', decimal = '.'): string {
   return items
     .map((item) => {
       if (typeof item === 'boolean') return item ? 'TRUE' : 'FALSE';
-      if (typeof item === 'number') return String(item);
-      return needsQuotes(item, separator) ? `"${item.replace(/"/g, '""')}"` : item;
+      if (typeof item === 'number') return String(item).replace('.', decimal);
+      return needsQuotes(item, separator, decimal) ? `"${item.replace(/"/g, '""')}"` : item;
     })
     .join(`${separator} `);
 }
 
-function parseListItem(text: string): ListItem {
-  const num = Number(text);
-  if (text !== '' && !isNaN(num) && Number.isFinite(num)) return num;
+function parseListItem(text: string, decimal = '.'): ListItem {
+  // With a decimal comma, `1,5` is a number and `1.5` is text (as typed values are)
+  const numText = decimal === '.' ? text : text.includes('.') ? '' : text.replace(decimal, '.');
+  const num = Number(numText);
+  if (numText !== '' && !isNaN(num) && Number.isFinite(num)) return num;
   const upper = text.toUpperCase();
   if (upper === 'TRUE') return true;
   if (upper === 'FALSE') return false;
@@ -126,7 +129,7 @@ function parseListItem(text: string): ListItem {
  * trimmed; numbers and TRUE/FALSE become values; an item in double quotes is
  * kept as text exactly as written (`""` for a quote). Empty items are dropped.
  */
-export function parseListText(text: string, separator = ','): ListItem[] {
+export function parseListText(text: string, separator = ',', decimal = '.'): ListItem[] {
   const items: ListItem[] = [];
   let i = 0;
   const n = text.length;
@@ -154,7 +157,7 @@ export function parseListText(text: string, separator = ','): ListItem[] {
       let end = text.indexOf(separator, i);
       if (end === -1) end = n;
       const part = text.slice(i, end).trim();
-      if (part !== '') items.push(parseListItem(part));
+      if (part !== '') items.push(parseListItem(part, decimal));
       i = end;
     }
     i++;
@@ -166,7 +169,7 @@ export function parseListText(text: string, separator = ','): ListItem[] {
  * Whether typed text reads as a list: it has the separator outside of quotes
  * and at least two items.
  */
-export function looksLikeList(text: string, separator = ','): boolean {
+export function looksLikeList(text: string, separator = ',', decimal = '.'): boolean {
   if (text.startsWith('=') || !text.includes(separator)) return false;
-  return parseListText(text, separator).length >= 2;
+  return parseListText(text, separator, decimal).length >= 2;
 }

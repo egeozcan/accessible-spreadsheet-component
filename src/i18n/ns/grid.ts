@@ -1,10 +1,15 @@
 import type { Message } from '../messages.js';
 
-/** Messages of ... (filled in by the strings extraction). */
+/** Messages of the grid itself: announcements, status bar, find bar, menus, Paste Special, editor messages. */
 export interface GridStrings {
-  [key: string]: Message;
+  /** The editor stays open: the formula has the locale's decimal separator where an argument separator belongs */
+  strayDecimalSeparator: Message;
 }
 
-export const gridEn: GridStrings = {};
+export const gridEn: GridStrings = {
+  strayDecimalSeparator: 'Separate arguments with {separator}',
+};
 
-export const gridTr: GridStrings = {};
+export const gridTr: GridStrings = {
+  strayDecimalSeparator: 'Bağımsız değişkenleri {separator} ile ayırın',
+};

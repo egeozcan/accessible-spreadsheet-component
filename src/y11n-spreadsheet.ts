@@ -71,11 +71,15 @@ import {
   type StructureChange,
 } from './utils/references.js';
 import { compareSortValues, sortValueOf, type SortValue } from './utils/sort.js';
-import { parseInput } from './utils/input-parse.js';
+import { canonicalLiteral, parseInput, parseLocalInput } from './utils/input-parse.js';
+import { canonicalizeFormula, localizeFormula } from './utils/formula-locale.js';
+import type { LocaleDefinition } from './locale/locale.js';
+import { type Localization, resolveLocalization } from './i18n/messages.js';
+import type { SpreadsheetStringsOverride } from './i18n/strings.js';
 import { arrayToFormula, listItemsOf, listToFormula, listToText, looksLikeList, parseListText } from './utils/list.js';
 import { formatSeriesNumber, seriesFor } from './utils/series.js';
 import { FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
-import { applyDisplay, displayText, prepareCells } from './engine/display.js';
+import { applyDisplay, displayText, localArrayItemText, localArrayText, prepareCells } from './engine/display.js';
 import {
   type Workbook,
   type WorkbookCell,
@@ -278,6 +282,11 @@ export interface CSVExportOptions {
   values?: 'display' | 'raw';
 }
 
+/** Detail for `locale-change`: the grid's `locale` (null when unset). */
+export interface LocaleChangeDetail {
+  locale: string | null;
+}
+
 /** Options for `findCells()`. */
 export interface FindOptions {
   /** Match upper/lower case exactly. Default: false */
@@ -381,6 +390,8 @@ interface FilterMenuState {
   search: string;
   /** Index of the list item with the roving tab stop (0 = Select all) */
   focus: number;
+  /** What each value shows the reader, where that differs from the value (a locale's numbers) */
+  labels?: Map<string, string>;
 }
 
 /**
@@ -467,9 +478,16 @@ const STRUCTURE_OPERATIONS: Record<string, DataChangeOperation> = {
   'delete:col': 'delete-columns',
 };
 
-/** Today's date as `YYYY-MM-DD`, which typed input reads back as a date (Ctrl+;). */
-function todayText(): string {
+/** What canonical raw text reads as a plain number (`1.5`, `-.5`, `1e3`). */
+const CANONICAL_NUMBER_TEXT = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+
+/**
+ * Today's date as `YYYY-MM-DD` (or a locale's typed pattern, tr
+ * `DD.MM.YYYY`), which typed input reads back as a date (Ctrl+;).
+ */
+function todayText(locale?: LocaleDefinition | null): string {
   const d = new Date();
+  if (locale) return formatNumber(todaySerial(), { type: 'date', datePattern: locale.date.pattern });
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
@@ -515,6 +533,7 @@ function currentTimeText(): string {
  * @fires freeze-change - After the frozen rows/columns change (not when the properties are set directly)
  * @fires before-conditional-format-change - Before a user changes the conditional-format rules (cancelable)
  * @fires conditional-format-change - After the conditional-format rules change (also on undo/redo)
+ * @fires locale-change - After the `locale` or `strings` property changed
  *
  * @csspart editor - The inline cell editor input element
  * @csspart validation-message - The message shown under the editor when a value is rejected
@@ -580,6 +599,15 @@ export class Y11nSpreadsheet extends LitElement {
   @property({ type: Boolean, attribute: 'sheet-tabs' }) sheetTabs = false;
   /** When true, the status bar under the grid (Sum, Average, Count of the selection) is hidden. */
   @property({ type: Boolean, attribute: 'hide-status-bar' }) hideStatusBar = false;
+  /**
+   * The reader's locale (BCP-47, e.g. `tr-TR`): how numbers, dates, lists and
+   * formulas are shown and typed, and the language of the grid's text. Stored
+   * values stay canonical (en-US). Unset: exactly the behaviour without
+   * localisation (English text, canonical numbers, the browser's collator).
+   */
+  @property({ type: String, attribute: 'locale' }) locale: string | undefined;
+  /** Messages to replace, by part (`{ grid: { … } }`), over the locale's own table. */
+  @property({ attribute: false }) strings: SpreadsheetStringsOverride | undefined;
 
   // ─── Internal State ─────────────────────────────────
 
@@ -836,6 +864,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   willUpdate(changedProps: Map<string, unknown>): void {
+    if (changedProps.has('locale') || changedProps.has('strings')) this._localeChanged = true;
     let resized = false;
     if (changedProps.has('rows') || changedProps.has('cols')) {
       this.rows = Math.max(1, Math.round(this.rows));
@@ -1384,10 +1413,11 @@ export class Y11nSpreadsheet extends LitElement {
     }
     this._ensureCellVisible(headerRow, c);
     this.closeConditionalFormatManager(false);
-    const values = this._filterMenuValues(c);
+    const { values, labels } = this._filterMenuValues(c);
     this._filterMenu = {
       col: c,
       values,
+      labels,
       checked: this._checkedForCriteria(values, filter.criteria.get(c)),
       search: '',
       focus: 0,
@@ -2785,12 +2815,19 @@ export class Y11nSpreadsheet extends LitElement {
   findCells(query: string, options: FindOptions = {}): string[] {
     if (!query) return [];
     const { matchCase = false, formulas = false } = options;
-    const needle = matchCase ? query : query.toLowerCase();
+    // Matches what the reader sees and types: with a locale, its numbers, formula syntax and letter case
+    const locale = this._loc;
+    const lower = (text: string) => (locale ? text.toLocaleLowerCase(locale.tag) : text.toLowerCase());
+    const needle = matchCase ? query : lower(query);
     const hits: CellCoord[] = [];
     for (const [key, cell] of this._internalData) {
-      const text = formulas ? cell.rawValue : cell.displayValue;
+      const text = formulas
+        ? locale
+          ? localizeFormula(cell.rawValue, locale)
+          : cell.rawValue
+        : this._shownText(key, cell);
       if (!text) continue;
-      const haystack = matchCase ? text : text.toLowerCase();
+      const haystack = matchCase ? text : lower(text);
       if (!haystack.includes(needle)) continue;
       const coord = parseKey(key);
       if (coord.row < this.rows && coord.col < this.cols) hits.push(coord);
@@ -3972,9 +4009,90 @@ export class Y11nSpreadsheet extends LitElement {
     return this._internalData.get(cellKey(row, col));
   }
 
+  /** The text a cell shows the reader (localised; `displayValue` stays canonical). */
   private _getCellDisplay(row: number, col: number): string {
-    const cell = this._getCell(row, col);
-    return cell?.displayValue ?? '';
+    const key = cellKey(row, col);
+    return this._shownText(key, this._internalData.get(key));
+  }
+
+  // ─── Localisation ───────────────────────────────────
+
+  private _l10nMemo: { locale: string | undefined; strings: SpreadsheetStringsOverride | undefined; value: Localization } | null =
+    null;
+
+  /** The resolved localisation: locale, messages, and whether a locale was set at all. */
+  private get _l10n(): Localization {
+    const memo = this._l10nMemo;
+    if (memo && memo.locale === this.locale && memo.strings === this.strings) return memo.value;
+    const value = resolveLocalization(this.locale, this.strings);
+    this._l10nMemo = { locale: this.locale, strings: this.strings, value };
+    return value;
+  }
+
+  /** The reader's locale; null when none is set, so text is canonical as before localisation. */
+  private get _loc(): LocaleDefinition | null {
+    const l10n = this._l10n;
+    return l10n.explicit ? l10n.locale : null;
+  }
+
+  /**
+   * What `cell` shows the reader: its canonical `displayValue`, or with a
+   * locale, its numbers, dates and values in that locale (`1.234,5`, `%15`).
+   * Every place that shows a cell's value to the user goes through here.
+   */
+  private _shownText(key: string, cell: CellData | undefined, sheet?: string): string {
+    if (!cell) return '';
+    const locale = this._loc;
+    if (!locale || cell.displayValue === '') return cell.displayValue;
+    return displayText(this._formulaEngine, key, cell, sheet, { locale });
+  }
+
+  /** A canonical number as the reader writes it, ungrouped (`1.5` → tr `1,5`). */
+  private _localNumber(text: string): string {
+    const locale = this._loc;
+    return locale ? text.replace('.', locale.number.decimal) : text;
+  }
+
+  /** A text order for user sorts and the filter menu: the reader's collator, or the browser's without a locale. */
+  private _userTextOrder(): Intl.Collator | undefined {
+    const locale = this._loc;
+    if (!locale) return undefined;
+    if (this._collator?.tag !== locale.tag) {
+      this._collator = { tag: locale.tag, collator: new Intl.Collator(locale.tag, { sensitivity: 'accent' }) };
+    }
+    return this._collator.collator;
+  }
+
+  private _collator: { tag: string; collator: Intl.Collator } | null = null;
+  /** `locale` or `strings` changed: `locale-change` is fired after the update */
+  private _localeChanged = false;
+
+  /**
+   * The text a cell shows, as the reader sees it (`getData()` and
+   * `displayValue` stay canonical): `1.234,5` for a number in `tr-TR`.
+   *
+   * @param cellId - Cell key (`"row:col"`) on the shown sheet
+   */
+  getShownText(cellId: string): string {
+    return this._shownText(cellId, this._internalData.get(cellId));
+  }
+
+  /**
+   * A canonical formula as the reader writes it: `=SUM(A1,1.5)` is
+   * `=SUM(A1;1,5)` in `tr-TR`. Unchanged without a locale or in en-US.
+   */
+  toLocalFormula(formula: string): string {
+    const locale = this._loc;
+    return locale ? localizeFormula(formula, locale) : formula;
+  }
+
+  /**
+   * Formula text written in the reader's locale as the canonical formula to
+   * store: `=SUM(A1;1,5)` is `=SUM(A1,1.5)` in `tr-TR`. Never throws.
+   */
+  toCanonicalFormula(text: string): string {
+    const locale = this._loc;
+    return locale ? canonicalizeFormula(text, locale).text : text;
   }
 
   private _getActiveCellKey(): string {
@@ -4963,10 +5081,11 @@ export class Y11nSpreadsheet extends LitElement {
         }),
       });
     }
-    // Array.prototype.sort is stable (ES2019)
+    // Array.prototype.sort is stable (ES2019). Text in the reader's order (their locale's collator)
+    const order = this._userTextOrder();
     rows.sort((a, b) => {
       for (let i = 0; i < keys.length; i++) {
-        const result = compareSortValues(a.values[i], b.values[i], keys[i].direction);
+        const result = compareSortValues(a.values[i], b.values[i], keys[i].direction, order);
         if (result !== 0) return result;
       }
       return 0;
@@ -5363,8 +5482,11 @@ export class Y11nSpreadsheet extends LitElement {
    * rows that pass the other columns' criteria, in ascending sort order with
    * blanks last.
    */
-  private _filterMenuValues(col: number): string[] {
+  private _filterMenuValues(col: number): { values: string[]; labels: Map<string, string> } {
     const filter = this._filter!;
+    const locale = this._loc;
+    // What the values show the reader; the values themselves (criteria) stay canonical
+    const labels = new Map<string, string>();
     const range = this._extendFilterRange(filter.range);
     // One cell per distinct value, to sort the values by
     const cells = new Map<string, SortValue>();
@@ -5377,6 +5499,7 @@ export class Y11nSpreadsheet extends LitElement {
         for (const item of arrayScalars(cell.array)) {
           const text = arrayItemText(item);
           if (cells.has(text)) continue;
+          if (locale) labels.set(text, localArrayItemText(item, locale));
           cells.set(
             text,
             text === ''
@@ -5393,11 +5516,15 @@ export class Y11nSpreadsheet extends LitElement {
       const value = cell?.displayValue ?? '';
       if (!cells.has(value)) {
         cells.set(value, value === '' ? { kind: 'blank' } : this._cfValue(key));
+        if (locale && value !== '') labels.set(value, this._shownText(key, cell));
       }
     }
     const entries = [...cells].map(([value, sort]) => ({ value, sort }));
-    entries.sort((a, b) => compareSortValues(a.sort, b.sort, 'ascending') || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
-    return entries.map((e) => e.value);
+    const order = this._userTextOrder();
+    entries.sort(
+      (a, b) => compareSortValues(a.sort, b.sort, 'ascending', order) || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0)
+    );
+    return { values: entries.map((e) => e.value), labels };
   }
 
   /** The values checked when the menu opens: those the criteria keep, or all. */
@@ -5596,9 +5723,13 @@ export class Y11nSpreadsheet extends LitElement {
           type="button"
           class="ls-array-nested"
           @click="${() => this._arrayCardGo([...card.path.slice(0, trail.length), index])}"
-        >${describeArray(value)}: ${arrayText(value)}</button>`;
+        >${describeArray(value)}: ${this._loc ? localArrayText(value, this._loc) : arrayText(value)}</button>`;
       }
-      return value === null ? html`<span class="ls-array-blank">(blank)</span>` : arrayItemText(value);
+      return value === null
+        ? html`<span class="ls-array-blank">(blank)</span>`
+        : this._loc
+          ? localArrayItemText(value, this._loc)
+          : arrayItemText(value);
     };
 
     let body;
@@ -5662,13 +5793,15 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** The menu's values that match its search text (case-insensitive). */
   private _filterMenuMatches(menu: FilterMenuState): string[] {
-    const needle = menu.search.trim().toLowerCase();
+    const locale = this._loc;
+    const lower = (text: string) => (locale ? text.toLocaleLowerCase(locale.tag) : text.toLowerCase());
+    const needle = lower(menu.search.trim());
     if (!needle) return menu.values;
-    return menu.values.filter((v) => this._filterValueLabel(v).toLowerCase().includes(needle));
+    return menu.values.filter((v) => lower(this._filterValueLabel(v)).includes(needle));
   }
 
   private _filterValueLabel(value: string): string {
-    return value === '' ? '(Blanks)' : value;
+    return value === '' ? '(Blanks)' : this._filterMenu?.labels?.get(value) ?? value;
   }
 
   private _closeFilterMenu(focusCell: boolean): void {
@@ -6278,12 +6411,13 @@ export class Y11nSpreadsheet extends LitElement {
       if (pos.col !== col || pos.row >= this.rows) continue;
       const fmt = cell.format;
       const size = fmt?.fontSize ?? baseSize;
+      const shown = this._shownText(key, cell);
       let width: number;
       if (ctx) {
         ctx.font = `${fmt?.italic ? 'italic ' : ''}${fmt?.bold ? 'bold ' : ''}${size}px ${family}`;
-        width = ctx.measureText(cell.displayValue).width;
+        width = ctx.measureText(shown).width;
       } else {
-        width = cell.displayValue.length * size * 0.6; // no canvas (e.g. a test DOM): estimate
+        width = shown.length * size * 0.6; // no canvas (e.g. a test DOM): estimate
       }
       widest = Math.max(widest, width);
     }
@@ -6456,7 +6590,8 @@ export class Y11nSpreadsheet extends LitElement {
     this._returnToEditSheet();
 
     const key = this._editingCellKey;
-    const { value: newValue, format } = this._interpretInput(key, this._editValue, this._editListMode);
+    const { value: newValue, format, problem } = this._interpretInput(key, this._editValue, this._editListMode);
+    if (problem) return this._refuseEditText(problem, onInvalid);
     if (!this._checkEditValue(key, newValue, onInvalid)) return false;
 
     this._isEditing = false;
@@ -6470,6 +6605,22 @@ export class Y11nSpreadsheet extends LitElement {
     // to something outside it
     this._focusCellUnlessOutside();
     return true;
+  }
+
+  /**
+   * Refuse typed text that cannot be stored as meant (a formula with the
+   * locale's decimal separator where an argument separator belongs): the
+   * editor stays open with the message, or on a blur the edit is cancelled
+   * with it announced, as a rejected value is.
+   */
+  private _refuseEditText(message: string, onInvalid: 'keep' | 'cancel'): false {
+    if (onInvalid === 'keep') {
+      this._validationMessage = message;
+      this._modeAnnouncement = message;
+    } else {
+      this._cancelEdit(message);
+    }
+    return false;
   }
 
   /**
@@ -6505,24 +6656,62 @@ export class Y11nSpreadsheet extends LitElement {
    * (a list's items were edited, or Ctrl+J), and when comma-separated text is
    * typed right below a list, as Excel continues a column of lists.
    */
-  private _interpretInput(key: string, value: string, asList = false): { value: string; format?: CellFormat } {
+  private _interpretInput(
+    key: string,
+    value: string,
+    asList = false
+  ): { value: string; format?: CellFormat; problem?: string } {
+    const locale = this._loc;
+    if (locale) {
+      // Committing exactly the text the edit started from keeps the stored
+      // value, so a no-op edit never rewrites an odd canonical formula
+      const existing = this._internalData.get(key);
+      if (existing && existing.rawValue !== '' && value === this._editTextFor(existing)) return { value: existing.rawValue };
+    }
+    const separator = locale ? locale.listSeparator.trim() : ',';
+    const decimal = locale ? locale.number.decimal : '.';
     const listText = value.trim();
     if (listText !== '' && !listText.startsWith('=')) {
       let list = asList;
-      if (!list && !this.rawInput && looksLikeList(listText)) {
+      if (!list && !this.rawInput && looksLikeList(listText, separator, decimal)) {
         const { row, col } = parseKey(key);
         list = row > 0 && listItemsOf(this._internalData.get(cellKey(row - 1, col))?.rawValue ?? '') !== null;
       }
       if (list) {
-        const items = parseListText(listText);
+        const items = parseListText(listText, separator, decimal);
         if (items.length > 0) return { value: listToFormula(items) };
       }
     }
-    if (this.rawInput) return { value };
+    if (locale && value.startsWith('=')) {
+      const { text, problems } = canonicalizeFormula(value, locale);
+      if (problems.length > 0) {
+        return {
+          value: text,
+          problem: this._l10n.t(this._l10n.strings.grid.strayDecimalSeparator, { separator: locale.formula.argSep }),
+        };
+      }
+      return { value: text };
+    }
+    if (this.rawInput) {
+      // A locale still writes plain numbers canonically; only format inference is off
+      if (!locale) return { value };
+      const parsed = parseLocalInput(value, locale);
+      return { value: parsed && !parsed.numberFormat ? parsed.value : value };
+    }
     const existing = this._internalData.get(key)?.format;
     const text = value.trim();
-    if (existing?.numberFormat?.type === 'percent' && /^[+-]?(\d+\.?\d*|\.\d+)$/.test(text)) {
-      return { value: Math.abs(Number(text)) >= 1 ? String(parseFloat(`${text}e-2`)) : String(Number(text)) };
+    const plain = locale ? text.replace(locale.number.decimal, '.') : text;
+    const plainOk = locale
+      ? !text.includes(locale.number.group) && /^[+-]?(\d+\.?\d*|\.\d+)$/.test(plain)
+      : /^[+-]?(\d+\.?\d*|\.\d+)$/.test(text);
+    if (existing?.numberFormat?.type === 'percent' && plainOk) {
+      return { value: Math.abs(Number(plain)) >= 1 ? String(parseFloat(`${plain}e-2`)) : String(Number(plain)) };
+    }
+    if (locale) {
+      const parsed = parseLocalInput(value, locale);
+      if (!parsed) return { value };
+      if (!parsed.numberFormat || existing?.numberFormat?.type === parsed.numberFormat.type) return { value: parsed.value };
+      return { value: parsed.value, format: { ...existing, numberFormat: parsed.numberFormat } };
     }
     const parsed = parseInput(value);
     if (!parsed) return { value };
@@ -6534,13 +6723,34 @@ export class Y11nSpreadsheet extends LitElement {
    * The text the inline editor starts with for a cell. Percent and date
    * cells holding a plain number are edited as displayed (`15%`,
    * `2026-01-05`), as in Excel, when that text reads back as the same number;
-   * everything else is edited as its raw value.
+   * everything else is edited as its raw value. With a locale, the raw value
+   * is written as the reader writes it: numbers with its decimal separator,
+   * formulas in its syntax (`=SUM(A1;1,5)`), lists with its separator, and a
+   * text formula kept only to stay text (`="1.5"`) as the text itself.
    */
   private _editTextFor(cell: CellData | undefined): string {
     const raw = cell?.rawValue ?? '';
+    const locale = this._loc;
     // A list is edited as its items: Ann, Bob
     const items = listItemsOf(raw);
-    if (items) return listToText(items);
+    if (items) {
+      return locale ? listToText(items, locale.listSeparator.trim(), locale.number.decimal) : listToText(items);
+    }
+    if (locale) {
+      if (raw.startsWith('=')) {
+        // `="1.5"`: text that only a formula keeps from reading as a number
+        const kept = /^="([^"]*)"$/.exec(raw);
+        if (kept && parseLocalInput(kept[1], locale)?.value === raw) return kept[1];
+        return localizeFormula(raw, locale);
+      }
+      if (!CANONICAL_NUMBER_TEXT.test(raw)) return raw;
+      const local = raw.replace('.', locale.number.decimal);
+      const type = cell?.format?.numberFormat?.type;
+      if (this.rawInput || cell?.type !== 'number' || (type !== 'percent' && type !== 'date')) return local;
+      const shown = this._shownText('', cell);
+      const parsed = parseLocalInput(shown, locale);
+      return parsed?.numberFormat && Math.abs(Number(parsed.value) - Number(raw)) < 1e-9 ? shown : local;
+    }
     const type = cell?.format?.numberFormat?.type;
     if (this.rawInput || cell?.type !== 'number' || raw.startsWith('=') || (type !== 'percent' && type !== 'date')) {
       return raw;
@@ -6572,6 +6782,12 @@ export class Y11nSpreadsheet extends LitElement {
     if (before === '=') return true;
 
     const lastChar = before[before.length - 1];
+    const locale = this._loc;
+    if (locale) {
+      // The locale's separators (tr `;` and `\`), not `,`, which is its decimal separator
+      const { argSep, arrayCol, arrayRow } = locale.formula;
+      return ['+', '-', '*', '/', '^', '&', '(', ':', '{', '<', '>', '=', '@', argSep, arrayCol, arrayRow].includes(lastChar);
+    }
     return ['+', '-', '*', '/', '^', '&', '(', ',', ':', ';', '{', '<', '>', '=', '@'].includes(lastChar);
   }
 
@@ -7239,7 +7455,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     if (!ctrl || alt) return false;
     if (e.code === 'Semicolon') {
-      if (!this.readOnly) this._startEditing(shift ? currentTimeText() : todayText());
+      if (!this.readOnly) this._startEditing(shift ? currentTimeText() : todayText(this._loc));
       return true;
     }
     if (e.code === 'Quote') {
@@ -7247,10 +7463,12 @@ export class Y11nSpreadsheet extends LitElement {
       return true;
     }
     if (!shift) return false;
+    // A locale gives its own date pattern and currency (tr DD.MM.YYYY, ₺)
+    const locale = this._loc;
     const formats: Record<string, [NumberFormatOptions | undefined, string]> = {
       Digit1: [{ type: 'number', decimals: 2, thousandsSep: true }, 'Number'],
-      Digit3: [{ type: 'date', datePattern: 'YYYY-MM-DD' }, 'Date'],
-      Digit4: [{ type: 'currency', decimals: 2 }, 'Currency'],
+      Digit3: [{ type: 'date', datePattern: locale ? locale.date.pattern : 'YYYY-MM-DD' }, 'Date'],
+      Digit4: [locale ? { type: 'currency', decimals: 2, currencySymbol: locale.currency.symbol } : { type: 'currency', decimals: 2 }, 'Currency'],
       Digit5: [{ type: 'percent', decimals: 0 }, 'Percent'],
       Backquote: [undefined, 'General'],
     };
@@ -7280,7 +7498,9 @@ export class Y11nSpreadsheet extends LitElement {
     while (above >= 0 && this._isRowHidden(above)) above--;
     if (above < 0) return;
     const cell = this._getCell(above, col);
-    this._startEditing(what === 'formula' ? this._editTextFor(cell) : cell?.displayValue ?? '');
+    this._startEditing(
+      what === 'formula' ? this._editTextFor(cell) : this._loc ? this._shownText('', cell) : cell?.displayValue ?? ''
+    );
   }
 
   /**
@@ -7311,7 +7531,7 @@ export class Y11nSpreadsheet extends LitElement {
         while (left > 0 && isNumber(row, left - 1)) left--;
         if (left < col) ref = `${coordToRef({ row, col: left })}:${coordToRef({ row, col: col - 1 })}`;
       }
-      this._startEditing(`=SUM(${ref})`);
+      this._startEditing(this.toLocalFormula(`=SUM(${ref})`));
       return;
     }
 
@@ -7362,7 +7582,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _selectionSummary(): SelectionSummary | null {
     const { start, end } = this._selection.range;
-    const cacheKey = `${start.row}:${start.col}:${end.row}:${end.col}:${this._mutationCount}:${this._filterRevision}`;
+    const cacheKey = `${start.row}:${start.col}:${end.row}:${end.col}:${this._mutationCount}:${this._filterRevision}:${this._loc?.tag ?? ''}`;
     if (this._summaryCache?.key === cacheKey) return this._summaryCache.value;
 
     let count = 0;
@@ -7402,7 +7622,9 @@ export class Y11nSpreadsheet extends LitElement {
 
     let value: SelectionSummary | null = null;
     if (area > 1 && count > 1) {
-      const show = (n: number) => (format ? formatNumber(n, format) : formatSeriesNumber(n));
+      const locale = this._loc ?? undefined;
+      const show = (n: number) =>
+        format ? formatNumber(n, format, locale) : this._localNumber(formatSeriesNumber(n));
       value = numbers > 0
         ? { count, sum: show(sum), average: show(sum / numbers) }
         : { count };
@@ -7443,7 +7665,7 @@ export class Y11nSpreadsheet extends LitElement {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'Semicolon') {
       e.preventDefault();
       const input = e.target as HTMLInputElement;
-      const text = e.shiftKey ? currentTimeText() : todayText();
+      const text = e.shiftKey ? currentTimeText() : todayText(this._loc);
       if (typeof input.setRangeText === 'function') {
         input.setRangeText(text, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, 'end');
         this._editValue = input.value;
@@ -7760,7 +7982,15 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Clipboard ──────────────────────────────────────
 
+  /** Point the clipboard at the reader's locale: shown text out, external text read in it. */
+  private _syncClipboardLocale(): void {
+    const locale = this._loc;
+    this._clipboardManager.textOf = locale ? (key, cell) => this._shownText(key, cell) : null;
+    this._clipboardManager.readExternal = locale ? (text) => canonicalLiteral(text, locale) : null;
+  }
+
   private async _handleCopy(): Promise<void> {
+    this._syncClipboardLocale();
     // Rows hidden by the filter are not copied
     const range = this._selection.range;
     await this._clipboardManager.copy(this._internalData, range, this._visibleRowsIn(range), this._computedValue);
@@ -7771,6 +8001,7 @@ export class Y11nSpreadsheet extends LitElement {
 
     const mutations = this._mutationCount;
     const range = this._selection.range;
+    this._syncClipboardLocale();
     const keysToDelete = await this._clipboardManager.cut(
       this._internalData,
       range,
@@ -7839,6 +8070,7 @@ export class Y11nSpreadsheet extends LitElement {
     // rows hidden by the filter (worked out when the paste is read)
     const targets = this._filter ? this._visibleRowsBetween(row, this.rows - 1) : null;
     const rowFor = targets ? (i: number) => targets[i] ?? -1 : undefined;
+    this._syncClipboardLocale();
     const updates = await this._clipboardManager.paste(row, col, this.rows, this.cols, rowFor, {
       values: options.mode === 'values',
       transpose: options.transpose,
@@ -8302,7 +8534,9 @@ export class Y11nSpreadsheet extends LitElement {
           raw: cell?.rawValue ?? '',
           number: this._literalNumber(cell),
           isDate: cell?.format?.numberFormat?.type === 'date',
-        }))
+        })),
+        // The reader's day and month names continue first (tr Pazartesi → Salı)
+        this._loc ?? undefined
       );
       span.forEach((p, i) => {
         const offset = i - lineStart;
@@ -8369,7 +8603,11 @@ export class Y11nSpreadsheet extends LitElement {
       return;
     }
     const asList = this._editListMode;
-    const value = this._interpretInput(this._editingCellKey, typed, asList).value;
+    const { value, problem } = this._interpretInput(this._editingCellKey, typed, asList);
+    if (problem) {
+      this._refuseEditText(problem, 'keep');
+      return;
+    }
     // Validate the edited cell's value up front so the editor can stay open;
     // the other cells are validated individually when the batch is vetted.
     if (!this._checkEditValue(this._editingCellKey, value, 'keep')) return;
@@ -8533,7 +8771,11 @@ export class Y11nSpreadsheet extends LitElement {
     }
     const oldValue = this._internalData.get(targetKey)?.rawValue ?? '';
     // The formula bar shows a list as its items, so what comes back is a list too
-    const { value, format } = this._interpretInput(targetKey, detail.value, listItemsOf(oldValue) !== null);
+    const { value, format, problem } = this._interpretInput(targetKey, detail.value, listItemsOf(oldValue) !== null);
+    if (problem) {
+      this._modeAnnouncement = problem;
+      return false;
+    }
     const message = value === oldValue ? null : this._validate(targetKey, value);
     if (message) {
       this._dispatchValidationError({ errors: [{ cellId: targetKey, value, message }], operation: 'edit' });
@@ -9569,7 +9811,7 @@ export class Y11nSpreadsheet extends LitElement {
     const spilledFrom = this._formulaBarMode === 'raw' ? this._getCell(activeCell.row, activeCell.col)?.spilledFrom : undefined;
 
     return html`
-      <div class="ls-wrapper">
+      <div class="ls-wrapper" lang="${this._loc ? this._loc.tag : nothing}">
         <y11n-formula-bar
           cell-ref="${this._getActiveCellRef()}"
           raw-value="${activeRawValue}"
@@ -10097,6 +10339,17 @@ export class Y11nSpreadsheet extends LitElement {
 
   protected updated(): void {
     this._reportHistory();
+    if (this._localeChanged) {
+      this._localeChanged = false;
+      // A toolbar and other parts that show the grid's language follow it
+      this.dispatchEvent(
+        new CustomEvent<LocaleChangeDetail>('locale-change', {
+          detail: { locale: this.locale || null },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
     if (this._isEditing && this._editor) {
       this._editor.focus();
       if (this._refMode) {
