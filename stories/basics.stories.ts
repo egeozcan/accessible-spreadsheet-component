@@ -6,6 +6,7 @@ import formulas from './examples/formulas.js';
 import readOnly from './examples/read-only.js';
 import events from './examples/events.js';
 import savingAndRestoring from './examples/saving-and-restoring.js';
+import turkish from './examples/turkish.js';
 
 const meta: Meta = {
   title: 'Examples/Basics',
@@ -57,4 +58,10 @@ export const SavingAndRestoring: StoryObj = {
   name: 'Saving and restoring',
   render: savingAndRestoring,
   parameters: example('saving-and-restoring'),
+};
+
+export const Turkish: StoryObj = {
+  name: 'Turkish',
+  render: turkish,
+  parameters: example('turkish', { height: 360 }),
 };

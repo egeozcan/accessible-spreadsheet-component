@@ -22,6 +22,7 @@ const allStories: StoryMeta[] = [
   { id: 'examples-basics--read-only', name: 'Read-only', waitFor: 'y11n-spreadsheet' },
   { id: 'examples-basics--events', name: 'Events', waitFor: 'y11n-spreadsheet' },
   { id: 'examples-basics--saving-and-restoring', name: 'Saving and restoring', waitFor: 'y11n-spreadsheet' },
+  { id: 'examples-basics--turkish', name: 'Turkish', waitFor: 'y11n-spreadsheet' },
   { id: 'examples-formulas--lookup-functions', name: 'Lookup functions', waitFor: 'y11n-spreadsheet' },
   { id: 'examples-formulas--conditional-aggregation', name: 'Conditional aggregation', waitFor: 'y11n-spreadsheet' },
   { id: 'examples-formulas--logic-functions', name: 'Logic functions', waitFor: 'y11n-spreadsheet' },
