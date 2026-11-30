@@ -7,6 +7,7 @@ import {
   refToCoord,
   coordToRef,
   formatNumber,
+  keepsEmptyCell,
   formatsEqual,
   dateSerialToDate,
   dateToSerial,
@@ -223,3 +224,15 @@ describe('date formatting', () => {
   });
 });
 
+
+describe('keepsEmptyCell', () => {
+  const empty = { rawValue: '', displayValue: '', type: 'text' as const };
+  it('keeps an empty cell for its format or read-only flag, and nothing else', () => {
+    expect(keepsEmptyCell(undefined)).toBe(false);
+    expect(keepsEmptyCell(empty)).toBe(false);
+    expect(keepsEmptyCell({ ...empty, spilledFrom: '0:0' })).toBe(false);
+    expect(keepsEmptyCell({ ...empty, format: { bold: true } })).toBe(true);
+    expect(keepsEmptyCell({ ...empty, readOnly: true })).toBe(true);
+    expect(keepsEmptyCell({ ...empty, readOnly: false })).toBe(false);
+  });
+});

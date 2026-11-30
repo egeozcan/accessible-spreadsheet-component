@@ -54,6 +54,8 @@ import {
   dateToSerial,
   formatNumber,
   formatsEqual,
+  keepsEmptyCell,
+  keptCellFlags,
   parseKey,
   refToCoord,
 } from './types.js';
@@ -124,11 +126,8 @@ function hasContent(cell: CellData | undefined): cell is CellData {
  */
 function storedCell(cell: CellData | undefined): CellData | undefined {
   if (!cell || cell.spilledFrom === undefined || cell.rawValue !== '') return cell;
-  if (!cell.format && !cell.readOnly) return undefined;
-  const stored: CellData = { rawValue: '', displayValue: '', type: 'text' };
-  if (cell.format) stored.format = cell.format;
-  if (cell.readOnly) stored.readOnly = true;
-  return stored;
+  if (!keepsEmptyCell(cell)) return undefined;
+  return { rawValue: '', displayValue: '', type: 'text', ...keptCellFlags(cell) };
 }
 
 /**
@@ -3639,20 +3638,17 @@ export class Y11nSpreadsheet extends LitElement {
       displayValue,
       type: evaluated.type,
       format: existing?.format,
+      ...(existing && keptCellFlags(existing)),
     };
-    if (existing?.readOnly) cell.readOnly = true;
     this._internalData.set(key, cell);
   }
 
   private _applyRawValueByString(key: string, rawValue: string): void {
     if (rawValue === '') {
       const existing = this._internalData.get(key);
-      if (existing?.format || existing?.readOnly) {
+      if (existing && keepsEmptyCell(existing)) {
         // Keep the entry so the format / read-only flag survives
-        const cell: CellData = { rawValue: '', displayValue: '', type: 'text' };
-        if (existing.format) cell.format = existing.format;
-        if (existing.readOnly) cell.readOnly = true;
-        this._internalData.set(key, cell);
+        this._internalData.set(key, { rawValue: '', displayValue: '', type: 'text', ...keptCellFlags(existing) });
       } else {
         this._internalData.delete(key);
       }
@@ -3921,7 +3917,7 @@ export class Y11nSpreadsheet extends LitElement {
     } else {
       delete cell.format;
       // Remove empty cells
-      if (cell.rawValue === '' && !cell.readOnly && cell.spilledFrom === undefined) {
+      if (cell.rawValue === '' && !keepsEmptyCell(cell) && cell.spilledFrom === undefined) {
         this._internalData.delete(cellId);
         return;
       }

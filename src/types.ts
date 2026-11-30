@@ -672,6 +672,25 @@ export interface FormatChangeDetail {
 }
 
 /**
+ * Whether a cell without a value must still be stored, for what else it
+ * holds: its format or read-only flag. Everything that empties or drops cells
+ * (the engine when a spill moves away, clearing, removing a format, leaving
+ * spilled values out of stored data) asks this, so a new per-cell flag is
+ * added here and in `keptCellFlags()`, not at every one of those places.
+ */
+export function keepsEmptyCell(cell: CellData | undefined): boolean {
+  return !!cell && (!!cell.format || !!cell.readOnly);
+}
+
+/** What of a cell outlives its value (see `keepsEmptyCell()`), to copy onto the cell that replaces it. */
+export function keptCellFlags(cell: CellData): Pick<CellData, 'format' | 'readOnly'> {
+  const kept: Pick<CellData, 'format' | 'readOnly'> = {};
+  if (cell.format) kept.format = cell.format;
+  if (cell.readOnly) kept.readOnly = true;
+  return kept;
+}
+
+/**
  * Compare two CellFormat objects for deep equality (key-order independent).
  * Deep-compares the `numberFormat` sub-object.
  *

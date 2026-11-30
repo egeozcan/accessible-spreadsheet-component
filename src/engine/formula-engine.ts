@@ -8,6 +8,7 @@ import {
   type GridData,
   cellKey,
   colToLetter,
+  keepsEmptyCell,
   parseKey,
   refToCoord,
 } from '../types.js';
@@ -1397,7 +1398,7 @@ export class FormulaEngine {
     if (cell.rawValue !== '') return;
     delete cell.array;
     delete cell.spill;
-    if (cell.format || cell.readOnly) {
+    if (keepsEmptyCell(cell)) {
       cell.displayValue = '';
       cell.type = 'text';
     } else {

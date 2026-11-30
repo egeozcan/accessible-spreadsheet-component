@@ -646,6 +646,20 @@ describe('FormulaEngine – spilling', () => {
     expect(engine.spillRange(key('C1'))).toBeNull();
   });
 
+  it('a spill passing over an empty cell keeps what the cell holds besides a value', () => {
+    const data = makeData({ A1: '3', C1: '=SEQUENCE(A1)' });
+    data.set(key('C2'), { rawValue: '', displayValue: '', type: 'text', format: { bold: true } });
+    data.set(key('C3'), { rawValue: '', displayValue: '', type: 'text', readOnly: true });
+    engine.setData(data);
+    engine.recalculate();
+    expect(data.get(key('C2'))).toMatchObject({ displayValue: '2', spilledFrom: key('C1'), format: { bold: true } });
+    expect(data.get(key('C3'))).toMatchObject({ displayValue: '3', spilledFrom: key('C1'), readOnly: true });
+
+    engine.recalculateAffected([write(data, 'A1', '1')]);
+    expect(data.get(key('C2'))).toEqual({ rawValue: '', displayValue: '', type: 'text', format: { bold: true } });
+    expect(data.get(key('C3'))).toEqual({ rawValue: '', displayValue: '', type: 'text', readOnly: true });
+  });
+
   it('removes the spilled cells when the formula is deleted', () => {
     const data = makeData({ A1: '=SEQUENCE(3)', C1: '=SUM(A1:A3)' });
     engine.setData(data);
