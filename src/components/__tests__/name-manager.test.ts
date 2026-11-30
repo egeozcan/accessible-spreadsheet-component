@@ -407,6 +407,23 @@ describe('Y11nNameManager', () => {
 
     it('rejects a name that exists, ignoring case', () => expectNameError('SALES', 'There is already a name Sales'));
 
+    it('rejects a name that exists ignoring the case of Turkish İ', async () => {
+      el.names = [...el.names, { name: 'İndirim', refersTo: '=0.1', sheet: 'Sheet1' }];
+      await settle();
+      await expectNameError('indirim', 'There is already a name İndirim');
+    });
+
+    it('accepts names of letters beyond ASCII, keeping ı apart from i', async () => {
+      el.names = [...el.names, { name: 'İndirim', refersTo: '=0.1', sheet: 'Sheet1' }];
+      await settle();
+      const saved = listen('name-save');
+      await openNew('KDV_Oranı', '=0.2');
+      await save();
+      await openNew('ındirim', '=0.3');
+      await save();
+      expect(details(saved).map((d) => d.name)).toEqual(['KDV_Oranı', 'ındirim']);
+    });
+
     it('rejects renaming to another existing name', async () => {
       const saved = listen('name-save');
       await click(rowButton('taxRate', 'edit'));

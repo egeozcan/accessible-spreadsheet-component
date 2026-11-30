@@ -4,6 +4,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import type { DefinedName } from '../types.js';
 import { isValidName } from '../engine/formula-engine.js';
+import { foldCase } from '../engine/values.js';
 import { parseFormula } from '../engine/parser.js';
 
 /** Detail for the name manager's `name-save` event: a new name, or a changed one. */
@@ -61,7 +62,7 @@ function normalizeRefersTo(text: string): string | null {
 }
 
 function sameName(a: string, b: string): boolean {
-  return a.toLowerCase() === b.toLowerCase();
+  return foldCase(a) === foldCase(b);
 }
 
 /**
@@ -509,8 +510,8 @@ export class Y11nNameManager extends LitElement {
   /** The names in the order they are listed: by name, ignoring case. */
   private _sorted(): DefinedName[] {
     return [...this.names].sort((a, b) => {
-      const x = a.name.toLowerCase();
-      const y = b.name.toLowerCase();
+      const x = foldCase(a.name);
+      const y = foldCase(b.name);
       if (x !== y) return x < y ? -1 : 1;
       return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
     });

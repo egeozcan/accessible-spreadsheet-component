@@ -244,11 +244,22 @@ export function cellArraysEqual(a: CellArray | undefined, b: CellArray | undefin
   return true;
 }
 
+/**
+ * Text as compared ignoring case, the same in every locale: lower case, with
+ * the `i̇` (i + U+0307) that `İ` lowercases to folded to `i`, so `İSTANBUL`
+ * equals `istanbul`. Every character folds to as many UTF-16 code units as it
+ * has, so positions in the folded text are positions in the original (unless
+ * it holds a decomposed `İ`). The dotless `ı` stays apart from `i`.
+ */
+export function foldCase(s: string): string {
+  return s.toLowerCase().replace(/i\u0307/g, 'i');
+}
+
 /** Excel's `=` for two scalars: numbers by value, text ignoring case, blank equal to 0 and "". */
 export function scalarsEqual(a: unknown, b: unknown): boolean {
   if (a === undefined || a === null) a = typeof b === 'string' ? '' : typeof b === 'boolean' ? false : 0;
   if (b === undefined || b === null) b = typeof a === 'string' ? '' : typeof a === 'boolean' ? false : 0;
-  if (typeof a === 'string' && typeof b === 'string') return a.toLowerCase() === b.toLowerCase();
+  if (typeof a === 'string' && typeof b === 'string') return foldCase(a) === foldCase(b);
   if (typeof a === 'boolean' || typeof b === 'boolean') return a === b;
   const isNum = (v: unknown) => typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && !isNaN(Number(v)));
   if (isNum(a) && isNum(b)) return Number(a) === Number(b);

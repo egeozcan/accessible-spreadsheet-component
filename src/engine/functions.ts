@@ -15,6 +15,7 @@ import { parseDateText } from './functions-datetime.js';
 import {
   RangeValue,
   flattenDeep,
+  foldCase,
   isErrorCode,
   scalarsEqual,
   toBoolean,
@@ -63,8 +64,8 @@ function lookupCompare(a: unknown, b: unknown): number {
   if (a === undefined || b === undefined) return NaN;
   if (isNum(a) && isNum(b)) return Number(a) - Number(b);
   if (isNum(a) || isNum(b) || typeof a === 'boolean' || typeof b === 'boolean') return NaN;
-  const as = String(a).toLowerCase();
-  const bs = String(b).toLowerCase();
+  const as = foldCase(String(a));
+  const bs = foldCase(String(b));
   return as < bs ? -1 : as > bs ? 1 : 0;
 }
 
@@ -129,7 +130,7 @@ export function matchesCriteria(value: unknown, criteria: string): boolean {
 
   // A logical criterion matches logical cells only, never the text "TRUE"
   if (op === '=' || op === '<>') {
-    const word = target.trim().toLowerCase();
+    const word = foldCase(target.trim());
     if (word === 'true' || word === 'false') {
       const same = typeof value === 'boolean' && value === (word === 'true');
       return op === '=' ? same : !same;
@@ -150,8 +151,8 @@ export function matchesCriteria(value: unknown, criteria: string): boolean {
     if (targetNumeric ? typeof value !== 'number' : typeof value !== 'string' || isErrorCode(value)) return false;
   }
 
-  const valLower = String(value).toLowerCase();
-  const targetLower = target.toLowerCase();
+  const valLower = foldCase(String(value));
+  const targetLower = foldCase(target);
 
   // Text equality supports Excel wildcards: * (any run), ? (one char), ~ escapes.
   const wildcard = (op === '=' || op === '<>') && !bothNumeric ? compileWildcard(target) : null;
@@ -200,20 +201,20 @@ export function compileWildcard(pattern: string): WildcardToken[] | null {
   // A lookup tests one pattern against many cells: compile it once
   if (pattern === lastPattern) return lastTokens;
   const tokens: WildcardToken[] = [];
-  // Split into code points before lowercasing each one, so characters whose
-  // lowercase form is longer (e.g. "İ") still count as one for `?`.
+  // Split into code points before folding each one, so each stays one
+  // character for `?`, folded as wildcardMatches folds the text
   const chars = [...pattern];
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i];
     if (ch === '~' && i + 1 < chars.length && '*?~'.includes(chars[i + 1])) {
-      tokens.push({ kind: 'lit', ch: chars[++i].toLowerCase() });
+      tokens.push({ kind: 'lit', ch: foldCase(chars[++i]) });
     } else if (ch === '*') {
       // Consecutive stars are equivalent to one
       if (tokens[tokens.length - 1]?.kind !== 'star') tokens.push({ kind: 'star' });
     } else if (ch === '?') {
       tokens.push({ kind: 'any' });
     } else {
-      tokens.push({ kind: 'lit', ch: ch.toLowerCase() });
+      tokens.push({ kind: 'lit', ch: foldCase(ch) });
     }
   }
   lastPattern = pattern;
@@ -290,7 +291,8 @@ export function wildcardMatches(tokens: WildcardToken[], value: string): boolean
   let needed = 0;
   for (const seg of segments) needed += seg.length;
   if (value.length < needed && [...value].length < needed) return false;
-  const text = [...value].map((c) => c.toLowerCase());
+  // One code point at a time, as the pattern is (folding the whole text would turn a final Σ into ς)
+  const text = [...value].map(foldCase);
   if (segments.length === 0) return tokens.length > 0 || text.length === 0; // only stars, or empty
   if (!leading && !trailing && segments.length === 1) {
     return segments[0].length === text.length && segmentAt(segments[0], text, 0);
@@ -456,7 +458,7 @@ function looseEquals(cell: unknown, lookup: unknown, wildcards = true): boolean 
     const tokens = compileWildcard(l);
     if (tokens) return !isErrorCode(c) && wildcardMatches(tokens, c);
   }
-  return c.toLowerCase() === l.toLowerCase();
+  return foldCase(c) === foldCase(l);
 }
 
 /**
@@ -479,8 +481,8 @@ function compareForSort(a: unknown, b: unknown, direction: number): number {
   if (ra !== rb) return (ra - rb) * direction;
   if (ra === 0) return ((a as number) - (b as number)) * direction;
   if (ra === 2) return (Number(a) - Number(b)) * direction;
-  const as = String(a).toLowerCase();
-  const bs = String(b).toLowerCase();
+  const as = foldCase(String(a));
+  const bs = foldCase(String(b));
   return (as < bs ? -1 : as > bs ? 1 : 0) * direction;
 }
 
@@ -499,7 +501,36 @@ function identityKey(v: unknown): string {
   if (v === undefined || v === null) return 'b:';
   if (typeof v === 'number') return 'n:' + v;
   if (typeof v === 'boolean') return 'l:' + v;
-  return 's:' + String(v).toLowerCase();
+  return 's:' + foldCase(String(v));
+}
+
+/**
+ * A non-negative number with `decimals` places, rounded half up from its shortest decimal text
+ * (`1.005` gives `1.01`), never in exponent notation: what en-US number formatting writes,
+ * without depending on the runtime's locale data.
+ */
+function fixedDecimal(abs: number, decimals: number): string {
+  const [mantissa, exponent = '0'] = String(abs).split('e');
+  const [whole, fraction = ''] = mantissa.split('.');
+  let digits = whole + fraction;
+  let point = whole.length + Number(exponent);
+  if (point < 0) {
+    digits = '0'.repeat(-point) + digits;
+    point = 0;
+  }
+  const keep = point + decimals;
+  digits = digits.padEnd(keep, '0');
+  if (digits.length > keep) {
+    const up = digits[keep] >= '5';
+    digits = digits.slice(0, keep);
+    if (up) {
+      const next = (BigInt(digits || '0') + 1n).toString().padStart(keep, '0');
+      point += next.length - keep;
+      digits = next;
+    }
+  }
+  const int = digits.slice(0, point).replace(/^0+(?=\d)/, '') || '0';
+  return decimals > 0 ? `${int}.${digits.slice(point)}` : int;
 }
 
 /** Pick rows (or columns) of an array by index. */
@@ -613,8 +644,8 @@ function splitText(text: string, delimiters: string[], ignoreCase: boolean): str
   const delims = delimiters.filter((d) => d !== '');
   if (delims.length === 0) return [text];
   const out: string[] = [];
-  const hay = ignoreCase ? text.toLowerCase() : text;
-  const needles = ignoreCase ? delims.map((d) => d.toLowerCase()) : delims;
+  const hay = ignoreCase ? foldCase(text) : text;
+  const needles = ignoreCase ? delims.map(foldCase) : delims;
   let start = 0;
   let i = 0;
   while (i < text.length) {
@@ -1297,10 +1328,9 @@ export function registerPureBuiltins(reg: Registrar): void {
     }
     if (fmt === '#,##0' || fmt === '#,##0.00') {
       const decimals = fmt.includes('.') ? (fmt.split('.')[1] || '').length : 0;
-      return num.toLocaleString('en-US', {
-        minimumFractionDigits: decimals,
-        maximumFractionDigits: decimals,
-      });
+      const [intPart, frac] = fixedDecimal(Math.abs(num), decimals).split('.');
+      const sign = num < 0 || Object.is(num, -0) ? '-' : '';
+      return sign + intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (frac === undefined ? '' : '.' + frac);
     }
 
     return num.toString();

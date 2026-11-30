@@ -12,7 +12,16 @@ import {
   parseKey,
   refToCoord,
 } from '../types.js';
-import { MAX_COLS, MAX_ROWS, type Node, type RefInfo, callsAny, parseFormula, sheetPrefix } from './parser.js';
+import {
+  MAX_COLS,
+  MAX_ROWS,
+  type Node,
+  type RefInfo,
+  callsAny,
+  functionKey,
+  parseFormula,
+  sheetPrefix,
+} from './parser.js';
 import {
   type EngineSheet,
   type Scope,
@@ -23,6 +32,7 @@ import {
   arrayToText,
   cellArraysEqual,
   flattenDeep,
+  foldCase,
   isErrorCode,
   literalValue,
   numberToText,
@@ -248,12 +258,14 @@ const PUBLIC_KINDS: Record<FormulaArgumentKind, ArgKind> = {
   reference: 'r',
 };
 
-/** Whether a name can be a defined name: an identifier that is not a cell reference or a boolean. */
+/**
+ * Whether a name can be a defined name: an identifier (letters of any script, digits, `_`, `.`,
+ * not starting with a digit) that is not a cell reference or a boolean.
+ */
 export function isValidName(name: string): boolean {
-  if (!/^[A-Za-z_\\][A-Za-z0-9_.]*$/.test(name)) return false;
+  if (!/^[\p{L}_\\][\p{L}\p{N}_.]*$/u.test(name)) return false;
   if (/^[A-Za-z]{1,3}[0-9]+$/.test(name) || /^[Rr][0-9]*[Cc][0-9]*$/.test(name)) return false;
-  const upper = name.toUpperCase();
-  return upper !== 'TRUE' && upper !== 'FALSE';
+  return !/^(true|false)$/i.test(name);
 }
 
 export class FormulaEngine {
@@ -323,14 +335,15 @@ export class FormulaEngine {
 
   /**
    * Register a user-defined formula function.
-   * The name is normalized to uppercase for case-insensitive lookup.
+   * The name is normalized (`functionKey`: case folded, ASCII letters in
+   * uppercase) for case-insensitive lookup.
    *
-   * @param name - Function name (e.g. "MYFUNC"); stored as uppercase
+   * @param name - Function name (e.g. "MYFUNC"); stored as its `functionKey`
    * @param fn - The function implementation
    * @param options - How arguments are passed, and whether the result is volatile
    */
   registerFunction(name: string, fn: FormulaFunction, options: FormulaFunctionOptions = {}): void {
-    const upper = name.toUpperCase();
+    const upper = functionKey(name);
     const kinds = (options.args ?? []).map((k) => PUBLIC_KINDS[k] ?? 'a');
     this._functions.set(upper, {
       fn,
@@ -377,14 +390,14 @@ export class FormulaEngine {
   private _createSheet(name: string, data: GridData, rows = MAX_ROWS, cols = MAX_COLS): EngineSheet {
     const sheet: EngineSheet = { id: this._nextSheetId++, name, data, rows, cols, used: null };
     this._sheets.push(sheet);
-    this._sheetsByName.set(name.toLowerCase(), sheet);
+    this._sheetsByName.set(foldCase(name), sheet);
     this._sheetsById.set(sheet.id, sheet);
     return sheet;
   }
 
   private _sheet(name?: string): EngineSheet {
     if (name === undefined) return this._active;
-    const sheet = this._sheetsByName.get(name.toLowerCase());
+    const sheet = this._sheetsByName.get(foldCase(name));
     if (!sheet) throw new Error(`Unknown sheet: ${name}`);
     return sheet;
   }
@@ -395,7 +408,7 @@ export class FormulaEngine {
   }
 
   hasSheet(name: string): boolean {
-    return this._sheetsByName.has(name.toLowerCase());
+    return this._sheetsByName.has(foldCase(name));
   }
 
   /** The sheet that keys and unqualified formulas refer to when no sheet is named. */
@@ -427,7 +440,7 @@ export class FormulaEngine {
     const sheet = this._sheet(name);
     if (this._sheets.length === 1) throw new Error('A workbook needs at least one sheet');
     this._sheets = this._sheets.filter((s) => s !== sheet);
-    this._sheetsByName.delete(name.toLowerCase());
+    this._sheetsByName.delete(foldCase(name));
     this._sheetsById.delete(sheet.id);
     if (this._active === sheet) this._active = this._sheets[0];
     this._reset();
@@ -441,12 +454,12 @@ export class FormulaEngine {
    */
   renameSheet(oldName: string, newName: string): Map<string, string[]> {
     const sheet = this._sheet(oldName);
-    const existing = this._sheetsByName.get(newName.toLowerCase());
+    const existing = this._sheetsByName.get(foldCase(newName));
     if (existing && existing !== sheet) throw new Error(`Sheet already exists: ${newName}`);
     const rewrite = (formula: string) => renameSheetInFormula(formula, oldName, newName);
-    this._sheetsByName.delete(oldName.toLowerCase());
+    this._sheetsByName.delete(foldCase(oldName));
     sheet.name = newName;
-    this._sheetsByName.set(newName.toLowerCase(), sheet);
+    this._sheetsByName.set(foldCase(newName), sheet);
 
     const changed = new Map<string, string[]>();
     for (const s of this._sheets) {
@@ -545,7 +558,7 @@ export class FormulaEngine {
    */
   defineName(name: string, formula: string, sheet?: string): void {
     if (!isValidName(name)) throw new Error(`Invalid name: ${name}`);
-    this._names.set(name.toUpperCase(), {
+    this._names.set(foldCase(name), {
       name,
       formula: formula.startsWith('=') ? formula : '=' + formula,
       sheetId: this._sheet(sheet).id,
@@ -554,7 +567,7 @@ export class FormulaEngine {
 
   /** Remove a defined name. Returns whether it existed. */
   removeName(name: string): boolean {
-    return this._names.delete(name.toUpperCase());
+    return this._names.delete(foldCase(name));
   }
 
   /** All defined names with their formulas and the sheet their unqualified references point to. */
@@ -573,7 +586,7 @@ export class FormulaEngine {
    * @returns Whether the name exists
    */
   setNameFormula(name: string, formula: string): boolean {
-    const def = this._names.get(name.toUpperCase());
+    const def = this._names.get(foldCase(name));
     if (!def) return false;
     def.formula = formula.startsWith('=') ? formula : '=' + formula;
     return true;
@@ -598,7 +611,7 @@ export class FormulaEngine {
         continue;
       }
       if (!isValidName(n.name)) throw new Error(`Invalid name: ${n.name}`);
-      this._names.set(n.name.toUpperCase(), {
+      this._names.set(foldCase(n.name), {
         name: n.name,
         formula: n.formula.startsWith('=') ? n.formula : '=' + n.formula,
         sheetId: NO_SHEET.id,
@@ -1818,7 +1831,7 @@ export class FormulaEngine {
   private _refFromInfo(info: RefInfo, ctx: EvalCtx): RefValue {
     let sheet = ctx.sheet;
     if (info.sheet !== undefined) {
-      const named = this._sheetsByName.get(info.sheet.toLowerCase());
+      const named = this._sheetsByName.get(foldCase(info.sheet));
       if (!named) throw new Error('#REF!');
       sheet = named;
     } else if (sheet === NO_SHEET) {
@@ -1904,15 +1917,15 @@ export class FormulaEngine {
   }
 
   private _lookupName(name: string, ctx: EvalCtx): unknown {
-    const upper = name.toUpperCase();
+    const key = foldCase(name);
     for (let scope = ctx.scope; scope; scope = scope.parent) {
-      if (scope.name === upper) {
+      if (scope.name === key) {
         // An error bound to the name surfaces where the name is used, so IFERROR(x, ...) can handle it
         if (scope.value instanceof BoundError) throw new Error(scope.value.code);
         return scope.value;
       }
     }
-    const def = this._names.get(upper);
+    const def = this._names.get(key);
     if (!def) throw new Error('#NAME?');
     // The sheet only says where references without a sheet name point: a name
     // whose sheet is gone still works as long as it has no such reference
@@ -2075,8 +2088,8 @@ export class FormulaEngine {
     const ls = toText(left);
     const rs = toText(right);
     switch (op) {
-      case '=':  return ls.toLowerCase() === rs.toLowerCase();
-      case '<>': return ls.toLowerCase() !== rs.toLowerCase();
+      case '=':  return foldCase(ls) === foldCase(rs);
+      case '<>': return foldCase(ls) !== foldCase(rs);
       case '<':  return ls < rs;
       case '>':  return ls > rs;
       case '<=': return ls <= rs;
@@ -2089,8 +2102,11 @@ export class FormulaEngine {
 
   private _call(name: string, argNodes: Array<Node | null>, ctx: EvalCtx): unknown {
     // A LAMBDA bound by LET or passed as a parameter
-    for (let scope = ctx.scope; scope; scope = scope.parent) {
-      if (scope.name === name) return this._invoke(scope.value, argNodes, ctx);
+    if (ctx.scope) {
+      const key = foldCase(name);
+      for (let scope: Scope | null = ctx.scope; scope; scope = scope.parent) {
+        if (scope.name === key) return this._invoke(scope.value, argNodes, ctx);
+      }
     }
 
     const entry = this._functions.get(name);
@@ -2099,7 +2115,7 @@ export class FormulaEngine {
 
     if (!entry) {
       // A defined name that holds a LAMBDA
-      if (this._names.has(name)) return this._invoke(this._lookupName(name, ctx), argNodes, ctx);
+      if (this._names.has(foldCase(name))) return this._invoke(this._lookupName(name, ctx), argNodes, ctx);
       throw new Error('#NAME?');
     }
     if (entry.arity && (argNodes.length < entry.arity[0] || argNodes.length > entry.arity[1])) {
@@ -2216,7 +2232,7 @@ export class FormulaEngine {
     if (body === null) throw new Error('#VALUE!');
     const params = argNodes.slice(0, -1).map((p) => {
       if (!p || p.t !== 'name') throw new Error('#VALUE!');
-      return p.name.toUpperCase();
+      return foldCase(p.name);
     });
     const lambda: LambdaValue = new LambdaValue(params, body, ctx.scope, (args) => {
       if (args.length > params.length) throw new Error('#VALUE!');
@@ -2474,7 +2490,7 @@ export class FormulaEngine {
         const valueNode = args[i + 1];
         if (!nameNode || nameNode.t !== 'name' || !valueNode) throw new Error('#VALUE!');
         const value = this._bindable(valueNode, { ...ctx, scope, fctx: undefined });
-        scope = { name: nameNode.name.toUpperCase(), value, parent: scope };
+        scope = { name: foldCase(nameNode.name), value, parent: scope };
       }
       const body = args[args.length - 1];
       if (!body) throw new Error('#VALUE!');
@@ -2855,8 +2871,8 @@ function broadcast(args: unknown[], fn: (elements: unknown[]) => unknown, propag
 /** Rewrite the sheet name of every reference to `oldName` in a formula. */
 export function renameSheetInFormula(formula: string, oldName: string, newName: string): string {
   if (!formula.startsWith('=')) return formula;
-  const lower = oldName.toLowerCase();
+  const lower = foldCase(oldName);
   return mapFormulaReferences(formula, (ref, text) =>
-    ref.sheet !== undefined && ref.sheet.toLowerCase() === lower ? sheetPrefix(newName) + text.ref : null
+    ref.sheet !== undefined && foldCase(ref.sheet) === lower ? sheetPrefix(newName) + text.ref : null
   );
 }

@@ -93,9 +93,9 @@ const CELL_RE = /^(\$?)([A-Za-z]{1,3})(\$?)([0-9]+)$/;
 const COL_RE = /^(\$?)([A-Za-z]{1,3})$/;
 const ROW_RANGE_RE = /(\$?)([0-9]+):(\$?)([0-9]+)(?![A-Za-z0-9_.$])/y;
 const NUMBER_RE = /(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/y;
-const IDENT_RE = /[A-Za-z_$\\][A-Za-z0-9_$.]*/y;
+const IDENT_RE = /[\p{L}_$\\][\p{L}\p{N}_$.]*/uy;
 const QUOTED_SHEET_RE = /'((?:[^']|'')+)'!/y;
-const SHEET_RE = /([A-Za-z_][A-Za-z0-9_.]*)!/y;
+const SHEET_RE = /([\p{L}_][\p{L}\p{N}_.]*)!/uy;
 
 function lettersToCol(letters: string): number {
   let col = 0;
@@ -181,7 +181,7 @@ export function tokenizeFormula(input: string): Token[] {
       if (!m) throw new Error("Unexpected character: '");
       sheet = m[1].replace(/''/g, "'");
       i += m[0].length;
-    } else if (/[A-Za-z_]/.test(ch)) {
+    } else {
       const m = matchAt(SHEET_RE, input, i);
       if (m) {
         sheet = m[1];
@@ -228,8 +228,8 @@ export function tokenizeFormula(input: string): Token[] {
     }
 
     // Identifiers: references, function names, names, booleans
-    if (/[A-Za-z_$\\]/.test(c)) {
-      const m = matchAt(IDENT_RE, input, i)!;
+    const m = matchAt(IDENT_RE, input, i);
+    if (m) {
       let ident = m[0];
       const identStart = i;
       i += ident.length;
@@ -281,7 +281,7 @@ export function tokenizeFormula(input: string): Token[] {
         ident = ident.slice(0, -1);
         i--;
       }
-      const upper = ident.toUpperCase();
+      const upper = functionKey(ident);
       if (isCallAhead(input, i)) {
         push('FUNC', upper, identStart, i);
       } else if (upper === 'TRUE' || upper === 'FALSE') {
@@ -340,6 +340,18 @@ export function tokenizeFormula(input: string): Token[] {
 
   push('EOF', '', input.length, input.length);
   return tokens;
+}
+
+/**
+ * The key a function name is looked up by: folded as `foldCase` (values.ts) folds text, then
+ * with its ASCII letters in upper case. So `sum` is `SUM` and `İkiKat` is `IKIKAT`, while `ıf`
+ * stays `ıF` and is no `IF`. The fold is repeated here because values.ts imports this module.
+ */
+export function functionKey(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/i\u0307/g, 'i')
+    .replace(/[a-z]+/g, (letters) => letters.toUpperCase());
 }
 
 /** Whether the next non-space character at `at` opens a call. */
@@ -633,7 +645,7 @@ export function callsAny(node: Node, names: ReadonlySet<string>): boolean {
 
 /** Whether a sheet name must be quoted in a reference (`'My sheet'!A1`). */
 export function sheetNameNeedsQuotes(name: string): boolean {
-  return !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(name) || CELL_RE.test(name);
+  return !/^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) || CELL_RE.test(name);
 }
 
 /** A sheet name as written in front of a reference, quoted when needed, including the `!`. */

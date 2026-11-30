@@ -6,7 +6,17 @@
  * references (`Sheet2!A1`, `'My sheet'!A:A`).
  */
 import { colToLetter } from '../types.js';
-import { type Node, type RefEnd, type RefInfo, MAX_COLS, MAX_ROWS, parseFormula, tokenizeFormula } from '../engine/parser.js';
+import {
+  type Node,
+  type RefEnd,
+  type RefInfo,
+  MAX_COLS,
+  MAX_ROWS,
+  functionKey,
+  parseFormula,
+  tokenizeFormula,
+} from '../engine/parser.js';
+import { foldCase } from '../engine/values.js';
 
 /** A row/column insertion or deletion. */
 export interface StructureChange {
@@ -69,7 +79,7 @@ export function mapFormulaReferences(
   return last === 0 ? formula : out + body.slice(last);
 }
 
-/** The names a formula binds itself, with LET and LAMBDA (lower case). */
+/** The names a formula binds itself, with LET and LAMBDA (case folded). */
 function localNames(node: Node, out: Set<string> = new Set()): Set<string> {
   switch (node.t) {
     case 'call': {
@@ -79,7 +89,7 @@ function localNames(node: Node, out: Set<string> = new Set()): Set<string> {
           : node.name === 'LAMBDA'
             ? node.args.slice(0, -1)
             : [];
-      for (const arg of bound) if (arg?.t === 'name') out.add(arg.name.toLowerCase());
+      for (const arg of bound) if (arg?.t === 'name') out.add(foldCase(arg.name));
       for (const arg of node.args) if (arg) localNames(arg, out);
       break;
     }
@@ -111,7 +121,7 @@ function localNames(node: Node, out: Set<string> = new Set()): Set<string> {
  * - the formula calls the name (`=double(4)`) and the new name is a
  *   function, which the rewritten call would run instead (`=SUM(4)`).
  *
- * @param isFunction - Whether a (upper-case) name is a function, built-in or custom
+ * @param isFunction - Whether a function name (as `functionKey` gives it) is a function, built-in or custom
  */
 export function renameIsCaptured(
   formula: string,
@@ -121,19 +131,19 @@ export function renameIsCaptured(
 ): boolean {
   if (!formula.startsWith('=')) return false;
   const body = formula.slice(1);
-  const lower = oldName.toLowerCase();
-  if (!body.toLowerCase().includes(lower)) return false;
+  const lower = foldCase(oldName);
+  if (!foldCase(body).includes(lower)) return false;
   try {
     const uses = tokenizeFormula(body).filter(
-      (t) => (t.type === 'NAME' || t.type === 'FUNC') && body.slice(t.start, t.end).toLowerCase() === lower
+      (t) => (t.type === 'NAME' || t.type === 'FUNC') && foldCase(body.slice(t.start, t.end)) === lower
     );
     if (uses.length === 0) return false;
     // A call of the name would become a call of the function of the new name
-    if (!isFunction(oldName.toUpperCase()) && isFunction(newName.toUpperCase()) && uses.some((t) => t.type === 'FUNC')) {
+    if (!isFunction(functionKey(oldName)) && isFunction(functionKey(newName)) && uses.some((t) => t.type === 'FUNC')) {
       return true;
     }
     const locals = localNames(parseFormula(body));
-    return locals.has(newName.toLowerCase()) || locals.has(lower);
+    return locals.has(foldCase(newName)) || locals.has(lower);
   } catch {
     return false;
   }
@@ -150,7 +160,7 @@ export function renameIsCaptured(
  * even when a name `Sum` is renamed).
  *
  * @param formula - The raw cell value; non-formulas are returned unchanged
- * @param isFunction - Whether a (upper-case) name is a function, built-in or custom
+ * @param isFunction - Whether a function name (as `functionKey` gives it) is a function, built-in or custom
  */
 export function renameNameInFormula(
   formula: string,
@@ -160,8 +170,8 @@ export function renameNameInFormula(
 ): string {
   if (!formula.startsWith('=')) return formula;
   const body = formula.slice(1);
-  const lower = oldName.toLowerCase();
-  if (!body.toLowerCase().includes(lower)) return formula;
+  const lower = foldCase(oldName);
+  if (!foldCase(body).includes(lower)) return formula;
   let tokens;
   let locals: Set<string>;
   try {
@@ -170,13 +180,13 @@ export function renameNameInFormula(
   } catch {
     return formula;
   }
-  if (locals.has(lower) || locals.has(newName.toLowerCase())) return formula;
-  const callable = !isFunction(oldName.toUpperCase());
+  if (locals.has(lower) || locals.has(foldCase(newName))) return formula;
+  const callable = !isFunction(functionKey(oldName));
   let out = '=';
   let last = 0;
   for (const token of tokens) {
     if (token.type !== 'NAME' && !(token.type === 'FUNC' && callable)) continue;
-    if (body.slice(token.start, token.end).toLowerCase() !== lower) continue;
+    if (foldCase(body.slice(token.start, token.end)) !== lower) continue;
     out += body.slice(last, token.start) + newName;
     last = token.end;
   }
@@ -266,11 +276,12 @@ export function adjustFormulaForStructureChange(
 ): string {
   if (!formula.startsWith('=')) return formula;
   const key = change.axis === 'row' ? 'row' : 'col';
-  const own = scope.formulaSheet?.toLowerCase();
-  const target = (scope.changedSheet ?? scope.formulaSheet)?.toLowerCase();
+  const own = scope.formulaSheet === undefined ? undefined : foldCase(scope.formulaSheet);
+  const changed = scope.changedSheet ?? scope.formulaSheet;
+  const target = changed === undefined ? undefined : foldCase(changed);
 
   return mapFormulaReferences(formula, (ref, text) => {
-    const refSheet = ref.sheet !== undefined ? ref.sheet.toLowerCase() : own;
+    const refSheet = ref.sheet !== undefined ? foldCase(ref.sheet) : own;
     if (refSheet !== target) return null;
     // A whole-column reference has no rows to move (and vice versa)
     if (ref.start[key] < 0) return null;

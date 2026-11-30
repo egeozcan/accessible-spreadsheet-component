@@ -33,6 +33,7 @@ export type {
 } from './components/y11n-toolbar.js';
 export { FormulaEngine, RangeValue, RefValue, LambdaValue, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
 export { parseFormula, tokenizeFormula, sheetPrefix } from './engine/parser.js';
+export { foldCase } from './engine/values.js';
 export type { Node as FormulaNode, Token as FormulaToken, RefInfo, RefEnd } from './engine/parser.js';
 export { SelectionManager } from './controllers/selection-manager.js';
 export { ClipboardManager } from './controllers/clipboard-manager.js';

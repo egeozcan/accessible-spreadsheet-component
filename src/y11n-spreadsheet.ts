@@ -73,6 +73,7 @@ import { arrayToFormula, listItemsOf, listToFormula, listToText, looksLikeList, 
 import { formatSeriesNumber, seriesFor } from './utils/series.js';
 import { FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
 import { sheetPrefix } from './engine/parser.js';
+import { foldCase } from './engine/values.js';
 import { nextSheetName, validateSheetName } from './utils/sheet-names.js';
 import { randomUuid } from './utils/ids.js';
 import { ClipboardManager, computedLiteral } from './controllers/clipboard-manager.js';
@@ -1764,7 +1765,7 @@ export class Y11nSpreadsheet extends LitElement {
   private _handleNameSave(e: CustomEvent<NameSaveDetail>): void {
     const { name, refersTo, previous } = e.detail;
     const scope = this._findSheet(e.detail.sheet) ?? this._activeState;
-    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    const same = (a: string, b: string) => foldCase(a) === foldCase(b);
     const renamed = previous !== undefined && !same(previous, name);
     if (renamed) {
       const conflict = this._renameConflict(previous!, name);
@@ -1788,7 +1789,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _handleNameRemove(e: CustomEvent<NameRemoveDetail>): void {
     const { name } = e.detail;
-    const next = this.getNames().filter((n) => n.name.toLowerCase() !== name.toLowerCase());
+    const next = this.getNames().filter((n) => foldCase(n.name) !== foldCase(name));
     const applied = this._changeNamesByUser(next, () => this._formulaEngine.removeName(name));
     this._setNameStatus(applied ? `Name deleted: ${name}` : 'The change was not applied');
   }
@@ -1848,10 +1849,10 @@ export class Y11nSpreadsheet extends LitElement {
     this._formulaEngine.mapNameFormulas(rewrite);
     this._rewriteStoredFormulas(rewrite);
     // Undo of a row or column change finds the names it moved by name
-    const lower = oldName.toLowerCase();
+    const lower = foldCase(oldName);
     for (const batch of [...this._undoStack, ...this._redoStack]) {
       for (const moved of batch.structure?.names ?? []) {
-        if (moved.name.toLowerCase() === lower) moved.name = newName;
+        if (foldCase(moved.name) === lower) moved.name = newName;
       }
     }
     return rewrite(definition.startsWith('=') ? definition : '=' + definition);
@@ -1869,7 +1870,7 @@ export class Y11nSpreadsheet extends LitElement {
       return;
     }
     const names = this.getNames();
-    const existing = names.find((n) => n.name.toLowerCase() === value.toLowerCase());
+    const existing = names.find((n) => foldCase(n.name) === foldCase(value));
     if (existing) {
       this._modeAnnouncement = `${existing.name} does not refer to cells: it is ${existing.refersTo}`;
       bar.resetNameBox();
@@ -1899,8 +1900,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _findSheet(name: string): SheetState | undefined {
-    const lower = name.toLowerCase();
-    return this._sheets.find((s) => s.name.toLowerCase() === lower);
+    const lower = foldCase(name);
+    return this._sheets.find((s) => foldCase(s.name) === lower);
   }
 
   private _requireSheet(name: string, method: string): SheetState {
@@ -4328,9 +4329,9 @@ export class Y11nSpreadsheet extends LitElement {
       if (sheet && sheet.cfRules === rules[from]) sheet.cfRules = rules[side];
     }
     if (structure.names) {
-      const current = new Map(this._formulaEngine.getNames().map((n) => [n.name.toLowerCase(), n]));
+      const current = new Map(this._formulaEngine.getNames().map((n) => [foldCase(n.name), n]));
       for (const moved of structure.names) {
-        const name = current.get(moved.name.toLowerCase());
+        const name = current.get(foldCase(moved.name));
         if (name && name.formula === moved[from] && name.sheet === moved.sheet) {
           this._formulaEngine.setNameFormula(name.name, moved[side]);
         }
