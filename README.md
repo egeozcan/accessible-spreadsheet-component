@@ -97,6 +97,9 @@ sheet.setData(data);
 | `validateCell` | - | `(cellId, value) => string \| null \| undefined` | - | Validates user-entered values; return a message to reject one (see [Validation and edit control](#validation-and-edit-control)) |
 | `rawInput` | `raw-input` | `boolean` | `false` | Store typed values exactly as entered, without recognising percentages, currency, dates and times (see [Typed input](#typed-input)) |
 | `hideStatusBar` | `hide-status-bar` | `boolean` | `false` | Hide the status bar under the grid |
+| `locale` | `locale` | `string` | unset | The reader's locale (BCP-47; built in: `en-US`, `tr-TR`): how numbers, dates and formulas are shown and typed, and the language of the grid's text. Unset: exactly as without localisation (see [Localisation](#localisation)) |
+| `strings` | - | `SpreadsheetStringsOverride` | - | Messages to replace, by part, over the locale's own |
+| `calcLocale` | `calc-locale` | `string` | `'en-US'` | The workbook's calculation locale: how formulas turn text into numbers and numbers into text. Stored in the workbook, the same for every reader |
 | `sheetTabs` | `sheet-tabs` | `boolean` | `false` | Show the sheet tabs even with a single sheet, so users can add sheets. With more than one sheet the tabs always show (see [Multiple sheets](#multiple-sheets)) |
 | `sheets` | - | `string[]` (read-only) | `['Sheet1']` | Names of the sheets, in tab order |
 | `activeSheet` | - | `string` | `'Sheet1'` | Name of the sheet being shown. Assign a sheet's name to show it |
@@ -112,6 +115,11 @@ sheet.getWorkbook()      // the whole workbook as plain data to save (see Saving
 sheet.loadWorkbook(json) // checks it and replaces the whole workbook; fires workbook-load
 sheet.registerFunction('DOUBLE', (ctx, val) => Number(val) * 2)
 sheet.registerFunction('NET', (ctx, gross) => gross / 1.19, { args: ['number'] }) // called once per element of a range
+
+// Localisation (see Localisation)
+sheet.getShownText('0:0')                // what the cell shows the reader: '1.234,5' in tr-TR
+sheet.toLocalFormula('=SUM(A1,1.5)')     // '=SUM(A1;1,5)' in tr-TR
+sheet.toCanonicalFormula('=SUM(A1;1,5)') // '=SUM(A1,1.5)'
 
 // Formatting
 sheet.setCellFormat('0:0', { bold: true, verticalAlign: 'top', wrap: true })
@@ -302,9 +310,28 @@ As in Excel, what the user types (in a cell, the formula bar or with Ctrl+Enter)
 
 Only year-first dates are recognised, since `1/5/2026` could be January or May. A plain number typed into a percent cell is a percentage, as with Excel's automatic percent entry: `13` and `0.13` both give 13% (numbers of 1 or more are divided by 100). A cell that already has a number format of the same type keeps it, so a custom `DD/MM/YYYY` pattern survives typing a new date. Percent and date cells are edited as they are displayed (`15%`, `2026-01-05`), and the formula bar shows them that way too. `validateCell`, `before-change` and `cell-change` see the stored number. Pastes, fills and API calls are not converted. Set `raw-input` to store everything as typed; `parseInput(text)` is exported if you want the same rules elsewhere.
 
-### Localisation (primitives)
+### Localisation
 
-The grid stores and computes everything in one canonical form (en-US: `1234.5`, `=SUM(A1,1.5)`, `{1,2;3,4}`), whoever types it. These functions convert at the edges, for readers who write numbers, dates and formulas another way; the grid itself does not use them yet.
+```html
+<y11n-spreadsheet locale="tr-TR" calc-locale="tr-TR"></y11n-spreadsheet>
+```
+
+`locale` is the reader's: with `tr-TR` cells show `1.234,56`, `%15`, `30.11.2026` and `₺1.200`; typing reads them the same way (see the table below); formulas are written `=SUM(A1;B1*1,5)` and `{1\2;3\4}`, with function names, `TRUE`/`FALSE` and error codes in English; lists are separated by `; `; Ctrl+; inserts `30.11.2026`, and Ctrl+Shift+3 / Ctrl+Shift+4 give the locale's date pattern and currency. The grid's own text, its announcements, the dialogs and the toolbar are in Turkish, and `lang` is set so screen readers pronounce it.
+
+**What is stored never changes with the reader.** `rawValue`, `displayValue`, `getData()`, `getWorkbook()`, CSV, filter criteria, conditional-format rules, defined names and every event detail stay canonical (en-US: `1234.5`, `=SUM(A1,1.5)`), so readers in different locales and a server share one workbook. Localised text exists only at the edges:
+
+- Shown: cells, the formula bar, the status bar, announcements, the filter menu's labels, the values popup, Find, column auto-fit, and `getShownText(cellId)`.
+- Typed: the inline editor, the formula bar, the name manager's *Refers to*, the conditional-format dialog. Committing the text an edit started from, unchanged, keeps the stored value as it was. A `,` where Turkish formulas need `;` (`=IF(A1>0,1,2)`, pasted from an English source) keeps the editor open with "Bağımsız değişkenleri ; ile ayırın" instead of being stored as something else. Typed `1.5` is text in tr (stored `="1.5"`). With `raw-input`, formulas and plain numbers are still read in the locale; only percentages, currency and dates are not recognised.
+- Clipboard: copies carry the shown text (so Turkish Excel reads the numbers) with the canonical value in `data-raw` where they differ; text pasted from outside is read in the locale (Excel's `x:num` is used when present).
+- User sorts and the filter menu order text with the reader's collator; conditional formats compare text the same way for everyone.
+
+`calcLocale` is different: it is the **workbook's** calculation locale, stored in `getWorkbook()` (`calcLocale`, omitted for `en-US`) and honoured by `HeadlessWorkbook`, never taken from the reader. Text inside formulas is data and is not translated at the edit boundary, yet it holds numbers and dates; with `calcLocale: 'tr-TR'` the engine reads and writes them the Turkish way, as Turkish Excel does, identically for every reader and the server: `VALUE("1,5")` and `COUNTIF(A:A;">1,5")` see 1.5, `="Toplam: "&1,5` is `Toplam: 1,5`, `TEXT(A1;"#.##0,00")` uses Turkish format codes, `DATEVALUE("30 Kasım 2026")` works, `UPPER("istanbul")` is `İSTANBUL`, and SORT orders text with a Turkish collator. With the default `en-US` nothing changes.
+
+`strings` replaces messages over the locale's table, by part: `sheet.strings = { grid: { … }, toolbar: { … } }`. `enStrings` and `trStrings` are exported (both typed `SpreadsheetStrings`) to start from. A message is text with `{name}` placeholders, or plural forms `{ one, other }` chosen with `Intl.PluralRules`. `<y11n-toolbar>` follows its target grid's `locale` and `strings` (re-read on the grid's `locale-change` event) unless it has its own. A locale added with `defineLocale()` gets English messages unless `strings` gives others.
+
+### Localisation primitives
+
+The grid stores and computes everything in one canonical form (en-US: `1234.5`, `=SUM(A1,1.5)`, `{1,2;3,4}`), whoever types it. These functions convert at the edges, for readers who write numbers, dates and formulas another way; the grid uses them for its `locale`.
 
 ```ts
 import { resolveLocale, formatNumber, formatGeneral, parseLocalInput, canonicalLiteral, localizeFormula, canonicalizeFormula } from 'y11n-spreadsheet';
@@ -790,6 +817,11 @@ sheet.addEventListener('names-change', (e) => {
 // loadWorkbook() replaced the workbook
 sheet.addEventListener('workbook-load', (e) => {
   const { sheets, activeSheet } = e.detail; // sheets: [{ id, name, local? }]
+});
+
+// The locale or strings property changed (a connected toolbar follows it)
+sheet.addEventListener('locale-change', (e) => {
+  console.log(e.detail.locale); // 'tr-TR', or null when unset
 });
 ```
 
