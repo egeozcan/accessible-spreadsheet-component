@@ -139,62 +139,41 @@ const COLOR = /^(#[0-9a-fA-F]{3,8}|(rgba?|hsla?)\(\s*[-+0-9.%,\s/]*\)|[a-zA-Z]{1
 type Json = Record<string, unknown>;
 
 /** An own property: a key named `__proto__` or `constructor` in the input is data, never the prototype. */
-function own(object: Json, key: string): unknown {
+export function own(object: Json, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(object, key) ? object[key] : undefined;
 }
 
-function isObject(value: unknown): value is Json {
+export function isObject(value: unknown): value is Json {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isIndex(value: unknown, below: number): value is number {
+export function isIndex(value: unknown, below: number): value is number {
   return Number.isInteger(value) && (value as number) >= 0 && (value as number) < below;
 }
 
-/**
- * Bring a saved workbook up to the current version, one version at a time
- * (`v → v + 1`). Version 1 is the first, so this checks the version and
- * returns the input as it is.
- *
- * @throws {WorkbookError} If the version is unknown or newer than this release reads
- */
-export function migrateWorkbook(json: unknown): unknown {
-  if (!isObject(json)) return json;
-  const version = own(json, 'version');
-  if (!Number.isInteger(version) || (version as number) < 1) {
-    throw new WorkbookError([{ path: 'version', message: 'must be a whole number from 1' }]);
-  }
-  if ((version as number) > WORKBOOK_VERSION) {
-    throw new WorkbookError([
-      { path: 'version', message: `version ${String(version)} is newer than this release reads (${WORKBOOK_VERSION})` },
-    ]);
-  }
-  // Each later version adds a step here: if (version === 1) json = v1ToV2(json); ...
-  return json;
+/** A custom column width in px, as stored. */
+export function isColumnWidth(width: unknown): width is number {
+  return typeof width === 'number' && Number.isFinite(width) && width > 0 && width <= 100_000;
+}
+
+/** `"row:col"` inside a sheet of `rows` x `cols`. */
+export function isCellKey(key: string, rows: number, cols: number): boolean {
+  const sep = key.indexOf(':');
+  return CELL_KEY.test(key) && isIndex(Number(key.slice(0, sep)), rows) && isIndex(Number(key.slice(sep + 1)), cols);
+}
+
+/** A stable sheet id: 1 to 64 letters, digits, `_` or `-`. */
+export function isSheetId(value: unknown): value is string {
+  return typeof value === 'string' && SHEET_ID.test(value);
 }
 
 /**
- * Check a workbook from outside (a file, a request, a database) and return
- * a clean copy of it: known fields only (unknown ones are dropped), with
- * every value checked and bounded by `limits`. Older versions are migrated.
- *
- * @throws {WorkbookError} With every problem found, each with its path
+ * The checks `parseWorkbook()` makes of each part of a workbook, shared with
+ * `parseOperations()` so a value that one accepts the other accepts too.
+ * Each returns a clean copy, or undefined after reporting what is wrong
+ * through `problem`. Internal: not exported from the package.
  */
-export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {}): Workbook {
-  const lim: WorkbookLimits = { ...DEFAULT_WORKBOOK_LIMITS, ...limits };
-  const problems: WorkbookProblem[] = [];
-  const problem = (path: string, message: string): void => {
-    if (problems.length < MAX_PROBLEMS) problems.push({ path, message });
-  };
-  const done = (): void => {
-    if (problems.length > 0) throw new WorkbookError(problems);
-  };
-
-  if (!isObject(json)) throw new WorkbookError([{ path: '', message: 'a workbook must be an object' }]);
-  if (own(json, 'format') !== 'y11n-workbook') problem('format', 'must be "y11n-workbook"');
-  done();
-  const input = migrateWorkbook(json) as Json;
-
+export function workbookValidators(lim: WorkbookLimits, problem: (path: string, message: string) => void) {
   const meta = (value: unknown, path: string): Record<string, unknown> | undefined => {
     if (value === undefined) return undefined;
     if (!isObject(value)) return problem(path, 'must be an object'), undefined;
@@ -311,6 +290,105 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
     return Math.max(0, ...Object.values(value).map((v) => longest(v, depth + 1)));
   };
 
+  /** A stored cell: its raw value, format and flags. */
+  const cell = (value: unknown, path: string): WorkbookCell | undefined => {
+    if (!isObject(value)) return problem(path, 'must be an object'), undefined;
+    const raw = own(value, 'rawValue');
+    const max = typeof raw === 'string' && raw.startsWith('=') ? lim.formulaLength : lim.rawValueLength;
+    const rawValue = text(raw, `${path}.rawValue`, max);
+    if (rawValue === undefined) return undefined;
+    const stored: WorkbookCell = { rawValue };
+    const format = own(value, 'format');
+    if (format !== undefined) {
+      const f = cellFormat(format, `${path}.format`);
+      if (f && Object.keys(f).length > 0) stored.format = f;
+    }
+    for (const flag of ['readOnly', 'unlocked'] as const) {
+      const v = own(value, flag);
+      if (v === true) stored[flag] = true;
+      else if (v !== undefined && v !== false) problem(`${path}.${flag}`, 'must be true or left out');
+    }
+    return stored;
+  };
+
+  /** A conditional-format rule on a sheet of `rows` x `cols` (its id is the caller's to check for uniqueness). */
+  const conditionalRule = (rule: unknown, path: string, rows: number, cols: number): ConditionalFormatRule | undefined => {
+    const id = isObject(rule) ? own(rule, 'id') : undefined;
+    if (typeof id !== 'string' || id === '' || id.length > 128) {
+      return problem(`${path}.id`, 'must be a unique text of at most 128 characters'), undefined;
+    }
+    let normalized: ConditionalFormatRule;
+    try {
+      normalized = normalizeConditionalRule(rule as unknown as ConditionalFormatRule, id);
+    } catch (e) {
+      return problem(path, (e as Error).message), undefined;
+    }
+    if (!range(normalized.range, `${path}.range`, rows, cols)) return undefined;
+    if (longest(normalized) > lim.formulaLength) {
+      return problem(path, `texts must be at most ${lim.formulaLength} characters`), undefined;
+    }
+    const style = normalized.format;
+    for (const key of ['textColor', 'backgroundColor'] as const) {
+      if (style?.[key] !== undefined && color(style[key], `${path}.format.${key}`) === undefined) return undefined;
+    }
+    const cond = normalized.condition;
+    if (cond.type === 'dataBar') {
+      for (const key of ['color', 'negativeColor'] as const) {
+        if (cond[key] !== undefined && color(cond[key], `${path}.condition.${key}`) === undefined) return undefined;
+      }
+    }
+    return normalized;
+  };
+
+  return { meta, text, color, numberFormat, cellFormat, range, cell, conditionalRule };
+}
+
+/**
+ * Bring a saved workbook up to the current version, one version at a time
+ * (`v → v + 1`). Version 1 is the first, so this checks the version and
+ * returns the input as it is.
+ *
+ * @throws {WorkbookError} If the version is unknown or newer than this release reads
+ */
+export function migrateWorkbook(json: unknown): unknown {
+  if (!isObject(json)) return json;
+  const version = own(json, 'version');
+  if (!Number.isInteger(version) || (version as number) < 1) {
+    throw new WorkbookError([{ path: 'version', message: 'must be a whole number from 1' }]);
+  }
+  if ((version as number) > WORKBOOK_VERSION) {
+    throw new WorkbookError([
+      { path: 'version', message: `version ${String(version)} is newer than this release reads (${WORKBOOK_VERSION})` },
+    ]);
+  }
+  // Each later version adds a step here: if (version === 1) json = v1ToV2(json); ...
+  return json;
+}
+
+/**
+ * Check a workbook from outside (a file, a request, a database) and return
+ * a clean copy of it: known fields only (unknown ones are dropped), with
+ * every value checked and bounded by `limits`. Older versions are migrated.
+ *
+ * @throws {WorkbookError} With every problem found, each with its path
+ */
+export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {}): Workbook {
+  const lim: WorkbookLimits = { ...DEFAULT_WORKBOOK_LIMITS, ...limits };
+  const problems: WorkbookProblem[] = [];
+  const problem = (path: string, message: string): void => {
+    if (problems.length < MAX_PROBLEMS) problems.push({ path, message });
+  };
+  const done = (): void => {
+    if (problems.length > 0) throw new WorkbookError(problems);
+  };
+
+  if (!isObject(json)) throw new WorkbookError([{ path: '', message: 'a workbook must be an object' }]);
+  if (own(json, 'format') !== 'y11n-workbook') problem('format', 'must be "y11n-workbook"');
+  done();
+  const input = migrateWorkbook(json) as Json;
+
+  const { meta, text, range, cell, conditionalRule } = workbookValidators(lim, problem);
+
   const out: Workbook = { format: 'y11n-workbook', version: 1, sheets: [] };
   const sheets = own(input, 'sheets');
   if (!Array.isArray(sheets) || sheets.length === 0) problem('sheets', 'must be a list of at least one sheet');
@@ -358,32 +436,12 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
       else {
         for (const key of keys) {
           const cellPath = `${path}.cells[${JSON.stringify(key)}]`;
-          const sep = key.indexOf(':');
-          if (!CELL_KEY.test(key) || !isIndex(Number(key.slice(0, sep)), lim.rows) || !isIndex(Number(key.slice(sep + 1)), lim.cols)) {
+          if (!isCellKey(key, lim.rows, lim.cols)) {
             problem(cellPath, 'must be a "row:col" key');
             continue;
           }
-          const cell = cells[key];
-          if (!isObject(cell)) {
-            problem(cellPath, 'must be an object');
-            continue;
-          }
-          const raw = own(cell, 'rawValue');
-          const max = typeof raw === 'string' && raw.startsWith('=') ? lim.formulaLength : lim.rawValueLength;
-          const rawValue = text(raw, `${cellPath}.rawValue`, max);
-          if (rawValue === undefined) continue;
-          const stored: WorkbookCell = { rawValue };
-          const format = own(cell, 'format');
-          if (format !== undefined) {
-            const f = cellFormat(format, `${cellPath}.format`);
-            if (f && Object.keys(f).length > 0) stored.format = f;
-          }
-          for (const flag of ['readOnly', 'unlocked'] as const) {
-            const v = own(cell, flag);
-            if (v === true) stored[flag] = true;
-            else if (v !== undefined && v !== false) problem(`${cellPath}.${flag}`, 'must be true or left out');
-          }
-          sheet.cells[key] = stored;
+          const stored = cell(cells[key], cellPath);
+          if (stored) sheet.cells[key] = stored;
         }
       }
     }
@@ -403,7 +461,7 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
         const out: Record<string, number> = {};
         for (const [key, width] of Object.entries(widths)) {
           if (!COLUMN_KEY.test(key) || !isIndex(Number(key), C)) problem(`${path}.colWidths[${JSON.stringify(key)}]`, 'must be a column of the sheet');
-          else if (typeof width !== 'number' || !Number.isFinite(width) || width <= 0 || width > 100_000) {
+          else if (!isColumnWidth(width)) {
             problem(`${path}.colWidths[${JSON.stringify(key)}]`, 'must be a positive width in px');
           } else out[String(Number(key))] = width;
         }
@@ -454,24 +512,8 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
           if (typeof id !== 'string' || id === '' || id.length > 128 || ruleIds.has(id)) {
             return problem(`${rpath}.id`, 'must be a unique text of at most 128 characters');
           }
-          let normalized: ConditionalFormatRule;
-          try {
-            normalized = normalizeConditionalRule(rule as unknown as ConditionalFormatRule, id);
-          } catch (e) {
-            return problem(rpath, (e as Error).message);
-          }
-          if (!range(normalized.range, `${rpath}.range`, R, C)) return;
-          if (longest(normalized) > lim.formulaLength) return problem(rpath, `texts must be at most ${lim.formulaLength} characters`);
-          const style = normalized.format;
-          for (const key of ['textColor', 'backgroundColor'] as const) {
-            if (style?.[key] !== undefined && color(style[key], `${rpath}.format.${key}`) === undefined) return;
-          }
-          const cond = normalized.condition;
-          if (cond.type === 'dataBar') {
-            for (const key of ['color', 'negativeColor'] as const) {
-              if (cond[key] !== undefined && color(cond[key], `${rpath}.condition.${key}`) === undefined) return;
-            }
-          }
+          const normalized = conditionalRule(rule, rpath, R, C);
+          if (!normalized) return;
           ruleIds.add(id);
           kept.push(normalized);
         });

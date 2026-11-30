@@ -99,9 +99,11 @@ import {
   conditionalFormatPreset,
   conditionalRulesEqual,
   describeCondition,
+  mapRuleFormulas,
   normalizeConditionalRule,
   rangeToA1,
 } from './utils/conditional-format.js';
+import { filterAfterStructureChange, frozenAfterStructureChange, widthsAfterStructureChange } from './utils/structure.js';
 import './components/y11n-formula-bar.js';
 import type { FormulaBarMode, NameBoxCommitDetail, Y11nFormulaBar } from './components/y11n-formula-bar.js';
 import './components/y11n-conditional-format-dialog.js';
@@ -431,25 +433,6 @@ function newSheetState(id: number, uid: string, name: string, data: GridData, ro
     scrollLeft: 0,
     local: false,
   };
-}
-
-/** Apply `fn` to every formula in conditional-format rules; returns the same array when nothing changes. */
-function mapRuleFormulas(
-  rules: readonly ConditionalFormatRule[],
-  fn: (formula: string) => string
-): readonly ConditionalFormatRule[] {
-  let changed = false;
-  const next = rules.map((rule) => {
-    const json = JSON.stringify(rule);
-    if (!json.includes('"=')) return rule;
-    const mapped = JSON.parse(json, (_key, value) =>
-      typeof value === 'string' && value.startsWith('=') ? fn(value) : value
-    ) as ConditionalFormatRule;
-    if (JSON.stringify(mapped) === json) return rule;
-    changed = true;
-    return mapped;
-  });
-  return changed ? next : rules;
 }
 
 interface CommandBatch {
@@ -4689,14 +4672,7 @@ export class Y11nSpreadsheet extends LitElement {
   /** Custom column widths after a column insertion or deletion: they move with their columns. */
   private _computeStructureWidths(change: StructureChange): StructureBatch['colWidths'] {
     if (change.axis !== 'col' || this._colWidths.size === 0) return undefined;
-    const { kind, index, count } = change;
-    const after = new Map<number, number>();
-    for (const [col, width] of this._colWidths) {
-      if (kind === 'insert') after.set(col >= index ? col + count : col, width);
-      else if (col < index) after.set(col, width);
-      else if (col >= index + count) after.set(col - count, width);
-    }
-    return { before: new Map(this._colWidths), after };
+    return { before: new Map(this._colWidths), after: widthsAfterStructureChange(this._colWidths, change) };
   }
 
   private _hasLockedCellIn(change: StructureChange): boolean {
@@ -5377,49 +5353,7 @@ export class Y11nSpreadsheet extends LitElement {
    * deleting its header row (or all its columns) removes it.
    */
   private _filterAfterStructureChange(change: StructureChange): FilterState | null {
-    const filter = this._filter;
-    if (!filter) return null;
-    const { axis, kind, index, count } = change;
-    // A position after the change, or null if it was deleted
-    const move = (p: number): number | null => {
-      if (kind === 'insert') return p >= index ? p + count : p;
-      if (p >= index + count) return p - count;
-      return p >= index ? null : p;
-    };
-    // The last surviving position at or before `p`, for a range end
-    const moveEnd = (p: number): number => {
-      if (kind === 'insert') return p >= index ? p + count : p;
-      return p >= index + count ? p - count : Math.min(p, index - 1);
-    };
-    const { start, end } = filter.range;
-    if (axis === 'row') {
-      const header = move(start.row);
-      if (header === null) return null;
-      const hidden = new Set<number>();
-      for (const r of filter.hidden) {
-        const moved = move(r);
-        if (moved !== null) hidden.add(moved);
-      }
-      return {
-        range: { start: { row: header, col: start.col }, end: { row: moveEnd(end.row), col: end.col } },
-        criteria: filter.criteria,
-        hidden,
-      };
-    }
-    // Columns: the first surviving column, the last surviving one
-    let first = start.col;
-    while (first <= end.col && move(first) === null) first++;
-    if (first > end.col) return null;
-    const criteria = new Map<number, Set<string>>();
-    for (const [col, values] of filter.criteria) {
-      const moved = move(col);
-      if (moved !== null) criteria.set(moved, values);
-    }
-    return {
-      range: { start: { row: start.row, col: move(first)! }, end: { row: end.row, col: moveEnd(end.col) } },
-      criteria,
-      hidden: filter.hidden,
-    };
+    return this._filter && filterAfterStructureChange(this._filter, change);
   }
 
   // ─── Filter Menu ────────────────────────────────────
@@ -6074,11 +6008,9 @@ export class Y11nSpreadsheet extends LitElement {
    * after the original change is respected.
    */
   private _frozenAfterStructureChange(change: StructureChange): number {
-    const frozen = change.axis === 'row' ? this._frozenRowCount : this._frozenColCount;
-    if (change.kind === 'insert') return change.index < frozen ? frozen + change.count : frozen;
-    const overlap = Math.max(0, Math.min(frozen, change.index + change.count) - change.index);
-    return frozen - overlap;
+    return frozenAfterStructureChange(change.axis === 'row' ? this._frozenRowCount : this._frozenColCount, change);
   }
+
 
   /**
    * The grid's scroll padding: the sticky header row and frozen rows at the

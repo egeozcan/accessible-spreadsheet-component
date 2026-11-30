@@ -8,7 +8,7 @@
  * library, `src/__tests__/engine-entry.test.ts` walks its imports, and
  * `scripts/check-engine-dist.mjs` loads the built file in plain Node.
  */
-export { FormulaEngine, RangeValue, RefValue, LambdaValue, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
+export { FormulaEngine, RangeValue, RefValue, LambdaValue, isValidName } from './engine/formula-engine.js';
 export type { FormulaEngineOptions, EngineSheetInput } from './engine/formula-engine.js';
 export { HeadlessWorkbook, renderWorkbook } from './engine/headless.js';
 export type { HeadlessLoadOptions, HeadlessFunction, RenderedCell, RenderedSheet, SheetCellsInput } from './engine/headless.js';
@@ -98,6 +98,8 @@ export {
   mapFormulaReferences,
   formatReference,
   renameNameInFormula,
+  renameSheetInFormula,
+  shiftIndex,
 } from './utils/references.js';
 export type { StructureChange, ReferenceScope } from './utils/references.js';
 export { listToFormula, arrayToFormula, listItemsOf, listToText, parseListText, looksLikeList } from './utils/list.js';

@@ -45,7 +45,10 @@ import {
 } from './values.js';
 import { sameValue } from './functions-logical-info.js';
 import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, power, registerPureBuiltins, transpose } from './functions.js';
-import { mapFormulaReferences } from '../utils/references.js';
+import { renameSheetInFormula } from '../utils/references.js';
+
+// Moved to utils/references.ts; kept here so existing imports keep working
+export { renameSheetInFormula };
 
 export { RangeValue, RefValue, LambdaValue } from './values.js';
 
@@ -2957,13 +2960,4 @@ function broadcast(args: unknown[], fn: (elements: unknown[]) => unknown, propag
     }
   }
   return new RangeValue(values, rows, cols);
-}
-
-/** Rewrite the sheet name of every reference to `oldName` in a formula. */
-export function renameSheetInFormula(formula: string, oldName: string, newName: string): string {
-  if (!formula.startsWith('=')) return formula;
-  const lower = foldCase(oldName);
-  return mapFormulaReferences(formula, (ref, text) =>
-    ref.sheet !== undefined && foldCase(ref.sheet) === lower ? sheetPrefix(newName) + text.ref : null
-  );
 }

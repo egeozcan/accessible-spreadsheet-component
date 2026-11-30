@@ -14,6 +14,7 @@ import {
   MAX_ROWS,
   functionKey,
   parseFormula,
+  sheetPrefix,
   tokenizeFormula,
 } from '../engine/parser.js';
 import { foldCase } from '../engine/values.js';
@@ -236,9 +237,10 @@ export function shiftFormulaReferences(formula: string, rowOffset: number, colOf
 }
 
 /**
- * New position of a single row/column index, or `null` when it was deleted.
+ * New position of a single row/column index after a row/column insertion or
+ * deletion on its axis, or `null` when it was deleted.
  */
-function shiftIndex(p: number, change: StructureChange): number | null {
+export function shiftIndex(p: number, change: StructureChange): number | null {
   const { kind, index, count } = change;
   if (kind === 'insert') return p >= index ? p + count : p;
   if (p < index) return p;
@@ -314,4 +316,17 @@ export function adjustFormulaForStructureChange(
     const end = { ...ref.end, [key]: loIsStart ? newHi : newLo };
     return text.sheet + formatReference({ ...ref, start, end });
   });
+}
+
+/**
+ * Rewrite the sheet name of every reference to `oldName` in a formula, as
+ * when that sheet is renamed. References to other sheets, unqualified ones
+ * and string literals are left alone.
+ */
+export function renameSheetInFormula(formula: string, oldName: string, newName: string): string {
+  if (!formula.startsWith('=')) return formula;
+  const lower = foldCase(oldName);
+  return mapFormulaReferences(formula, (ref, text) =>
+    ref.sheet !== undefined && foldCase(ref.sheet) === lower ? sheetPrefix(newName) + text.ref : null
+  );
 }
