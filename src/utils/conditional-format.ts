@@ -20,10 +20,14 @@ import {
   coordToRef,
   dateSerialToDate,
   dateToSerial,
+  formatGeneral,
   parseKey,
   refToCoord,
 } from '../types.js';
 import { foldCase } from '../engine/values.js';
+import { DEFAULT_LOCALIZATION, type Localization } from '../i18n/messages.js';
+import type { ConditionalStrings } from '../i18n/ns/conditional.js';
+import { localizeFormula } from './formula-locale.js';
 import { adjustFormulaForStructureChange, shiftFormulaReferences, type StructureChange } from './references.js';
 import { compareSortValues, FOLDED_TEXT_ORDER, type SortValue } from './sort.js';
 
@@ -44,7 +48,11 @@ export interface ConditionalFormatSource {
 
 // ─── Icon sets ──────────────────────────────────────────
 
-/** Text alternatives of each icon set's icons, lowest first. */
+/**
+ * Text alternatives of each icon set's icons, lowest first, in English. How
+ * many there are is how many icons a set has; `iconSetLabels()` gives them in
+ * a localisation's language.
+ */
 export const ICON_SET_LABELS: Record<ConditionalIconSetName, readonly string[]> = {
   arrows3: ['down arrow', 'sideways arrow', 'up arrow'],
   arrows5: ['down arrow', 'diagonal down arrow', 'sideways arrow', 'diagonal up arrow', 'up arrow'],
@@ -53,7 +61,7 @@ export const ICON_SET_LABELS: Record<ConditionalIconSetName, readonly string[]> 
   bars5: ['0 of 4 bars', '1 of 4 bars', '2 of 4 bars', '3 of 4 bars', '4 of 4 bars'],
 };
 
-/** Names of the icon sets, for menus. */
+/** Names of the icon sets, for menus, in English (`iconSetName()` for others). */
 export const ICON_SET_NAMES: Record<ConditionalIconSetName, string> = {
   arrows3: '3 arrows',
   arrows5: '5 arrows',
@@ -61,6 +69,26 @@ export const ICON_SET_NAMES: Record<ConditionalIconSetName, string> = {
   symbols3: '3 symbols',
   bars5: '5 bars',
 };
+
+/** The messages of each icon set's icons, lowest first (`bars` takes `{filled}`). */
+const ICON_SET_MESSAGES: Record<ConditionalIconSetName, ReadonlyArray<keyof ConditionalStrings>> = {
+  arrows3: ['downArrow', 'sidewaysArrow', 'upArrow'],
+  arrows5: ['downArrow', 'diagonalDownArrow', 'sidewaysArrow', 'diagonalUpArrow', 'upArrow'],
+  shapes3: ['redDiamond', 'yellowTriangle', 'greenCircle'],
+  symbols3: ['cross', 'exclamationMark', 'checkMark'],
+  bars5: ['bars', 'bars', 'bars', 'bars', 'bars'],
+};
+
+/** Text alternatives of an icon set's icons, lowest first, in `l10n`'s language. */
+export function iconSetLabels(icons: ConditionalIconSetName, l10n: Localization = DEFAULT_LOCALIZATION): string[] {
+  const strings = l10n.strings.conditional;
+  return ICON_SET_MESSAGES[icons].map((key, i) => l10n.t(strings[key], { filled: i }));
+}
+
+/** The name of an icon set, for menus, in `l10n`'s language. */
+export function iconSetName(icons: ConditionalIconSetName, l10n: Localization = DEFAULT_LOCALIZATION): string {
+  return l10n.t(l10n.strings.conditional[icons]);
+}
 
 // ─── Presets ────────────────────────────────────────────
 
@@ -354,25 +382,25 @@ export function conditionalRulesEqual(
 
 // ─── Descriptions ───────────────────────────────────────
 
-const COMPARISON_TEXT: Record<string, string> = {
-  greaterThan: 'greater than',
-  greaterThanOrEqual: 'greater than or equal to',
-  lessThan: 'less than',
-  lessThanOrEqual: 'less than or equal to',
-  equal: 'equal to',
-  notEqual: 'not equal to',
+const COMPARISON_MESSAGES: Record<string, keyof ConditionalStrings> = {
+  greaterThan: 'greaterThan',
+  greaterThanOrEqual: 'greaterThanOrEqual',
+  lessThan: 'lessThan',
+  lessThanOrEqual: 'lessThanOrEqual',
+  equal: 'equal',
+  notEqual: 'notEqual',
   between: 'between',
-  notBetween: 'not between',
+  notBetween: 'notBetween',
 };
 
-const TEXT_OPERATOR_TEXT: Record<string, string> = {
+const TEXT_OPERATOR_MESSAGES: Record<string, keyof ConditionalStrings> = {
   contains: 'contains',
-  notContains: 'does not contain',
-  beginsWith: 'begins with',
-  endsWith: 'ends with',
+  notContains: 'notContains',
+  beginsWith: 'beginsWith',
+  endsWith: 'endsWith',
 };
 
-/** Date periods as read in a sentence ("in the last 7 days"). */
+/** Date periods as read in a sentence ("in the last 7 days"), in English (`datePeriodText()` for others). */
 export const DATE_PERIOD_TEXT: Record<ConditionalDatePeriod, string> = {
   yesterday: 'yesterday',
   today: 'today',
@@ -386,51 +414,86 @@ export const DATE_PERIOD_TEXT: Record<ConditionalDatePeriod, string> = {
   nextMonth: 'next month',
 };
 
+const DATE_PERIOD_MESSAGES: Record<ConditionalDatePeriod, keyof ConditionalStrings> = {
+  yesterday: 'periodYesterday',
+  today: 'periodToday',
+  tomorrow: 'periodTomorrow',
+  last7Days: 'periodLast7Days',
+  lastWeek: 'periodLastWeek',
+  thisWeek: 'periodThisWeek',
+  nextWeek: 'periodNextWeek',
+  lastMonth: 'periodLastMonth',
+  thisMonth: 'periodThisMonth',
+  nextMonth: 'periodNextMonth',
+};
+
+/** A date period as read in a sentence, in `l10n`'s language. */
+export function datePeriodText(period: ConditionalDatePeriod, l10n: Localization = DEFAULT_LOCALIZATION): string {
+  return l10n.t(l10n.strings.conditional[DATE_PERIOD_MESSAGES[period]]);
+}
+
+/**
+ * A `cellValue` operand as a reader of `l10n`'s locale writes it: numbers
+ * with its decimal separator, formulas in its syntax (`=SUM(A1;1,5)` in tr),
+ * text as it is. Without an explicit locale, exactly the stored operand.
+ */
+export function localizeOperand(operand: ConditionalOperand, l10n: Localization = DEFAULT_LOCALIZATION): string {
+  if (!l10n.explicit) return String(operand);
+  if (typeof operand === 'number') return formatGeneral(operand, l10n.locale);
+  return operand.startsWith('=') ? localizeFormula(operand, l10n.locale) : operand;
+}
+
 /**
  * A short description of a condition, in lower case: "greater than 100",
  * "above average", "color scale". It is the default label of a highlight
- * rule, exposed with the cells that match it.
+ * rule, exposed with the cells that match it. With a localisation it is in
+ * that language, and with an explicit locale its numbers and formulas are
+ * written the locale's way.
  */
-export function describeCondition(condition: ConditionalFormatCondition): string {
+export function describeCondition(
+  condition: ConditionalFormatCondition,
+  l10n: Localization = DEFAULT_LOCALIZATION
+): string {
   const c = condition;
+  const m = l10n.strings.conditional;
   switch (c.type) {
-    case 'cellValue': {
-      const text = COMPARISON_TEXT[c.operator];
-      return c.operator === 'between' || c.operator === 'notBetween'
-        ? `${text} ${c.value} and ${c.value2}`
-        : `${text} ${c.value}`;
-    }
+    case 'cellValue':
+      return l10n.t(m[COMPARISON_MESSAGES[c.operator]], {
+        value: localizeOperand(c.value, l10n),
+        value2: c.value2 === undefined ? String(c.value2) : localizeOperand(c.value2, l10n),
+      });
     case 'text':
-      return `${TEXT_OPERATOR_TEXT[c.operator]} "${c.text}"`;
+      return l10n.t(m[TEXT_OPERATOR_MESSAGES[c.operator]], { text: c.text });
     case 'date':
-      return `dated ${DATE_PERIOD_TEXT[c.period]}`;
+      return l10n.t(m.dated, { period: datePeriodText(c.period, l10n) });
     case 'blanks':
-      return 'blank';
+      return l10n.t(m.blank);
     case 'notBlanks':
-      return 'not blank';
+      return l10n.t(m.notBlank);
     case 'errors':
-      return 'error';
+      return l10n.t(m.error);
     case 'notErrors':
-      return 'no error';
+      return l10n.t(m.noError);
     case 'duplicates':
-      return 'duplicate';
+      return l10n.t(m.duplicate);
     case 'unique':
-      return 'unique';
+      return l10n.t(m.unique);
     case 'top':
+      return l10n.t(c.percent ? m.topPercent : m.top, { rank: c.rank });
     case 'bottom':
-      return `${c.type} ${c.rank}${c.percent ? '%' : ''}`;
+      return l10n.t(c.percent ? m.bottomPercent : m.bottom, { rank: c.rank });
     case 'aboveAverage':
-      return c.orEqual ? 'average or above' : 'above average';
+      return l10n.t(c.orEqual ? m.averageOrAbove : m.aboveAverage);
     case 'belowAverage':
-      return c.orEqual ? 'average or below' : 'below average';
+      return l10n.t(c.orEqual ? m.averageOrBelow : m.belowAverage);
     case 'formula':
-      return `formula ${c.formula}`;
+      return l10n.t(m.formula, { formula: l10n.explicit ? localizeFormula(c.formula, l10n.locale) : c.formula });
     case 'colorScale':
-      return c.mid ? '3-color scale' : '2-color scale';
+      return l10n.t(c.mid ? m.threeColorScale : m.twoColorScale);
     case 'dataBar':
-      return 'data bar';
+      return l10n.t(m.dataBar);
     case 'iconSet':
-      return `icon set, ${ICON_SET_NAMES[c.icons]}`;
+      return l10n.t(m.iconSet, { name: iconSetName(c.icons, l10n) });
   }
 }
 
@@ -767,6 +830,12 @@ function datePeriodBounds(period: ConditionalDatePeriod, today: number): [number
   }
 }
 
+/** Options of a `ConditionalFormatEvaluator`. */
+export interface ConditionalFormatEvaluatorOptions {
+  /** The language of the labels read with cells (default: English, today's text) */
+  localization?: Localization;
+}
+
 /**
  * Works out what the rules give each cell. Results are cached per cell and
  * dropped on every change; the statistics of a rule's range (average,
@@ -779,11 +848,31 @@ export class ConditionalFormatEvaluator {
   private _stats = new Map<string, RuleStats>();
   private _cells = new Map<string, ConditionalFormatResult | null>();
   private _today = NaN;
+  private _l10n: Localization;
 
   /** Most cell results kept; scrolling a large sheet would otherwise grow the cache without bound. */
   private static readonly MAX_CACHED_CELLS = 20_000;
 
-  constructor(private readonly _source: ConditionalFormatSource) {}
+  constructor(
+    private readonly _source: ConditionalFormatSource,
+    options: ConditionalFormatEvaluatorOptions = {}
+  ) {
+    this._l10n = options.localization ?? DEFAULT_LOCALIZATION;
+  }
+
+  /**
+   * The language of the labels in results (rule descriptions, icon names,
+   * scale positions). Setting a different one drops the cached results.
+   */
+  get localization(): Localization {
+    return this._l10n;
+  }
+
+  set localization(l10n: Localization) {
+    if (l10n === this._l10n) return;
+    this._l10n = l10n;
+    this._cells.clear();
+  }
 
   get rules(): readonly ConditionalFormatRule[] {
     return this._rules;
@@ -841,6 +930,8 @@ export class ConditionalFormatEvaluator {
   private _compute(row: number, col: number): ConditionalFormatResult | null {
     let value: SortValue | undefined;
     const r: ConditionalFormatResult = { format: {}, labels: [], ruleIds: [] };
+    const l10n = this._l10n;
+    const m = l10n.strings.conditional;
 
     for (const rule of this._rules) {
       if (!inRange(rule.range, row, col)) continue;
@@ -856,27 +947,31 @@ export class ConditionalFormatEvaluator {
           // Keep the value readable on whatever color the scale lands on
           if (r.format.textColor === undefined) r.format.textColor = readableTextColor(scale.color);
         }
-        r.labels.push(`${rule.label ?? 'color scale'} ${Math.round(scale.position * 100)}%`);
+        r.labels.push(
+          l10n.t(m.position, { label: rule.label ?? l10n.t(m.colorScale), percent: Math.round(scale.position * 100) })
+        );
         r.ruleIds.push(rule.id);
       } else if (c.type === 'dataBar') {
         if (r.dataBar) continue;
         const bar = this._dataBar(rule, c, value);
         if (!bar) continue;
         r.dataBar = bar.bar;
-        r.labels.push(`${rule.label ?? 'data bar'} ${Math.round(bar.position * 100)}%`);
+        r.labels.push(
+          l10n.t(m.position, { label: rule.label ?? l10n.t(m.dataBar), percent: Math.round(bar.position * 100) })
+        );
         r.ruleIds.push(rule.id);
       } else if (c.type === 'iconSet') {
         if (r.icon) continue;
         const icon = this._icon(rule, c, value);
         if (!icon) continue;
         r.icon = icon;
-        r.labels.push(rule.label ? `${rule.label}: ${icon.label}` : icon.label);
+        r.labels.push(rule.label ? l10n.t(m.labeledIcon, { label: rule.label, icon: icon.label }) : icon.label);
         r.ruleIds.push(rule.id);
       } else {
         if (!this._matches(rule, c, value, row, col)) continue;
         // Earlier rules win where formats conflict
         r.format = { ...rule.format, ...r.format };
-        r.labels.push(rule.label ?? describeCondition(c));
+        r.labels.push(rule.label ?? describeCondition(c, l10n));
         r.ruleIds.push(rule.id);
         if (rule.stopIfTrue) break;
       }
@@ -1059,7 +1154,8 @@ export class ConditionalFormatEvaluator {
     if (value.kind !== 'number') return null;
     const { sorted } = this._numbersFor(rule);
     if (sorted.length === 0) return null;
-    const labels = c.labels ?? ICON_SET_LABELS[c.icons];
+    // Labels the rule's author wrote are data; the default ones are messages
+    const labels = c.labels ?? iconSetLabels(c.icons, this._l10n);
     const count = labels.length;
     const thresholds: ConditionalThreshold[] =
       c.thresholds ??
