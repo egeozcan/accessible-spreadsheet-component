@@ -11,7 +11,16 @@ import {
   parseKey,
   refToCoord,
 } from '../types.js';
-import { MAX_COLS, MAX_ROWS, type Node, type RefInfo, callsAny, parseFormula, sheetPrefix } from './parser.js';
+import {
+  MAX_COLS,
+  MAX_ROWS,
+  type Node,
+  type RefInfo,
+  callsAny,
+  functionKey,
+  parseFormula,
+  sheetPrefix,
+} from './parser.js';
 import {
   type EngineSheet,
   type Scope,
@@ -248,12 +257,14 @@ const PUBLIC_KINDS: Record<FormulaArgumentKind, ArgKind> = {
   reference: 'r',
 };
 
-/** Whether a name can be a defined name: an identifier that is not a cell reference or a boolean. */
+/**
+ * Whether a name can be a defined name: an identifier (letters of any script, digits, `_`, `.`,
+ * not starting with a digit) that is not a cell reference or a boolean.
+ */
 export function isValidName(name: string): boolean {
-  if (!/^[A-Za-z_\\][A-Za-z0-9_.]*$/.test(name)) return false;
+  if (!/^[\p{L}_\\][\p{L}\p{N}_.]*$/u.test(name)) return false;
   if (/^[A-Za-z]{1,3}[0-9]+$/.test(name) || /^[Rr][0-9]*[Cc][0-9]*$/.test(name)) return false;
-  const upper = name.toUpperCase();
-  return upper !== 'TRUE' && upper !== 'FALSE';
+  return !/^(true|false)$/i.test(name);
 }
 
 export class FormulaEngine {
@@ -323,14 +334,15 @@ export class FormulaEngine {
 
   /**
    * Register a user-defined formula function.
-   * The name is normalized to uppercase for case-insensitive lookup.
+   * The name is normalized (`functionKey`: case folded, ASCII letters in
+   * uppercase) for case-insensitive lookup.
    *
-   * @param name - Function name (e.g. "MYFUNC"); stored as uppercase
+   * @param name - Function name (e.g. "MYFUNC"); stored as its `functionKey`
    * @param fn - The function implementation
    * @param options - How arguments are passed, and whether the result is volatile
    */
   registerFunction(name: string, fn: FormulaFunction, options: FormulaFunctionOptions = {}): void {
-    const upper = name.toUpperCase();
+    const upper = functionKey(name);
     const kinds = (options.args ?? []).map((k) => PUBLIC_KINDS[k] ?? 'a');
     this._functions.set(upper, {
       fn,

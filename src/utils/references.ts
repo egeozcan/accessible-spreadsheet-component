@@ -6,7 +6,16 @@
  * references (`Sheet2!A1`, `'My sheet'!A:A`).
  */
 import { colToLetter } from '../types.js';
-import { type Node, type RefEnd, type RefInfo, MAX_COLS, MAX_ROWS, parseFormula, tokenizeFormula } from '../engine/parser.js';
+import {
+  type Node,
+  type RefEnd,
+  type RefInfo,
+  MAX_COLS,
+  MAX_ROWS,
+  functionKey,
+  parseFormula,
+  tokenizeFormula,
+} from '../engine/parser.js';
 import { foldCase } from '../engine/values.js';
 
 /** A row/column insertion or deletion. */
@@ -112,7 +121,7 @@ function localNames(node: Node, out: Set<string> = new Set()): Set<string> {
  * - the formula calls the name (`=double(4)`) and the new name is a
  *   function, which the rewritten call would run instead (`=SUM(4)`).
  *
- * @param isFunction - Whether a (upper-case) name is a function, built-in or custom
+ * @param isFunction - Whether a function name (as `functionKey` gives it) is a function, built-in or custom
  */
 export function renameIsCaptured(
   formula: string,
@@ -130,7 +139,7 @@ export function renameIsCaptured(
     );
     if (uses.length === 0) return false;
     // A call of the name would become a call of the function of the new name
-    if (!isFunction(oldName.toUpperCase()) && isFunction(newName.toUpperCase()) && uses.some((t) => t.type === 'FUNC')) {
+    if (!isFunction(functionKey(oldName)) && isFunction(functionKey(newName)) && uses.some((t) => t.type === 'FUNC')) {
       return true;
     }
     const locals = localNames(parseFormula(body));
@@ -151,7 +160,7 @@ export function renameIsCaptured(
  * even when a name `Sum` is renamed).
  *
  * @param formula - The raw cell value; non-formulas are returned unchanged
- * @param isFunction - Whether a (upper-case) name is a function, built-in or custom
+ * @param isFunction - Whether a function name (as `functionKey` gives it) is a function, built-in or custom
  */
 export function renameNameInFormula(
   formula: string,
@@ -172,7 +181,7 @@ export function renameNameInFormula(
     return formula;
   }
   if (locals.has(lower) || locals.has(foldCase(newName))) return formula;
-  const callable = !isFunction(oldName.toUpperCase());
+  const callable = !isFunction(functionKey(oldName));
   let out = '=';
   let last = 0;
   for (const token of tokens) {

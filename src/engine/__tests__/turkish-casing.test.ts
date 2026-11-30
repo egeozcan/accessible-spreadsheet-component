@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { describe, it, expect, beforeEach } from 'vitest';
-import { FormulaEngine, RangeValue, renameSheetInFormula } from '../formula-engine.js';
+import { FormulaEngine, RangeValue, isValidName, renameSheetInFormula } from '../formula-engine.js';
+import { parseFormula, sheetPrefix, tokenizeFormula } from '../parser.js';
 import { foldCase } from '../values.js';
 import { type GridData, cellKey, refToCoord } from '../../types.js';
 
@@ -128,13 +129,83 @@ describe('Turkish sheet names', () => {
     expect(value("='ızmir'!A1")).toBe(35);
   });
 
+  it('reads and writes sheet names of letters without quotes', () => {
+    expect(value('=İstanbul!A1+istanbul!A1')).toBe(68);
+    expect(value('=ızmir!A1')).toBe(35);
+    expect(sheetPrefix('İstanbul')).toBe('İstanbul!');
+    expect(sheetPrefix('Satış_2026')).toBe('Satış_2026!');
+    expect(sheetPrefix('Satış 2026')).toBe("'Satış 2026'!");
+    expect(sheetPrefix('A1')).toBe("'A1'!");
+    expect(sheetPrefix('2026')).toBe("'2026'!");
+    const { ref } = parseFormula('Satış!B2') as { ref: { sheet: string } };
+    expect(ref.sheet).toBe('Satış');
+  });
+
   it('renames references written in any case of İ', () => {
-    expect(renameSheetInFormula("='İstanbul'!A1+ISTANBUL!B1+'ızmir'!A1", 'istanbul', 'Ankara')).toBe(
-      "=Ankara!A1+Ankara!B1+'ızmir'!A1"
+    expect(renameSheetInFormula("='İstanbul'!A1+ISTANBUL!B1+ızmir!A1", 'istanbul', 'Ankara')).toBe(
+      '=Ankara!A1+Ankara!B1+ızmir!A1'
     );
     const changed = engine.renameSheet('İstanbul', 'Bursa');
     expect(changed.size).toBe(0);
     expect(value('=Bursa!A1')).toBe(34);
+  });
+});
+
+describe('Unicode defined names', () => {
+  let engine: FormulaEngine;
+  const value = (formula: string) => plain(engine.evaluateValue(formula));
+
+  beforeEach(() => {
+    engine = new FormulaEngine();
+    engine.setData(makeData({ A1: '100', A2: '200' }));
+  });
+
+  it('accepts letters beyond ASCII', () => {
+    for (const name of ['KDV_Oranı', 'İndirim', 'Ürün.Fiyatı', '_çarpan', 'Şube2', 'σ']) {
+      expect(isValidName(name), name).toBe(true);
+    }
+    for (const name of ['A1', 'TRUE', 'false', 'R1C1', 'r2c', '1abc', '٣x', 'net total', 'a-b', 'KDV%', '']) {
+      expect(isValidName(name), name).toBe(false);
+    }
+  });
+
+  it('tokenizes Unicode names, calls and booleans', () => {
+    const types = (f: string) => tokenizeFormula(f).map((t) => `${t.type}:${t.value}`);
+    expect(types('KDV_Oranı*A1')).toEqual(['NAME:KDV_Oranı', 'OPERATOR:*', 'REF:A1', 'EOF:']);
+    expect(types('İkiKat(2)')).toEqual(['FUNC:IKIKAT', 'LPAREN:(', 'NUMBER:2', 'RPAREN:)', 'EOF:']);
+    expect(types('true')).toEqual(['BOOLEAN:TRUE', 'EOF:']);
+    // ı is not I: this is no IF, and "falſe" is no FALSE
+    expect(types('ıf(1)')[0]).toBe('FUNC:ıF');
+    expect(types('falſe')[0]).toBe('NAME:falſe');
+  });
+
+  it('looks names up folding İ, keeping ı apart from I', () => {
+    engine.defineName('KDV_Oranı', '=0.2');
+    engine.defineName('İndirim', '=5');
+    expect(value('=A1*KDV_Oranı')).toBe(20);
+    expect(value('=A1*kdv_oranı')).toBe(20);
+    expect(value('=A1*KDV_ORANI')).toBe('#NAME?');
+    expect(value('=indirim')).toBe(5);
+    expect(value('=İNDİRİM')).toBe(5);
+    expect(value('=INDIRIM')).toBe(5);
+    expect(value('=ındırım')).toBe('#NAME?');
+    // KDV_Orani is another name
+    engine.defineName('KDV_Orani', '=0.1');
+    expect(value('=KDV_Oranı+KDV_ORANI')).toBe(0.30000000000000004);
+    expect(engine.getNames().map((n) => n.name)).toEqual(['KDV_Oranı', 'İndirim', 'KDV_Orani']);
+    expect(engine.removeName('kdv_oranı')).toBe(true);
+    expect(engine.setNameFormula('INDIRIM', '=6')).toBe(true);
+    expect(engine.getNames().map((n) => `${n.name}${n.formula}`)).toEqual(['İndirim=6', 'KDV_Orani=0.1']);
+  });
+
+  it('calls a LAMBDA name and binds LET and LAMBDA variables of any letters', () => {
+    engine.defineName('İkiKat', '=LAMBDA(sayı,sayı*2)');
+    expect(value('=ikikat(4)')).toBe(8);
+    expect(value('=İKİKAT(4)')).toBe(8);
+    expect(value('=LET(oranı,2,ORANı*3)')).toBe(6);
+    expect(value('=LET(İl,2,il*3)')).toBe(6);
+    expect(value('=LET(çarp,LAMBDA(x,x*3),ÇARP(2))')).toBe(6);
+    expect(value('=ıf(TRUE,1,2)')).toBe('#NAME?');
   });
 });
 
