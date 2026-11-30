@@ -27,7 +27,11 @@ async function createSpreadsheet(rows = 20, cols = 6): Promise<Y11nSpreadsheet> 
 }
 
 const grid = (el: Y11nSpreadsheet) => el.shadowRoot!.querySelector('.ls-grid') as HTMLElement;
-const announcement = (el: Y11nSpreadsheet) => el.shadowRoot!.querySelector('[role="log"]')!.textContent!.trim();
+/** What the grid last announced, once rendered. */
+async function said(el: Y11nSpreadsheet): Promise<string> {
+  await el.updateComplete;
+  return el.shadowRoot!.querySelector('[role="log"]')!.textContent!.trim();
+}
 const raw = (el: Y11nSpreadsheet, key: string) => el.getData().get(key)?.rawValue ?? '';
 const cellEl = (el: Y11nSpreadsheet, key: string) =>
   el.shadowRoot!.querySelector(`.ls-cell[data-key="${key}"]`) as HTMLElement;
@@ -204,7 +208,7 @@ describe('sheet protection', () => {
       await go(sheet, 'A1');
       await press(sheet, 'x');
       expect(isEditing(sheet)).toBe(false);
-      expect(announcement(sheet)).toBe('A1 is locked: Sheet1 is protected');
+      expect(await said(sheet)).toBe('A1 is locked: Sheet1 is protected');
       await go(sheet, 'C5');
       await press(sheet, 'F2');
       expect(isEditing(sheet)).toBe(false);
@@ -228,11 +232,11 @@ describe('sheet protection', () => {
       expect(raw(sheet, '0:0')).toBe('a');
       expect(raw(sheet, '0:1')).toBe('');
       expect(raw(sheet, '1:1')).toBe('2');
-      expect(announcement(sheet)).toBe('3 locked cells were not changed: Sheet1 is protected');
+      expect(await said(sheet)).toBe('3 locked cells were not changed: Sheet1 is protected');
       await go(sheet, 'A2:A3');
       await press(sheet, 'd', { ctrlKey: true });
       expect(raw(sheet, '2:0')).toBe('');
-      expect(announcement(sheet)).toBe('1 locked cell was not changed: Sheet1 is protected');
+      expect(await said(sheet)).toBe('1 locked cell was not changed: Sheet1 is protected');
     });
 
     it('formats only the unlocked cells', async () => {
@@ -242,7 +246,7 @@ describe('sheet protection', () => {
       await sheet.updateComplete;
       expect(sheet.getCellFormat('0:0')).toBeUndefined();
       expect(sheet.getCellFormat('0:1')).toEqual({ bold: true });
-      expect(announcement(sheet)).toBe('1 locked cell was not changed: Sheet1 is protected');
+      expect(await said(sheet)).toBe('1 locked cell was not changed: Sheet1 is protected');
     });
 
     it('marks locked cells and the formula bar read-only, and hides the fill handle on a locked cell', async () => {
@@ -299,7 +303,7 @@ describe('sheet protection', () => {
       await sheet.updateComplete;
       await press(sheet, 'PageDown', { ctrlKey: true });
       expect(sheet.activeSheet).toBe('Rates');
-      expect(announcement(sheet)).toBe('Rates, sheet 2 of 2, protected');
+      expect(await said(sheet)).toBe('Rates, sheet 2 of 2, protected');
     });
 
     it('lets programmatic changes through', async () => {
@@ -308,6 +312,116 @@ describe('sheet protection', () => {
       sheet.insertRows(0);
       expect(sheet.getCellFormat('1:0')).toEqual({ bold: true });
       expect(raw(sheet, '1:0')).toBe('a');
+    });
+  });
+
+  describe('commands on a protected sheet', () => {
+    it('refuses to insert or delete rows and columns, saying why', async () => {
+      sheet = await protectedSheet();
+      await go(sheet, 'B1');
+      expect(sheet.insertRowsAtSelection()).toBe(false);
+      expect(await said(sheet)).toBe('Cannot insert rows: Sheet1 is protected');
+      expect(sheet.deleteSelectedColumns()).toBe(false);
+      expect(await said(sheet)).toBe('Cannot delete columns: Sheet1 is protected');
+      // The keyboard way, on whole rows
+      await press(sheet, ' ', { shiftKey: true });
+      await press(sheet, '+', { ctrlKey: true, shiftKey: true, code: 'Equal' });
+      expect(await said(sheet)).toBe('Cannot insert rows: Sheet1 is protected');
+      expect(raw(sheet, '0:1')).toBe('b');
+      expect(sheet.canUndo).toBe(false);
+    });
+
+    it('sorts only when every cell to move is unlocked', async () => {
+      sheet = await createSpreadsheet();
+      sheet.setData(data({ '0:0': 'b', '1:0': 'a', '0:2': 'z', '1:2': 'y' }));
+      sheet.setCellsUnlocked(range(0, 0, 1, 0), true);
+      sheet.setSheetProtection('Sheet1', {});
+      await go(sheet, 'A1:A2');
+      expect(sheet.sortSelection()).toBe(true);
+      expect(raw(sheet, '0:0')).toBe('a');
+      await go(sheet, 'C1:C2');
+      expect(sheet.sortSelection()).toBe(false);
+      expect(raw(sheet, '0:2')).toBe('z');
+      expect(await said(sheet)).toBe('Cannot sort: Sheet1 is protected and the rows to move contain locked cells');
+    });
+
+    it('refuses conditional-format changes and opens the rule manager read-only', async () => {
+      sheet = await protectedSheet();
+      sheet.addConditionalFormat({ range: range(0, 0, 1, 1), condition: { type: 'duplicates' }, format: { bold: true } });
+      await go(sheet, 'B1');
+      expect(sheet.applyConditionalFormatPreset('duplicates')).toBeNull();
+      expect(await said(sheet)).toBe('Cannot change conditional formats: Sheet1 is protected');
+      expect(sheet.clearSelectionConditionalFormats()).toBe(false);
+      expect(await said(sheet)).toBe('Cannot change conditional formats: Sheet1 is protected');
+      expect(sheet.getConditionalFormats()).toHaveLength(1);
+      await sheet.openConditionalFormatManager();
+      const dialog = sheet.shadowRoot!.querySelector('y11n-conditional-format-dialog') as unknown as {
+        readOnly: boolean;
+        dispatchEvent(e: Event): boolean;
+      };
+      expect(dialog.readOnly).toBe(true);
+      const id = sheet.getConditionalFormats()[0].id;
+      dialog.dispatchEvent(new CustomEvent('cf-remove', { detail: { id }, bubbles: true, composed: true }));
+      expect(sheet.getConditionalFormats()).toHaveLength(1);
+    });
+
+    it('filters, unless the protection disallows it', async () => {
+      sheet = await protectedSheet();
+      await go(sheet, 'A1');
+      expect(sheet.toggleFilter()).toBe(true);
+      expect(sheet.getFilter()).not.toBeNull();
+      sheet.setSheetProtection('Sheet1', { allowFilter: false });
+      expect(sheet.toggleFilter()).toBe(false);
+      expect(sheet.getFilter()).not.toBeNull();
+      expect(await said(sheet)).toBe('Cannot filter: Sheet1 is protected');
+      expect(await sheet.openFilterMenu(0)).toBe(false);
+      // Programmatic filtering is not restricted
+      sheet.removeFilter();
+      expect(sheet.getFilter()).toBeNull();
+    });
+
+    it('freezes panes and resizes columns', async () => {
+      sheet = await protectedSheet();
+      await go(sheet, 'B2');
+      expect(sheet.freezePanesAsUser()).toBe(true);
+      expect(sheet.frozenRows).toBe(1);
+      sheet.autoFitSelectedColumns();
+    });
+
+    it('refuses to undo or redo a change to a cell that is now locked', async () => {
+      sheet = await protectedSheet();
+      await go(sheet, 'B1');
+      await type(sheet, 'new');
+      expect(raw(sheet, '0:1')).toBe('new');
+      sheet.setCellsUnlocked(range(0, 1, 0, 1), false);
+      expect(sheet.undo()).toBe(false);
+      expect(raw(sheet, '0:1')).toBe('new');
+      expect(await said(sheet)).toBe('Cannot undo: Sheet1 is protected');
+      expect(sheet.canUndo).toBe(true);
+      sheet.setCellsUnlocked(range(0, 1, 0, 1), true);
+      expect(sheet.undo()).toBe(true);
+      expect(raw(sheet, '0:1')).toBe('b');
+      sheet.setCellsUnlocked(range(0, 1, 0, 1), false);
+      expect(sheet.redo()).toBe(false);
+      expect(await said(sheet)).toBe('Cannot redo: Sheet1 is protected');
+    });
+
+    it('refuses to undo a change on another sheet whose cell is now locked, staying where it is', async () => {
+      sheet = await createSpreadsheet();
+      sheet.addSheet('Rates');
+      sheet.setCellsUnlocked(range(0, 0, 0, 0), true);
+      sheet.setSheetProtection('Sheet1', {});
+      await go(sheet, 'A1');
+      await type(sheet, 'x');
+      sheet.activeSheet = 'Rates';
+      await go(sheet, 'A1');
+      await type(sheet, 'y');
+      sheet.setCellsUnlocked(range(0, 0, 0, 0), false, 'Sheet1');
+      expect(sheet.undo()).toBe(true);
+      expect(sheet.undo()).toBe(false);
+      expect(sheet.activeSheet).toBe('Rates');
+      expect(await said(sheet)).toBe('Cannot undo: Sheet1 is protected');
+      expect(sheet.getSheetData('Sheet1').get('0:0')?.rawValue).toBe('x');
     });
   });
 });

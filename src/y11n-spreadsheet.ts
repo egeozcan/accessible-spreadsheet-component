@@ -1380,6 +1380,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (!filter) return false;
     const c = col ?? this._selection.activeCell.col;
     if (c < filter.range.start.col || c > filter.range.end.col) return false;
+    if (this._refuseFilter()) return false;
     this._syncPendingData();
     if (this._isEditing) this._commitEdit();
     const headerRow = filter.range.start.row;
@@ -2989,6 +2990,7 @@ export class Y11nSpreadsheet extends LitElement {
       return false;
     }
     if (!this._readyForCommand()) return false;
+    if (this._refuseOnProtectedSheet(`${kind} ${axis === 'row' ? 'rows' : 'columns'}`)) return false;
     const { start, end } = this._selection.range;
     const first = axis === 'row' ? start.row : start.col;
     const last = axis === 'row' ? end.row : end.col;
@@ -3132,6 +3134,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   applyConditionalFormatPreset(preset: ConditionalFormatPreset): string | null {
     if (this.readOnly || !this._readyForCommand()) return null;
+    if (this._refuseOnProtectedSheet('change conditional formats')) return null;
     const { condition, format } = conditionalFormatPreset(preset);
     const { start, end } = this._selection.range;
     const rule = this._normalizeCfRule(
@@ -3155,6 +3158,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   clearSelectionConditionalFormats(): boolean {
     if (this.readOnly || !this._readyForCommand()) return false;
+    if (this._refuseOnProtectedSheet('change conditional formats')) return false;
     const outcome = clearRulesInRange(this._cfRules, this._selection.range);
     const count = (n: number) => `${n} rule${n === 1 ? '' : 's'}`;
     const kept =
@@ -3455,7 +3459,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _handleCfSave(e: CustomEvent<ConditionalFormatSaveDetail>): void {
-    if (this.readOnly) return;
+    // The manager is read-only then: these come from a host's own events
+    if (this.readOnly || this._activeState.protection !== null) return;
     const { id, rule } = e.detail;
     let next: ConditionalFormatRule[];
     let saved: ConditionalFormatRule;
@@ -3485,7 +3490,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _handleCfRemove(e: CustomEvent<{ id: string }>): void {
-    if (this.readOnly) return;
+    // The manager is read-only then: these come from a host's own events
+    if (this.readOnly || this._activeState.protection !== null) return;
     const rule = this._cfRules.find((r) => r.id === e.detail.id);
     if (!rule) return;
     this._reportCfChange(
@@ -3495,7 +3501,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _handleCfMove(e: CustomEvent<ConditionalFormatMoveDetail>): void {
-    if (this.readOnly) return;
+    // The manager is read-only then: these come from a host's own events
+    if (this.readOnly || this._activeState.protection !== null) return;
     const next = this._movedRules(e.detail.id, e.detail.index);
     if (!next) return;
     const position = next.findIndex((r) => r.id === e.detail.id) + 1;
@@ -4111,6 +4118,43 @@ export class Y11nSpreadsheet extends LitElement {
     return state.id === this._activeSheetId ? this._internalData : state.data;
   }
 
+  /**
+   * Refuse a user action because the sheet being shown is protected, saying
+   * so: `Cannot insert rows: Sheet1 is protected`. False when it is not.
+   */
+  private _refuseOnProtectedSheet(what: string): boolean {
+    const state = this._activeState;
+    if (state.protection === null) return false;
+    this._modeAnnouncement = `Cannot ${what}: ${state.name} is protected`;
+    return true;
+  }
+
+  /**
+   * Whether undoing or redoing a batch would change what its sheet's
+   * protection locks: a locked cell, rows or columns, the conditional-format
+   * rules, or a filter that is not allowed. Says so when it does.
+   */
+  private _refuseHistoryStep(batch: CommandBatch, what: 'undo' | 'redo'): boolean {
+    const state = batch.sheetId === undefined ? this._activeState : this._sheets.find((s) => s.id === batch.sheetId);
+    const protection = state?.protection;
+    if (!state || !protection) return false;
+    const locked = (id: string) => this._isLockedOn(state, id);
+    const allowed =
+      !batch.structure &&
+      !batch.conditional &&
+      (!batch.filter || protection.allowFilter !== false) &&
+      !batch.sort?.cells.some((c) => locked(c.id)) &&
+      !batch.deltas.some((d) => locked(d.id));
+    if (allowed) return false;
+    this._modeAnnouncement = `Cannot ${what}: ${state.name} is protected`;
+    return true;
+  }
+
+  /** Refuse a user filter change on a protected sheet that does not allow filtering, saying so. */
+  private _refuseFilter(): boolean {
+    return this._activeState.protection?.allowFilter === false && this._refuseOnProtectedSheet('filter');
+  }
+
   /** What to say when the user tries to change a locked cell. */
   private _lockedCellMessage(key: string): string {
     const ref = coordToRef(parseKey(key));
@@ -4304,6 +4348,7 @@ export class Y11nSpreadsheet extends LitElement {
 
     if (source === 'user') {
       if (this.readOnly) return false;
+      if (this._refuseOnProtectedSheet(`${kind} ${noun}s`)) return false;
       if (kind === 'delete' && this._hasLockedCellIn(change)) {
         this._modeAnnouncement = `Cannot delete: the ${noun}s contain read-only cells`;
         return false;
@@ -4594,7 +4639,11 @@ export class Y11nSpreadsheet extends LitElement {
         return false;
       });
       if (locked) {
-        this._modeAnnouncement = 'Cannot sort: the rows to move contain read-only cells';
+        const state = this._activeState;
+        this._modeAnnouncement =
+          state.protection !== null
+            ? `Cannot sort: ${state.name} is protected and the rows to move contain locked cells`
+            : 'Cannot sort: the rows to move contain read-only cells';
         return false;
       }
       // A copy, so a listener that mutates the detail can't change what is sorted
@@ -4935,10 +4984,14 @@ export class Y11nSpreadsheet extends LitElement {
    * `before-filter`. Allowed in read-only mode: filtering changes the view,
    * not the data.
    */
-  private _commitFilter(next: FilterState | null, source: 'user' | 'programmatic'): 'applied' | 'unchanged' | 'cancelled' {
+  private _commitFilter(
+    next: FilterState | null,
+    source: 'user' | 'programmatic'
+  ): 'applied' | 'unchanged' | 'cancelled' | 'refused' {
     if (this._pasteInProgress) return 'unchanged';
     this._syncPendingData();
     if (this._isEditing) this._commitEdit();
+    if (source === 'user' && this._refuseFilter()) return 'refused';
     const before = this._filter;
     if (this._filtersEqual(before, next)) return 'unchanged';
 
@@ -4974,7 +5027,9 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Announce a user filter change; returns whether it was applied. */
   private _announceFilterCommit(result: ReturnType<Y11nSpreadsheet['_commitFilter']>, applied?: string): boolean {
-    if (result === 'cancelled') {
+    if (result === 'refused') {
+      // Already said why
+    } else if (result === 'cancelled') {
       this._modeAnnouncement = 'Filter change cancelled';
     } else if (result === 'unchanged') {
       this._modeAnnouncement = 'Filter unchanged';
@@ -6083,6 +6138,9 @@ export class Y11nSpreadsheet extends LitElement {
   private _undo(): boolean {
     if (this.readOnly || this._pasteInProgress) return false;
 
+    const last = this._undoStack[this._undoStack.length - 1];
+    // Left on the stack: it can be undone once the protection allows it again
+    if (last && this._refuseHistoryStep(last, 'undo')) return false;
     const batch = this._undoStack.pop();
     if (!batch) return false;
     this.requestUpdate();
@@ -6100,6 +6158,8 @@ export class Y11nSpreadsheet extends LitElement {
   private _redo(): boolean {
     if (this.readOnly || this._pasteInProgress) return false;
 
+    const last = this._redoStack[this._redoStack.length - 1];
+    if (last && this._refuseHistoryStep(last, 'redo')) return false;
     const batch = this._redoStack.pop();
     if (!batch) return false;
     this.requestUpdate();
@@ -7282,6 +7342,9 @@ export class Y11nSpreadsheet extends LitElement {
     const { start, end } = this._selection.range;
     const wholeRows = start.col === 0 && end.col === this.cols - 1;
     const wholeCols = start.row === 0 && end.row === this.rows - 1;
+    if (this._refuseOnProtectedSheet(`${insert ? 'insert' : 'delete'} ${wholeCols && !wholeRows ? 'columns' : 'rows'}`)) {
+      return true;
+    }
     if (!wholeRows && !wholeCols) {
       this._modeAnnouncement =
         'Select entire rows with Shift+Space or columns with Ctrl+Space first';
@@ -9350,7 +9413,7 @@ export class Y11nSpreadsheet extends LitElement {
                 .selection=${this._selection.range}
                 .rows=${this.rows}
                 .cols=${this.cols}
-                .readOnly=${this.readOnly}
+                .readOnly=${this.readOnly || this._activeState.protection !== null}
                 .status=${this._cfManagerStatus}
                 @cf-save="${this._handleCfSave}"
                 @cf-remove="${this._handleCfRemove}"
