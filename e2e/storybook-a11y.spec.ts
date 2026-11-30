@@ -72,7 +72,9 @@ const DISABLED_RULES = [
 test.describe('Storybook A11y Audit', () => {
   for (const story of allStories) {
     test(`${story.name} (${story.id}) has no axe violations`, async ({ page }) => {
-      await page.goto(`/iframe.html?id=${story.id}&viewMode=story`);
+      // The a11y addon runs axe itself after every render; `a11y.manual` turns that off so
+      // its run cannot collide with ours ("Axe is already running").
+      await page.goto(`/iframe.html?id=${story.id}&viewMode=story&globals=a11y.manual:!true`);
 
       // Wait for the web component to render
       await page.waitForSelector(story.waitFor, { timeout: 15_000 });
