@@ -12,7 +12,7 @@ import {
   RangeValue,
   calcConventions,
   flattenDeep,
-  foldCase,
+  foldText,
   isErrorCode,
   localNumberText,
   toBoolean,
@@ -81,12 +81,12 @@ function search(findV: unknown, withinV: unknown, startV: unknown): number {
   if (from < 1 || from > Math.max(within.length, 1)) throw new Error('#VALUE!');
   const tokens = compileWildcard(find);
   if (!tokens) {
-    const at = foldCase(within).indexOf(foldCase(find), from - 1);
+    const at = foldText(within).indexOf(foldText(find), from - 1);
     if (at < 0) throw new Error('#VALUE!');
     return at + 1;
   }
   // One code point at a time, as the pattern is folded
-  return wildcardSearch(tokens, [...within].map(foldCase), from - 1) + 1;
+  return wildcardSearch(tokens, [...within].map(foldText), from - 1) + 1;
 }
 
 /** FIND: case-sensitive, literal; 1-based position or #VALUE!. */
@@ -115,8 +115,8 @@ function occurrences(text: string, delim: string, ignoreCase: boolean, matchEnd:
   if (delim === '') {
     for (let p = 0; p <= text.length; p++) found.push({ pos: p, len: 0 });
   } else {
-    const hay = ignoreCase ? foldCase(text) : text;
-    const needle = ignoreCase ? foldCase(delim) : delim;
+    const hay = ignoreCase ? foldText(text) : text;
+    const needle = ignoreCase ? foldText(delim) : delim;
     for (let p = hay.indexOf(needle); p !== -1; p = hay.indexOf(needle, p + needle.length)) {
       found.push({ pos: p, len: needle.length });
     }
@@ -346,6 +346,7 @@ export function registerTextBuiltins(reg: Registrar): void {
     'an',
     (_ctx, value, format) => {
       const strict = format !== undefined && Math.trunc(toNumber(format)) === 1;
+      const conventions = calcConventions();
       if (!(value instanceof RangeValue)) return arrayCell(value, strict);
       if (strict) {
         const rows: string[] = [];
@@ -358,9 +359,10 @@ export function registerTextBuiltins(reg: Registrar): void {
             if (size > MAX_TEXT) throw new Error('#VALUE!'); // stop before building gigabytes
             parts.push(cell);
           }
-          rows.push(parts.join(','));
+          // In the calculation's formula syntax (tr `{1\2;3\4}`)
+          rows.push(parts.join(conventions.canonical ? ',' : conventions.locale.formula.arrayCol));
         }
-        return `{${rows.join(';')}}`;
+        return `{${rows.join(conventions.canonical ? ';' : conventions.locale.formula.arrayRow)}}`;
       }
       const parts: string[] = [];
       let size = 0;
@@ -370,7 +372,8 @@ export function registerTextBuiltins(reg: Registrar): void {
         if (size > MAX_TEXT) throw new Error('#VALUE!');
         parts.push(cell);
       }
-      return parts.join(', ');
+      // tr `1,5; 2`: the comma is the decimal separator
+      return parts.join(conventions.listSeparator);
     },
     { arity: [1, 2] }
   );

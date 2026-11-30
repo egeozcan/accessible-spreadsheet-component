@@ -144,6 +144,15 @@ export interface CalcConventions {
   readonly upper: (s: string) => string;
   /** LOWER, PROPER, month names */
   readonly lower: (s: string) => string;
+  /**
+   * Text folded for case-insensitive comparison of values (`=`, lookups,
+   * criteria, wildcards): `foldCase` in en-US; Turkish casing in tr, where
+   * `I` is the capital of `ı` and `İ` of `i`. Identifiers (sheet and defined
+   * names) always use `foldCase`, so names mean the same in every workbook.
+   */
+  readonly fold: (s: string) => string;
+  /** Between the values of an array written as text (`ARRAYTOTEXT`, an array joined with `&`) */
+  readonly listSeparator: string;
   /** Text order of SORT / SORTBY; null orders by `foldCase` code units */
   readonly compare: ((a: string, b: string) => number) | null;
 }
@@ -153,6 +162,8 @@ export const CANONICAL_CONVENTIONS: CalcConventions = Object.freeze({
   canonical: true,
   upper: (s: string) => s.toUpperCase(),
   lower: (s: string) => s.toLowerCase(),
+  fold: (s: string) => foldCase(s),
+  listSeparator: ', ',
   compare: null,
 });
 
@@ -240,7 +251,13 @@ export function toText(v: unknown): string {
   if (v === undefined || v === null) return '';
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
   if (typeof v === 'number') return current.canonical ? numberToText(v) : localNumberText(numberToText(v), current.locale);
-  if (v instanceof RangeValue) return arrayToText(v);
+  if (v instanceof RangeValue) {
+    if (current.canonical) return arrayToText(v);
+    // Numbers with a decimal comma: the values are separated by the locale's list separator
+    const rows: string[] = [];
+    for (let r = 0; r < v.rows; r++) rows.push(v.getRow(r).map((x) => (x instanceof RangeValue ? `{${toText(x)}}` : toText(x))).join(current.listSeparator));
+    return rows.join(current.listSeparator);
+  }
   return String(v);
 }
 
@@ -346,11 +363,16 @@ export function foldCase(s: string): string {
   return s.toLowerCase().replace(/i\u0307/g, 'i');
 }
 
+/** A value's text folded for comparison in the calculation's locale (see `CalcConventions.fold`). */
+export function foldText(s: string): string {
+  return current.fold(s);
+}
+
 /** Excel's `=` for two scalars: numbers by value, text ignoring case, blank equal to 0 and "". */
 export function scalarsEqual(a: unknown, b: unknown): boolean {
   if (a === undefined || a === null) a = typeof b === 'string' ? '' : typeof b === 'boolean' ? false : 0;
   if (b === undefined || b === null) b = typeof a === 'string' ? '' : typeof a === 'boolean' ? false : 0;
-  if (typeof a === 'string' && typeof b === 'string') return foldCase(a) === foldCase(b);
+  if (typeof a === 'string' && typeof b === 'string') return foldText(a) === foldText(b);
   if (typeof a === 'boolean' || typeof b === 'boolean') return a === b;
   const isNum = (v: unknown) => typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && !isNaN(textNumber(v)));
   if (isNum(a) && isNum(b)) return looseNumber(a) === looseNumber(b);

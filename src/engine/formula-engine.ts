@@ -35,6 +35,7 @@ import {
   cellArraysEqual,
   flattenDeep,
   foldCase,
+  foldText,
   isErrorCode,
   literalValue,
   looseNumber,
@@ -2218,8 +2219,8 @@ export class FormulaEngine {
     const ls = toText(left);
     const rs = toText(right);
     switch (op) {
-      case '=':  return foldCase(ls) === foldCase(rs);
-      case '<>': return foldCase(ls) !== foldCase(rs);
+      case '=':  return foldText(ls) === foldText(rs);
+      case '<>': return foldText(ls) !== foldText(rs);
       case '<':  return ls < rs;
       case '>':  return ls > rs;
       case '<=': return ls <= rs;

@@ -73,7 +73,7 @@ import {
 import { compareSortValues, sortValueOf, type SortValue } from './utils/sort.js';
 import { canonicalLiteral, parseInput, parseLocalInput } from './utils/input-parse.js';
 import { canonicalizeFormula, localizeFormula } from './utils/formula-locale.js';
-import type { LocaleDefinition } from './locale/locale.js';
+import { type LocaleDefinition, resolveLocale } from './locale/locale.js';
 import { type Localization, resolveLocalization } from './i18n/messages.js';
 import type { SpreadsheetStringsOverride } from './i18n/strings.js';
 import { arrayToFormula, listItemsOf, listToFormula, listToText, looksLikeList, parseListText } from './utils/list.js';
@@ -608,6 +608,14 @@ export class Y11nSpreadsheet extends LitElement {
   @property({ type: String, attribute: 'locale' }) locale: string | undefined;
   /** Messages to replace, by part (`{ grid: { … } }`), over the locale's own table. */
   @property({ attribute: false }) strings: SpreadsheetStringsOverride | undefined;
+  /**
+   * The workbook's calculation locale (BCP-47): how formulas read numbers
+   * and dates in text and write numbers as text (`VALUE("1,5")`,
+   * `"Toplam: "&A1`, Turkish casing in UPPER). Workbook data, saved by
+   * `getWorkbook()` and set by `loadWorkbook()`, the same for every reader
+   * and the server; never the reader's `locale`. Default: `en-US`
+   */
+  @property({ type: String, attribute: 'calc-locale' }) calcLocale = 'en-US';
 
   // ─── Internal State ─────────────────────────────────
 
@@ -864,6 +872,10 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   willUpdate(changedProps: Map<string, unknown>): void {
+    if (changedProps.has('calcLocale') && this._formulaEngine.calcLocale !== resolveLocale(this.calcLocale || undefined).tag) {
+      this._formulaEngine.setCalcLocale(this.calcLocale || undefined);
+      this._recalcAll();
+    }
     if (changedProps.has('locale') || changedProps.has('strings')) {
       this._localeChanged = true;
       // Rule labels (announced and hidden in cells) are in the grid's language
@@ -1728,6 +1740,9 @@ export class Y11nSpreadsheet extends LitElement {
     if (names.length > 0) workbook.names = names;
     if (this._structureProtected) workbook.protection = { structure: true };
     if (this._workbookMeta) workbook.meta = JSON.parse(JSON.stringify(this._workbookMeta)) as Record<string, unknown>;
+    // Left out for en-US, so workbooks without one are saved as before
+    const calcLocale = this._formulaEngine.calcLocale;
+    if (calcLocale !== 'en-US') workbook.calcLocale = calcLocale;
     return workbook;
   }
 
@@ -1766,6 +1781,9 @@ export class Y11nSpreadsheet extends LitElement {
     this.closeNameManager(false);
     this._fillPreview = null;
     this._stashSheet(this._activeState);
+    // The workbook's calculation locale, before anything is computed
+    this._formulaEngine.setCalcLocale(wb.calcLocale);
+    this.calcLocale = this._formulaEngine.calcLocale;
 
     const previous = new Map(this._sheets.map((s) => [s.uid, s]));
     const shownUid = this._activeState.uid;

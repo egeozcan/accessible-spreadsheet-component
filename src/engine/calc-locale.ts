@@ -39,6 +39,9 @@ export function calcConventionsFor(tag: string | undefined): CalcConventions {
       canonical: false,
       upper: casing.upper,
       lower: casing.lower,
+      // Comparisons fold as the locale lowercases: tr `I` = `ı`, `İ` = `i`
+      fold: casing === TURKISH_CASING ? TURKISH_CASING.lower : CANONICAL_CONVENTIONS.fold,
+      listSeparator: locale.listSeparator,
       compare: collation(locale.tag),
     });
     cache.set(locale, conventions);

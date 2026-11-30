@@ -375,3 +375,35 @@ describe('calcLocale in the workbook', () => {
     expect(result.sheets[0].cells['9:0']).toEqual({ rawValue: 'x' });
   });
 });
+
+describe('Turkish folding of values in a tr workbook', () => {
+  it('compares, looks up and matches criteria with I = ı and İ = i', () => {
+    const t = valueIn(tr());
+    const e = valueIn(en());
+    expect(t('="IŞIK"="ışık"')).toBe(true);
+    expect(e('="IŞIK"="ışık"')).toBe(false);
+    expect(t('="İZMİR"="izmir"')).toBe(true);
+    expect(t('="ISPARTA"="isparta"')).toBe(false);
+    expect(t('=MATCH("ısparta",{"Ankara","ISPARTA"},0)')).toBe(2);
+    expect(t('=COUNTIF({"IŞIK","ışık","isik"},"ışık")')).toBe(2);
+    expect(t('=COUNTIF({"IŞIK","ışık","isik"},"I*")')).toBe(2);
+    expect(t('=SEARCH("ı","KIRMIZI")')).toBe(2);
+    expect(e('=MATCH("istanbul",{"İSTANBUL"},0)')).toBe(1);
+  });
+
+  it('keeps names folded the same in every workbook', () => {
+    const engine = tr();
+    engine.defineName('Işık', '=1');
+    expect(plain(engine.evaluateValue('=IŞIK'))).toBe('#NAME?');
+    expect(plain(engine.evaluateValue('=işık'))).toBe(1);
+  });
+});
+
+describe('arrays written as text in a tr workbook', () => {
+  it('separate values with ; and use the tr array syntax', () => {
+    const t = valueIn(tr());
+    expect(t('=ARRAYTOTEXT({1.5,2;3,"a"})')).toBe('1,5; 2; 3; a');
+    expect(t('=ARRAYTOTEXT({1.5,2;3,"a"},1)')).toBe('{1,5\\2;3\\"a"}');
+    expect(valueIn(en())('=ARRAYTOTEXT({1.5,2;3,"a"})')).toBe('1.5, 2, 3, a');
+  });
+});

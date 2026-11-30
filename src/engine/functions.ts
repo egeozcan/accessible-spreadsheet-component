@@ -18,7 +18,7 @@ import {
   calcConventions,
   canonicalNumberText,
   flattenDeep,
-  foldCase,
+  foldText,
   isErrorCode,
   localNumberText,
   looseNumber,
@@ -84,8 +84,8 @@ function lookupCompare(a: unknown, b: unknown): number {
   if (a === undefined || b === undefined) return NaN;
   if (isNum(a) && isNum(b)) return Number(a) - Number(b);
   if (isNum(a) || isNum(b) || typeof a === 'boolean' || typeof b === 'boolean') return NaN;
-  const as = foldCase(String(a));
-  const bs = foldCase(String(b));
+  const as = foldText(String(a));
+  const bs = foldText(String(b));
   return as < bs ? -1 : as > bs ? 1 : 0;
 }
 
@@ -150,7 +150,7 @@ export function matchesCriteria(value: unknown, criteria: string): boolean {
 
   // A logical criterion matches logical cells only, never the text "TRUE"
   if (op === '=' || op === '<>') {
-    const word = foldCase(target.trim());
+    const word = foldText(target.trim());
     if (word === 'true' || word === 'false') {
       const same = typeof value === 'boolean' && value === (word === 'true');
       return op === '=' ? same : !same;
@@ -171,8 +171,8 @@ export function matchesCriteria(value: unknown, criteria: string): boolean {
     if (targetNumeric ? typeof value !== 'number' : typeof value !== 'string' || isErrorCode(value)) return false;
   }
 
-  const valLower = foldCase(String(value));
-  const targetLower = foldCase(target);
+  const valLower = foldText(String(value));
+  const targetLower = foldText(target);
 
   // Text equality supports Excel wildcards: * (any run), ? (one char), ~ escapes.
   const wildcard = (op === '=' || op === '<>') && !bothNumeric ? compileWildcard(target) : null;
@@ -227,14 +227,14 @@ export function compileWildcard(pattern: string): WildcardToken[] | null {
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i];
     if (ch === '~' && i + 1 < chars.length && '*?~'.includes(chars[i + 1])) {
-      tokens.push({ kind: 'lit', ch: foldCase(chars[++i]) });
+      tokens.push({ kind: 'lit', ch: foldText(chars[++i]) });
     } else if (ch === '*') {
       // Consecutive stars are equivalent to one
       if (tokens[tokens.length - 1]?.kind !== 'star') tokens.push({ kind: 'star' });
     } else if (ch === '?') {
       tokens.push({ kind: 'any' });
     } else {
-      tokens.push({ kind: 'lit', ch: foldCase(ch) });
+      tokens.push({ kind: 'lit', ch: foldText(ch) });
     }
   }
   lastPattern = pattern;
@@ -312,7 +312,7 @@ export function wildcardMatches(tokens: WildcardToken[], value: string): boolean
   for (const seg of segments) needed += seg.length;
   if (value.length < needed && [...value].length < needed) return false;
   // One code point at a time, as the pattern is (folding the whole text would turn a final Σ into ς)
-  const text = [...value].map(foldCase);
+  const text = [...value].map(foldText);
   if (segments.length === 0) return tokens.length > 0 || text.length === 0; // only stars, or empty
   if (!leading && !trailing && segments.length === 1) {
     return segments[0].length === text.length && segmentAt(segments[0], text, 0);
@@ -539,7 +539,7 @@ function looseEquals(cell: unknown, lookup: unknown, wildcards = true): boolean 
     const tokens = compileWildcard(l);
     if (tokens) return !isErrorCode(c) && wildcardMatches(tokens, c);
   }
-  return foldCase(c) === foldCase(l);
+  return foldText(c) === foldText(l);
 }
 
 /**
@@ -565,8 +565,8 @@ function compareForSort(a: unknown, b: unknown, direction: number): number {
   // Text in the calculation locale's order (Turkish: ı before i, ş after s)
   const collate = calcConventions().compare;
   if (collate) return collate(String(a), String(b)) * direction;
-  const as = foldCase(String(a));
-  const bs = foldCase(String(b));
+  const as = foldText(String(a));
+  const bs = foldText(String(b));
   return (as < bs ? -1 : as > bs ? 1 : 0) * direction;
 }
 
@@ -585,7 +585,7 @@ function identityKey(v: unknown): string {
   if (v === undefined || v === null) return 'b:';
   if (typeof v === 'number') return 'n:' + v;
   if (typeof v === 'boolean') return 'l:' + v;
-  return 's:' + foldCase(String(v));
+  return 's:' + foldText(String(v));
 }
 
 /**
@@ -728,8 +728,8 @@ function splitText(text: string, delimiters: string[], ignoreCase: boolean): str
   const delims = delimiters.filter((d) => d !== '');
   if (delims.length === 0) return [text];
   const out: string[] = [];
-  const hay = ignoreCase ? foldCase(text) : text;
-  const needles = ignoreCase ? delims.map(foldCase) : delims;
+  const hay = ignoreCase ? foldText(text) : text;
+  const needles = ignoreCase ? delims.map(foldText) : delims;
   let start = 0;
   let i = 0;
   while (i < text.length) {

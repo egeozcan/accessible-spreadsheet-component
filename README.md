@@ -325,7 +325,7 @@ Only year-first dates are recognised, since `1/5/2026` could be January or May. 
 - Clipboard: copies carry the shown text (so Turkish Excel reads the numbers) with the canonical value in `data-raw` where they differ; text pasted from outside is read in the locale (Excel's `x:num` is used when present).
 - User sorts and the filter menu order text with the reader's collator; conditional formats compare text the same way for everyone.
 
-`calcLocale` is different: it is the **workbook's** calculation locale, stored in `getWorkbook()` (`calcLocale`, omitted for `en-US`) and honoured by `HeadlessWorkbook`, never taken from the reader. Text inside formulas is data and is not translated at the edit boundary, yet it holds numbers and dates; with `calcLocale: 'tr-TR'` the engine reads and writes them the Turkish way, as Turkish Excel does, identically for every reader and the server: `VALUE("1,5")` and `COUNTIF(A:A;">1,5")` see 1.5, `="Toplam: "&1,5` is `Toplam: 1,5`, `TEXT(A1;"#.##0,00")` uses Turkish format codes, `DATEVALUE("30 Kasım 2026")` works, `UPPER("istanbul")` is `İSTANBUL`, and SORT orders text with a Turkish collator. With the default `en-US` nothing changes.
+`calcLocale` is different: it is the **workbook's** calculation locale, stored in `getWorkbook()` (`calcLocale`, omitted for `en-US`) and honoured by `HeadlessWorkbook`, never taken from the reader. Text inside formulas is data and is not translated at the edit boundary, yet it holds numbers and dates; with `calcLocale: 'tr-TR'` the engine reads and writes them the Turkish way, as Turkish Excel does, identically for every reader and the server: `VALUE("1,5")` and `COUNTIF(A:A;">1,5")` see 1.5, `="Toplam: "&1,5` is `Toplam: 1,5`, `TEXT(A1;"#.##0,00")` uses Turkish format codes, `DATEVALUE("30 Kasım 2026")` works, `UPPER("istanbul")` is `İSTANBUL`, `"IŞIK"="ışık"`, and SORT orders text with a Turkish collator (details under [Localisation primitives](#localisation-primitives)). With the default `en-US` nothing changes.
 
 `strings` replaces messages over the locale's table, by part: `sheet.strings = { grid: { … }, toolbar: { … } }`. `enStrings` and `trStrings` are exported (both typed `SpreadsheetStrings`) to start from. A message is text with `{name}` placeholders, or plural forms `{ one, other }` chosen with `Intl.PluralRules`. `<y11n-toolbar>` follows its target grid's `locale` and `strings` (re-read on the grid's `locale-change` event) unless it has its own. A locale added with `defineLocale()` gets English messages unless `strings` gives others.
 
@@ -371,6 +371,10 @@ canonicalizeFormula('=IF(A1>0,1,2)', tr)   // problems: a comma that cannot be a
 - numbers become Turkish text in `&` and text functions (`"Toplam: "&1.5` is `Toplam: 1,5`); TEXT takes Turkish format codes (`TEXT(1234.5, "#.##0,00")` is `1.234,50`); FIXED and DOLLAR write `1.234,50` and `₺1.234,50`
 - DATEVALUE and date text read `30.11.2026`, `30/11/26` and `30 Kasım 2026` instead of US dates
 - UPPER, LOWER and PROPER use Turkish casing (`UPPER("istanbul")` is `İSTANBUL`), and SORT and SORTBY the Turkish alphabet (`ç` after `c`, `ı` before `i`)
+- text compares with Turkish case folding in `=`, lookups, criteria and wildcards (`"IŞIK"="ışık"` is TRUE; `I` is the capital of `ı`, `İ` of `i`); sheet and defined names fold the same in every workbook
+- ARRAYTOTEXT and arrays joined with `&` separate values with `; `, and ARRAYTOTEXT's strict form uses `{1\2;3\4}`
+
+Not yet: TEXT's date and percent codes stay the English ones (`YYYY`, `MM`, `0%`) in tr; Turkish Excel's `GG.AA.YYYY` codes are a later addition. AM/PM markers are not translated.
 
 Stored values, display values and the formulas themselves stay canonical; only text that formulas build or read changes.
 
