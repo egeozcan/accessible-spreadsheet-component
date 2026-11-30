@@ -86,6 +86,17 @@ function matches(values: Cell[], condition: ConditionalFormatCondition): number[
   return values.map((_, i) => i).filter((i) => evaluator.resultFor(i, 0) !== null);
 }
 
+describe('text comparisons in rules', () => {
+  // Highlights must not depend on the browser's language: co-editors and a
+  // server have to agree on them, so text is compared in a fixed order
+  it('compares text in a fixed order that ignores case as the engine does', () => {
+    const values: Cell[] = ['Çorum', 'Ankara', 'İSTANBUL', 'istanbul', 'Zonguldak'];
+    expect(matches(values, { type: 'cellValue', operator: 'greaterThan', value: 'M' })).toEqual([0, 4]);
+    expect(matches(values, { type: 'cellValue', operator: 'equal', value: 'istanbul' })).toEqual([2, 3]);
+    expect(matches(values, { type: 'cellValue', operator: 'between', value: 'a', value2: 'j' })).toEqual([1, 2, 3]);
+  });
+});
+
 describe('normalizeConditionalRule', () => {
   it('normalizes the range and keeps only the visual format properties', () => {
     const r = normalizeConditionalRule(

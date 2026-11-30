@@ -25,7 +25,7 @@ import {
 } from '../types.js';
 import { foldCase } from '../engine/values.js';
 import { adjustFormulaForStructureChange, shiftFormulaReferences, type StructureChange } from './references.js';
-import { compareSortValues, type SortValue } from './sort.js';
+import { compareSortValues, FOLDED_TEXT_ORDER, type SortValue } from './sort.js';
 
 /** Where the evaluator reads cell values from. */
 export interface ConditionalFormatSource {
@@ -632,6 +632,14 @@ function textOf(value: SortValue): string {
   }
 }
 
+/**
+ * Order of a cell value and an operand. Text is compared in a fixed order, not
+ * the browser's, so every co-editor (and a server) sees the same highlights.
+ */
+function compare(a: SortValue, b: SortValue): number {
+  return compareSortValues(a, b, 'ascending', FOLDED_TEXT_ORDER);
+}
+
 function isBlank(value: SortValue): boolean {
   return value.kind === 'blank' || (value.kind === 'text' && value.value.trim() === '');
 }
@@ -883,13 +891,13 @@ export class ConditionalFormatEvaluator {
           const b = this._operand(rule, c.value2 as ConditionalOperand, row, col);
           if (b.kind !== a.kind) return false;
           if (value.kind !== a.kind) return c.operator === 'notBetween';
-          const [lo, hi] = compareSortValues(a, b) <= 0 ? [a, b] : [b, a];
-          const inside = compareSortValues(value, lo) >= 0 && compareSortValues(value, hi) <= 0;
+          const [lo, hi] = compare(a, b) <= 0 ? [a, b] : [b, a];
+          const inside = compare(value, lo) >= 0 && compare(value, hi) <= 0;
           return c.operator === 'between' ? inside : !inside;
         }
         // Values of different kinds (a number and text) are never equal and have no order
         if (value.kind !== a.kind) return c.operator === 'notEqual';
-        const cmp = compareSortValues(value, a);
+        const cmp = compare(value, a);
         switch (c.operator) {
           case 'greaterThan':
             return cmp > 0;
