@@ -1,0 +1,21 @@
+/** Turkish messages. */
+import type { SpreadsheetStrings } from './strings.js';
+import { gridTr } from './ns/grid.js';
+import { toolbarTr } from './ns/toolbar.js';
+import { conditionalTr } from './ns/conditional.js';
+import { conditionalDialogTr } from './ns/conditionalDialog.js';
+import { nameManagerTr } from './ns/nameManager.js';
+import { sheetTabsTr } from './ns/sheetTabs.js';
+import { formulaBarTr } from './ns/formulaBar.js';
+import { sheetNamesTr } from './ns/sheetNames.js';
+
+export const trStrings: SpreadsheetStrings = {
+  grid: gridTr,
+  toolbar: toolbarTr,
+  conditional: conditionalTr,
+  conditionalDialog: conditionalDialogTr,
+  nameManager: nameManagerTr,
+  sheetTabs: sheetTabsTr,
+  formulaBar: formulaBarTr,
+  sheetNames: sheetNamesTr,
+};

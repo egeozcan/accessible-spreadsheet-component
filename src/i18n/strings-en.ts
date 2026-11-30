@@ -1,0 +1,21 @@
+/** English messages: exactly the text the grid showed before localisation. */
+import type { SpreadsheetStrings } from './strings.js';
+import { gridEn } from './ns/grid.js';
+import { toolbarEn } from './ns/toolbar.js';
+import { conditionalEn } from './ns/conditional.js';
+import { conditionalDialogEn } from './ns/conditionalDialog.js';
+import { nameManagerEn } from './ns/nameManager.js';
+import { sheetTabsEn } from './ns/sheetTabs.js';
+import { formulaBarEn } from './ns/formulaBar.js';
+import { sheetNamesEn } from './ns/sheetNames.js';
+
+export const enStrings: SpreadsheetStrings = {
+  grid: gridEn,
+  toolbar: toolbarEn,
+  conditional: conditionalEn,
+  conditionalDialog: conditionalDialogEn,
+  nameManager: nameManagerEn,
+  sheetTabs: sheetTabsEn,
+  formulaBar: formulaBarEn,
+  sheetNames: sheetNamesEn,
+};
