@@ -1,7 +1,7 @@
 import { LitElement, html, css, nothing, svg } from 'lit';
 import { customElement, property, state, query } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
-import { styleMap } from 'lit/directives/style-map.js';
+import { inlineStyle } from './directives/inline-style.js';
 import {
   type CellCoord,
   type CellData,
@@ -3194,7 +3194,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /**
-   * Convert CellFormat to inline styles for styleMap. `conditional` is the
+   * Convert CellFormat to inline styles for inlineStyle. `conditional` is the
    * style of the conditional-format rules that apply to the cell, merged over
    * its own format for display only.
    */
@@ -3411,7 +3411,7 @@ export class Y11nSpreadsheet extends LitElement {
         ? html`<span
             class="ls-cf-bar ${bar.negative ? 'negative' : ''}"
             aria-hidden="true"
-            style=${styleMap({
+            style=${inlineStyle({
               left: percent(bar.start),
               width: percent(bar.size),
               ...(bar.color ? { 'background-color': bar.color } : {}),
@@ -3419,7 +3419,7 @@ export class Y11nSpreadsheet extends LitElement {
           ></span>`
         : nothing}
       ${cf.scale !== undefined
-        ? html`<span class="ls-cf-meter" aria-hidden="true" style="width: ${percent(cf.scale)}"></span>`
+        ? html`<span class="ls-cf-meter" aria-hidden="true" style=${inlineStyle({ width: percent(cf.scale) })}></span>`
         : nothing}
       ${cf.icon
         ? html`<span class="ls-cf-icon" aria-hidden="true">${conditionalIcon(cf.icon.set, cf.icon.index)}</span>`
@@ -5168,7 +5168,7 @@ export class Y11nSpreadsheet extends LitElement {
         role="dialog"
         aria-modal="true"
         aria-label="Values in ${title}"
-        style=${styleMap(this._getFilterMenuStyle(col, row))}
+        style=${inlineStyle(this._getFilterMenuStyle(col, row))}
         @keydown="${this._handleArrayCardKeydown}"
       >
         <div class="ls-array-card-head">
@@ -5551,11 +5551,11 @@ export class Y11nSpreadsheet extends LitElement {
    * where `_ensureCellVisible` scrolls a row to), and the browser's own
    * focus scrolling keeps cells out from under the sticky parts.
    */
-  private _scrollPadding(): string {
-    return (
-      `scroll-padding-top: calc(var(--_cell-height) * ${1 + this._visibleIndex(this._frozenRowCount)}); ` +
-      `scroll-padding-left: ${this._stickyLeft(this._frozenColCount)};`
-    );
+  private _scrollPadding(): Record<string, string> {
+    return {
+      'scroll-padding-top': `calc(var(--_cell-height) * ${1 + this._visibleIndex(this._frozenRowCount)})`,
+      'scroll-padding-left': this._stickyLeft(this._frozenColCount),
+    };
   }
 
   /** CSS for a frozen row's sticky top offset: below the header and the (visible) frozen rows above it. */
@@ -8302,7 +8302,7 @@ export class Y11nSpreadsheet extends LitElement {
     const clipLeft = col < this._frozenColCount ? 0 : Math.max(0, headerWidth + this._frozenWidth - left);
     if (clipTop > 0 || clipLeft > 0) styles['clip-path'] = `inset(${clipTop}px 0 0 ${clipLeft}px)`;
 
-    // Inherit cell formatting into the editor (via styleMap for safety)
+    // Inherit cell formatting into the editor (via inlineStyle for safety)
     const fmtStyles = this._getCellStyles(row, col);
     for (const [k, v] of Object.entries(fmtStyles)) {
       if (!['justify-content', 'background-color', 'align-items', 'white-space', 'overflow-wrap'].includes(k)) {
@@ -9104,7 +9104,7 @@ export class Y11nSpreadsheet extends LitElement {
           <input
             id="editor"
             part="editor"
-            style=${styleMap(this._getEditorStyle())}
+            style=${inlineStyle(this._getEditorStyle())}
             .value="${this._editValue}"
             @input="${this._handleEditorInput}"
             @keydown="${this._handleEditorKeydown}"
@@ -9118,7 +9118,7 @@ export class Y11nSpreadsheet extends LitElement {
                 id="editor-error"
                 class="ls-validation-message"
                 part="validation-message"
-                style=${styleMap(this._getValidationMessageStyle())}
+                style=${inlineStyle(this._getValidationMessageStyle())}
               >${this._validationMessage}</div>`
             : nothing}
           ${this._findOpen ? this._renderFindBar() : nothing}
@@ -9162,7 +9162,11 @@ export class Y11nSpreadsheet extends LitElement {
             aria-colcount="${this.cols + 1}"
             aria-readonly="${this.readOnly}"
             aria-multiselectable="true"
-            style="--cols: ${this.cols}; grid-template-columns: ${this._gridTemplateColumns()}; ${this._scrollPadding()}"
+            style=${inlineStyle({
+              '--cols': String(this.cols),
+              'grid-template-columns': this._gridTemplateColumns(),
+              ...this._scrollPadding(),
+            })}
             tabindex="-1"
             @keydown="${this._handleGridKeydown}"
             @scroll="${this._handleScroll}"
@@ -9277,7 +9281,7 @@ export class Y11nSpreadsheet extends LitElement {
         role="dialog"
         aria-modal="true"
         aria-label="Filter ${name}"
-        style=${styleMap(this._getFilterMenuStyle(col, filter.range.start.row))}
+        style=${inlineStyle(this._getFilterMenuStyle(col, filter.range.start.row))}
         @keydown="${this._handleFilterMenuKeydown}"
       >
         <div class="ls-filter-row">
@@ -9363,7 +9367,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _renderColumnSpacer(size: number) {
-    return html`<div style="grid-column: span ${size};"></div>`;
+    return html`<div style=${inlineStyle({ 'grid-column': `span ${size}` })}></div>`;
   }
 
   private _renderHeaderRow(cols: number[]) {
@@ -9386,7 +9390,7 @@ export class Y11nSpreadsheet extends LitElement {
           (c) => html`
             <div
               class="ls-col-header ${c >= range.start.col && c <= range.end.col ? 'in-selection' : ''} ${this._frozenClasses(-1, c)}"
-              style=${c < this._frozenColCount ? `left: ${this._stickyLeft(c)}` : nothing}
+              style=${inlineStyle(c < this._frozenColCount ? { left: this._stickyLeft(c) } : {})}
               role="columnheader"
               aria-colindex="${c + 2}"
               aria-label="Column ${colToLetter(c)}"
@@ -9427,7 +9431,7 @@ export class Y11nSpreadsheet extends LitElement {
         (seg) => seg.key,
         (seg) =>
           seg.gap > 0
-            ? html`<div style="grid-column: 1 / -1; height: ${seg.gap}px;"></div>`
+            ? html`<div style=${inlineStyle({ 'grid-column': '1 / -1', height: `${seg.gap}px` })}></div>`
             : this._renderRow(seg.row, cols)
       )}
     `;
@@ -9476,7 +9480,7 @@ export class Y11nSpreadsheet extends LitElement {
         data-col="${c}"
         data-key="${key}"
         tabindex="${isActive ? 0 : -1}"
-        style=${styleMap(cellStyles)}
+        style=${inlineStyle(cellStyles)}
         @pointerdown="${this._handleCellPointerDown}"
         @dblclick="${this._handleCellDblClick}"
       >
@@ -9527,7 +9531,7 @@ export class Y11nSpreadsheet extends LitElement {
       <div class="ls-row" role="row" aria-rowindex="${row + 2}">
         <div
           class="ls-row-header ${inSelection ? 'in-selection' : ''} ${filteredRow ? 'filtered-row' : ''} ${this._frozenClasses(row, -1)}"
-          style=${row < this._frozenRowCount ? `top: ${this._stickyTop(row)}` : nothing}
+          style=${inlineStyle(row < this._frozenRowCount ? { top: this._stickyTop(row) } : {})}
           role="rowheader"
           aria-colindex="1"
           aria-label="Row ${row + 1}"

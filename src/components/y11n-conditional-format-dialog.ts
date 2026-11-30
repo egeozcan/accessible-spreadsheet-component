@@ -1,7 +1,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
-import { styleMap } from 'lit/directives/style-map.js';
+import { inlineStyle } from '../directives/inline-style.js';
 import type {
   ConditionalComparison,
   ConditionalDatePeriod,
@@ -735,18 +735,18 @@ export class Y11nConditionalFormatDialog extends LitElement {
     const c = rule.condition;
     if (c.type === 'colorScale') {
       const colors = [c.min.color, ...(c.mid ? [c.mid.color] : []), c.max.color].join(', ');
-      return html`<span class="swatch" aria-hidden="true" style="background: linear-gradient(90deg, ${colors})"></span>`;
+      return html`<span class="swatch" aria-hidden="true" style=${inlineStyle({ background: `linear-gradient(90deg, ${colors})` })}></span>`;
     }
     if (c.type === 'dataBar') {
       return html`<span class="swatch" aria-hidden="true"
-        ><span class="swatch-bar" style=${styleMap(c.color ? { background: c.color } : {})}></span
+        ><span class="swatch-bar" style=${inlineStyle(c.color ? { background: c.color } : {})}></span
       ></span>`;
     }
     if (c.type === 'iconSet') {
       const top = ICON_SET_LABELS[c.icons].length - 1;
       return html`<span class="swatch" aria-hidden="true">${conditionalIcon(c.icons, c.reverse ? 0 : top)}</span>`;
     }
-    return html`<span class="swatch" aria-hidden="true" style=${styleMap(styleCss(rule.format))}>Aa</span>`;
+    return html`<span class="swatch" aria-hidden="true" style=${inlineStyle(styleCss(rule.format))}>Aa</span>`;
   }
 
   private _renderList() {
@@ -1097,7 +1097,7 @@ export class Y11nConditionalFormatDialog extends LitElement {
               )}
             </select>
           </label>
-          <span class="preview" aria-hidden="true" style=${styleMap(styleCss(styleFrom(draft)))}>AaBbCc 123</span>
+          <span class="preview" aria-hidden="true" style=${inlineStyle(styleCss(styleFrom(draft)))}>AaBbCc 123</span>
         </div>
         ${custom
           ? html`

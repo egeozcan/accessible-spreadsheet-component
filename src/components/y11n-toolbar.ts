@@ -1,6 +1,7 @@
 import { LitElement, html, css, nothing, svg, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
+import { inlineStyle } from '../directives/inline-style.js';
 import type { CellFormat, ConditionalFormatPreset, NumberFormatOptions, SelectionRange } from '../types.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
 
@@ -1293,7 +1294,7 @@ export class Y11nToolbar extends LitElement {
       case 'textColor':
         return html`<div class="tip color-wrapper ${d ? 'disabled' : ''}" title="${d ? 'Text color' : nothing}">
           <div class="color-swatch" aria-hidden="true">
-            A<span class="indicator" style="background-color: ${this.textColor || 'currentColor'}"></span>
+            A<span class="indicator" style=${inlineStyle({ 'background-color': this.textColor || 'currentColor' })}></span>
           </div>
           <input
             type="color"
@@ -1308,7 +1309,7 @@ export class Y11nToolbar extends LitElement {
       case 'backgroundColor':
         return html`<div class="tip color-wrapper ${d ? 'disabled' : ''}" title="${d ? 'Background color' : nothing}">
           <div class="color-swatch" aria-hidden="true">
-            <span class="indicator fill" style="background-color: ${this.backgroundColor || 'transparent'}"></span>
+            <span class="indicator fill" style=${inlineStyle({ 'background-color': this.backgroundColor || 'transparent' })}></span>
           </div>
           <input
             type="color"

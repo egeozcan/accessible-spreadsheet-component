@@ -1,4 +1,5 @@
 import { css, html, svg, type TemplateResult } from 'lit';
+import { inlineStyle } from '../directives/inline-style.js';
 import type { ConditionalIconSetName } from '../types.js';
 
 /**
@@ -98,6 +99,6 @@ export function conditionalIcon(set: ConditionalIconSetName, index: number): Tem
     height="14"
     aria-hidden="true"
     focusable="false"
-    style="--cf-icon-color: ${color}"
+    style=${inlineStyle({ '--cf-icon-color': color })}
   >${shape}</svg>`;
 }

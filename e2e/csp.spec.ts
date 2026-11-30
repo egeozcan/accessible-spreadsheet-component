@@ -1,0 +1,77 @@
+import { test, expect } from '@playwright/test';
+
+/**
+ * A host with a strict Content-Security-Policy (`style-src 'self'`, no
+ * `'unsafe-inline'`) refuses every `style="…"` attribute, so inline styles
+ * must be set through the CSSOM (`styleMap`). The Vite dev server injects
+ * `<style>` tags and sends no CSP, so `scripts/csp-server.mjs` (a webServer in
+ * playwright.config.ts) builds `e2e/csp/` for production and serves it with
+ * the header.
+ */
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self'";
+const ORIGIN = 'http://localhost:4174';
+
+test.describe('Strict Content-Security-Policy', () => {
+  test('renders the grid, toolbar, conditional formats and sheet tabs without a violation', async ({ page }) => {
+    await page.addInitScript(() => {
+      const seen: string[] = [];
+      (window as unknown as { __cspViolations: string[] }).__cspViolations = seen;
+      document.addEventListener('securitypolicyviolation', (e) =>
+        seen.push(`${e.violatedDirective} ${(e.target as Element)?.nodeName ?? ''} ${e.sample}`)
+      );
+    });
+    const consoleErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error' && /Content Security Policy/i.test(msg.text())) consoleErrors.push(msg.text());
+    });
+
+    const response = await page.goto(ORIGIN + '/');
+    expect(response?.headers()['content-security-policy']).toBe(CSP);
+
+    const grid = page.locator('y11n-spreadsheet').locator('[role="grid"]');
+    await expect(grid).toBeVisible();
+    // Rows render, with their cells
+    await expect(page.locator('y11n-spreadsheet').locator('[role="row"]').nth(5)).toBeVisible();
+    await expect(page.locator('y11n-spreadsheet').locator('[data-row="1"][data-col="0"]')).toHaveText(/7/);
+    const box = await grid.boundingBox();
+    expect(box?.width ?? 0).toBeGreaterThan(0);
+    expect(box?.height ?? 0).toBeGreaterThan(0);
+
+    // What the bound styles do took effect: column B is 140px wide, the frozen column sticks
+    const widthB = await page
+      .locator('y11n-spreadsheet')
+      .locator('[data-row="1"][data-col="1"]')
+      .evaluate((el) => el.getBoundingClientRect().width);
+    expect(Math.round(widthB)).toBe(140);
+    const left = await page
+      .locator('y11n-spreadsheet')
+      .locator('[data-row="0"][data-col="0"]')
+      .evaluate((el) => getComputedStyle(el).left);
+    expect(left).not.toBe('auto');
+
+    // Conditional formats (bars, meters, icons), the sheet tabs and the toolbar are there
+    await expect(page.locator('y11n-spreadsheet').locator('.ls-cf-bar').first()).toBeAttached();
+    await expect(page.locator('y11n-spreadsheet').locator('.ls-cf-meter').first()).toBeAttached();
+    await expect(page.locator('y11n-spreadsheet').locator('.ls-cf-icon').first()).toBeAttached();
+    await expect(page.locator('y11n-spreadsheet').locator('[role="tab"]')).toHaveCount(2);
+    await expect(page.locator('y11n-toolbar').locator('.indicator').first()).toBeAttached();
+
+    // The rule manager lists the rules with their swatches
+    await page.locator('y11n-spreadsheet').evaluate((el) =>
+      (el as unknown as { openConditionalFormatManager(): void }).openConditionalFormatManager()
+    );
+    await expect(page.locator('y11n-spreadsheet').locator('[role="dialog"]').first()).toBeVisible();
+    await expect(page.locator('y11n-spreadsheet').locator('.swatch').first()).toBeAttached();
+
+    // Scroll so the virtual-scroll spacers change
+    await grid.evaluate((el) => {
+      el.scrollTop = 2000;
+      el.scrollLeft = 1500;
+    });
+    await page.waitForTimeout(200);
+
+    const violations = await page.evaluate(() => (window as unknown as { __cspViolations: string[] }).__cspViolations);
+    expect(violations).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
+});

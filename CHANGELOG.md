@@ -88,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The grid, toolbar, sheet tabs and rule manager work under a strict Content-Security-Policy (`style-src 'self'` without `'unsafe-inline'`). Their inline styles (column widths, frozen panes, virtual-scroll spacers, cell formats, conditional-format bars, meters and icons, color indicators, the tab drop indicator) were set as `style` attributes, which such a policy refuses, so the grid collapsed into one column. They are now set through the CSSOM.
 - Saved data can no longer crash the grid: a number format with `decimals` outside 0..20 is clamped instead of throwing during recalculation, and a formula with a very long operator chain (`=1+1+1+…`, tens of thousands deep) or over 8192 characters is `#ERROR!` instead of overflowing the stack.
 - Selected cells with a background color of their own (from a format, and now from a conditional format) show the selection tint over the fill. The inline background used to hide it, leaving only the active cell's outline.
 

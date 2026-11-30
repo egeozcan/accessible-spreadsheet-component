@@ -2,6 +2,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import type { PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
+import { inlineStyle } from '../directives/inline-style.js';
 import { MAX_SHEET_NAME_LENGTH, validateSheetName } from '../utils/sheet-names.js';
 
 /** Detail for the `sheet-select` event: the sheet to switch to. */
@@ -1265,7 +1266,7 @@ export class Y11nSheetTabs extends LitElement {
           : nothing}
         ${this._dropX === null
           ? nothing
-          : html`<div class="drop-indicator" aria-hidden="true" style="left: ${this._dropX}px"></div>`}
+          : html`<div class="drop-indicator" aria-hidden="true" style=${inlineStyle({ left: `${this._dropX}px` })}></div>`}
         <div class="sr-only" role="status">${this._status}</div>
       </div>
     `;

@@ -32,6 +32,7 @@ src/
   components/conditional-icons.ts   # Icon-set SVGs + the styles any component rendering them must include
   components/y11n-sheet-tabs.ts     # Sheet tab list; holds no sheets, fires sheet-select/add/rename/remove/move
   components/y11n-name-manager.ts   # Defined-names dialog; holds no names, fires name-save/remove/go/close
+  directives/inline-style.ts        # inlineStyle(): styleMap that sets styles only through the CSSOM (strict CSP)
   controllers/selection-manager.ts  # Selection state (Lit ReactiveController)
   controllers/clipboard-manager.ts  # Copy/cut/paste via Clipboard API + TSV
   engine/parser.ts                  # Formula tokenizer + recursive descent parser (text -> AST)
@@ -74,6 +75,8 @@ src/
 - **User writes**: every user batch (edit, paste, cut, clear, fill) goes through `_vetUserBatch()`, which drops `CellData.readOnly` cells and values rejected by `validateCell`, then fires the cancelable `before-change`. Route new user write paths through it. Values the user *types* (inline editor, formula bar, Ctrl+Enter) go through `_interpretInput()` first, which turns `15%`-style input into a number plus a number format; pastes, fills and API calls don't. The editor and formula bar start from `_editTextFor(cell)`, not `rawValue`, so percent/date cells edit as displayed.
 - **Selection**: anchor/head range plus an optional active-cell override (`SelectionManager._active`) so whole-row/column selections keep the active cell in place. Read the active cell via `activeCell`, never `head`.
 
+- **Inline styles**: hosts may serve `style-src 'self'` without `'unsafe-inline'`, which refuses any `style` attribute set as text. Bind inline styles only as `style=${inlineStyle({...})}` (`directives/inline-style.ts`), never `style="…${x}…"`, `style=${string}` or Lit's `styleMap` (it writes its first render with `setAttribute`). `src/__tests__/inline-style.test.ts` scans the sources for these, and `e2e/csp.spec.ts` renders the grid under that CSP (a production build of `e2e/csp/`, served by `scripts/csp-server.mjs`; add new styled features to that page).
+
 - **Modals**: every dialog or popup that takes over interaction (filter menu, Paste Special, rule manager, name manager, values popup, delete confirmations) has `aria-modal="true"`, traps Tab and Shift+Tab (wrapping at its ends), closes on Escape and returns focus to what opened it. New ones must too.
 
 ## Code style
@@ -90,7 +93,7 @@ src/
 
 - **Unit tests**: Vitest, files in `src/**/__tests__/*.test.ts`
 - **E2E tests**: Playwright, files in `e2e/*.spec.ts` plus `e2e/fixtures.ts` for helpers
-- Playwright runs against the Vite dev server on port 5173
+- Playwright runs against the Vite dev server on port 5173, and `csp.spec.ts` against a production build served with a strict CSP on port 4174 (`scripts/csp-server.mjs`)
 - E2E tests use shadow DOM piercing via Lit's locator patterns
 - Run `npx playwright install` if browsers aren't installed
 

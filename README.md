@@ -49,6 +49,8 @@ Lit is a peer dependency:
 npm install lit
 ```
 
+The components work under a strict Content-Security-Policy (`style-src 'self'` without `'unsafe-inline'`): they set inline styles only through the CSSOM, never as `style` attributes.
+
 ## Quick start
 
 ```html
@@ -1192,6 +1194,8 @@ src/
     conditional-icons.ts            # Icon-set icons (SVG)
     y11n-sheet-tabs.ts              # Sheet tab bar (switch, add, rename, delete, reorder)
     y11n-name-manager.ts            # Name manager dialog; holds no names, fires name-save/name-remove/name-go/name-close
+  directives/
+    inline-style.ts                 # inlineStyle: styleMap that never writes a style attribute (strict CSP)
   controllers/
     selection-manager.ts            # Selection state (Lit ReactiveController)
     clipboard-manager.ts            # Clipboard operations (TSV + HTML formats)
@@ -1209,7 +1213,7 @@ src/
     input-parse.ts                  # Recognises typed percentages, currency, dates and times
     series.ts                       # Fill-handle series (numbers, dates, day/month names, numbered text)
   __tests__/                        # Unit tests colocated with source
-e2e/                                # Playwright E2E tests
+e2e/                                # Playwright E2E tests (e2e/csp/: the page csp.spec.ts serves under a strict CSP)
 stories/
   guides/                           # Getting Started pages (MDX)
   examples/                         # One file per example: what a story runs and what its Code panel shows

@@ -31,6 +31,13 @@ export default defineConfig({
       reuseExistingServer: !process.env.CI,
     },
     {
+      // Production build of e2e/csp/ served with a strict CSP, for csp.spec.ts
+      command: 'node scripts/csp-server.mjs 4174',
+      port: 4174,
+      reuseExistingServer: !process.env.CI,
+      timeout: 60_000,
+    },
+    {
       command: 'npx storybook dev -p 6006 --no-open',
       port: 6006,
       reuseExistingServer: !process.env.CI,
