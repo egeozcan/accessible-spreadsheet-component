@@ -59,9 +59,9 @@ test.describe('co-editing through a sequencer', () => {
     for (const grid of ['a', 'b'] as const) {
       expect(await raw(page, grid, '1:0')).toBe('');
       expect(await raw(page, grid, '2:0')).toBe('Ink');
-      expect(await raw(page, grid, '4:1')).toBe('=SUM(B2:B3)');
+      expect(await raw(page, grid, '5:1')).toBe('=SUM(B2:B4)');
     }
-    await expect(cell(page, 'b', 4, 1)).toHaveText('37');
+    await expect(cell(page, 'b', 5, 1)).toHaveText('37');
     await converged(page);
   });
 
