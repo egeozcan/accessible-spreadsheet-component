@@ -210,16 +210,29 @@ describe('Unicode defined names', () => {
 });
 
 describe('the engine is locale-free', () => {
-  it('has no toLocale…, Intl. or localeCompare in src/engine', () => {
+  // The calculation locale's casing and collation, with the workbook's fixed tag: the only uses allowed
+  const CALC_LOCALE_LINES = [
+    "upper: (s: string) => s.toLocaleUpperCase('tr'),",
+    "lower: (s: string) => s.toLocaleLowerCase('tr'),",
+    'if (Intl.Collator.supportedLocalesOf([tag]).length === 0) return null;',
+    "return new Intl.Collator(tag, { sensitivity: 'accent' }).compare;",
+  ];
+
+  it('has no toLocale…, Intl. or localeCompare in src/engine outside the calcLocale lines of calc-locale.ts', () => {
     const sources = import.meta.glob<string>('../*.ts', { eager: true, query: '?raw', import: 'default' });
     expect(Object.keys(sources).length).toBeGreaterThan(5);
     const found: string[] = [];
+    const allowed: string[] = [];
     for (const [file, text] of Object.entries(sources)) {
       text.split('\n').forEach((line, i) => {
-        if (/toLocale|Intl\.|localeCompare/.test(line)) found.push(`${file}:${i + 1}: ${line.trim()}`);
+        if (!/toLocale|Intl\.|localeCompare/.test(line)) return;
+        if (file === '../calc-locale.ts' && CALC_LOCALE_LINES.includes(line.trim())) allowed.push(line.trim());
+        else found.push(`${file}:${i + 1}: ${line.trim()}`);
       });
     }
     expect(found).toEqual([]);
+    // Each allowed line once, so the list cannot outlive the code
+    expect(allowed).toEqual(CALC_LOCALE_LINES);
   });
 
   it('TEXT groups thousands as en-US formatting did', () => {

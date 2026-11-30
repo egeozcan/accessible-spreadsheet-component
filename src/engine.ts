@@ -106,7 +106,8 @@ export {
 export type { StructureChange, ReferenceScope } from './utils/references.js';
 export { listToFormula, arrayToFormula, listItemsOf, listToText, parseListText, looksLikeList } from './utils/list.js';
 export type { ListItem } from './utils/list.js';
-export { validateSheetName, nextSheetName, MAX_SHEET_NAME_LENGTH } from './utils/sheet-names.js';
+export { validateSheetName, sheetNameProblem, sheetNameMessage, nextSheetName, MAX_SHEET_NAME_LENGTH } from './utils/sheet-names.js';
+export type { SheetNameProblem, SheetNameMessages } from './utils/sheet-names.js';
 export { compareSortValues, sortValueOf, FOLDED_TEXT_ORDER } from './utils/sort.js';
 export type { SortValue, TextOrder } from './utils/sort.js';
 export { parseInput, parseLocalInput, canonicalLiteral } from './utils/input-parse.js';

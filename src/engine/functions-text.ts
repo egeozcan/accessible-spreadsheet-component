@@ -8,7 +8,17 @@ import {
   findSegment,
   wildcardSegments,
 } from './functions.js';
-import { RangeValue, flattenDeep, foldCase, isErrorCode, toBoolean, toNumber, toText } from './values.js';
+import {
+  RangeValue,
+  calcConventions,
+  flattenDeep,
+  foldText,
+  isErrorCode,
+  localNumberText,
+  toBoolean,
+  toNumber,
+  toText,
+} from './values.js';
 
 /** Excel's longest cell text; ARRAYTOTEXT stops building past it. */
 const MAX_TEXT = 32767;
@@ -71,12 +81,12 @@ function search(findV: unknown, withinV: unknown, startV: unknown): number {
   if (from < 1 || from > Math.max(within.length, 1)) throw new Error('#VALUE!');
   const tokens = compileWildcard(find);
   if (!tokens) {
-    const at = foldCase(within).indexOf(foldCase(find), from - 1);
+    const at = foldText(within).indexOf(foldText(find), from - 1);
     if (at < 0) throw new Error('#VALUE!');
     return at + 1;
   }
   // One code point at a time, as the pattern is folded
-  return wildcardSearch(tokens, [...within].map(foldCase), from - 1) + 1;
+  return wildcardSearch(tokens, [...within].map(foldText), from - 1) + 1;
 }
 
 /** FIND: case-sensitive, literal; 1-based position or #VALUE!. */
@@ -105,8 +115,8 @@ function occurrences(text: string, delim: string, ignoreCase: boolean, matchEnd:
   if (delim === '') {
     for (let p = 0; p <= text.length; p++) found.push({ pos: p, len: 0 });
   } else {
-    const hay = ignoreCase ? foldCase(text) : text;
-    const needle = ignoreCase ? foldCase(delim) : delim;
+    const hay = ignoreCase ? foldText(text) : text;
+    const needle = ignoreCase ? foldText(delim) : delim;
     for (let p = hay.indexOf(needle); p !== -1; p = hay.indexOf(needle, p + needle.length)) {
       found.push({ pos: p, len: needle.length });
     }
@@ -159,7 +169,13 @@ function fixedParts(value: unknown, decimalsArg: unknown, noCommas: boolean) {
   const rounded = roundDigits(n, decimals);
   const [intPart, frac] = Math.abs(rounded).toFixed(Math.max(decimals, 0)).split('.');
   const grouped = noCommas ? intPart : intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return { negative: rounded < 0 && /[1-9]/.test(intPart + (frac ?? '')), body: frac === undefined ? grouped : `${grouped}.${frac}` };
+  const body = frac === undefined ? grouped : `${grouped}.${frac}`;
+  // In the calculation locale's separators (Turkish 1.234,50)
+  const conventions = calcConventions();
+  return {
+    negative: rounded < 0 && /[1-9]/.test(intPart + (frac ?? '')),
+    body: conventions.canonical ? body : localNumberText(body, conventions.locale),
+  };
 }
 
 /** Text of a number as a plain scalar or array element (booleans are TRUE/FALSE). */
@@ -202,13 +218,14 @@ export function registerTextBuiltins(reg: Registrar): void {
 
   def('EXACT', 'tt', (_ctx, a, b) => textOf(a) === textOf(b));
 
-  // Capital letter at the start of each word (a run of letters), lower case elsewhere
+  // Capital letter at the start of each word (a run of letters), lower case elsewhere, in the calculation locale's casing
   def('PROPER', 't', (_ctx, value) => {
+    const { upper, lower } = calcConventions();
     let out = '';
     let inWord = false;
     for (const ch of textOf(value)) {
       const letter = /\p{L}/u.test(ch);
-      out += letter ? (inWord ? ch.toLowerCase() : ch.toUpperCase()) : ch;
+      out += letter ? (inWord ? lower(ch) : upper(ch)) : ch;
       inWord = letter;
     }
     return out;
@@ -329,6 +346,7 @@ export function registerTextBuiltins(reg: Registrar): void {
     'an',
     (_ctx, value, format) => {
       const strict = format !== undefined && Math.trunc(toNumber(format)) === 1;
+      const conventions = calcConventions();
       if (!(value instanceof RangeValue)) return arrayCell(value, strict);
       if (strict) {
         const rows: string[] = [];
@@ -341,9 +359,10 @@ export function registerTextBuiltins(reg: Registrar): void {
             if (size > MAX_TEXT) throw new Error('#VALUE!'); // stop before building gigabytes
             parts.push(cell);
           }
-          rows.push(parts.join(','));
+          // In the calculation's formula syntax (tr `{1\2;3\4}`)
+          rows.push(parts.join(conventions.canonical ? ',' : conventions.locale.formula.arrayCol));
         }
-        return `{${rows.join(';')}}`;
+        return `{${rows.join(conventions.canonical ? ';' : conventions.locale.formula.arrayRow)}}`;
       }
       const parts: string[] = [];
       let size = 0;
@@ -353,7 +372,8 @@ export function registerTextBuiltins(reg: Registrar): void {
         if (size > MAX_TEXT) throw new Error('#VALUE!');
         parts.push(cell);
       }
-      return parts.join(', ');
+      // tr `1,5; 2`: the comma is the decimal separator
+      return parts.join(conventions.listSeparator);
     },
     { arity: [1, 2] }
   );
@@ -376,7 +396,14 @@ export function registerTextBuiltins(reg: Registrar): void {
     'nn',
     (_ctx, value, decimals) => {
       const parts = fixedParts(value, decimals, false);
-      return parts.negative ? `($${parts.body})` : `$${parts.body}`;
+      const { canonical, locale } = calcConventions();
+      if (canonical) return parts.negative ? `($${parts.body})` : `$${parts.body}`;
+      // The locale's currency symbol where its currency formats put it, with a minus sign as they write it (-₺1.234,50)
+      const symbol = locale.currency.symbol;
+      const placement = /\p{L}/u.test(symbol) ? locale.currency.alphabetic : locale.currency.sign;
+      const space = placement.space ? '\u00a0' : '';
+      const text = placement.position === 'before' ? `${symbol}${space}${parts.body}` : `${parts.body}${space}${symbol}`;
+      return parts.negative ? `-${text}` : text;
     },
     { arity: [1, 2] }
   );

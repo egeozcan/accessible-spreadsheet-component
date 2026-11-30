@@ -76,6 +76,18 @@ export class ClipboardManager {
   private _copySourceValues: Map<string, string> | null = null;
   /** The TSV text we last wrote to the clipboard, used to detect external overwrites */
   private _lastWrittenText: string | null = null;
+  /**
+   * The text a cell shows the reader, written as `text/plain` and `<td>` text
+   * so other spreadsheets in the reader's language read it (null: the
+   * canonical `displayValue`). Cells whose raw value differs from it carry
+   * the raw value in `data-raw`, so a paste into a grid stays exact.
+   */
+  textOf: ((key: string, cell: CellData) => string) | null = null;
+  /**
+   * What to store for a value pasted from outside, written in the reader's
+   * locale (null: as it is). Excel's `x:num` is used when present.
+   */
+  readExternal: ((text: string) => string) | null = null;
 
   /**
    * Copy the selected range to the system clipboard.
@@ -250,7 +262,8 @@ export class ClipboardManager {
     }
 
     if (options.transpose) {
-      const rows = parseDelimited(text, '\t').map((r) => r.map((value) => ({ value })));
+      const read = this.readExternal ?? ((value: string) => value);
+      const rows = parseDelimited(text, '\t').map((r) => r.map((value) => ({ value: read(value) })));
       return this._applyParsedRowsWithFormat(transposeRows(rows, () => ({ value: '' })), targetCol, maxRows, maxCols, toRow);
     }
     return this.parseTSV(text, targetRow, targetCol, maxRows, maxCols, toRow);
@@ -347,7 +360,13 @@ export class ClipboardManager {
         // data-spilled marks a value its (also copied) formula spills again; only a values paste writes it
         const spilled = el.hasAttribute('data-spilled') && !values;
         // data-value is the unformatted value behind a formula or a spilled cell
-        const plain = el.getAttribute('data-value') ?? text;
+        const computed = el.getAttribute('data-value');
+        let plain = computed ?? text;
+        if (computed === null && this.readExternal) {
+          // From outside, in the reader's locale; Excel writes the number behind the text in x:num
+          const xNum = el.getAttribute('x:num');
+          plain = xNum && Number.isFinite(Number(xNum)) ? String(Number(xNum)) : this.readExternal(text);
+        }
         const value = spilled ? '' : raw !== null && !(values && raw.startsWith('=')) ? raw : plain;
 
         // Try lossless data-format first, then parse inline styles
@@ -443,7 +462,7 @@ export class ClipboardManager {
       for (let c = 0; c < cells.length; c++) {
         const col = targetCol + c;
         if (row >= 0 && row < maxRows && col < maxCols) {
-          updates.push({ id: cellKey(row, col), value: cells[c] });
+          updates.push({ id: cellKey(row, col), value: this.readExternal ? this.readExternal(cells[c]) : cells[c] });
         }
       }
     }
@@ -476,8 +495,9 @@ export class ClipboardManager {
     for (const r of rows) {
       const cols: string[] = [];
       for (let c = range.start.col; c <= range.end.col; c++) {
-        const cell = data.get(cellKey(r, c));
-        const val = cell?.displayValue ?? '';
+        const key = cellKey(r, c);
+        const cell = data.get(key);
+        const val = cell ? (this.textOf ? this.textOf(key, cell) : cell.displayValue) : '';
         cols.push(quoteDelimitedField(val, '\t'));
       }
       lines.push(cols.join('\t'));
@@ -503,11 +523,12 @@ export class ClipboardManager {
       for (let c = range.start.col; c <= range.end.col; c++) {
         const key = cellKey(r, c);
         const cell = data.get(key);
-        const value = cell?.displayValue ?? '';
+        const value = cell ? (this.textOf ? this.textOf(key, cell) : cell.displayValue) : '';
         const rawValue = cell?.rawValue ?? '';
         const attrs: string[] = [];
 
-        if (rawValue && rawValue !== value) {
+        // Also when the shown text would read back as something else in the reader's locale
+        if (rawValue && (rawValue !== value || (this.readExternal && this.readExternal(value) !== rawValue))) {
           attrs.push(`data-raw="${this._escapeHTML(rawValue)}"`);
         }
         // What a formula computed, or what was spilled into the cell, without its

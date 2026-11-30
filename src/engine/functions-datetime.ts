@@ -1,7 +1,8 @@
 /** Date and time built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
 import { type Registrar } from './functions.js';
 import { dateSerialToDate, dateToSerial } from '../types.js';
-import { flattenDeep, isErrorCode, toBoolean, toNumber, toText } from './values.js';
+import type { LocaleDefinition } from '../locale/locale.js';
+import { calcConventions, flattenDeep, foldCase, isErrorCode, textNumber, toBoolean, toNumber, toText } from './values.js';
 
 /** 9999-12-31, the last serial Excel accepts. */
 const MAX_SERIAL = 2_958_465;
@@ -54,9 +55,11 @@ function yearText(text: string): number {
 /**
  * Reads date and time text: ISO `2020-01-05`, `1/5/2020`, `1-Jan-2020`,
  * `January 5, 2020`, `5 January 2020`, optionally followed by `14:30`,
- * `14:30:15` or `2:30 PM`. Null if the text is none of these.
+ * `14:30:15` or `2:30 PM`. Null if the text is none of these. In another
+ * calculation locale, its own dates instead of the US ones (`localDate`).
  */
 export function parseDateText(text: string): { date?: number; time?: number } | null {
+  const conventions = calcConventions();
   let s = text.trim();
   let time: number | undefined;
   const t = /(?:^|\s)(\d{1,2})(?::(\d{2})(?::(\d{2}(?:\.\d+)?))?(?:\s*([AaPp][Mm]))?|\s*([AaPp][Mm]))$/.exec(s);
@@ -80,7 +83,11 @@ export function parseDateText(text: string): { date?: number; time?: number } | 
 
   let y: number, m: number, d: number;
   let r: RegExpExecArray | null;
-  if ((r = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(s))) {
+  if (!conventions.canonical) {
+    const local = localDate(s, conventions.locale, conventions.lower);
+    if (!local) return null;
+    ({ y, m, d } = local);
+  } else if ((r = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(s))) {
     y = Number(r[1]); m = Number(r[2]); d = Number(r[3]);
   } else if ((r = /^(\d{1,2})[-/](\d{1,2})[-/](\d{2}|\d{4})$/.exec(s))) {
     m = Number(r[1]); d = Number(r[2]); y = yearText(r[3]);
@@ -95,6 +102,45 @@ export function parseDateText(text: string): { date?: number; time?: number } | 
   }
   if (y < 1900 || y > 9999 || m < 1 || m > 12 || d < 1 || d > daysInMonth(y, m)) return null;
   return { date: serialOf(y, m, d), time };
+}
+
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&');
+
+/**
+ * A date (without its time) in a locale's own writing: ISO `2026-11-30`, and in
+ * its order with its separators (Turkish `30.11.2026`, `30/11/26`), or with
+ * its month names (`30 Kasım 2026`, `30-Kas-2026`, matched in its casing).
+ * Two-digit years as `yearText`. Null if it is none of these.
+ */
+function localDate(
+  s: string,
+  locale: LocaleDefinition,
+  lower: (s: string) => string
+): { y: number; m: number; d: number } | null {
+  let r: RegExpExecArray | null;
+  if ((r = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(s))) return { y: Number(r[1]), m: Number(r[2]), d: Number(r[3]) };
+  const order = locale.date.order;
+  if (order === 'YMD') return null;
+  const sep = `[${locale.date.separators.map(escapeRegExp).join('')}]`;
+  if ((r = new RegExp(`^(\\d{1,2})${sep}(\\d{1,2})${sep}(\\d{2}|\\d{4})$`).exec(s))) {
+    const [a, b] = [Number(r[1]), Number(r[2])];
+    return order === 'DMY' ? { d: a, m: b, y: yearText(r[3]) } : { m: a, d: b, y: yearText(r[3]) };
+  }
+  const fold = (name: string) => foldCase(lower(name));
+  const monthOf = (name: string): number => {
+    const n = fold(name);
+    const i = locale.date.months.findIndex((full) => fold(full) === n);
+    const j = i >= 0 ? i : locale.date.monthsShort.findIndex((short) => fold(short) === n);
+    return j + 1;
+  };
+  let m: number;
+  if ((r = /^(\d{1,2})(?:\.?\s+|-)(\p{L}+)(?:\s+|-)(\d{2}|\d{4})$/u.exec(s)) && (m = monthOf(r[2]))) {
+    return { d: Number(r[1]), m, y: yearText(r[3]) };
+  }
+  if (order === 'MDY' && (r = /^(\p{L}+)\s+(\d{1,2}),?\s+(\d{2}|\d{4})$/u.exec(s)) && (m = monthOf(r[1]))) {
+    return { m, d: Number(r[2]), y: yearText(r[3]) };
+  }
+  return null;
 }
 
 /** Text argument that must be a date or time (or the error it carries). */
@@ -114,9 +160,12 @@ function serialArg(v: unknown): number {
   if (v === undefined || v === null) return 0;
   if (typeof v === 'number') return v;
   if (typeof v === 'string') {
+    const text: string = v;
     if (isErrorCode(v)) throw new Error(v);
-    if (NUMBER_TEXT.test(v)) return Number(v);
-    const parsed = parseDateText(v);
+    if (calcConventions().canonical ? NUMBER_TEXT.test(text) : text.trim() !== '' && !isNaN(textNumber(text))) {
+      return textNumber(text);
+    }
+    const parsed = parseDateText(text);
     if (!parsed) throw new Error('#VALUE!');
     return (parsed.date ?? 0) + (parsed.time ?? 0);
   }

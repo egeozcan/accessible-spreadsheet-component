@@ -4,6 +4,7 @@
  * `formula-engine.ts`.
  */
 import { type FormulaContext, dateSerialToDate, dateToSerial } from '../types.js';
+import type { LocaleDefinition } from '../locale/locale.js';
 import { registerMathBuiltins } from './functions-math.js';
 import { registerStatsBuiltins } from './functions-stats.js';
 import { registerDistributionsBuiltins } from './functions-distributions.js';
@@ -14,10 +15,15 @@ import { registerLogicalInfoBuiltins } from './functions-logical-info.js';
 import { parseDateText } from './functions-datetime.js';
 import {
   RangeValue,
+  calcConventions,
+  canonicalNumberText,
   flattenDeep,
-  foldCase,
+  foldText,
   isErrorCode,
+  localNumberText,
+  looseNumber,
   scalarsEqual,
+  textNumber,
   toBoolean,
   toNumber,
   toText,
@@ -78,8 +84,8 @@ function lookupCompare(a: unknown, b: unknown): number {
   if (a === undefined || b === undefined) return NaN;
   if (isNum(a) && isNum(b)) return Number(a) - Number(b);
   if (isNum(a) || isNum(b) || typeof a === 'boolean' || typeof b === 'boolean') return NaN;
-  const as = foldCase(String(a));
-  const bs = foldCase(String(b));
+  const as = foldText(String(a));
+  const bs = foldText(String(b));
   return as < bs ? -1 : as > bs ? 1 : 0;
 }
 
@@ -100,7 +106,7 @@ function approximateMatch(values: unknown[], lookup: unknown): number {
 
 /** The number a criterion operand stands for: 5, 1e3, 10%, $1,000, 1/1/2025, 14:30; NaN for plain text. */
 function criterionNumber(target: string): number {
-  const plain = Number(target);
+  const plain = textNumber(target);
   if (!isNaN(plain) || target.trim() === '') return plain;
   try {
     return parseNumberText(target.trim());
@@ -144,7 +150,7 @@ export function matchesCriteria(value: unknown, criteria: string): boolean {
 
   // A logical criterion matches logical cells only, never the text "TRUE"
   if (op === '=' || op === '<>') {
-    const word = foldCase(target.trim());
+    const word = foldText(target.trim());
     if (word === 'true' || word === 'false') {
       const same = typeof value === 'boolean' && value === (word === 'true');
       return op === '=' ? same : !same;
@@ -152,7 +158,7 @@ export function matchesCriteria(value: unknown, criteria: string): boolean {
   }
 
   const numTarget = criterionNumber(target);
-  const numValue = Number(value);
+  const numValue = looseNumber(value);
   const targetNumeric = !isNaN(numTarget) && target.trim() !== '';
   // A logical is not a number for criteria: COUNTIF(range, 1) does not count TRUE
   const valueNumeric = typeof value !== 'boolean' && !isNaN(numValue) && String(value).trim() !== '';
@@ -165,8 +171,8 @@ export function matchesCriteria(value: unknown, criteria: string): boolean {
     if (targetNumeric ? typeof value !== 'number' : typeof value !== 'string' || isErrorCode(value)) return false;
   }
 
-  const valLower = foldCase(String(value));
-  const targetLower = foldCase(target);
+  const valLower = foldText(String(value));
+  const targetLower = foldText(target);
 
   // Text equality supports Excel wildcards: * (any run), ? (one char), ~ escapes.
   const wildcard = (op === '=' || op === '<>') && !bothNumeric ? compileWildcard(target) : null;
@@ -221,14 +227,14 @@ export function compileWildcard(pattern: string): WildcardToken[] | null {
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i];
     if (ch === '~' && i + 1 < chars.length && '*?~'.includes(chars[i + 1])) {
-      tokens.push({ kind: 'lit', ch: foldCase(chars[++i]) });
+      tokens.push({ kind: 'lit', ch: foldText(chars[++i]) });
     } else if (ch === '*') {
       // Consecutive stars are equivalent to one
       if (tokens[tokens.length - 1]?.kind !== 'star') tokens.push({ kind: 'star' });
     } else if (ch === '?') {
       tokens.push({ kind: 'any' });
     } else {
-      tokens.push({ kind: 'lit', ch: foldCase(ch) });
+      tokens.push({ kind: 'lit', ch: foldText(ch) });
     }
   }
   lastPattern = pattern;
@@ -306,7 +312,7 @@ export function wildcardMatches(tokens: WildcardToken[], value: string): boolean
   for (const seg of segments) needed += seg.length;
   if (value.length < needed && [...value].length < needed) return false;
   // One code point at a time, as the pattern is (folding the whole text would turn a final Σ into ς)
-  const text = [...value].map(foldCase);
+  const text = [...value].map(foldText);
   if (segments.length === 0) return tokens.length > 0 || text.length === 0; // only stars, or empty
   if (!leading && !trailing && segments.length === 1) {
     return segments[0].length === text.length && segmentAt(segments[0], text, 0);
@@ -332,6 +338,16 @@ export function wildcardMatches(tokens: WildcardToken[], value: string): boolean
     pos = at + segments[k].length;
   }
   return true;
+}
+
+/**
+ * A criteria argument as text: a number as the calculation's locale writes it
+ * (`COUNTIF(A:A; 1,5)` matches as `"1,5"` reads), anything else as `String()`.
+ */
+export function criterionText(criteria: unknown): string {
+  const conventions = calcConventions();
+  if (typeof criteria === 'number' && !conventions.canonical) return localNumberText(String(criteria), conventions.locale);
+  return String(criteria);
 }
 
 /** Criteria match that also handles empty cells: they match "", "=" and "<>x" (not equal to x), nothing else. */
@@ -387,7 +403,7 @@ function matchAllCriteria(pairs: unknown[], shapeOf: unknown): boolean[] {
     const values = toValueList(pairs[p]);
     const [r, c] = rangeShape(pairs[p]);
     if (r !== rows || c !== cols) throw new Error('#VALUE!');
-    const criteria = String(pairs[p + 1]);
+    const criteria = criterionText(pairs[p + 1]);
     for (let i = 0; i < size; i++) {
       if (mask[i] && !cellMatchesCriteria(values[i], criteria)) mask[i] = false;
     }
@@ -395,8 +411,14 @@ function matchAllCriteria(pairs: unknown[], shapeOf: unknown): boolean[] {
   return mask;
 }
 
-/** Number text as VALUE reads it: 12, -3.5e2, 1,000, $1,000, 12%; anything else throws. */
+/**
+ * Number text as VALUE reads it: 12, -3.5e2, 1,000, $1,000, 12%; anything else
+ * throws. In another calculation locale its own text: `1.234,5`, `%12`,
+ * `₺1.200`, `1.200 TL` in Turkish.
+ */
 export function parseNumberText(text: string): number {
+  const conventions = calcConventions();
+  if (!conventions.canonical) return parseLocalNumberText(text, conventions.locale);
   // A leading currency symbol: $1,000 and -$5 are numbers
   let str = text;
   // Accounting negatives: (1,234.56)
@@ -421,6 +443,51 @@ export function parseNumberText(text: string): number {
   return (negative ? -1 : 1) * (percent ? num / 100 : num);
 }
 
+/** `parseNumberText` in a locale: its separators, percent sign on either side, its currency symbols before or after. */
+function parseLocalNumberText(text: string, locale: LocaleDefinition): number {
+  let str = text.trim();
+  let negative = false;
+  // Accounting negatives: (1.234,56)
+  if (/^\(.*\)$/.test(str)) {
+    negative = true;
+    str = str.slice(1, -1).trim();
+  }
+  let sign = '';
+  const takeSign = () => {
+    if (sign === '' && /^[+-]/.test(str)) {
+      sign = str[0];
+      str = str.slice(1).trim();
+    }
+  };
+  takeSign();
+  for (const symbol of locale.currency.symbols) {
+    if (str.startsWith(symbol)) {
+      str = str.slice(symbol.length).trim();
+      takeSign();
+      break;
+    }
+    if (str.endsWith(symbol)) {
+      str = str.slice(0, -symbol.length).trim();
+      break;
+    }
+  }
+  let percent = false;
+  if (str.startsWith('%')) {
+    percent = true;
+    str = str.slice(1).trim();
+  } else if (str.endsWith('%')) {
+    percent = true;
+    str = str.slice(0, -1).trim();
+  }
+  const canonical = canonicalNumberText(str, locale);
+  // Thousands separators must group in threes: 1.000 and 12.345.678,9 are numbers, 1.5 is not
+  if (!/^(\d{1,3}(,\d{3})+|\d+)?(\.\d*)?(e[+-]?\d+)?$/i.test(canonical) || !/\d/.test(canonical.split(/e/i)[0])) {
+    throw new Error('#VALUE!');
+  }
+  const num = Number(canonical.replace(/,/g, ''));
+  return (negative !== (sign === '-') ? -1 : 1) * (percent ? num / 100 : num);
+}
+
 /** The most cells an array result may have; larger ones are #NUM!. Checked before allocating. */
 export const MAX_ARRAY_CELLS = 10_000_000;
 export function checkArraySize(rows: number, cols: number): void {
@@ -432,7 +499,7 @@ export function numericArgs(args: unknown[]): number[] {
   const nums: number[] = [];
   for (const v of args) {
     if (typeof v === 'number') nums.push(v);
-    else if (typeof v === 'string' && v.trim() !== '' && !isNaN(Number(v))) nums.push(Number(v));
+    else if (typeof v === 'string' && v.trim() !== '' && !isNaN(looseNumber(v))) nums.push(looseNumber(v));
   }
   return nums;
 }
@@ -472,7 +539,7 @@ function looseEquals(cell: unknown, lookup: unknown, wildcards = true): boolean 
     const tokens = compileWildcard(l);
     if (tokens) return !isErrorCode(c) && wildcardMatches(tokens, c);
   }
-  return foldCase(c) === foldCase(l);
+  return foldText(c) === foldText(l);
 }
 
 /**
@@ -495,8 +562,11 @@ function compareForSort(a: unknown, b: unknown, direction: number): number {
   if (ra !== rb) return (ra - rb) * direction;
   if (ra === 0) return ((a as number) - (b as number)) * direction;
   if (ra === 2) return (Number(a) - Number(b)) * direction;
-  const as = foldCase(String(a));
-  const bs = foldCase(String(b));
+  // Text in the calculation locale's order (Turkish: ı before i, ş after s)
+  const collate = calcConventions().compare;
+  if (collate) return collate(String(a), String(b)) * direction;
+  const as = foldText(String(a));
+  const bs = foldText(String(b));
   return (as < bs ? -1 : as > bs ? 1 : 0) * direction;
 }
 
@@ -515,7 +585,7 @@ function identityKey(v: unknown): string {
   if (v === undefined || v === null) return 'b:';
   if (typeof v === 'number') return 'n:' + v;
   if (typeof v === 'boolean') return 'l:' + v;
-  return 's:' + foldCase(String(v));
+  return 's:' + foldText(String(v));
 }
 
 /**
@@ -658,8 +728,8 @@ function splitText(text: string, delimiters: string[], ignoreCase: boolean): str
   const delims = delimiters.filter((d) => d !== '');
   if (delims.length === 0) return [text];
   const out: string[] = [];
-  const hay = ignoreCase ? foldCase(text) : text;
-  const needles = ignoreCase ? delims.map(foldCase) : delims;
+  const hay = ignoreCase ? foldText(text) : text;
+  const needles = ignoreCase ? delims.map(foldText) : delims;
   let start = 0;
   let i = 0;
   while (i < text.length) {
@@ -676,6 +746,25 @@ function splitText(text: string, delimiters: string[], ignoreCase: boolean): str
   return out;
 }
 
+/** TEXT of a number with a canonical format code (`0`, `0.0`, `0.00`, `#,##0`, `#,##0.00`; others give the plain number). */
+function textOfNumber(num: number, fmt: string): string {
+  if (fmt === '0') {
+    // Round half away from zero to match Excel (Math.round rounds toward +Infinity)
+    return (Math.sign(num) * Math.round(Math.abs(num))).toString();
+  }
+  if (fmt === '0.00' || fmt === '0.0') {
+    const decimals = (fmt.split('.')[1] || '').length;
+    return num.toFixed(decimals);
+  }
+  if (fmt === '#,##0' || fmt === '#,##0.00') {
+    const decimals = fmt.includes('.') ? (fmt.split('.')[1] || '').length : 0;
+    const [intPart, frac] = fixedDecimal(Math.abs(num), decimals).split('.');
+    const sign = num < 0 || Object.is(num, -0) ? '-' : '';
+    return sign + intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (frac === undefined ? '' : '.' + frac);
+  }
+  return num.toString();
+}
+
 export function registerPureBuiltins(reg: Registrar, now: () => number = localNowSerial): void {
   const { def, agg } = reg;
   registerMathBuiltins(reg);
@@ -688,14 +777,14 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
   // ─── Aggregates ─────────────────────────────────────
 
-  agg('SUM', (args) => args.reduce((sum: number, v) => sum + (Number(v) || 0), 0), { propagate: true });
+  agg('SUM', (args) => args.reduce((sum: number, v) => sum + (looseNumber(v) || 0), 0), { propagate: true });
 
   agg(
     'AVERAGE',
     (args) => {
-      const nums = args.filter((v) => typeof v === 'number' || !isNaN(Number(v)));
+      const nums = args.filter((v) => typeof v === 'number' || !isNaN(looseNumber(v)));
       if (nums.length === 0) throw new Error('#DIV/0!');
-      const sum = nums.reduce((s: number, v) => s + Number(v), 0);
+      const sum = nums.reduce((s: number, v) => s + looseNumber(v), 0);
       return sum / nums.length;
     },
     { propagate: true }
@@ -704,7 +793,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   const extreme = (pick: (a: number, b: number) => number) => (args: unknown[]) => {
     let result: number | undefined;
     for (const v of args) {
-      const n = Number(v);
+      const n = looseNumber(v);
       if (!isNaN(n)) result = result === undefined ? n : pick(result, n);
     }
     return result ?? 0;
@@ -713,7 +802,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   agg('MAX', extreme(Math.max), { propagate: true });
 
   agg('COUNT', (args) =>
-    args.filter((v) => typeof v === 'number' || (!isNaN(Number(v)) && String(v).trim() !== '')).length
+    args.filter((v) => typeof v === 'number' || (!isNaN(looseNumber(v)) && String(v).trim() !== '')).length
   );
 
   agg('COUNTA', (args) => args.filter((v) => v !== '' && v !== null && v !== undefined).length);
@@ -769,11 +858,11 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
   // ─── Basic ──────────────────────────────────────────
 
-  def('ABS', 'n', (_ctx, val) => Math.abs(Number(val)));
+  def('ABS', 'n', (_ctx, val) => Math.abs(looseNumber(val)));
 
   def('ROUND', 'n', (_ctx, val, digits) => {
-    const d = Number(digits) || 0;
-    const n = Number(val);
+    const d = looseNumber(digits) || 0;
+    const n = looseNumber(val);
     const factor = Math.pow(10, d);
     // Neutralise IEEE 754 drift (e.g. 1.005*100 → 100.4999… → 100.5)
     // then round half away from zero (Excel convention).
@@ -781,8 +870,9 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     return (Math.sign(n) * Math.round(shifted)) / factor;
   });
 
-  def('UPPER', 't', (_ctx, val) => toText(val).toUpperCase());
-  def('LOWER', 't', (_ctx, val) => toText(val).toLowerCase());
+  // In the calculation locale's casing: UPPER("istanbul") is İSTANBUL in Turkish
+  def('UPPER', 't', (_ctx, val) => calcConventions().upper(toText(val)));
+  def('LOWER', 't', (_ctx, val) => calcConventions().lower(toText(val)));
   def('LEN', 't', (_ctx, val) => toText(val).length);
   def('TRIM', 't', (_ctx, val) => toText(val).trim().replace(/ +/g, ' '));
 
@@ -830,7 +920,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   // ─── Conditional aggregation ────────────────────────
 
   def('SUMIF', 'ana', (_ctx, range, criteria, sumRange?) => {
-    const criteriaStr = String(criteria);
+    const criteriaStr = criterionText(criteria);
     const rangeArr = toValueList(range);
     // The sum range lines up with the range cell by cell from its top-left corner (a smaller one reads as blank here)
     const sumArr = alignedTo(range, sumRange);
@@ -847,7 +937,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   });
 
   def('COUNTIF', 'an', (_ctx, range, criteria) => {
-    const criteriaStr = String(criteria);
+    const criteriaStr = criterionText(criteria);
     let count = 0;
     for (const val of toValueList(range)) {
       if (cellMatchesCriteria(val, criteriaStr)) count++;
@@ -856,7 +946,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   });
 
   def('AVERAGEIF', 'ana', (_ctx, range, criteria, avgRange?) => {
-    const criteriaStr = String(criteria);
+    const criteriaStr = criterionText(criteria);
     const rangeArr = toValueList(range);
     const avgArr = alignedTo(range, avgRange);
 
@@ -931,11 +1021,11 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
     // 0 = exact, -1 = exact or next smaller, 1 = exact or next larger.
     // 2 = exact with wildcards.
-    const mode = matchMode === undefined ? 0 : Math.trunc(Number(matchMode));
+    const mode = matchMode === undefined ? 0 : Math.trunc(looseNumber(matchMode));
     if (mode !== 0 && mode !== -1 && mode !== 1 && mode !== 2) throw new Error('#VALUE!');
     // 1 / 2 = first to last, -1 / -2 = last to first (binary search modes
     // give the same answer on sorted data, so they search linearly).
-    const search = searchMode === undefined ? 1 : Math.trunc(Number(searchMode));
+    const search = searchMode === undefined ? 1 : Math.trunc(looseNumber(searchMode));
     if (![1, -1, 2, -2].includes(search)) throw new Error('#VALUE!');
 
     let best = -1;
@@ -998,7 +1088,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     if (!(tableRange instanceof RangeValue)) {
       throw new Error('#VALUE!');
     }
-    const colIdx = Math.trunc(Number(colIndex));
+    const colIdx = Math.trunc(looseNumber(colIndex));
     if (colIdx < 1) throw new Error('#VALUE!');
     const tooFar = colIdx > tableRange.cols; // #REF!, but only once a match is found
     // Excel convention: omitted or TRUE/1 = approximate match, FALSE/0 = exact match
@@ -1029,7 +1119,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     if (!(tableRange instanceof RangeValue)) {
       throw new Error('#VALUE!');
     }
-    const rowIdx = Math.trunc(Number(rowIndex));
+    const rowIdx = Math.trunc(looseNumber(rowIndex));
     if (rowIdx < 1) throw new Error('#VALUE!');
     const tooFar = rowIdx > tableRange.rows; // #REF!, but only once a match is found
     const isExact = exactMatch === false || exactMatch === 0;
@@ -1064,7 +1154,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
       throw new Error('#VALUE!');
     }
 
-    const mt = matchType !== undefined ? Number(matchType) : 1;
+    const mt = matchType !== undefined ? looseNumber(matchType) : 1;
 
     if (mt === 0) {
       for (let i = 0; i < arr.length; i++) {
@@ -1129,19 +1219,19 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   // ─── Math ───────────────────────────────────────────
 
   def('MOD', 'n', (_ctx, num, divisor) => {
-    const n = Number(num);
-    const d = Number(divisor);
+    const n = looseNumber(num);
+    const d = looseNumber(divisor);
     if (d === 0) throw new Error('#DIV/0!');
     // Excel MOD: n - d * FLOOR(n/d). Result sign follows the divisor,
     // unlike JavaScript's % which follows the dividend.
     return n - d * Math.floor(n / d);
   });
 
-  def('POWER', 'n', (_ctx, base, exp) => power(Number(base), Number(exp)));
+  def('POWER', 'n', (_ctx, base, exp) => power(looseNumber(base), looseNumber(exp)));
 
   def('CEILING', 'n', (_ctx, num, significance?) => {
-    const n = Number(num);
-    const sig = significance !== undefined ? Number(significance) : 1;
+    const n = looseNumber(num);
+    const sig = significance !== undefined ? looseNumber(significance) : 1;
     if (sig === 0) return 0;
     // Round the quotient to 10 significant digits to neutralise IEEE 754
     // drift (e.g. 0.07/0.01 → 7.000000000000001 → 7) before ceiling.
@@ -1150,8 +1240,8 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   });
 
   def('FLOOR', 'n', (_ctx, num, significance?) => {
-    const n = Number(num);
-    const sig = significance !== undefined ? Number(significance) : 1;
+    const n = looseNumber(num);
+    const sig = significance !== undefined ? looseNumber(significance) : 1;
     if (sig === 0) return 0;
     const q = parseFloat((n / sig).toPrecision(10));
     return Math.floor(q) * sig;
@@ -1282,7 +1372,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
   def('MID', 'tn', (_ctx, text, start, n) => {
     const s = toText(text);
-    const startNum = Number(start);
+    const startNum = looseNumber(start);
     const count = Number(n);
     if (!(startNum >= 1) || !(count >= 0)) throw new Error('#VALUE!');
     return s.substring(startNum - 1, startNum - 1 + count);
@@ -1297,7 +1387,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     if (old === '') return s;
 
     if (instance !== undefined) {
-      const nth = Math.trunc(Number(instance));
+      const nth = Math.trunc(looseNumber(instance));
       if (!(nth >= 1)) throw new Error('#VALUE!');
       let count = 0;
       let searchFrom = 0;
@@ -1319,7 +1409,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   def('FIND', 'ttn', (_ctx, search, text, start?) => {
     const s = toText(text);
     const searchStr = toText(search);
-    const startNum = start !== undefined ? Number(start) : 1;
+    const startNum = start !== undefined ? looseNumber(start) : 1;
     if (!(startNum >= 1) || startNum - 1 > s.length) throw new Error('#VALUE!');
     const idx = s.indexOf(searchStr, startNum - 1);
     if (idx === -1) throw new Error('#VALUE!');
@@ -1327,27 +1417,15 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   });
 
   def('TEXT', 'nt', (_ctx, value, format) => {
-    const num = Number(value);
+    const num = looseNumber(value);
     const fmt = String(format);
 
     if (isNaN(num)) return String(value);
-
-    if (fmt === '0') {
-      // Round half away from zero to match Excel (Math.round rounds toward +Infinity)
-      return (Math.sign(num) * Math.round(Math.abs(num))).toString();
-    }
-    if (fmt === '0.00' || fmt === '0.0') {
-      const decimals = (fmt.split('.')[1] || '').length;
-      return num.toFixed(decimals);
-    }
-    if (fmt === '#,##0' || fmt === '#,##0.00') {
-      const decimals = fmt.includes('.') ? (fmt.split('.')[1] || '').length : 0;
-      const [intPart, frac] = fixedDecimal(Math.abs(num), decimals).split('.');
-      const sign = num < 0 || Object.is(num, -0) ? '-' : '';
-      return sign + intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (frac === undefined ? '' : '.' + frac);
-    }
-
-    return num.toString();
+    const conventions = calcConventions();
+    if (conventions.canonical) return textOfNumber(num, fmt);
+    // The format code in the locale's separators (Turkish `#.##0,00`), and so is the text
+    const { locale } = conventions;
+    return localNumberText(textOfNumber(num, canonicalNumberText(fmt, locale).replace(/\u0000/g, '')), locale);
   });
 
   def('VALUE', 'n', (_ctx, text) => {
@@ -1398,9 +1476,9 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
   def('DATE', 'n', (_ctx, year, month, day) => {
     // Excel serial number: days since 1899-12-30
-    let y = Number(year);
-    const m = Number(month);
-    const d = Number(day);
+    let y = looseNumber(year);
+    const m = looseNumber(month);
+    const d = looseNumber(day);
     // Excel two-digit year windowing: 0-29 → 2000+, 30-99 → 1900+
     if (y >= 0 && y <= 29) y += 2000;
     else if (y >= 30 && y <= 99) y += 1900;
@@ -1443,7 +1521,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
   def('WEEKDAY', 'n', (_ctx, serial, returnType?) => {
     const day = serialArg(serial).getUTCDay(); // 0 = Sunday
-    const type = returnType === undefined ? 1 : Math.trunc(Number(returnType));
+    const type = returnType === undefined ? 1 : Math.trunc(looseNumber(returnType));
     switch (type) {
       case 1: return day + 1;             // Sunday = 1 … Saturday = 7
       case 2: return ((day + 6) % 7) + 1; // Monday = 1 … Sunday = 7

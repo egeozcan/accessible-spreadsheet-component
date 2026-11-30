@@ -11,6 +11,7 @@ const CURRENCY = { numberFormat: { type: 'currency' as const, decimals: 2 } };
 const RICH: Workbook = {
   format: 'y11n-workbook',
   version: 1,
+  calcLocale: 'tr-TR',
   sheets: [
     {
       id: 'orders-1',

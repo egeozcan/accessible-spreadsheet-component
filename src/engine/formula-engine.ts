@@ -24,6 +24,7 @@ import {
   sheetPrefix,
 } from './parser.js';
 import {
+  type CalcConventions,
   type EngineSheet,
   type Scope,
   ERROR_CODES,
@@ -34,9 +35,13 @@ import {
   cellArraysEqual,
   flattenDeep,
   foldCase,
+  foldText,
   isErrorCode,
   literalValue,
+  looseNumber,
   numberToText,
+  swapCalcConventions,
+  textNumber,
   toBoolean,
   toCellArray,
   toErrorCode,
@@ -46,6 +51,7 @@ import {
 import { sameValue } from './functions-logical-info.js';
 import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, power, registerPureBuiltins, transpose } from './functions.js';
 import { renameSheetInFormula } from '../utils/references.js';
+import { calcConventionsFor } from './calc-locale.js';
 
 // Moved to utils/references.ts; kept here so existing imports keep working
 export { renameSheetInFormula };
@@ -276,6 +282,15 @@ export function isValidName(name: string): boolean {
 export interface FormulaEngineOptions {
   /** The current date and time as a date serial (days since 1899-12-30), for NOW() and TODAY() */
   now?: () => number;
+  /**
+   * The workbook's calculation locale (BCP-47, default `'en-US'`): how text
+   * in formulas reads and writes numbers and dates (`VALUE("1,5")`,
+   * `"Toplam: "&1.5`, `COUNTIF(A:A, ">1,5")`, `TEXT(A1, "#.##0,00")`,
+   * `DATEVALUE("30.11.2026")`), UPPER/LOWER/PROPER casing and SORT order.
+   * It is workbook data (`Workbook.calcLocale`), the same for every viewer
+   * and the server, never the viewer's locale. Resolved with `resolveLocale`.
+   */
+  calcLocale?: string;
 }
 
 /** A sheet as `FormulaEngine.replaceSheets()` takes it. */
@@ -336,6 +351,8 @@ export class FormulaEngine {
 
   private _pass: Pass | null = null;
   private _asts: Map<string, Node | Error> = new Map();
+  /** The calculation locale's conventions, current while this engine evaluates */
+  private _conventions: CalcConventions;
 
   /**
    * Cells whose display value changed in the last `recalculate()` /
@@ -350,9 +367,31 @@ export class FormulaEngine {
    *   the time in the workbook's timezone, so its results match the users'.
    */
   constructor(options: FormulaEngineOptions = {}) {
+    this._conventions = calcConventionsFor(options.calcLocale);
     this._active = this._createSheet('Sheet1', new Map());
     this._registerBuiltins(options.now);
     this._builtinFunctionNames = new Set(this._functions.keys());
+  }
+
+  // ─── Calculation locale ─────────────────────────────
+
+  /** The calculation locale in effect: the tag of the locale `calcLocale` resolved to (`'en-US'`, `'tr-TR'`). */
+  get calcLocale(): string {
+    return this._conventions.locale.tag;
+  }
+
+  /**
+   * Change the calculation locale (see `FormulaEngineOptions.calcLocale`).
+   * Every cached result is dropped when it changes, so call `recalculate()`
+   * afterwards; the grid does when its `calcLocale` changes or a workbook loads.
+   *
+   * @param tag - BCP-47 tag; `undefined` or `''` is en-US
+   */
+  setCalcLocale(tag: string | undefined): void {
+    const next = calcConventionsFor(tag);
+    if (next === this._conventions) return;
+    this._conventions = next;
+    this._reset();
   }
 
   // ─── Functions ──────────────────────────────────────
@@ -982,6 +1021,17 @@ export class FormulaEngine {
   // ─── Passes ─────────────────────────────────────────
 
   private _inPass<T>(mode: Pass['mode'], fn: (pass: Pass) => T, committed = false): T {
+    // Coercions read the conventions of the engine evaluating now; put back the caller's
+    // (another engine's, when a custom function of it called this one) when done
+    const outer = swapCalcConventions(this._conventions);
+    try {
+      return this._inOwnPass(mode, fn, committed);
+    } finally {
+      swapCalcConventions(outer);
+    }
+  }
+
+  private _inOwnPass<T>(mode: Pass['mode'], fn: (pass: Pass) => T, committed: boolean): T {
     if (this._pass) {
       // Reentrant call (e.g. a custom function evaluating something): share the pass
       return fn(this._pass);
@@ -2135,12 +2185,12 @@ export class FormulaEngine {
       if (typeof v === 'boolean') return true;
       if (typeof v === 'number') return true;
       const s = String(v).trim();
-      return s !== '' && !isNaN(Number(s));
+      return s !== '' && !isNaN(textNumber(s));
     };
 
     if (isNumeric(left) && isNumeric(right)) {
-      const l = Number(left);
-      const r = Number(right);
+      const l = looseNumber(left);
+      const r = looseNumber(right);
       switch (op) {
         case '=':  return l === r;
         case '<>': return l !== r;
@@ -2169,8 +2219,8 @@ export class FormulaEngine {
     const ls = toText(left);
     const rs = toText(right);
     switch (op) {
-      case '=':  return foldCase(ls) === foldCase(rs);
-      case '<>': return foldCase(ls) !== foldCase(rs);
+      case '=':  return foldText(ls) === foldText(rs);
+      case '<>': return foldText(ls) !== foldText(rs);
       case '<':  return ls < rs;
       case '>':  return ls > rs;
       case '<=': return ls <= rs;

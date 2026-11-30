@@ -1,6 +1,6 @@
 /** Logical, information and lookup built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
 import { type Registrar, ArgumentError, asArray, checkArraySize } from './functions.js';
-import { RangeValue, flattenDeep, foldCase, isErrorCode, toBoolean, toNumber } from './values.js';
+import { RangeValue, flattenDeep, foldText, isErrorCode, textNumber, toBoolean, toNumber } from './values.js';
 
 /** A captured argument error: thrown only by the function that uses the argument. */
 function used(value: unknown): unknown {
@@ -15,8 +15,8 @@ function used(value: unknown): unknown {
 function orderOf(a: unknown, b: unknown): number {
   if (typeof a === 'number' && typeof b === 'number') return a - b;
   if (typeof a === 'string' && typeof b === 'string') {
-    const x = foldCase(a);
-    const y = foldCase(b);
+    const x = foldText(a);
+    const y = foldText(b);
     return x < y ? -1 : x > y ? 1 : 0;
   }
   if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b);
@@ -35,7 +35,7 @@ const ERROR_NUMBERS = new Map<string, number>([
 
 /** Excel's `=` for a SWITCH match: text ignoring case, numbers and booleans by value, nothing across kinds. */
 export function sameValue(a: unknown, b: unknown): boolean {
-  if (typeof a === 'string' && typeof b === 'string') return foldCase(a) === foldCase(b);
+  if (typeof a === 'string' && typeof b === 'string') return foldText(a) === foldText(b);
   return typeof a === typeof b && a === b;
 }
 
@@ -157,7 +157,7 @@ export function registerLogicalInfoBuiltins(reg: Registrar): void {
     if (index instanceof RangeValue) {
       return pickBroadcast(index, (e) => {
         if (isErrorCode(e)) return { error: e };
-        const i = typeof e === 'number' || typeof e === 'boolean' || (typeof e === 'string' && e.trim() !== '' && !isNaN(Number(e))) ? Math.trunc(toNumber(e)) : NaN;
+        const i = typeof e === 'number' || typeof e === 'boolean' || (typeof e === 'string' && e.trim() !== '' && !isNaN(textNumber(e))) ? Math.trunc(toNumber(e)) : NaN;
         if (isNaN(i)) return { error: '#VALUE!' };
         return i < 1 || i > values.length ? { error: '#VALUE!' } : { alt: values[i - 1] };
       }, values);
@@ -213,7 +213,7 @@ export function registerLogicalInfoBuiltins(reg: Registrar): void {
         throw new Error(arg);
       } else if (typeof arg === 'string') {
         // Text given directly must read as a logical value or a number
-        const numeric = arg.trim() !== '' && !isNaN(Number(arg));
+        const numeric = arg.trim() !== '' && !isNaN(textNumber(arg));
         // Excel ignores text that is not a logical value or a number
         if (numeric || /^(true|false)$/i.test(arg)) count(arg);
       } else if (arg !== undefined) {

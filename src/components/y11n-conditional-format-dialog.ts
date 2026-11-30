@@ -17,16 +17,22 @@ import type {
 import {
   DATE_PERIOD_TEXT,
   HIGHLIGHT_STYLES,
-  ICON_SET_LABELS,
   ICON_SET_NAMES,
+  datePeriodText,
   describeCondition,
+  iconSetLabels,
+  iconSetName,
   isGraphicCondition,
+  localizeOperand,
   normalizeConditionalRule,
   parseA1Range,
   parseHexColor,
   rangeToA1,
 } from '../utils/conditional-format.js';
-import { parseInput } from '../utils/input-parse.js';
+import { parseInput, parseLocalInput } from '../utils/input-parse.js';
+import { canonicalizeFormula, localizeFormula } from '../utils/formula-locale.js';
+import { DEFAULT_LOCALIZATION, type Localization, type Message } from '../i18n/messages.js';
+import type { ConditionalDialogStrings } from '../i18n/ns/conditionalDialog.js';
 import { conditionalIcon, conditionalIconStyles } from './conditional-icons.js';
 
 /** Detail for the dialog's `cf-save` event: a new rule (`id: null`) or a changed one. */
@@ -82,64 +88,61 @@ interface Draft {
   label: string;
 }
 
-const KIND_GROUPS: Array<[string, Array<[RuleKind, string]>]> = [
+type DialogMessage = keyof ConditionalDialogStrings;
+
+const KIND_GROUPS: Array<[DialogMessage, Array<[RuleKind, DialogMessage]>]> = [
   [
-    'Highlight cells',
+    'groupHighlight',
     [
-      ['cellValue', 'Cell value'],
-      ['text', 'Text'],
-      ['date', 'Date'],
-      ['blanks', 'Blank cells'],
-      ['notBlanks', 'Cells that are not blank'],
-      ['errors', 'Errors'],
-      ['notErrors', 'Cells without errors'],
-      ['duplicates', 'Duplicate values'],
-      ['unique', 'Unique values'],
+      ['cellValue', 'kindCellValue'],
+      ['text', 'kindText'],
+      ['date', 'kindDate'],
+      ['blanks', 'kindBlanks'],
+      ['notBlanks', 'kindNotBlanks'],
+      ['errors', 'kindErrors'],
+      ['notErrors', 'kindNotErrors'],
+      ['duplicates', 'kindDuplicates'],
+      ['unique', 'kindUnique'],
     ],
   ],
   [
-    'Top and bottom',
+    'groupTopBottom',
     [
-      ['top', 'Top values'],
-      ['bottom', 'Bottom values'],
-      ['aboveAverage', 'Above average'],
-      ['belowAverage', 'Below average'],
+      ['top', 'kindTop'],
+      ['bottom', 'kindBottom'],
+      ['aboveAverage', 'kindAboveAverage'],
+      ['belowAverage', 'kindBelowAverage'],
     ],
   ],
-  ['Formula', [['formula', 'Formula is true']]],
+  ['groupFormula', [['formula', 'kindFormula']]],
   [
-    'Graphics in the cell',
+    'groupGraphics',
     [
-      ['colorScale', 'Color scale'],
-      ['dataBar', 'Data bar'],
-      ['iconSet', 'Icon set'],
+      ['colorScale', 'kindColorScale'],
+      ['dataBar', 'kindDataBar'],
+      ['iconSet', 'kindIconSet'],
     ],
   ],
 ];
 
-const COMPARISONS: Array<[ConditionalComparison, string]> = [
-  ['greaterThan', 'greater than'],
-  ['greaterThanOrEqual', 'greater than or equal to'],
-  ['lessThan', 'less than'],
-  ['lessThanOrEqual', 'less than or equal to'],
-  ['equal', 'equal to'],
-  ['notEqual', 'not equal to'],
-  ['between', 'between'],
-  ['notBetween', 'not between'],
+const COMPARISONS: ConditionalComparison[] = [
+  'greaterThan',
+  'greaterThanOrEqual',
+  'lessThan',
+  'lessThanOrEqual',
+  'equal',
+  'notEqual',
+  'between',
+  'notBetween',
 ];
 
-const TEXT_OPERATORS: Array<[ConditionalTextOperator, string]> = [
-  ['contains', 'contains'],
-  ['notContains', 'does not contain'],
-  ['beginsWith', 'begins with'],
-  ['endsWith', 'ends with'],
-];
+const TEXT_OPERATORS: ConditionalTextOperator[] = ['contains', 'notContains', 'beginsWith', 'endsWith'];
 
-const STYLE_PRESETS: Array<[StylePreset, string]> = [
-  ['red', 'Light red fill with dark red text'],
-  ['yellow', 'Yellow fill with dark yellow text'],
-  ['green', 'Green fill with dark green text'],
-  ['custom', 'Custom'],
+const STYLE_PRESETS: Array<[StylePreset, DialogMessage]> = [
+  ['red', 'presetRed'],
+  ['yellow', 'presetYellow'],
+  ['green', 'presetGreen'],
+  ['custom', 'presetCustom'],
 ];
 
 const DEFAULT_BAR_COLOR = '#8fb8ea';
@@ -163,8 +166,10 @@ function styleCss(format: ConditionalFormatStyle | undefined): Record<string, st
   return css;
 }
 
-function capitalize(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
+/** Text with its first letter in upper case, in the locale's casing when one was asked for (tr i -> İ). */
+function capitalize(text: string, l10n: Localization): string {
+  const first = l10n.explicit ? text.charAt(0).toLocaleUpperCase(l10n.tag) : text.charAt(0).toUpperCase();
+  return first + text.slice(1);
 }
 
 function presetOf(format: ConditionalFormatStyle | undefined): StylePreset {
@@ -181,7 +186,7 @@ function presetOf(format: ConditionalFormatStyle | undefined): StylePreset {
   return 'custom';
 }
 
-function draftFor(rule: ConditionalFormatRule | null, selection: SelectionRange): Draft {
+function draftFor(rule: ConditionalFormatRule | null, selection: SelectionRange, l10n: Localization): Draft {
   const draft: Draft = {
     id: rule?.id ?? null,
     range: rangeToA1(rule?.range ?? selection),
@@ -222,8 +227,9 @@ function draftFor(rule: ConditionalFormatRule | null, selection: SelectionRange)
   switch (c.type) {
     case 'cellValue':
       draft.comparison = c.operator;
-      draft.value = String(c.value);
-      draft.value2 = c.value2 === undefined ? '' : String(c.value2);
+      // Shown as a reader of the locale writes them; stored canonical
+      draft.value = localizeOperand(c.value, l10n);
+      draft.value2 = c.value2 === undefined ? '' : localizeOperand(c.value2, l10n);
       break;
     case 'text':
       draft.textOperator = c.operator;
@@ -242,7 +248,7 @@ function draftFor(rule: ConditionalFormatRule | null, selection: SelectionRange)
       draft.orEqual = !!c.orEqual;
       break;
     case 'formula':
-      draft.formula = c.formula;
+      draft.formula = l10n.explicit ? localizeFormula(c.formula, l10n.locale) : c.formula;
       break;
     case 'colorScale':
       draft.threeColors = !!c.mid;
@@ -264,11 +270,38 @@ function draftFor(rule: ConditionalFormatRule | null, selection: SelectionRange)
   return draft;
 }
 
-/** What was typed for a `cellValue` rule: a formula, a number (`15%`, `$1,200`, a date) or text. */
-function operandFrom(text: string, name: string): ConditionalOperand {
+/**
+ * A formula typed in the locale's syntax, as the canonical formula to store.
+ * Refused when it has the locale's decimal separator where no number is
+ * (`=IF(A1>0,1,2)` in tr), which is an argument separator from another locale.
+ */
+function formulaFrom(text: string, l10n: Localization): string {
+  if (!l10n.explicit) return text;
+  const { text: canonical, problems } = canonicalizeFormula(text, l10n.locale);
+  if (problems.some((p) => p.code === 'stray-decimal-separator')) {
+    throw new TypeError(
+      l10n.t(l10n.strings.conditionalDialog.errorArgumentSeparator, { separator: l10n.locale.formula.argSep })
+    );
+  }
+  return canonical;
+}
+
+/**
+ * What was typed for a `cellValue` rule: a formula, a number (`15%`, `$1,200`, a date) or text.
+ * With an explicit locale, numbers and formulas are read the way its readers write them
+ * (tr `1,5`, `%15`, `₺1.200`, `30.11.2026`, `=EĞER(A1>0;1;2)`).
+ */
+function operandFrom(text: string, missing: Message, l10n: Localization): ConditionalOperand {
   const trimmed = text.trim();
-  if (trimmed === '') throw new TypeError(`Enter ${name}`);
-  if (trimmed.startsWith('=')) return trimmed;
+  if (trimmed === '') throw new TypeError(l10n.t(missing));
+  if (trimmed.startsWith('=')) return formulaFrom(trimmed, l10n);
+  if (l10n.explicit) {
+    const parsed = parseLocalInput(trimmed, l10n.locale);
+    // Text the locale reads as text but that would be read as a number (tr `1.5`) stays a text formula
+    if (parsed) return parsed.value.startsWith('=') ? parsed.value : Number(parsed.value);
+    const num = Number(trimmed);
+    return Number.isFinite(num) ? num : trimmed;
+  }
   const num = Number(trimmed);
   if (Number.isFinite(num)) return num;
   const parsed = parseInput(trimmed);
@@ -292,22 +325,27 @@ function styleFrom(draft: Draft): ConditionalFormatStyle {
  * (custom thresholds, icon labels) are carried over from `original` when the
  * rule keeps its type.
  */
-function conditionFrom(draft: Draft, original: ConditionalFormatCondition | undefined): ConditionalFormatCondition {
+function conditionFrom(
+  draft: Draft,
+  original: ConditionalFormatCondition | undefined,
+  l10n: Localization
+): ConditionalFormatCondition {
+  const m = l10n.strings.conditionalDialog;
   switch (draft.kind) {
     case 'cellValue': {
-      const value = operandFrom(draft.value, 'a value to compare with');
+      const value = operandFrom(draft.value, m.errorValue, l10n);
       if (draft.comparison === 'between' || draft.comparison === 'notBetween') {
         return {
           type: 'cellValue',
           operator: draft.comparison,
           value,
-          value2: operandFrom(draft.value2, 'the second value'),
+          value2: operandFrom(draft.value2, m.errorValue2, l10n),
         };
       }
       return { type: 'cellValue', operator: draft.comparison, value };
     }
     case 'text':
-      if (draft.text === '') throw new TypeError('Enter the text to look for');
+      if (draft.text === '') throw new TypeError(l10n.t(m.errorText));
       return { type: 'text', operator: draft.textOperator, text: draft.text };
     case 'date':
       return { type: 'date', period: draft.period };
@@ -315,7 +353,7 @@ function conditionFrom(draft: Draft, original: ConditionalFormatCondition | unde
     case 'bottom': {
       const rank = Number(draft.rank);
       if (!Number.isInteger(rank) || rank < 1 || (draft.percent && rank > 100)) {
-        throw new TypeError(draft.percent ? 'Enter a whole percentage from 1 to 100' : 'Enter a whole number of 1 or more');
+        throw new TypeError(l10n.t(draft.percent ? m.errorPercent : m.errorRank));
       }
       return { type: draft.kind, rank, percent: draft.percent };
     }
@@ -323,7 +361,11 @@ function conditionFrom(draft: Draft, original: ConditionalFormatCondition | unde
     case 'belowAverage':
       return { type: draft.kind, orEqual: draft.orEqual };
     case 'formula':
-      if (draft.formula.trim() === '' || draft.formula.trim() === '=') throw new TypeError('Enter a formula');
+      if (draft.formula.trim() === '' || draft.formula.trim() === '=') throw new TypeError(l10n.t(m.errorFormula));
+      if (l10n.explicit) {
+        const typed = draft.formula.trim();
+        return { type: 'formula', formula: formulaFrom(typed.startsWith('=') ? typed : `=${typed}`, l10n) };
+      }
       return { type: 'formula', formula: draft.formula };
     case 'colorScale': {
       const kept = original?.type === 'colorScale' ? original : undefined;
@@ -380,6 +422,8 @@ export class Y11nConditionalFormatDialog extends LitElement {
   @property({ type: Boolean, attribute: 'read-only', reflect: true }) readOnly = false;
   /** Outcome of the last change, announced from inside the dialog */
   @property({ type: String }) status = '';
+  /** Messages, and the locale typed values and formulas are read and shown in */
+  @property({ attribute: false }) l10n: Localization = DEFAULT_LOCALIZATION;
 
   @state() private _draft: Draft | null = null;
   @state() private _error = '';
@@ -646,6 +690,11 @@ export class Y11nConditionalFormatDialog extends LitElement {
     target?.focus();
   }
 
+  /** A message of the dialog as text. */
+  private _t(key: DialogMessage, params?: Record<string, string | number>): string {
+    return this.l10n.t(this.l10n.strings.conditionalDialog[key], params);
+  }
+
   private _emit<T>(name: string, detail?: T): void {
     this.dispatchEvent(new CustomEvent<T>(name, { detail, bubbles: true, composed: true }));
   }
@@ -697,7 +746,7 @@ export class Y11nConditionalFormatDialog extends LitElement {
 
   private _openForm(rule: ConditionalFormatRule | null): void {
     if (this.readOnly) return;
-    this._draft = draftFor(rule, this.selection);
+    this._draft = draftFor(rule, this.selection, this.l10n);
     this._error = '';
     this._focusAfterUpdate('#cf-range');
   }
@@ -743,20 +792,26 @@ export class Y11nConditionalFormatDialog extends LitElement {
       ></span>`;
     }
     if (c.type === 'iconSet') {
-      const top = ICON_SET_LABELS[c.icons].length - 1;
+      const top = iconSetLabels(c.icons).length - 1;
       return html`<span class="swatch" aria-hidden="true">${conditionalIcon(c.icons, c.reverse ? 0 : top)}</span>`;
     }
     return html`<span class="swatch" aria-hidden="true" style=${inlineStyle(styleCss(rule.format))}>Aa</span>`;
   }
 
+  /** A rule as the list shows it: its description, and its label when it has one. */
+  private _ruleDescription(rule: ConditionalFormatRule): string {
+    const description = capitalize(describeCondition(rule.condition, this.l10n), this.l10n);
+    return rule.label ? this._t('ruleWithLabel', { description, label: rule.label }) : description;
+  }
+
   private _renderList() {
     const count = this.rules.length;
     return html`
-      <h2 id="cf-title">Conditional formatting</h2>
+      <h2 id="cf-title">${this._t('title')}</h2>
       ${count === 0
-        ? html`<p class="empty">No rules yet.</p>`
-        : html`<p class="hint" id="cf-order">Rules apply from the top: where two rules set the same thing, the higher one wins.</p>
-            <ol aria-label="Rules, highest priority first" aria-describedby="cf-order">
+        ? html`<p class="empty">${this._t('noRules')}</p>`
+        : html`<p class="hint" id="cf-order">${this._t('orderHint')}</p>
+            <ol aria-label="${this._t('rulesList')}" aria-describedby="cf-order">
               ${repeat(
                 this.rules,
                 (rule) => rule.id,
@@ -767,9 +822,7 @@ export class Y11nConditionalFormatDialog extends LitElement {
                       <div class="rule-main" id="${descId}">
                         ${this._renderSwatch(rule)}
                         <span class="rule-text">
-                          <span class="rule-desc">${capitalize(describeCondition(rule.condition))}${
-                            rule.label ? html` (${rule.label})` : nothing
-                          }</span>
+                          <span class="rule-desc">${this._ruleDescription(rule)}</span>
                           <span class="rule-range">${rangeToA1(rule.range)}</span>
                         </span>
                       </div>
@@ -786,7 +839,7 @@ export class Y11nConditionalFormatDialog extends LitElement {
                                 ?disabled=${this.readOnly}
                                 @change="${(e: Event) => this._toggleStop(rule, (e.target as HTMLInputElement).checked)}"
                               />
-                              <span>Stop if true</span>
+                              <span>${this._t('stopIfTrue')}</span>
                             </label>`}
                         <button
                           type="button"
@@ -795,14 +848,14 @@ export class Y11nConditionalFormatDialog extends LitElement {
                           aria-describedby="${descId}"
                           ?disabled=${this.readOnly}
                           @click="${() => this._openForm(rule)}"
-                        >Edit</button>
+                        >${this._t('edit')}</button>
                         <button
                           type="button"
                           data-rule="${rule.id}"
                           data-action="up"
-                          aria-label="Move up"
+                          aria-label="${this._t('moveUp')}"
                           aria-describedby="${descId}"
-                          title="Move up"
+                          title="${this._t('moveUp')}"
                           aria-disabled="${this.readOnly || i === 0}"
                           @click="${() => this._move(rule, i, -1)}"
                         ><span aria-hidden="true">&#x2191;</span></button>
@@ -810,9 +863,9 @@ export class Y11nConditionalFormatDialog extends LitElement {
                           type="button"
                           data-rule="${rule.id}"
                           data-action="down"
-                          aria-label="Move down"
+                          aria-label="${this._t('moveDown')}"
                           aria-describedby="${descId}"
-                          title="Move down"
+                          title="${this._t('moveDown')}"
                           aria-disabled="${this.readOnly || i === count - 1}"
                           @click="${() => this._move(rule, i, 1)}"
                         ><span aria-hidden="true">&#x2193;</span></button>
@@ -823,7 +876,7 @@ export class Y11nConditionalFormatDialog extends LitElement {
                           aria-describedby="${descId}"
                           ?disabled=${this.readOnly}
                           @click="${() => this._remove(rule, i)}"
-                        >Delete</button>
+                        >${this._t('delete')}</button>
                       </div>
                     </li>
                   `;
@@ -838,8 +891,8 @@ export class Y11nConditionalFormatDialog extends LitElement {
           class="primary"
           ?disabled=${this.readOnly}
           @click="${() => this._openForm(null)}"
-        >New rule</button>
-        <button id="cf-close" type="button" @click="${() => this._emit('cf-close')}">Close</button>
+        >${this._t('newRule')}</button>
+        <button id="cf-close" type="button" @click="${() => this._emit('cf-close')}">${this._t('close')}</button>
       </div>
     `;
   }
@@ -864,12 +917,12 @@ export class Y11nConditionalFormatDialog extends LitElement {
     if (!draft || this.readOnly) return;
     try {
       const range = parseA1Range(draft.range);
-      if (!range) throw new TypeError('Enter a range such as A1:C10');
+      if (!range) throw new TypeError(this._t('errorRange'));
       if (range.end.row >= this.rows || range.end.col >= this.cols) {
-        throw new TypeError('The range is outside the grid');
+        throw new TypeError(this._t('errorOutsideGrid'));
       }
       const original = this.rules.find((r) => r.id === draft.id);
-      const condition = conditionFrom(draft, original?.condition);
+      const condition = conditionFrom(draft, original?.condition, this.l10n);
       const rule: ConditionalFormatRuleInput = { range, condition };
       if (!isGraphicCondition(condition)) {
         rule.format = styleFrom(draft);
@@ -892,40 +945,40 @@ export class Y11nConditionalFormatDialog extends LitElement {
         return html`
           <div class="row">
             <label class="field">
-              <span>Cell value is</span>
+              <span>${this._t('cellValueIs')}</span>
               <select id="cf-comparison" @change="${this._text('comparison')}">
                 ${COMPARISONS.map(
-                  ([value, label]) => html`<option value="${value}" ?selected=${draft.comparison === value}>${label}</option>`
+                  (value) => html`<option value="${value}" ?selected=${draft.comparison === value}>${this._t(value)}</option>`
                 )}
               </select>
             </label>
             <label class="field">
-              <span>${two ? 'First value' : 'Value'}</span>
+              <span>${this._t(two ? 'firstValue' : 'value')}</span>
               <input id="cf-value" type="text" autocomplete="off" .value="${draft.value}" @input="${this._text('value')}" />
             </label>
             ${two
               ? html`<label class="field">
-                  <span>Second value</span>
+                  <span>${this._t('secondValue')}</span>
                   <input id="cf-value2" type="text" autocomplete="off" .value="${draft.value2}" @input="${this._text('value2')}" />
                 </label>`
               : nothing}
           </div>
-          <span class="hint">A number, text, or a formula such as =$B$1.</span>
+          <span class="hint">${this._t('valueHint')}</span>
         `;
       }
       case 'text':
         return html`
           <div class="row">
             <label class="field">
-              <span>Cell text</span>
+              <span>${this._t('cellText')}</span>
               <select id="cf-text-operator" @change="${this._text('textOperator')}">
                 ${TEXT_OPERATORS.map(
-                  ([value, label]) => html`<option value="${value}" ?selected=${draft.textOperator === value}>${label}</option>`
+                  (value) => html`<option value="${value}" ?selected=${draft.textOperator === value}>${this._t(value)}</option>`
                 )}
               </select>
             </label>
             <label class="field">
-              <span>Text</span>
+              <span>${this._t('text')}</span>
               <input id="cf-text" type="text" autocomplete="off" .value="${draft.text}" @input="${this._text('text')}" />
             </label>
           </div>
@@ -933,10 +986,11 @@ export class Y11nConditionalFormatDialog extends LitElement {
       case 'date':
         return html`
           <label class="field">
-            <span>Date is</span>
+            <span>${this._t('dateIs')}</span>
             <select id="cf-period" @change="${this._text('period')}">
               ${(Object.keys(DATE_PERIOD_TEXT) as ConditionalDatePeriod[]).map(
-                (value) => html`<option value="${value}" ?selected=${draft.period === value}>${DATE_PERIOD_TEXT[value]}</option>`
+                (value) =>
+                  html`<option value="${value}" ?selected=${draft.period === value}>${datePeriodText(value, this.l10n)}</option>`
               )}
             </select>
           </label>
@@ -946,12 +1000,12 @@ export class Y11nConditionalFormatDialog extends LitElement {
         return html`
           <div class="row">
             <label class="field">
-              <span>${draft.kind === 'top' ? 'How many of the highest values' : 'How many of the lowest values'}</span>
+              <span>${this._t(draft.kind === 'top' ? 'topCount' : 'bottomCount')}</span>
               <input id="cf-rank" type="number" min="1" step="1" .value="${draft.rank}" @input="${this._text('rank')}" />
             </label>
             <label class="check">
               <input id="cf-percent" type="checkbox" .checked=${draft.percent} @change="${this._checked('percent')}" />
-              <span>Percent of the range</span>
+              <span>${this._t('percentOfRange')}</span>
             </label>
           </div>
         `;
@@ -960,14 +1014,14 @@ export class Y11nConditionalFormatDialog extends LitElement {
         return html`
           <label class="check">
             <input id="cf-or-equal" type="checkbox" .checked=${draft.orEqual} @change="${this._checked('orEqual')}" />
-            <span>Include values equal to the average</span>
+            <span>${this._t('includeAverage')}</span>
           </label>
         `;
       case 'formula': {
         const first = parseA1Range(draft.range);
         return html`
           <label class="field">
-            <span>Format cells where this formula is true</span>
+            <span>${this._t('formulaField')}</span>
             <input
               id="cf-formula"
               type="text"
@@ -978,16 +1032,16 @@ export class Y11nConditionalFormatDialog extends LitElement {
               @input="${this._text('formula')}"
             />
           </label>
-          <span class="hint" id="cf-formula-hint">Write it for the first cell of the range${
-            first ? ` (${rangeToA1({ start: first.start, end: first.start })})` : ''
-          }. It is adjusted for the other cells like a filled formula.</span>
+          <span class="hint" id="cf-formula-hint">${first
+            ? this._t('formulaHintAt', { cell: rangeToA1({ start: first.start, end: first.start }) })
+            : this._t('formulaHint')}</span>
         `;
       }
       case 'colorScale':
         return html`
           <label class="check">
             <input id="cf-three" type="checkbox" .checked=${draft.threeColors} @change="${this._checked('threeColors')}" />
-            <span>Use a midpoint color</span>
+            <span>${this._t('useMidpoint')}</span>
           </label>
           <div class="row">
             <label class="check">
@@ -997,7 +1051,7 @@ export class Y11nConditionalFormatDialog extends LitElement {
                 .value="${colorInputValue(draft.minColor, '#f8696b')}"
                 @input="${this._text('minColor')}"
               />
-              <span>Lowest</span>
+              <span>${this._t('lowest')}</span>
             </label>
             ${draft.threeColors
               ? html`<label class="check">
@@ -1007,7 +1061,7 @@ export class Y11nConditionalFormatDialog extends LitElement {
                     .value="${colorInputValue(draft.midColor, '#ffeb84')}"
                     @input="${this._text('midColor')}"
                   />
-                  <span>Midpoint</span>
+                  <span>${this._t('midpoint')}</span>
                 </label>`
               : nothing}
             <label class="check">
@@ -1017,10 +1071,10 @@ export class Y11nConditionalFormatDialog extends LitElement {
                 .value="${colorInputValue(draft.maxColor, '#63be7b')}"
                 @input="${this._text('maxColor')}"
               />
-              <span>Highest</span>
+              <span>${this._t('highest')}</span>
             </label>
           </div>
-          <span class="hint">Each cell also says where it is on the scale, as a percentage.</span>
+          <span class="hint">${this._t('scaleHint')}</span>
         `;
       case 'dataBar':
         return html`
@@ -1032,7 +1086,7 @@ export class Y11nConditionalFormatDialog extends LitElement {
                 .checked=${draft.customBarColor}
                 @change="${this._checked('customBarColor')}"
               />
-              <span>Custom bar color</span>
+              <span>${this._t('customBarColor')}</span>
             </label>
             ${draft.customBarColor
               ? html`<label class="check">
@@ -1042,39 +1096,40 @@ export class Y11nConditionalFormatDialog extends LitElement {
                     .value="${colorInputValue(draft.barColor, DEFAULT_BAR_COLOR)}"
                     @input="${this._text('barColor')}"
                   />
-                  <span>Bar color</span>
+                  <span>${this._t('barColor')}</span>
                 </label>`
               : nothing}
           </div>
           <label class="check">
             <input id="cf-show-value" type="checkbox" .checked=${draft.showValue} @change="${this._checked('showValue')}" />
-            <span>Show the value beside the bar</span>
+            <span>${this._t('showValueBar')}</span>
           </label>
         `;
       case 'iconSet': {
-        const labels = ICON_SET_LABELS[draft.icons];
+        const labels = iconSetLabels(draft.icons, this.l10n);
         const order = labels.map((_, i) => (draft.reverse ? labels.length - 1 - i : i));
         return html`
           <div class="row">
             <label class="field">
-              <span>Icons</span>
+              <span>${this._t('icons')}</span>
               <select id="cf-icons" @change="${this._text('icons')}">
                 ${(Object.keys(ICON_SET_NAMES) as ConditionalIconSetName[]).map(
-                  (value) => html`<option value="${value}" ?selected=${draft.icons === value}>${ICON_SET_NAMES[value]}</option>`
+                  (value) =>
+                    html`<option value="${value}" ?selected=${draft.icons === value}>${iconSetName(value, this.l10n)}</option>`
                 )}
               </select>
             </label>
-            <span class="icons" role="img" aria-label="Lowest to highest: ${order.map((i) => labels[i]).join(', ')}">
+            <span class="icons" role="img" aria-label="${this._t('iconOrder', { icons: order.map((i) => labels[i]).join(', ') })}">
               ${order.map((i) => conditionalIcon(draft.icons, i))}
             </span>
           </div>
           <label class="check">
             <input id="cf-reverse" type="checkbox" .checked=${draft.reverse} @change="${this._checked('reverse')}" />
-            <span>Reverse the icon order</span>
+            <span>${this._t('reverseIcons')}</span>
           </label>
           <label class="check">
             <input id="cf-show-value" type="checkbox" .checked=${draft.showValue} @change="${this._checked('showValue')}" />
-            <span>Show the value beside the icon</span>
+            <span>${this._t('showValueIcon')}</span>
           </label>
         `;
       }
@@ -1087,13 +1142,13 @@ export class Y11nConditionalFormatDialog extends LitElement {
     const custom = draft.stylePreset === 'custom';
     return html`
       <fieldset>
-        <legend>Format</legend>
+        <legend>${this._t('format')}</legend>
         <div class="row">
           <label class="field">
-            <span>Style</span>
+            <span>${this._t('style')}</span>
             <select id="cf-style" @change="${this._text('stylePreset')}">
               ${STYLE_PRESETS.map(
-                ([value, label]) => html`<option value="${value}" ?selected=${draft.stylePreset === value}>${label}</option>`
+                ([value, key]) => html`<option value="${value}" ?selected=${draft.stylePreset === value}>${this._t(key)}</option>`
               )}
             </select>
           </label>
@@ -1104,15 +1159,15 @@ export class Y11nConditionalFormatDialog extends LitElement {
               <div class="row">
                 <label class="check">
                   <input id="cf-bold" type="checkbox" .checked=${draft.bold} @change="${this._checked('bold')}" />
-                  <span>Bold</span>
+                  <span>${this._t('bold')}</span>
                 </label>
                 <label class="check">
                   <input id="cf-italic" type="checkbox" .checked=${draft.italic} @change="${this._checked('italic')}" />
-                  <span>Italic</span>
+                  <span>${this._t('italic')}</span>
                 </label>
                 <label class="check">
                   <input id="cf-underline" type="checkbox" .checked=${draft.underline} @change="${this._checked('underline')}" />
-                  <span>Underline</span>
+                  <span>${this._t('underline')}</span>
                 </label>
                 <label class="check">
                   <input
@@ -1121,7 +1176,7 @@ export class Y11nConditionalFormatDialog extends LitElement {
                     .checked=${draft.strikethrough}
                     @change="${this._checked('strikethrough')}"
                   />
-                  <span>Strikethrough</span>
+                  <span>${this._t('strikethrough')}</span>
                 </label>
               </div>
               <div class="row">
@@ -1132,24 +1187,24 @@ export class Y11nConditionalFormatDialog extends LitElement {
                     .checked=${draft.useTextColor}
                     @change="${this._checked('useTextColor')}"
                   />
-                  <span>Text color</span>
+                  <span>${this._t('textColor')}</span>
                 </label>
                 <input
                   id="cf-text-color"
                   type="color"
-                  aria-label="Text color"
+                  aria-label="${this._t('textColor')}"
                   ?disabled=${!draft.useTextColor}
                   .value="${colorInputValue(draft.textColor, '#9c0006')}"
                   @input="${this._text('textColor')}"
                 />
                 <label class="check">
                   <input id="cf-use-fill" type="checkbox" .checked=${draft.useFill} @change="${this._checked('useFill')}" />
-                  <span>Fill color</span>
+                  <span>${this._t('fillColor')}</span>
                 </label>
                 <input
                   id="cf-fill-color"
                   type="color"
-                  aria-label="Fill color"
+                  aria-label="${this._t('fillColor')}"
                   ?disabled=${!draft.useFill}
                   .value="${colorInputValue(draft.fillColor, '#ffc7ce')}"
                   @input="${this._text('fillColor')}"
@@ -1159,7 +1214,7 @@ export class Y11nConditionalFormatDialog extends LitElement {
           : nothing}
         <label class="check">
           <input id="cf-stop" type="checkbox" .checked=${draft.stopIfTrue} @change="${this._checked('stopIfTrue')}" />
-          <span>Stop if true (skip lower rules for cells that match)</span>
+          <span>${this._t('stopIfTrueLong')}</span>
         </label>
       </fieldset>
     `;
@@ -1167,19 +1222,20 @@ export class Y11nConditionalFormatDialog extends LitElement {
 
   /** What is read with a cell when the label field is left empty, as a sentence for the hint. */
   private _defaultLabelHint(draft: Draft): string {
+    const l10n = this.l10n;
+    const m = l10n.strings.conditional;
     try {
-      const condition = conditionFrom(draft, undefined);
-      if (condition.type === 'colorScale') {
-        return ' Left empty, it is “color scale” and the cell’s position on it, such as “color scale 40%”.';
-      }
-      if (condition.type === 'dataBar') {
-        return ' Left empty, it is “data bar” and the bar’s position, such as “data bar 40%”.';
+      const condition = conditionFrom(draft, undefined, l10n);
+      if (condition.type === 'colorScale' || condition.type === 'dataBar') {
+        const label = l10n.t(condition.type === 'colorScale' ? m.colorScale : m.dataBar);
+        const example = l10n.t(m.position, { label, percent: 40 });
+        return this._t(condition.type === 'colorScale' ? 'defaultLabelScale' : 'defaultLabelBar', { label, example });
       }
       if (condition.type === 'iconSet') {
-        const labels = ICON_SET_LABELS[condition.icons];
-        return ` Left empty, the icon’s name is read, such as “${labels[labels.length - 1]}”.`;
+        const labels = iconSetLabels(condition.icons, l10n);
+        return this._t('defaultLabelIcon', { icon: labels[labels.length - 1] });
       }
-      return ` Left empty, it is “${describeCondition(condition)}”.`;
+      return this._t('defaultLabel', { description: describeCondition(condition, l10n) });
     } catch {
       // The form isn't filled in far enough to say
       return '';
@@ -1190,10 +1246,10 @@ export class Y11nConditionalFormatDialog extends LitElement {
     const graphic = draft.kind === 'colorScale' || draft.kind === 'dataBar' || draft.kind === 'iconSet';
     const fallback = this._defaultLabelHint(draft);
     return html`
-      <h2 id="cf-title">${draft.id ? 'Edit rule' : 'New rule'}</h2>
+      <h2 id="cf-title">${this._t(draft.id ? 'editRuleTitle' : 'newRuleTitle')}</h2>
       <form novalidate @submit="${this._handleSubmit}">
         <label class="field">
-          <span>Applies to</span>
+          <span>${this._t('appliesTo')}</span>
           <input
             id="cf-range"
             type="text"
@@ -1204,11 +1260,11 @@ export class Y11nConditionalFormatDialog extends LitElement {
           />
         </label>
         <label class="field">
-          <span>Rule type</span>
+          <span>${this._t('ruleType')}</span>
           <select id="cf-kind" @change="${this._text('kind')}">
             ${KIND_GROUPS.map(
-              ([group, kinds]) => html`<optgroup label="${group}">
-                ${kinds.map(([value, label]) => html`<option value="${value}" ?selected=${draft.kind === value}>${label}</option>`)}
+              ([group, kinds]) => html`<optgroup label="${this._t(group)}">
+                ${kinds.map(([value, key]) => html`<option value="${value}" ?selected=${draft.kind === value}>${this._t(key)}</option>`)}
               </optgroup>`
             )}
           </select>
@@ -1216,7 +1272,7 @@ export class Y11nConditionalFormatDialog extends LitElement {
         ${this._renderCondition(draft)}
         ${graphic ? nothing : this._renderStyle(draft)}
         <label class="field">
-          <span>Label for screen readers (optional)</span>
+          <span>${this._t('labelField')}</span>
           <input
             id="cf-label"
             type="text"
@@ -1226,12 +1282,11 @@ export class Y11nConditionalFormatDialog extends LitElement {
             @input="${this._text('label')}"
           />
         </label>
-        <span class="hint" id="cf-label-hint">Read out with each cell the rule applies to, so its meaning does not depend on
-          color.${fallback}</span>
+        <span class="hint" id="cf-label-hint">${this._t('labelHint')}${fallback ? ` ${fallback}` : ''}</span>
         ${this._error ? html`<div class="error" role="alert">${this._error}</div>` : nothing}
         <div class="buttons">
-          <button id="cf-save" type="submit" class="primary">${draft.id ? 'Save' : 'Add rule'}</button>
-          <button id="cf-cancel" type="button" @click="${this._closeForm}">Cancel</button>
+          <button id="cf-save" type="submit" class="primary">${this._t(draft.id ? 'save' : 'addRule')}</button>
+          <button id="cf-cancel" type="button" @click="${this._closeForm}">${this._t('cancel')}</button>
         </div>
       </form>
     `;
@@ -1239,7 +1294,14 @@ export class Y11nConditionalFormatDialog extends LitElement {
 
   protected render() {
     return html`
-      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="cf-title" @keydown="${this._handleKeydown}">
+      <div
+        class="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cf-title"
+        lang="${this.l10n.explicit ? this.l10n.tag : nothing}"
+        @keydown="${this._handleKeydown}"
+      >
         ${this._draft ? this._renderForm(this._draft) : this._renderList()}
       </div>
     `;

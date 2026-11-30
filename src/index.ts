@@ -42,7 +42,24 @@ export type {
   CSVImportOptions,
   FindOptions,
   GetWorkbookOptions,
+  LocaleChangeDetail,
   LoadWorkbookOptions,
   PasteMode,
   PasteSpecialOptions,
 } from './y11n-spreadsheet.js';
+export { enStrings } from './i18n/strings-en.js';
+export { trStrings } from './i18n/strings-tr.js';
+export { Localization, resolveLocalization, formatMessage } from './i18n/messages.js';
+export type { Message, PluralMessage, MessageParams } from './i18n/messages.js';
+export type {
+  SpreadsheetStrings,
+  SpreadsheetStringsOverride,
+  GridStrings,
+  ToolbarStrings,
+  ConditionalStrings,
+  ConditionalDialogStrings,
+  NameManagerStrings,
+  SheetTabsStrings,
+  FormulaBarStrings,
+  SheetNamesStrings,
+} from './i18n/strings.js';
