@@ -518,7 +518,7 @@ describe('what is emitted', () => {
     a.setData(gridData({ '0:0': 'loaded' }));
     a.setSheetData('Other sheet', gridData({ '0:0': '1' }));
     a.setSheetsData({ 'Other sheet': gridData({ '0:0': '2' }) });
-    a.replaceSheetData('b', gridData({ '0:0': '3' }));
+    a.replaceSheetData('d', gridData({ '0:0': '3' }));
     a.loadWorkbook(INITIAL);
     a.setSheetProtection('Main', { allowFilter: true });
     a.setCellsUnlocked({ start: { row: 0, col: 0 }, end: { row: 1, col: 1 } }, true);
@@ -835,6 +835,9 @@ describe('replaceSheetData()', () => {
     expect(a.getSheetData('Data').get('2:0')?.displayValue).toBe('12');
     expect(a.getSheetData('Main').get('13:0')?.displayValue).toBe('24');
     expect(() => a.replaceSheetData('Data', new Map())).toThrow(RangeError);
+    // Only a local sheet: a shared sheet's cells are the workbook's
+    expect(() => a.replaceSheetData('b', new Map())).toThrow(TypeError);
+    expect(raw(a, 'Other sheet', '0:0')).toBe('5');
   });
 
   it('does not stop a progressive fill on another sheet', async () => {

@@ -11,6 +11,7 @@ import type { NameManagerStrings } from './ns/nameManager.js';
 import type { SheetTabsStrings } from './ns/sheetTabs.js';
 import type { FormulaBarStrings } from './ns/formulaBar.js';
 import type { SheetNamesStrings } from './ns/sheetNames.js';
+import type { CollabStrings } from './ns/collab.js';
 
 export type {
   GridStrings,
@@ -21,6 +22,7 @@ export type {
   SheetTabsStrings,
   FormulaBarStrings,
   SheetNamesStrings,
+  CollabStrings,
 };
 
 export interface SpreadsheetStrings {
@@ -40,6 +42,8 @@ export interface SpreadsheetStrings {
   formulaBar: FormulaBarStrings;
   /** Why a sheet name is refused */
   sheetNames: SheetNamesStrings;
+  /** Co-editors' changes, undo while others edit, the user's changes the server refused */
+  collab: CollabStrings;
 }
 
 /** Messages to replace, by part: `{ grid: { editCommitted: 'Saved' } }`. */

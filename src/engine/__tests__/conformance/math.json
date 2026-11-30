@@ -421,5 +421,13 @@
   {"f":"=SUMXMY2(5,3)","e":4,"src":"excel"},
   {"f":"=SUMXMY2(A1:A3,B1:B3)","e":"#DIV/0!","src":"excel"},
   {"f":"=SUMX2MY2(A1:A3,A1:A2)","e":"#N/A","src":"excel"},
-  {"f":"=SUMX2MY2(D1,A1)","e":"#DIV/0!","src":"excel"}
+  {"f":"=SUMX2MY2(D1,A1)","e":"#DIV/0!","src":"excel"},
+  {"f":"=SUM(F1:F3)","e":2,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=SUM(F1)","e":0,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=SUM(F1,F3)","e":0,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=SUM({\"1.5\",2})","e":2,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=SUM(\"1.5\",F2)","e":3.5,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=SUM(TRUE,F2)","e":3,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=PRODUCT(F1:F3)","e":2,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=SUMSQ(F1:F3)","e":4,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}}
 ]

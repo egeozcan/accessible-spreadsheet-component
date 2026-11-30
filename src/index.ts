@@ -62,4 +62,5 @@ export type {
   SheetTabsStrings,
   FormulaBarStrings,
   SheetNamesStrings,
+  CollabStrings,
 } from './i18n/strings.js';

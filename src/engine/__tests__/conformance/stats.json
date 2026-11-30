@@ -196,5 +196,14 @@
   {"f":"=CORREL(B1:B3,C1:C3)","e":"#DIV/0!","src":"excel"},
   {"f":"=CORREL(F1:F3,A1:A3)","e":"#DIV/0!","src":"excel","grid":{"F1":"5","F2":"5","F3":"5"}},
   {"f":"=SLOPE(A1:A3,F1:F3)","e":"#DIV/0!","src":"excel","grid":{"F1":"5","F2":"5","F3":"5"}},
-  {"f":"=SLOPE(A1:A5,A1:A3)","e":"#N/A","src":"excel"}
+  {"f":"=SLOPE(A1:A5,A1:A3)","e":"#N/A","src":"excel"},
+  {"f":"=AVERAGE(F1:F3)","e":2,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=COUNT(F1:F3)","e":1,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=COUNT(\"1.5\",F1)","e":1,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=MIN(F1:F3)","e":2,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=MAX(F1,F2)","e":2,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=MEDIAN(F1:F3)","e":2,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=AVERAGEA(F1:F3)","e":1,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=MINA(F1:F3)","e":0,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}},
+  {"f":"=COUNTA(F1:F3)","e":3,"src":"expected","grid":{"F1":"=\"1.5\"","F2":"2","F3":"=TRUE"}}
 ]

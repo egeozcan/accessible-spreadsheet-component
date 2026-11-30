@@ -99,10 +99,12 @@ sheet.setData(data);
 | `hideStatusBar` | `hide-status-bar` | `boolean` | `false` | Hide the status bar under the grid |
 | `locale` | `locale` | `string` | unset | The reader's locale (BCP-47; built in: `en-US`, `tr-TR`): how numbers, dates and formulas are shown and typed, and the language of the grid's text. Unset: exactly as without localisation (see [Localisation](#localisation)) |
 | `strings` | - | `SpreadsheetStringsOverride` | - | Messages to replace, by part, over the locale's own |
+| `collaborative` | `collaborative` | `boolean` | `false` | The user's sequenced actions (rows, columns, sorts, their undo, sheets, names) are proposals the server confirms (see [Collaboration](#collaboration-operations)) |
 | `calcLocale` | `calc-locale` | `string` | `'en-US'` | The workbook's calculation locale: how formulas turn text into numbers and numbers into text. Stored in the workbook, the same for every reader |
 | `sheetTabs` | `sheet-tabs` | `boolean` | `false` | Show the sheet tabs even with a single sheet, so users can add sheets. With more than one sheet the tabs always show (see [Multiple sheets](#multiple-sheets)) |
 | `sheets` | - | `string[]` (read-only) | `['Sheet1']` | Names of the sheets, in tab order |
 | `activeSheet` | - | `string` | `'Sheet1'` | Name of the sheet being shown. Assign a sheet's name to show it |
+| `collaborators` | - | `Collaborator[]` | `[]` | Where co-editors are: an outline and a name tag on their cells, read to screen readers (see [Presence](#presence)) |
 
 With several sheets, `rows`, `cols`, `data`, `frozenRows` and `frozenCols` are those of the sheet being shown.
 
@@ -240,13 +242,20 @@ sheet.renameSheet('Sheet1', 'Summary')        // formulas that refer to it are r
 sheet.moveSheet('Summary', 0)                 // make it the first tab
 sheet.getSheetData('Orders')                  // like getData(), for any sheet
 sheet.setSheetData('Orders', data)            // like setData(), for any sheet
-sheet.replaceSheetData(sheetId, data)         // by id: a local sheet's rows (see Collaboration); emits nothing
+sheet.replaceSheetData(sheetId, data)         // by id: a local sheet's rows (see Collaboration); emits nothing; TypeError for a shared sheet
 sheet.setSheetMeta('Orders', { query: 'open' }) // a sheet's host data, by name or id (null removes it)
 sheet.removeSheet('Sheet2')
 
 // Co-editing (see Collaboration (operations))
 sheet.clientId                                // this grid's id in the transactions it emits
 sheet.applyRemote(transaction, { author: 'Ana' }) // apply another grid's `operation`: no undo, no focus change
+sheet.onOperation((detail) => send(detail.transaction)) // listen to `operation`; returns the unsubscribe
+sheet.confirmTransaction(id)                  // the server took it: a proposal (collaborative mode) is made now
+sheet.rejectTransaction(id, { reason: 'stale' }) // 'stale' proposes again; 'denied' / 'gave-up' drop it or roll back
+sheet.pendingProposal                         // the id of the proposal waiting, or null
+sheet.announceCollaboration('dropped', 3)     // say that 3 cell changes were dropped on a reload (CollabSession does)
+sheet.collaborators = [{ id: 'u1', name: 'Ana', sheet: sheetId, activeCell: '2:1' }] // see Presence
+sheet.goToCollaborator('u1')                  // show Ana's sheet and make her cell the active one
 
 // Sheet protection (not undoable; programmatic calls are not restricted)
 sheet.setCellsUnlocked({ start: { row: 1, col: 2 }, end: { row: 9, col: 2 } }, true) // C2:C10 stay editable
@@ -373,7 +382,7 @@ canonicalizeFormula('=IF(A1>0,1,2)', tr)   // problems: a comma that cannot be a
 
 **Calculation locale.** Text inside formulas is data, so it cannot be converted at the edges: `VALUE("1,5")`, `="Toplam: "&A1` and `COUNTIF(A:A, ">1,5")` mean what the workbook's calculation locale says. It is workbook data (`calcLocale` in the workbook JSON, left out for en-US), the same for every viewer and the server, never the viewer's locale: `new FormulaEngine({ calcLocale: 'tr-TR' })`, `engine.setCalcLocale(tag)` (then `recalculate()`), `engine.calcLocale`. In tr-TR:
 
-- text reads as Turkish numbers in arithmetic, functions and criteria (`"1,5"*2` is 3, `"1.234,5"` is 1234.5; `"1.5"` is text, as when typed), and VALUE also takes `%15`, `₺1.200` and `1.200 TL`; NUMBERVALUE keeps its explicit separators
+- text reads as Turkish numbers in arithmetic, functions and criteria (`"1,5"*2` is 3, `"1.234,5"` is 1234.5; `"1.5"` is text, as when typed); as in Excel in every locale, aggregates read only arguments given directly that way (`SUM("1,5")` is 1.5), never text in a range or reference (`SUM(A1:A3)` skips a cell holding the text `1,5`), and VALUE also takes `%15`, `₺1.200` and `1.200 TL`; NUMBERVALUE keeps its explicit separators
 - numbers become Turkish text in `&` and text functions (`"Toplam: "&1.5` is `Toplam: 1,5`); TEXT takes Turkish format codes (`TEXT(1234.5, "#.##0,00")` is `1.234,50`); FIXED and DOLLAR write `1.234,50` and `₺1.234,50`
 - DATEVALUE and date text read `30.11.2026`, `30/11/26` and `30 Kasım 2026` instead of US dates
 - UPPER, LOWER and PROPER use Turkish casing (`UPPER("istanbul")` is `İSTANBUL`), and SORT and SORTBY the Turkish alphabet (`ç` after `c`, `ı` before `i`)
@@ -845,6 +854,11 @@ sheet.addEventListener('operation', (e) => {
   socket.send(JSON.stringify(transaction));
 });
 
+// This grid's user moved, selected, started or ended an edit, or showed another sheet (see Presence)
+sheet.addEventListener('presence-change', (e) => {
+  const { sheet: sheetId, activeCell, range, editing } = e.detail;
+});
+
 // The locale or strings property changed (a connected toolbar follows it)
 sheet.addEventListener('locale-change', (e) => {
   console.log(e.detail.locale); // 'tr-TR', or null when unset
@@ -955,7 +969,7 @@ Text that is compared ignoring case (`=` and `<>`, lookups, criteria, wildcards,
 =BYROW(A1:C3, LAMBDA(row, SUM(row)))
 ```
 
-**Errors and blanks.** A name or function that is not defined is `#NAME?`. A formula that can't be parsed is `#ERROR!`. `#SPILL!` and `#CALC!` (for example a `FILTER` that keeps nothing) come with arrays. A blank cell is `""` to `&` and equal to both `0` and `""`. Aggregates skip a blank cell, whether it is in a range or given on its own: `=COUNT(A1)` and `=COUNTA(A1)` are 0 for an empty `A1`. Error text typed into a cell (`#N/A`) is an error to the formulas that read it, `AND` and `OR` over a range that holds an error give that error, and a result too large for a number is `#NUM!` (`=2^1024`).
+**Errors and blanks.** A name or function that is not defined is `#NAME?`. A formula that can't be parsed is `#ERROR!`. `#SPILL!` and `#CALC!` (for example a `FILTER` that keeps nothing) come with arrays. A blank cell is `""` to `&` and equal to both `0` and `""`. Aggregates skip a blank cell, whether it is in a range or given on its own: `=COUNT(A1)` and `=COUNTA(A1)` are 0 for an empty `A1`. `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `PRODUCT` and the other numeric aggregates count only the numbers in a reference, range or array, skipping text (even `1.5` as text) and `TRUE`/`FALSE`; given directly, `"1.5"` and `TRUE` count (`=SUM("1.5",TRUE)` is 2.5). The A-variants (`AVERAGEA`, `MAXA`, …) count text in a range as 0 and `TRUE` as 1. Error text typed into a cell (`#N/A`) is an error to the formulas that read it, `AND` and `OR` over a range that holds an error give that error, and a result too large for a number is `#NUM!` (`=2^1024`).
 
 **Custom functions**:
 
@@ -1119,6 +1133,7 @@ y11n-spreadsheet::part(editor) {
 | Ctrl/Cmd + F3 | Open the name manager. In it: Enter saves the form, Escape goes back from the form to the list and then closes the dialog |
 | Ctrl + Alt + L | Reapply the filter, after edits (on macOS use Ctrl+Option) |
 | Alt + Shift + C | Open the conditional-format rule manager (on macOS use Option) |
+| Alt + Shift + P | Announce where the co-editors are: their sheet and cell, and who is editing (see [Presence](#presence); on macOS use Option) |
 | Ctrl/Cmd + F | Find. In the find bar: Enter / Shift+Enter (or F3 / Shift+F3) next / previous match, Escape closes |
 | Ctrl+C / X / V | Copy / Cut / Paste |
 | Ctrl + Shift + V | Paste values only |
@@ -1222,7 +1237,54 @@ server.onTransaction((tx, author) => sheet.applyRemote(tx, { author: author.name
 
 `replaceSheetData(sheetId, data)` gives a local sheet the rows your app fetched for this viewer (by id, so a co-editor's rename cannot misroute them): only what differs is recalculated, nothing is emitted, the changes made on that sheet leave the undo history while every other sheet keeps its own, and the selection stays. Work in progress on another sheet, such as a paste, is not disturbed.
 
-Not done yet: undo while others edit (undo applies to the coordinates it recorded), proposals that wait for the server's confirmation, and showing where co-editors are.
+`replaceSheetData()` throws a `TypeError` for a sheet that is not local: a shared sheet's cells are the workbook's, and replacing them without emitting would leave co-editors with other content (use `setSheetData()` or `loadWorkbook()`). A change your listener makes while a remote transaction is applied (say, on `data-change` with `source: 'remote'`) is this grid's own: it is emitted and recorded for undo like any other local change. Filters, sheet protection and read-only or unlocked flags are each reader's own and are never replicated: protection is enforced by your server (it refuses what a user may not change), and a filter is the reader's view.
+
+**Undo while others edit.** Undo covers only the user's own changes, and never overwrites a co-editor's:
+
+- Undo and redo of cell edits, formats, column widths and conditional formats write each field (a cell's value, its format, a width, the rules) only where it still holds what the change left there. What a co-editor changed since stays; redo then holds only what was undone. When nothing is left, nothing happens and the user hears why ("Nothing undone: Ana changed those cells since"; "Undone, except 2 cells Ana changed since" when part was).
+- A co-editor's row/column change or sort on a sheet moves the user's history there with the cells (keys, formulas, widths, rules), down to the user's own newest row/column change or sort on that sheet: that one and everything older on the sheet are dropped, as are the sheet's redo steps.
+- Undo of a row/column change or a sort is applied to the cells as they are now, so co-editors' writes in moved rows move with them; it is sent as the inverse structural operation followed by the writes that put back what the change destroyed (deleted cells, formulas it turned into `#REF!`, rules, widths), each only where it is still as the change left it.
+
+**Collaborative mode.** With a server that orders changes (below), set `collaborative` (property or attribute). The user's sequenced actions (inserting or deleting rows or columns, sorting, the undo and redo of those, adding, renaming, moving or deleting sheets, changing names) are then proposals: emitted with `applied: false` and made only when `confirmTransaction(id)` says the server took them, recorded for undo and announced then. Another sequenced action waits behind one that is proposed. `rejectTransaction(id, { reason })` with `'stale'` proposes it again, made on the workbook as it is now (an insertion moved below rows a co-editor inserted above it, a sort computed again), under a new id; when it no longer fits (its rows were deleted) it is dropped and the user hears so, as for `'denied'` and `'gave-up'`. Cell edits, formats, widths, frozen panes and rules still apply at once; a refused one is rolled back with `rejectTransaction(ids, { reason: 'denied', restore? })` (by default its `inverse`), taken out of the undo history and announced. Programmatic calls (`insertRows()`, `sort()`, `addSheet()`, …) apply at once (`applied: true`) in every mode, so the grid never has to roll back a structural change it showed the user, except that a programmatic one a server refuses can only be undone by reloading.
+
+**`CollabSession`** wires a grid to such a server; it is in both entries, transport-agnostic and DOM-free (it drives the grid through the `CollabGrid` interface, which the element implements, so it can be tested without a browser):
+
+```js
+import { CollabSession } from 'y11n-spreadsheet';
+
+sheet.collaborative = true;
+sheet.loadWorkbook(doc.snapshot);                // the workbook at doc.head
+const session = new CollabSession(sheet, {
+  connectionId: hello.connectionId,
+  head: doc.head,
+  lastStructuralSeq: doc.lastStructuralSeq,
+  submit: (s) => fetch(`/spreadsheets/${id}/transactions`, { method: 'POST', body: JSON.stringify(s) }),
+  authorName: (userId) => people.get(userId)?.name,
+  onResyncNeeded: async () => session.resync(await loadSnapshot()), // { workbook, head, lastStructuralSeq }
+});
+stream.onMessage((message) => session.receive(message));     // { type: 'tx' | 'reject' | 'resync', … }
+```
+
+The server it expects (ERP ADR-0089, ADR-0091): a submission is `{ connectionId, txId, base, sequenced, ops }`; it is refused if `base > head`, if `base < lastStructuralSeq` (any operation: its coordinates are stale) or if it is sequenced and `base < head`, and otherwise gets `seq = head + 1`. Every accepted transaction comes back on the stream as `{ type: 'tx', seq, base, txId, sequenced, ops, author }`, the submitter's own included (that is its confirmation); a refusal, `{ type: 'reject', txId, reason, head, lastStructuralSeq }`, only to the submitter, after every lower-numbered `tx`; `{ type: 'resync' }` when the client must reload. Resending a `txId` that was taken answers with that transaction again rather than taking it twice.
+
+What the session does: one transaction in flight, the cell changes made meanwhile sent together after it; a co-editor's write to a field that a change still waiting also writes is held back (the waiting change comes after it and wins) and is what a refused change gives way to; each structural operation received moves the waiting changes, their inverses and what is held back; a proposal not sent yet is made again after anything arrives; a change refused as stale (`isRetriable`, by default `STALE_BASE` and `STALE_STRUCTURE`) is resent, moved, up to `maxRetries` (5) times, then rolled back with an announcement; any other refusal rolls it back (a proposal is dropped). A gap in the stream, `resync`, or a programmatic structural change overtaken by others calls `onResyncNeeded`; `resync(snapshot)` loads it with `loadWorkbook(…, { preserveView: true })` and makes the waiting cell changes again on it, or drops them, announced, when structural changes it never saw came between; the change that was in flight is resent under the same `txId` and shown again once the server answers (it may be in the snapshot already). A programmatic structural change refused or overtaken is lost with the reload, and so are the cell changes made after it.
+
+`createMemorySequencer(initialWorkbook, { manual?, authorize? })` is that server in memory, for tests, demos and grids on one page: `connect({ author, onMessage, manual? })` gives each client a connection (`submit`, `deliver(n)`); `process(n)` takes held submissions, `rejectNext(reason?, connectionId?)` forces a refusal, `requestResync(connectionId)` asks for a reload, and `log`, `workbook()` and `snapshot()` show what it holds.
+
+### Presence
+
+Where co-editors are is not part of the workbook: your app relays it. Each grid fires `presence-change` (bubbles, composed) when its own user's place changes: the sheet shown, the active cell, the selection, or an edit starting or ending; never when nothing changed, and once when the grid first renders. The detail (`PresenceChangeDetail`) is `{ sheet, activeCell, range, editing }`: `sheet` is the sheet's id (`getSheetId()`), `activeCell` a `"row:col"` key, and while a cell is edited they are the edited cell's, even when another sheet is shown to pick a reference. It can fire on every arrow key, so throttle what you send.
+
+```js
+sheet.addEventListener('presence-change', (e) => presenceChannel.send({ id: me.id, name: me.name, ...e.detail }));
+presenceChannel.onUpdate((everyoneElse) => {
+  sheet.collaborators = everyoneElse; // [{ id, name, color?, sheet, activeCell, range?, editing? }]
+});
+```
+
+`collaborators` (`Collaborator[]`, a property only) shows each co-editor whose sheet is shown with an outline in their colour around their active cell and a name tag in its top right corner ("Ana", or "Ana +1" when two are on one cell, someone editing first), so the colour never carries who it is alone. Both sit inside the cell, so they stay visible in frozen panes and at the sheet's edges, and they come and go with virtual rendering. A collaborator without a `color` gets one from their `id`; the tag's text is white, so pick colours it reads on. In forced-colours mode the outline is dashed and the tag bordered. Assign a new array when anything changes (the grid compares by identity and never changes yours); entries on another sheet, or a sheet or cell this grid does not have, are not drawn. `range` is not drawn yet.
+
+Screen readers hear who is on a cell when they land on it, after its value (", Ana is here", ", Bo is editing", ", Ana and Bo are here"); joining, leaving and moving are silent. Alt+Shift+P announces everyone's position ("Ana: Sheet1 B3, editing. Bo: Sheet2 A1.", or "No one else is here"). `goToCollaborator(id)` shows their sheet and makes their active cell the active one, as a user's navigation does (an open edit is committed first); it returns `false` for an unknown id, or a sheet or cell this grid does not have.
 
 ## Types
 
@@ -1297,6 +1359,8 @@ import type {
   NamesChangeDetail,     // { names: DefinedName[], source }
   OperationDetail,       // { transaction: Transaction, inverse?: Operation[] }: the operation event
   ApplyRemoteOptions,    // { author?, onSkip? }: applyRemote()
+  Collaborator,          // { id, name, color?, sheet, activeCell, range?, editing? }: collaborators
+  PresenceChangeDetail,  // { sheet, activeCell, range, editing }: the presence-change event
   SheetProtection,       // { allowFilter? }: setSheetProtection()
   ProtectionChangeDetail, // { kind: 'sheet' | 'cells' | 'structure', sheet, protection, structureProtected, range?, unlocked? }
   ListConversionDetail,  // { cellIds, toList, source }

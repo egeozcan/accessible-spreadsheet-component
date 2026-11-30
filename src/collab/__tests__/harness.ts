@@ -1,0 +1,88 @@
+/**
+ * Grids co-editing through `CollabSession` and the memory sequencer, for the
+ * session tests and the convergence property test (jsdom).
+ */
+import type { Y11nSpreadsheet } from '../../y11n-spreadsheet.js';
+import '../../y11n-spreadsheet.js';
+import type { Workbook } from '../../engine/workbook.js';
+import { CollabSession } from '../session.js';
+import { type MemoryConnection, type MemorySequencer, createMemorySequencer } from '../memory-sequencer.js';
+
+export interface Client {
+  name: string;
+  grid: Y11nSpreadsheet;
+  session: CollabSession;
+  connection: MemoryConnection;
+  resyncs: number;
+}
+
+export interface World {
+  sequencer: MemorySequencer;
+  clients: Client[];
+  /** Deliver and process until nothing moves (bounded) */
+  settle(): Promise<void>;
+}
+
+export async function world(
+  initial: Workbook,
+  names: string[],
+  options: { manual?: boolean; collaborative?: boolean; maxRetries?: number } = {}
+): Promise<World> {
+  const manual = options.manual ?? true;
+  const sequencer = createMemorySequencer(initial, { manual });
+  const clients: Client[] = [];
+  for (const name of names) {
+    const grid = document.createElement('y11n-spreadsheet') as Y11nSpreadsheet;
+    grid.setAttribute('grid-label', name);
+    document.body.appendChild(grid);
+    await grid.updateComplete;
+    grid.loadWorkbook(initial);
+    grid.collaborative = options.collaborative ?? true;
+    await grid.updateComplete;
+    const client = { name, grid, resyncs: 0 } as Client;
+    client.connection = sequencer.connect({
+      author: name,
+      manual,
+      onMessage: (message) => client.session.receive(message),
+    });
+    client.session = new CollabSession(grid, {
+      connectionId: client.connection.connectionId,
+      head: 0,
+      lastStructuralSeq: 0,
+      submit: (submission) => client.connection.submit(submission),
+      maxRetries: options.maxRetries,
+      onResyncNeeded: () => {
+        client.resyncs++;
+        // As a host would: fetch the snapshot, then hand it over
+        queueMicrotask(() => client.session.resync(sequencer.snapshot()));
+      },
+    });
+    clients.push(client);
+  }
+  const settle = async () => {
+    for (let round = 0; round < 200; round++) {
+      let moved = sequencer.process();
+      for (const c of clients) moved += c.connection.deliver();
+      await new Promise((r) => setTimeout(r, 0));
+      const busy = clients.some((c) => c.session.pending > 0 || c.connection.waiting > 0 || c.session.resyncing);
+      if (!moved && !busy && sequencer.queued === 0) return;
+    }
+    throw new Error('the world did not settle');
+  };
+  return { sequencer, clients, settle };
+}
+
+/** A workbook without what is each reader's own: filters, protection, read-only and unlocked flags. */
+export function shared(workbook: Workbook): Workbook {
+  const copy = JSON.parse(JSON.stringify(workbook)) as Workbook;
+  for (const sheet of copy.sheets) {
+    delete sheet.filter;
+    delete sheet.protection;
+    for (const cell of Object.values(sheet.cells)) {
+      delete (cell as { readOnly?: boolean }).readOnly;
+      delete (cell as { unlocked?: boolean }).unlocked;
+    }
+  }
+  delete (copy as { protection?: unknown }).protection;
+  return copy;
+}

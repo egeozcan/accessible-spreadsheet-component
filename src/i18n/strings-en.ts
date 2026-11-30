@@ -8,6 +8,7 @@ import { nameManagerEn } from './ns/nameManager.js';
 import { sheetTabsEn } from './ns/sheetTabs.js';
 import { formulaBarEn } from './ns/formulaBar.js';
 import { sheetNamesEn } from './ns/sheetNames.js';
+import { collabEn } from './ns/collab.js';
 
 export const enStrings: SpreadsheetStrings = {
   grid: gridEn,
@@ -18,4 +19,5 @@ export const enStrings: SpreadsheetStrings = {
   sheetTabs: sheetTabsEn,
   formulaBar: formulaBarEn,
   sheetNames: sheetNamesEn,
+  collab: collabEn,
 };

@@ -77,7 +77,8 @@ describe('one workbook, three places, the same results', () => {
 
     // What the calculation locale gives, whoever reads it
     const shown = (key: string) => enGrid.getData().get(key)?.displayValue;
-    expect(shown('2:0')).toBe('Toplam: 3,75');
+    // A1 is the text 1,5 (stored values are canonical), and text in a range never counts
+    expect(shown('2:0')).toBe('Toplam: 2,25');
     expect(shown('3:0')).toBe('1236');
     expect(shown('5:0')).toBe('İSTANBUL');
     expect(shown('7:0')).toBe('1.234,50');

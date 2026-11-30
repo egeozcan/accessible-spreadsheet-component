@@ -233,15 +233,15 @@ export function registerStatsBuiltins(reg: Registrar): void {
   def('MINIFS', 'b|bn', conditionalExtreme(Math.min));
 
   // A-variants: text counts as 0, TRUE as 1, FALSE as 0 (in ranges and direct arguments alike).
-  agg('MAXA', (args) => (args.length ? args.map(aValue).reduce((a, b) => Math.max(a, b)) : 0), { propagate: true });
-  agg('MINA', (args) => (args.length ? args.map(aValue).reduce((a, b) => Math.min(a, b)) : 0), { propagate: true });
+  agg('MAXA', (args) => (args.length ? args.map(aValue).reduce((a, b) => Math.max(a, b)) : 0), { propagate: true, allValues: true });
+  agg('MINA', (args) => (args.length ? args.map(aValue).reduce((a, b) => Math.min(a, b)) : 0), { propagate: true, allValues: true });
   agg(
     'AVERAGEA',
     (args) => {
       if (args.length === 0) throw new Error('#DIV/0!');
       return mean(args.map(aValue));
     },
-    { propagate: true }
+    { propagate: true, allValues: true }
   );
 
   // ─── Rank and order statistics ──────────────────────
@@ -335,10 +335,10 @@ export function registerStatsBuiltins(reg: Registrar): void {
 
   // ─── Descriptive statistics ─────────────────────────
 
-  agg('VARA', (args) => varianceOf(args.map(aValue), true), { propagate: true });
-  agg('VARPA', (args) => varianceOf(args.map(aValue), false), { propagate: true });
-  agg('STDEVA', (args) => Math.sqrt(varianceOf(args.map(aValue), true)), { propagate: true });
-  agg('STDEVPA', (args) => Math.sqrt(varianceOf(args.map(aValue), false)), { propagate: true });
+  agg('VARA', (args) => varianceOf(args.map(aValue), true), { propagate: true, allValues: true });
+  agg('VARPA', (args) => varianceOf(args.map(aValue), false), { propagate: true, allValues: true });
+  agg('STDEVA', (args) => Math.sqrt(varianceOf(args.map(aValue), true)), { propagate: true, allValues: true });
+  agg('STDEVPA', (args) => Math.sqrt(varianceOf(args.map(aValue), false)), { propagate: true, allValues: true });
 
   agg(
     'GEOMEAN',
