@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-01
+
+### Added
+
+- Host embedding APIs on `<y11n-spreadsheet>`:
+  - `getCellValue(sheet, key)` reads a cell's full-precision committed `CellValue` on any sheet (by stable id or sheet name, and `"row:col"` key or A1 reference).
+  - `resolveName(name)` resolves a defined name or cell reference to `{ sheetId, sheet, start, end }` (`ResolvedName`), or `null` for non-range names.
+  - `recalculate` event (`RecalculateDetail`: `{ changes: Record<sheetId, string[]> }`) fired after formula recalculations so hosts can re-read formula-driven filter cells.
+  - `getViewport()` returns the unbuffered visible cell range (`ViewportRange`: `{ sheetId, sheet, startRow, endRow, startCol, endCol }`), accounting for scroll, custom column widths and filtered rows.
+  - `setSheetLocal(sheet, local)` toggles whether a sheet is local (by stable id or name), without emitting operations.
+- Engine compute deadline: `FormulaEngineOptions.deadline`, `FormulaEngine.setDeadline()`, `HeadlessLoadOptions.deadline`, and `EvalTimeoutError` (never caught by `IFERROR`/`IFNA`).
+- `FormulaEngine.replaceSheet()` for incremental single-sheet refreshes without resetting unrelated sheets' dependency graphs or cached results, used by `HeadlessWorkbook.setSheetCells()`.
+- Engine performance optimizations: incremental used-range tracking in `updateData()`/`recalculateAffected()`, targeted spill range-cache invalidation, spatial range-node indexing (`RangeNodeIndex`), a Vitest benchmark (`src/engine/__tests__/engine.bench.ts`) and a gating 10k→20k linear scaling test.
+- Whole-sentence i18n message keys in `GridStrings` (`cfNothingClearedWithKept`, `cfClearedWithKept`, `cfClearedParts`, `sortedWithHeader`, `sortedWithHidden`, `sortedWithHeaderAndHidden`, `presenceEditingAndHere`, `presenceHereClause`, `presenceEditingClause`) in English and Turkish.
+
+### Fixed
+
+- `defineLocale()` now also rejects locales whose decimal separator matches `arrayRow` (previously only `argSep` and `arrayCol` were rejected).
+
 ## [2.0.0] - 2026-11-30
 
 ### Added
