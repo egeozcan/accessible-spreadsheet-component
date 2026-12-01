@@ -2,7 +2,7 @@
  * Copying cells and telling stored from computed: shared by the grid, the
  * headless workbook and the workbook JSON.
  */
-import { type CellData, keepsEmptyCell, keptCellFlags } from '../types.js';
+import { type CellData, keepsEmptyCell, keptCellFlags, parseKey } from '../types.js';
 
 /** A copy of a cell that shares no objects with it (its format included). */
 export function cloneCell(cell: CellData): CellData {
@@ -38,9 +38,9 @@ export function cellsExtent(data: Iterable<[string, CellData]>): { rows: number;
   let rows = 0;
   let cols = 0;
   for (const [key] of data) {
-    const sep = key.indexOf(':');
-    rows = Math.max(rows, +key.slice(0, sep) + 1);
-    cols = Math.max(cols, +key.slice(sep + 1) + 1);
+    const { row, col } = parseKey(key);
+    rows = Math.max(rows, row + 1);
+    cols = Math.max(cols, col + 1);
   }
   return { rows, cols };
 }

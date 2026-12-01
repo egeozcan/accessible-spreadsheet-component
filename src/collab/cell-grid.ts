@@ -7,6 +7,7 @@
  * Either way the JSON cells are read once and written once per call.
  */
 import type { WorkbookCell } from '../engine/workbook.js';
+import { hasOwn } from '../utils/json.js';
 
 type Row = Map<number, WorkbookCell>;
 
@@ -19,8 +20,6 @@ export function splitKey(key: string): [number, number] {
   for (i++; i < key.length; i++) col = col * 10 + key.charCodeAt(i) - 48;
   return [row, col];
 }
-
-const hasOwn = (object: object, key: string) => Object.prototype.hasOwnProperty.call(object, key);
 
 export class CellGrid {
   /** The JSON cells, until the rows are built */

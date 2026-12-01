@@ -17,7 +17,8 @@
  *
  * DOM-free: part of `y11n-spreadsheet/engine`.
  */
-import type { CellFormat, ConditionalFormatRule, SelectionRange, SortDirection } from '../types.js';
+import { type CellFormat, type ConditionalFormatRule, type SelectionRange, type SortDirection, parseKey } from '../types.js';
+import { formatValidationProblems, hasOwn, jsonClone } from '../utils/json.js';
 import {
   DEFAULT_WORKBOOK_LIMITS,
   type Workbook,
@@ -244,12 +245,7 @@ export const DEFAULT_OPERATION_LIMITS: Readonly<OperationLimits> = Object.freeze
 /** Thrown by `parseOperations()`, with every problem found (up to 100), each with its path. */
 export class OperationError extends Error {
   constructor(readonly problems: WorkbookProblem[]) {
-    super(
-      `Invalid transaction: ${problems
-        .slice(0, 3)
-        .map((p) => `${p.path || '(transaction)'}: ${p.message}`)
-        .join('; ')}${problems.length > 3 ? ` (and ${problems.length - 3} more)` : ''}`
-    );
+    super(formatValidationProblems('Invalid transaction', '(transaction)', problems));
     this.name = 'OperationError';
   }
 }
@@ -665,9 +661,7 @@ function transformOverStructure(op: LwwOperation, over: StructureOperation, cont
       for (const write of op.cells) {
         let key = write.key;
         if (same) {
-          const sep = key.indexOf(':');
-          const row = Number(key.slice(0, sep));
-          const col = Number(key.slice(sep + 1));
+          const { row, col } = parseKey(key);
           const moved = shiftIndex(change.axis === 'row' ? row : col, change);
           if (moved === null) continue;
           key = change.axis === 'row' ? `${moved}:${col}` : `${row}:${moved}`;
@@ -707,9 +701,7 @@ function transformOverSort(op: LwwOperation, over: SortOperation): LwwOperation 
   over.order.forEach((src, i) => to.set(src, over.targets[i]));
   const { start, end } = over.range;
   const cells = op.cells.map((write) => {
-    const sep = write.key.indexOf(':');
-    const row = Number(write.key.slice(0, sep));
-    const col = Number(write.key.slice(sep + 1));
+    const { row, col } = parseKey(write.key);
     const target = col >= start.col && col <= end.col ? to.get(row) : undefined;
     if (target === undefined || target === row) return write;
     const out: CellWrite = { ...write, key: `${target}:${col}` };
@@ -720,10 +712,6 @@ function transformOverSort(op: LwwOperation, over: SortOperation): LwwOperation 
 }
 
 // ─── Inverting ──────────────────────────────────────────
-
-function copy<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
-}
 
 /**
  * The operation that undoes a last-writer-wins operation: it writes back
@@ -741,10 +729,10 @@ export function invertOperation(op: LwwOperation, before: WorkbookSheet): LwwOpe
         type: 'setCells',
         sheet: op.sheet,
         cells: op.cells.map((write) => {
-          const old = Object.prototype.hasOwnProperty.call(before.cells, write.key) ? before.cells[write.key] : undefined;
+          const old = hasOwn(before.cells, write.key) ? before.cells[write.key] : undefined;
           const out: CellWrite = { key: write.key };
           if (write.value !== undefined) out.value = old?.rawValue ?? '';
-          if (write.format !== undefined) out.format = old?.format ? copy(old.format) : null;
+          if (write.format !== undefined) out.format = old?.format ? jsonClone(old.format) : null;
           return out;
         }),
       };
@@ -757,9 +745,9 @@ export function invertOperation(op: LwwOperation, before: WorkbookSheet): LwwOpe
     case 'setFrozen':
       return { type: 'setFrozen', sheet: op.sheet, rows: before.frozenRows ?? 0, cols: before.frozenCols ?? 0 };
     case 'setConditionalFormats':
-      return { type: 'setConditionalFormats', sheet: op.sheet, rules: copy(before.conditionalFormats ?? []) };
+      return { type: 'setConditionalFormats', sheet: op.sheet, rules: jsonClone(before.conditionalFormats ?? []) };
     case 'setSheetMeta':
-      return { type: 'setSheetMeta', sheet: op.sheet, meta: before.meta ? copy(before.meta) : null };
+      return { type: 'setSheetMeta', sheet: op.sheet, meta: before.meta ? jsonClone(before.meta) : null };
   }
 }
 

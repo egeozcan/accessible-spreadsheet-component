@@ -8,7 +8,8 @@
  * cells) are shared with the result, and a touched sheet's cells are copied
  * once per call however many operations touch it.
  */
-import type { ConditionalFormatRule } from '../types.js';
+import { type ConditionalFormatRule, keepsEmptyCell } from '../types.js';
+import { jsonClone } from '../utils/json.js';
 import type { Workbook, WorkbookCell, WorkbookName, WorkbookSheet } from '../engine/workbook.js';
 import { foldCase } from '../engine/values.js';
 import { validateSheetName } from '../utils/sheet-names.js';
@@ -172,8 +173,8 @@ export function applyOperations(
           const cell: WorkbookCell = { ...(cells.get(row, col) ?? { rawValue: '' }) };
           if (write.value !== undefined) cell.rawValue = write.value;
           if (write.format === null) delete cell.format;
-          else if (write.format !== undefined) cell.format = JSON.parse(JSON.stringify(write.format)) as WorkbookCell['format'];
-          if (cell.rawValue === '' && !cell.format && !cell.readOnly && !cell.unlocked) cells.delete(row, col);
+          else if (write.format !== undefined) cell.format = jsonClone(write.format);
+          if (cell.rawValue === '' && !keepsEmptyCell(cell)) cells.delete(row, col);
           else cells.set(row, col, cell);
         }
         return;
@@ -208,14 +209,14 @@ export function applyOperations(
         if (!sheet) return;
         const outside = op.rules.find((r) => r.range.end.row >= sheet.rows || r.range.end.col >= sheet.cols);
         if (outside) return skip(op, `the range of rule "${outside.id}" is outside the sheet`);
-        setRules(sheet.id, JSON.parse(JSON.stringify(op.rules)) as ConditionalFormatRule[]);
+        setRules(sheet.id, jsonClone(op.rules));
         return;
       }
       case 'setSheetMeta': {
         const sheet = sheetOf(op, false);
         if (!sheet) return;
         const d = draft(sheet.id).sheet;
-        if (op.meta) d.meta = JSON.parse(JSON.stringify(op.meta)) as Record<string, unknown>;
+        if (op.meta) d.meta = jsonClone(op.meta);
         else delete d.meta;
         return;
       }
@@ -229,8 +230,8 @@ export function applyOperations(
         if (wrong) return skip(op, wrong);
         const sheet: WorkbookSheet = { id: op.sheet, name: op.name, rows: op.rows, cols: op.cols, cells: {} };
         if (op.local) sheet.local = true;
-        else if (op.cells) sheet.cells = JSON.parse(JSON.stringify(op.cells)) as Record<string, WorkbookCell>;
-        if (op.meta) sheet.meta = JSON.parse(JSON.stringify(op.meta)) as Record<string, unknown>;
+        else if (op.cells) sheet.cells = jsonClone(op.cells);
+        if (op.meta) sheet.meta = jsonClone(op.meta);
         const index = Math.max(0, Math.min(Math.trunc(op.index), sheets.length));
         ownSheets().splice(index, 0, sheet);
         drafts.set(sheet.id, { sheet, cells: null });

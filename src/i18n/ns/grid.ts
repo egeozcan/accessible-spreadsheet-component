@@ -187,10 +187,16 @@ export interface GridStrings {
   cfCancelled: Message;
   cfNoneInSelection: Message;
   cfNothingCleared: Message;
+  /** Whole sentence when nothing was cleared and `{kept}` (`cfKept`) explains why */
+  cfNothingClearedWithKept: Message;
   /** Follows `cfNothingCleared` or `cfCleared` as a sentence of its own */
   cfKept: Message;
-  /** `{parts}` is `cfRemoved` and/or `cfTrimmed`, joined with a comma */
+  /** `{parts}` is `cfRemoved`, `cfTrimmed`, or `cfClearedParts` */
   cfCleared: Message;
+  /** Whole sentence when rules were cleared and `{kept}` (`cfKept`) were partially overlapping */
+  cfClearedWithKept: Message;
+  /** Combines `{removed}` (`cfRemoved`) and `{trimmed}` (`cfTrimmed`) */
+  cfClearedParts: Message;
   cfRemoved: Message;
   cfTrimmed: Message;
   /** In the rule manager */
@@ -210,6 +216,12 @@ export interface GridStrings {
   sortStale: Message;
   /** `{keys}` is `sortKeyAscending`/`sortKeyDescending`, joined with `sortKeysSeparator` */
   sorted: Message;
+  /** Whole sentence when a header row was kept: `{header}` is `sortHeaderKept` */
+  sortedWithHeader: Message;
+  /** Whole sentence when hidden rows were skipped: `{hidden}` is `sortHiddenNotMoved` */
+  sortedWithHidden: Message;
+  /** Whole sentence when both a header row was kept and hidden rows were skipped */
+  sortedWithHeaderAndHidden: Message;
   sortKeyAscending: Message;
   sortKeyDescending: Message;
   sortKeysSeparator: Message;
@@ -307,6 +319,12 @@ export interface GridStrings {
   presenceHere: Message;
   /** The same, for co-editors editing that cell */
   presenceEditing: Message;
+  /** After a cell's value when some co-editors are editing and others are viewing the same cell */
+  presenceEditingAndHere: Message;
+  /** Phrase used inside `presenceEditingAndHere` for the viewing co-editors */
+  presenceHereClause: Message;
+  /** Phrase used inside `presenceEditingAndHere` for the editing co-editors */
+  presenceEditingClause: Message;
   /** Alt+Shift+P with nobody else in the workbook */
   presenceNobody: Message;
   /** Alt+Shift+P, one sentence per co-editor: `{sheet}` is a sheet name, `{ref}` a cell reference */
@@ -483,11 +501,14 @@ export const gridEn: GridStrings = {
   cfCancelled: 'Conditional format change cancelled',
   cfNoneInSelection: 'No conditional formats in the selection',
   cfNothingCleared: 'Nothing cleared',
+  cfNothingClearedWithKept: 'Nothing cleared. {kept}',
   cfKept: {
     one: '{count} rule only partly in the selection was kept',
     other: '{count} rules only partly in the selection were kept',
   },
   cfCleared: 'Conditional formats cleared from the selection: {parts}',
+  cfClearedWithKept: 'Conditional formats cleared from the selection: {parts}. {kept}',
+  cfClearedParts: '{removed}, {trimmed}',
   cfRemoved: { one: '{count} rule removed', other: '{count} rules removed' },
   cfTrimmed: { one: '{count} rule trimmed', other: '{count} rules trimmed' },
   cfRuleGone: 'That rule no longer exists',
@@ -503,6 +524,9 @@ export const gridEn: GridStrings = {
   sortCancelled: 'Sort cancelled',
   sortStale: 'Sort not applied because the data changed',
   sorted: 'Sorted {range} by {keys}',
+  sortedWithHeader: 'Sorted {range} by {keys}. {header}',
+  sortedWithHidden: 'Sorted {range} by {keys}. {hidden}',
+  sortedWithHeaderAndHidden: 'Sorted {range} by {keys}. {header}. {hidden}',
   sortKeyAscending: 'column {col}, ascending',
   sortKeyDescending: 'column {col}, descending',
   sortKeysSeparator: ', then ',
@@ -576,6 +600,9 @@ export const gridEn: GridStrings = {
   presenceTag: { zero: '{name}', one: '{name} +{count}', other: '{name} +{count}' },
   presenceHere: { one: ', {names} is here', other: ', {names} are here' },
   presenceEditing: { one: ', {names} is editing', other: ', {names} are editing' },
+  presenceEditingAndHere: ', {editing}, {here}',
+  presenceHereClause: { one: '{names} is here', other: '{names} are here' },
+  presenceEditingClause: { one: '{names} is editing', other: '{names} are editing' },
   presenceNobody: 'No one else is here',
   presencePosition: '{name}: {sheet} {ref}.',
   presencePositionEditing: '{name}: {sheet} {ref}, editing.',
@@ -738,8 +765,11 @@ export const gridTr: GridStrings = {
   cfCancelled: 'Koşullu biçim değişikliği iptal edildi',
   cfNoneInSelection: 'Seçimde koşullu biçim yok',
   cfNothingCleared: 'Hiçbir şey temizlenmedi',
+  cfNothingClearedWithKept: 'Hiçbir şey temizlenmedi. {kept}',
   cfKept: 'Seçimle yalnızca kısmen örtüşen {count} kural korundu',
   cfCleared: 'Seçimden koşullu biçimler temizlendi: {parts}',
+  cfClearedWithKept: 'Seçimden koşullu biçimler temizlendi: {parts}. {kept}',
+  cfClearedParts: '{removed}, {trimmed}',
   cfRemoved: '{count} kural kaldırıldı',
   cfTrimmed: '{count} kural daraltıldı',
   cfRuleGone: 'Bu kural artık yok',
@@ -755,6 +785,9 @@ export const gridTr: GridStrings = {
   sortCancelled: 'Sıralama iptal edildi',
   sortStale: 'Veriler değiştiği için sıralama uygulanmadı',
   sorted: '{range} sıralandı: {keys}',
+  sortedWithHeader: '{range} sıralandı: {keys}. {header}',
+  sortedWithHidden: '{range} sıralandı: {keys}. {hidden}',
+  sortedWithHeaderAndHidden: '{range} sıralandı: {keys}. {header}. {hidden}',
   sortKeyAscending: '{col} sütunu, artan',
   sortKeyDescending: '{col} sütunu, azalan',
   sortKeysSeparator: ', ardından ',
@@ -828,6 +861,9 @@ export const gridTr: GridStrings = {
   presenceTag: { zero: '{name}', one: '{name} +{count}', other: '{name} +{count}' },
   presenceHere: { one: ', {names} burada', other: ', {names} buradalar' },
   presenceEditing: { one: ', {names} düzenliyor', other: ', {names} düzenliyorlar' },
+  presenceEditingAndHere: ', {editing}, {here}',
+  presenceHereClause: { one: '{names} burada', other: '{names} buradalar' },
+  presenceEditingClause: { one: '{names} düzenliyor', other: '{names} düzenliyorlar' },
   presenceNobody: 'Burada başka kimse yok',
   presencePosition: '{name}: {sheet} {ref}.',
   presencePositionEditing: '{name}: {sheet} {ref}, düzenliyor.',

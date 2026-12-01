@@ -118,6 +118,22 @@ class EvalDepthError extends Error {
   }
 }
 
+/**
+ * Thrown when evaluation passes the `deadline` given to `new FormulaEngine({ deadline })`
+ * or `HeadlessWorkbook.load(wb, { deadline })`. Never caught by formula error handlers
+ * (`IFERROR`, `IFNA`, etc.).
+ */
+export class EvalTimeoutError extends Error {
+  constructor(message = 'Formula evaluation exceeded its deadline') {
+    super(message);
+    this.name = 'EvalTimeoutError';
+  }
+}
+
+function isControlError(e: unknown): boolean {
+  return e instanceof EvalDepthError || e instanceof EvalTimeoutError;
+}
+
 type EvalResult = {
   displayValue: string;
   type: 'text' | 'number' | 'boolean' | 'error';
@@ -173,6 +189,209 @@ interface RangeNode {
   dependents: Set<number>;
 }
 
+const RANGE_NARROW_SPAN = 16;
+const RANGE_BAND_SHIFT = 8; // 256 rows per band
+const RANGE_TALL_SPAN = 1024;
+
+/**
+ * Spatial index of range dependency nodes for one sheet, so `_eachDependent()`
+ * checks only the buckets covering a cell rather than every range node on the sheet.
+ */
+class RangeNodeIndex {
+  readonly byKey = new Map<string, RangeNode>();
+  private _byCol = new Map<number, Set<RangeNode>>();
+  private _byColBand = new Map<number, Set<RangeNode>>();
+  private _byRow = new Map<number, Set<RangeNode>>();
+  private _wide = new Set<RangeNode>();
+
+  get size(): number {
+    return this.byKey.size;
+  }
+
+  get(key: string): RangeNode | undefined {
+    return this.byKey.get(key);
+  }
+
+  add(node: RangeNode): void {
+    this.byKey.set(node.key, node);
+    const colSpan = node.right - node.left + 1;
+    const rowSpan = node.bottom - node.top + 1;
+    if (colSpan <= RANGE_NARROW_SPAN) {
+      if (rowSpan <= RANGE_TALL_SPAN) {
+        const b0 = node.top >> RANGE_BAND_SHIFT;
+        const b1 = node.bottom >> RANGE_BAND_SHIFT;
+        for (let c = node.left; c <= node.right; c++) {
+          for (let b = b0; b <= b1; b++) {
+            const bk = b * MAX_COLS + c;
+            let set = this._byColBand.get(bk);
+            if (!set) this._byColBand.set(bk, (set = new Set()));
+            set.add(node);
+          }
+        }
+      } else {
+        for (let c = node.left; c <= node.right; c++) {
+          let set = this._byCol.get(c);
+          if (!set) this._byCol.set(c, (set = new Set()));
+          set.add(node);
+        }
+      }
+    } else if (rowSpan <= RANGE_NARROW_SPAN) {
+      for (let r = node.top; r <= node.bottom; r++) {
+        let set = this._byRow.get(r);
+        if (!set) this._byRow.set(r, (set = new Set()));
+        set.add(node);
+      }
+    } else {
+      this._wide.add(node);
+    }
+  }
+
+  delete(node: RangeNode): void {
+    if (!this.byKey.delete(node.key)) return;
+    const colSpan = node.right - node.left + 1;
+    const rowSpan = node.bottom - node.top + 1;
+    if (colSpan <= RANGE_NARROW_SPAN) {
+      if (rowSpan <= RANGE_TALL_SPAN) {
+        const b0 = node.top >> RANGE_BAND_SHIFT;
+        const b1 = node.bottom >> RANGE_BAND_SHIFT;
+        for (let c = node.left; c <= node.right; c++) {
+          for (let b = b0; b <= b1; b++) {
+            const bk = b * MAX_COLS + c;
+            const set = this._byColBand.get(bk);
+            if (set) {
+              set.delete(node);
+              if (set.size === 0) this._byColBand.delete(bk);
+            }
+          }
+        }
+      } else {
+        for (let c = node.left; c <= node.right; c++) {
+          const set = this._byCol.get(c);
+          if (set) {
+            set.delete(node);
+            if (set.size === 0) this._byCol.delete(c);
+          }
+        }
+      }
+    } else if (rowSpan <= RANGE_NARROW_SPAN) {
+      for (let r = node.top; r <= node.bottom; r++) {
+        const set = this._byRow.get(r);
+        if (set) {
+          set.delete(node);
+          if (set.size === 0) this._byRow.delete(r);
+        }
+      }
+    } else {
+      this._wide.delete(node);
+    }
+  }
+
+  forPoint(row: number, col: number, visit: (dep: number) => void): void {
+    const band = this._byColBand.get((row >> RANGE_BAND_SHIFT) * MAX_COLS + col);
+    if (band) {
+      for (const node of band) {
+        if (row >= node.top && row <= node.bottom) {
+          for (const dep of node.dependents) visit(dep);
+        }
+      }
+    }
+    const cols = this._byCol.get(col);
+    if (cols) {
+      for (const node of cols) {
+        if (row >= node.top && row <= node.bottom) {
+          for (const dep of node.dependents) visit(dep);
+        }
+      }
+    }
+    const rows = this._byRow.get(row);
+    if (rows) {
+      for (const node of rows) {
+        if (col >= node.left && col <= node.right) {
+          for (const dep of node.dependents) visit(dep);
+        }
+      }
+    }
+    for (const node of this._wide) {
+      if (row >= node.top && row <= node.bottom && col >= node.left && col <= node.right) {
+        for (const dep of node.dependents) visit(dep);
+      }
+    }
+  }
+
+  forRect(top: number, left: number, bottom: number, right: number, visit: (dep: number) => void): void {
+    const b0 = top >> RANGE_BAND_SHIFT;
+    const b1 = bottom >> RANGE_BAND_SHIFT;
+    const probes = (right - left + 1) * (b1 - b0 + 1);
+    if (probes > this.byKey.size) {
+      for (const node of this.byKey.values()) {
+        if (node.top <= bottom && node.bottom >= top && node.left <= right && node.right >= left) {
+          for (const dep of node.dependents) visit(dep);
+        }
+      }
+      return;
+    }
+    for (let c = left; c <= right; c++) {
+      const cols = this._byCol.get(c);
+      if (cols) {
+        for (const node of cols) {
+          if (node.top <= bottom && node.bottom >= top) {
+            for (const dep of node.dependents) visit(dep);
+          }
+        }
+      }
+      for (let b = b0; b <= b1; b++) {
+        const band = this._byColBand.get(b * MAX_COLS + c);
+        if (band) {
+          for (const node of band) {
+            if (node.top <= bottom && node.bottom >= top) {
+              for (const dep of node.dependents) visit(dep);
+            }
+          }
+        }
+      }
+    }
+    if (bottom - top <= RANGE_NARROW_SPAN) {
+      for (let r = top; r <= bottom; r++) {
+        const rows = this._byRow.get(r);
+        if (rows) {
+          for (const node of rows) {
+            if (node.left <= right && node.right >= left) {
+              for (const dep of node.dependents) visit(dep);
+            }
+          }
+        }
+      }
+    } else {
+      for (const set of this._byRow.values()) {
+        for (const node of set) {
+          if (node.top <= bottom && node.bottom >= top && node.left <= right && node.right >= left) {
+            for (const dep of node.dependents) visit(dep);
+          }
+        }
+      }
+    }
+    for (const node of this._wide) {
+      if (node.top <= bottom && node.bottom >= top && node.left <= right && node.right >= left) {
+        for (const dep of node.dependents) visit(dep);
+      }
+    }
+  }
+
+  allDependents(visit: (dep: number) => void): void {
+    for (const node of this.byKey.values()) {
+      for (const dep of node.dependents) visit(dep);
+    }
+  }
+}
+
+interface CachedRange {
+  top: number;
+  left: number;
+  bottom: number;
+  right: number;
+  value: RangeValue;
+}
+
 interface Precedents {
   cells: Set<number>;
   nodes: Set<RangeNode>;
@@ -201,8 +420,8 @@ interface Pass {
   /** pure: read formula cells from their cached results (volatile ones too) instead of computing them */
   committed: boolean;
   memo: Map<number, CellResult>;
-  /** Values of ranges read in this pass */
-  ranges: Map<string, RangeValue>;
+  /** Values of ranges read in this pass, grouped by sheet id for targeted spill invalidation */
+  ranges: Map<number, Map<string, CachedRange>>;
   /** commit: cells that must be recomputed rather than read from the cache */
   stale: Set<number> | null;
   /** commit: cells computed in this pass, whose display values are written at the end */
@@ -293,6 +512,11 @@ export interface FormulaEngineOptions {
    * and the server, never the viewer's locale. Resolved with `resolveLocale`.
    */
   calcLocale?: string;
+  /**
+   * Optional Unix epoch timestamp (ms, e.g. `Date.now() + 5000`) after which
+   * evaluation aborts with `EvalTimeoutError`.
+   */
+  deadline?: number;
 }
 
 /** A sheet as `FormulaEngine.replaceSheets()` takes it. */
@@ -325,12 +549,16 @@ export class FormulaEngine {
   // Dependency tracking for targeted recalculation
   private _precedents: Map<number, Precedents> = new Map();
   private _cellDependents: Map<number, Set<number>> = new Map();
-  private _rangeNodes: Map<number, Map<string, RangeNode>> = new Map();
+  /** Per-sheet set of cellIds currently present in `_cellDependents`, for fast sheet replacement */
+  private _sheetCellDepTargets: Map<number, Set<number>> = new Map();
+  private _rangeNodes: Map<number, RangeNodeIndex> = new Map();
   /** The cell whose dependencies are being recorded */
   private _tracking: number | null = null;
 
   /** Results of formula cells, valid for the formula text they were computed from */
   private _results: Map<number, CellResult> = new Map();
+  /** Per-sheet set of formula cellIds present in `_results`, for fast sheet replacement */
+  private _sheetResults: Map<number, Set<number>> = new Map();
   /**
    * Formula cells that read a whole column or row, with the used extent they
    * read up to. That extent depends on the used part of the workbook (and not
@@ -355,6 +583,8 @@ export class FormulaEngine {
   private _asts: Map<string, Node | Error> = new Map();
   /** The calculation locale's conventions, current while this engine evaluates */
   private _conventions: CalcConventions;
+  private _deadline: number | null;
+  private _deadlineSteps = 0;
 
   /**
    * Cells whose display value changed in the last `recalculate()` /
@@ -370,9 +600,21 @@ export class FormulaEngine {
    */
   constructor(options: FormulaEngineOptions = {}) {
     this._conventions = calcConventionsFor(options.calcLocale);
+    this._deadline = options.deadline ?? null;
     this._active = this._createSheet('Sheet1', new Map());
     this._registerBuiltins(options.now);
     this._builtinFunctionNames = new Set(this._functions.keys());
+  }
+
+  /** Set or clear the evaluation deadline (Unix epoch ms, or `null` for no limit). */
+  setDeadline(deadline: number | null): void {
+    this._deadline = deadline;
+  }
+
+  private _checkDeadline(force = false): void {
+    if (this._deadline === null) return;
+    if (!force && (++this._deadlineSteps & 0xff) !== 0) return;
+    if (Date.now() > this._deadline) throw new EvalTimeoutError();
   }
 
   // ─── Calculation locale ─────────────────────────────
@@ -616,13 +858,116 @@ export class FormulaEngine {
    */
   updateData(data: GridData, changedKeys: string[], sheet?: string): void {
     const s = this._sheet(sheet);
+    const sameMap = s.data === data;
     s.data = data;
-    s.used = null;
+    if (sameMap) this._updateUsed(s, changedKeys);
+    else s.used = null;
     for (const key of changedKeys) {
       const { row, col } = parseKey(key);
       const id = cellId(s, row, col);
       this._clearDeps(id);
-      this._results.delete(id);
+      this._deleteResult(id);
+    }
+  }
+
+  /**
+   * Replace one sheet's data and recalculate only formulas affected by that
+   * sheet (formulas on it, formulas reading it, volatile formulas, and whole
+   * column/row readers whose extent moved). Unrelated sheets keep their
+   * dependency graph and cached results.
+   */
+  replaceSheet(data: GridData, sheet?: string): Set<string> {
+    const s = this._sheet(sheet);
+    if (this._precedents.size === 0 && this._results.size === 0) {
+      s.data = data;
+      s.used = null;
+      const changed = this.recalculate();
+      return sheet === undefined || s === this._active ? changed : this.changes.get(s.name) ?? new Set();
+    }
+    const roots: number[] = [];
+    const directTargets = this._sheetCellDepTargets.get(s.id);
+    if (directTargets) {
+      for (const target of directTargets) {
+        const deps = this._cellDependents.get(target);
+        if (deps) for (const dep of deps) roots.push(dep);
+      }
+    }
+    const rangeIdx = this._rangeNodes.get(s.id);
+    if (rangeIdx) rangeIdx.allDependents((dep) => roots.push(dep));
+
+    // Drop old results, deps and spills owned by formulas on this sheet
+    const oldResults = this._sheetResults.get(s.id);
+    if (oldResults) {
+      for (const id of [...oldResults]) {
+        this._clearDeps(id);
+        this._deleteResult(id);
+        this._volatileCells.delete(id);
+        this._blocked.delete(id);
+      }
+    }
+    for (const [anchor, spill] of [...this._spills]) {
+      if (idSheet(anchor) !== s.id) continue;
+      const r0 = idRow(anchor);
+      const c0 = idCol(anchor);
+      for (let r = 0; r < spill.rows; r++) {
+        for (let c = 0; c < spill.cols; c++) {
+          if (r === 0 && c === 0) continue;
+          const ghost = cellId(s, r0 + r, c0 + c);
+          if (this._ghosts.get(ghost) === anchor) this._ghosts.delete(ghost);
+        }
+      }
+      this._spills.delete(anchor);
+      this._reach = null;
+    }
+
+    s.data = data;
+    s.used = null;
+    return this._inPass('commit', (pass) => {
+      for (const [key, cell] of s.data) {
+        if (cell.spilledFrom !== undefined || (cell.rawValue === '' && (cell.spill || cell.array))) {
+          this._releaseGhostCell(s, key, cell, pass);
+        } else if (cell.rawValue.startsWith('=')) {
+          const { row, col } = parseKey(key);
+          roots.push(cellId(s, row, col));
+        }
+      }
+      for (const id of this._volatileCells) roots.push(id);
+      for (const id of this._movedWholeReaders(pass)) roots.push(id);
+      this._runCommit(pass, this._closure(roots));
+      return this._finishCommit(pass, s);
+    });
+  }
+
+  private _setResult(id: number, result: CellResult): void {
+    this._results.set(id, result);
+    const sid = idSheet(id);
+    let set = this._sheetResults.get(sid);
+    if (!set) this._sheetResults.set(sid, (set = new Set()));
+    set.add(id);
+  }
+
+  private _deleteResult(id: number): void {
+    if (!this._results.delete(id)) return;
+    const sid = idSheet(id);
+    const set = this._sheetResults.get(sid);
+    if (set) {
+      set.delete(id);
+      if (set.size === 0) this._sheetResults.delete(sid);
+    }
+  }
+
+  private _updateUsed(sheet: EngineSheet, changedKeys: string[]): void {
+    if (!sheet.used) return;
+    for (const key of changedKeys) {
+      const { row, col } = parseKey(key);
+      const cell = sheet.data.get(key);
+      if (cell && cell.rawValue !== '') {
+        if (row >= sheet.used.rows) sheet.used.rows = row + 1;
+        if (col >= sheet.used.cols) sheet.used.cols = col + 1;
+      } else if (row === sheet.used.rows - 1 || col === sheet.used.cols - 1) {
+        sheet.used = null;
+        return;
+      }
     }
   }
 
@@ -630,8 +975,10 @@ export class FormulaEngine {
   private _reset(): void {
     this._precedents.clear();
     this._cellDependents.clear();
+    this._sheetCellDepTargets.clear();
     this._rangeNodes.clear();
     this._results.clear();
+    this._sheetResults.clear();
     this._volatileCells.clear();
     this._wholeReaders.clear();
     this._reach = null;
@@ -801,7 +1148,7 @@ export class FormulaEngine {
         const { row, col } = parseKey(forCellKey);
         const id = cellId(s, row, col);
         this._clearDeps(id);
-        this._results.delete(id);
+        this._deleteResult(id);
       }
       if (!rawValue || rawValue.trim() === '') return { displayValue: '', type: 'text' };
       return this.coerceValue(rawValue);
@@ -875,7 +1222,7 @@ export class FormulaEngine {
       this._tracking = id;
       try {
         const result = this._deferring(id, () => this._computeCell(id, s, row, col, rawValue));
-        this._results.set(id, result);
+        this._setResult(id, result);
         // A volatile formula registered this way is recomputed by every recalculation too
         if (result.volatile) this._volatileCells.add(id);
         else this._volatileCells.delete(id);
@@ -942,8 +1289,8 @@ export class FormulaEngine {
       return sheet === undefined || s === this._active ? changed : this.changes.get(s.name) ?? new Set();
     }
 
-    // Spills on any sheet can change with this, and with them how far whole columns reach
-    for (const other of this._sheets) other.used = null;
+    // Only the changed sheet's stored cells changed; spills update `_reach` separately
+    this._updateUsed(s, changedKeys);
     return this._inPass('commit', (pass) => {
       const roots: number[] = [];
       for (const key of changedKeys) {
@@ -997,7 +1344,8 @@ export class FormulaEngine {
           start: { row: ref.top, col: ref.left },
           end: { row: ref.bottom, col: ref.right },
         };
-      } catch {
+      } catch (e) {
+        if (e instanceof EvalTimeoutError) throw e;
         return null;
       }
     });
@@ -1034,6 +1382,7 @@ export class FormulaEngine {
   }
 
   private _inOwnPass<T>(mode: Pass['mode'], fn: (pass: Pass) => T, committed: boolean): T {
+    this._checkDeadline(true);
     if (this._pass) {
       // Reentrant call (e.g. a custom function evaluating something): share the pass
       return fn(this._pass);
@@ -1073,6 +1422,7 @@ export class FormulaEngine {
       pass.shapeChanges = [];
 
       for (const id of stale) {
+        this._checkDeadline();
         if (pass.memo.has(id)) continue;
         const sheet = this._sheetsById.get(idSheet(id));
         if (!sheet) continue;
@@ -1082,7 +1432,7 @@ export class FormulaEngine {
         if (!cell || !cell.rawValue.startsWith('=')) {
           // No longer a formula: drop what it left behind
           this._clearDeps(id);
-          this._results.delete(id);
+          this._deleteResult(id);
           this._volatileCells.delete(id);
           this._materialize(id, sheet, row, col, { raw: '' }, pass);
           if (cell && (cell.spill || cell.array) && cell.spilledFrom === undefined) {
@@ -1235,7 +1585,7 @@ export class FormulaEngine {
     const pass = this._pass!;
     pass.memo.set(id, result);
     if (pass.mode === 'commit') {
-      this._results.set(id, result);
+      this._setResult(id, result);
       if (result.volatile) this._volatileCells.add(id);
       else this._volatileCells.delete(id);
       pass.touched.add(id);
@@ -1248,7 +1598,7 @@ export class FormulaEngine {
       const ast = this._parse(rawValue);
       return this._makeResult(rawValue, this._value(ast, { sheet, row, col, scope: null }));
     } catch (e) {
-      if (e instanceof EvalDepthError) throw e;
+      if (isControlError(e)) throw e;
       return { raw: rawValue, error: toErrorCode(e) };
     }
   }
@@ -1285,7 +1635,7 @@ export class FormulaEngine {
       }
       if (volatile || this._usedVolatile) result.volatile = true;
     } catch (e) {
-      if (e instanceof EvalDepthError) throw e;
+      if (isControlError(e)) throw e;
       // Preserve specific error codes (#DIV/0!, #NAME?, #CIRC!)
       result = { raw, error: toErrorCode(e) };
       if (volatile || this._usedVolatile) result.volatile = true;
@@ -1431,9 +1781,11 @@ export class FormulaEngine {
 
     // How far the spills reach is worked out again when asked for
     this._reach = null;
+    const maxRows = Math.max(previous?.rows ?? 0, full?.rows ?? 0);
+    const maxCols = Math.max(previous?.cols ?? 0, full?.cols ?? 0);
     if (!full) {
       this._spills.delete(id);
-      pass.ranges.clear();
+      this._invalidateRanges(pass, sheet.id, row, col, row + maxRows - 1, col + maxCols - 1);
       return;
     }
 
@@ -1475,7 +1827,18 @@ export class FormulaEngine {
       }
     }
     this._spills.set(id, { rows: full.rows, cols: full.cols });
-    pass.ranges.clear();
+    this._invalidateRanges(pass, sheet.id, row, col, row + maxRows - 1, col + maxCols - 1);
+  }
+
+  /** Drop cached ranges on `sheetId` that overlap `[top..bottom, left..right]`. */
+  private _invalidateRanges(pass: Pass, sheetId: number, top: number, left: number, bottom: number, right: number): void {
+    const map = pass.ranges.get(sheetId);
+    if (!map || map.size === 0) return;
+    for (const [key, entry] of map) {
+      if (entry.top <= bottom && entry.bottom >= top && entry.left <= right && entry.right >= left) {
+        map.delete(key);
+      }
+    }
   }
 
   /**
@@ -1515,7 +1878,7 @@ export class FormulaEngine {
         fits = row + largest.rows <= sheet.rows && col + largest.cols <= sheet.cols;
       }
     } catch (e) {
-      if (e instanceof EvalDepthError) throw e;
+      if (isControlError(e)) throw e;
     } finally {
       pass.untrimmed = outer;
     }
@@ -1563,12 +1926,20 @@ export class FormulaEngine {
       const set = this._cellDependents.get(dep);
       if (set) {
         set.delete(id);
-        if (set.size === 0) this._cellDependents.delete(dep);
+        if (set.size === 0) {
+          this._cellDependents.delete(dep);
+          const sid = idSheet(dep);
+          const targets = this._sheetCellDepTargets.get(sid);
+          if (targets) {
+            targets.delete(dep);
+            if (targets.size === 0) this._sheetCellDepTargets.delete(sid);
+          }
+        }
       }
     }
     for (const node of prec.nodes) {
       node.dependents.delete(id);
-      if (node.dependents.size === 0) this._rangeNodes.get(node.sheet.id)?.delete(node.key);
+      if (node.dependents.size === 0) this._rangeNodes.get(node.sheet.id)?.delete(node);
     }
     this._precedents.delete(id);
   }
@@ -1586,7 +1957,13 @@ export class FormulaEngine {
     if (prec.cells.has(id)) return;
     prec.cells.add(id);
     let rev = this._cellDependents.get(id);
-    if (!rev) this._cellDependents.set(id, (rev = new Set()));
+    if (!rev) {
+      this._cellDependents.set(id, (rev = new Set()));
+      const sid = idSheet(id);
+      let targets = this._sheetCellDepTargets.get(sid);
+      if (!targets) this._sheetCellDepTargets.set(sid, (targets = new Set()));
+      targets.add(id);
+    }
     rev.add(tracking);
   }
 
@@ -1600,10 +1977,13 @@ export class FormulaEngine {
       return;
     }
     const key = `${top}:${left}:${bottom}:${right}`;
-    let nodes = this._rangeNodes.get(sheet.id);
-    if (!nodes) this._rangeNodes.set(sheet.id, (nodes = new Map()));
-    let node = nodes.get(key);
-    if (!node) nodes.set(key, (node = { key, sheet, top, left, bottom, right, dependents: new Set() }));
+    let index = this._rangeNodes.get(sheet.id);
+    if (!index) this._rangeNodes.set(sheet.id, (index = new RangeNodeIndex()));
+    let node = index.get(key);
+    if (!node) {
+      node = { key, sheet, top, left, bottom, right, dependents: new Set() };
+      index.add(node);
+    }
     node.dependents.add(tracking);
     this._precedentsOf(tracking).nodes.add(node);
   }
@@ -1612,15 +1992,9 @@ export class FormulaEngine {
   private _eachDependent(id: number, visit: (dep: number) => void): void {
     const direct = this._cellDependents.get(id);
     if (direct) for (const dep of direct) visit(dep);
-    const nodes = this._rangeNodes.get(idSheet(id));
-    if (nodes && nodes.size > 0) {
-      const row = idRow(id);
-      const col = idCol(id);
-      for (const node of nodes.values()) {
-        if (row >= node.top && row <= node.bottom && col >= node.left && col <= node.right) {
-          for (const dep of node.dependents) visit(dep);
-        }
-      }
+    const index = this._rangeNodes.get(idSheet(id));
+    if (index && index.size > 0) {
+      index.forPoint(idRow(id), idCol(id), visit);
     }
   }
 
@@ -1652,15 +2026,9 @@ export class FormulaEngine {
             if (direct) for (const dep of direct) visit(dep);
           }
         }
-        const nodes = this._rangeNodes.get(sid);
-        if (nodes) {
-          const bottom = row + spill.rows - 1;
-          const right = col + spill.cols - 1;
-          for (const node of nodes.values()) {
-            if (node.top <= bottom && node.bottom >= row && node.left <= right && node.right >= col) {
-              for (const dep of node.dependents) visit(dep);
-            }
-          }
+        const index = this._rangeNodes.get(sid);
+        if (index && index.size > 0) {
+          index.forRect(row, col, row + spill.rows - 1, col + spill.cols - 1, visit);
         }
       }
     }
@@ -1891,9 +2259,10 @@ export class FormulaEngine {
   }
 
   private _readRect(sheet: EngineSheet, top: number, left: number, bottom: number, right: number, pass: Pass): RangeValue {
-    const cacheKey = `${sheet.id}|${top}:${left}:${bottom}:${right}`;
-    const cached = pass.ranges.get(cacheKey);
-    if (cached) return cached;
+    const cacheKey = `${top}:${left}:${bottom}:${right}`;
+    const sheetCache = pass.ranges.get(sheet.id);
+    const cached = sheetCache?.get(cacheKey);
+    if (cached) return cached.value;
 
     const numRows = bottom - top + 1;
     const numCols = right - left + 1;
@@ -1903,6 +2272,7 @@ export class FormulaEngine {
     let cacheable = true;
     let i = 0;
     for (let r = top; r <= bottom; r++) {
+      this._checkDeadline();
       for (let c = left; c <= right; c++, i++) {
         const cell = sheet.data.get(cellKey(r, c));
         const raw = cell?.rawValue ?? '';
@@ -1913,7 +2283,7 @@ export class FormulaEngine {
             try {
               values[i] = this._readGhost(cellId(sheet, r, c), r, c);
             } catch (e) {
-              if (e instanceof EvalDepthError) throw e;
+              if (isControlError(e)) throw e;
               values[i] = toErrorCode(e);
               if (values[i] === '#CIRC!') cacheable = false;
             }
@@ -1935,7 +2305,11 @@ export class FormulaEngine {
       }
     }
     const range = new RangeValue(values, numRows, numCols);
-    if (cacheable) pass.ranges.set(cacheKey, range);
+    if (cacheable) {
+      let map = pass.ranges.get(sheet.id);
+      if (!map) pass.ranges.set(sheet.id, (map = new Map()));
+      map.set(cacheKey, { top, left, bottom, right, value: range });
+    }
     return range;
   }
 
@@ -2001,6 +2375,7 @@ export class FormulaEngine {
 
   /** Evaluate a node. The result can be a reference or a lambda; errors are thrown. */
   private _eval(node: Node, ctx: EvalCtx): unknown {
+    this._checkDeadline();
     switch (node.t) {
       case 'num':
       case 'str':
@@ -2044,7 +2419,7 @@ export class FormulaEngine {
       if (value instanceof LambdaValue) return '#CALC!';
       return value;
     } catch (e) {
-      if (e instanceof EvalDepthError) throw e;
+      if (isControlError(e)) throw e;
       return toErrorCode(e);
     }
   }
@@ -2279,7 +2654,7 @@ export class FormulaEngine {
         try {
           value = this._value(node, ctx);
         } catch (e) {
-          if (e instanceof EvalDepthError) throw e;
+          if (isControlError(e)) throw e;
           value = kind === 'x' ? new ArgumentError(toErrorCode(e)) : toErrorCode(e);
         }
       } else {
@@ -2359,7 +2734,7 @@ export class FormulaEngine {
     try {
       return this._eval(node, ctx);
     } catch (e) {
-      if (e instanceof EvalDepthError) throw e;
+      if (isControlError(e)) throw e;
       return new BoundError(toErrorCode(e));
     }
   }
@@ -2425,7 +2800,7 @@ export class FormulaEngine {
       try {
         return this._value(part as Node, ctx) ?? 0; // a blank reads as 0
       } catch (e) {
-        if (e instanceof EvalDepthError) throw e;
+        if (isControlError(e)) throw e;
         return new ArgumentError(toErrorCode(e));
       }
     });
@@ -2484,7 +2859,7 @@ export class FormulaEngine {
       try {
         values = this._deref(v);
       } catch (e) {
-        if (e instanceof EvalDepthError) throw e;
+        if (isControlError(e)) throw e;
         return 0; // a cell holding an error is not blank
       }
       if (!(values instanceof RangeValue)) return blank(values) ? 1 : 0;
@@ -2545,7 +2920,7 @@ export class FormulaEngine {
       try {
         return this._eval(args[0], ctx) instanceof RefValue;
       } catch (e) {
-        if (e instanceof EvalDepthError) throw e;
+        if (isControlError(e)) throw e;
         return false;
       }
     },
@@ -2663,7 +3038,7 @@ export class FormulaEngine {
           if (held instanceof RangeValue) source = held;
         } catch (e) {
           // The cell's error only matters if its value is used; as a reference it is fine
-          if (e instanceof EvalDepthError) throw e;
+          if (isControlError(e)) throw e;
         }
       }
       const array = source instanceof RefValue ? source : asArray(source);
@@ -2745,7 +3120,7 @@ export class FormulaEngine {
       try {
         ref = this._eval(ast, { sheet: ctx.sheet, row: ctx.row, col: ctx.col, scope: null });
       } catch (e) {
-        if (e instanceof EvalDepthError) throw e;
+        if (isControlError(e)) throw e;
         throw new Error('#REF!');
       }
       if (!(ref instanceof RefValue)) throw new Error('#REF!');
@@ -2813,7 +3188,7 @@ export class FormulaEngine {
         if (value instanceof RangeValue && value.values.length === 1) value = value.values[0];
         results.push(value instanceof LambdaValue ? '#CALC!' : value);
       } catch (e) {
-        if (e instanceof EvalDepthError) throw e;
+        if (isControlError(e)) throw e;
         results.push(toErrorCode(e));
       }
     }
@@ -2831,7 +3206,7 @@ export class FormulaEngine {
       // A reference to one cell: reading it is what can fail
       if (value instanceof RefValue && value.isCell) value = this._deref(value);
     } catch (e) {
-      if (e instanceof EvalDepthError) throw e;
+      if (isControlError(e)) throw e;
       if (!handles(toErrorCode(e))) throw e;
       return fallback();
     }
@@ -2843,7 +3218,7 @@ export class FormulaEngine {
       try {
         replacement = this._deref(fallback());
       } catch (e) {
-        if (e instanceof EvalDepthError) throw e;
+        if (isControlError(e)) throw e;
         replacement = toErrorCode(e);
       }
       return broadcast([value, new Tolerant(replacement)], ([v, f]) => (isErrorCode(v) && handles(v) ? f : v), false);
@@ -3010,7 +3385,7 @@ function broadcast(args: unknown[], fn: (elements: unknown[]) => unknown, propag
         // A call per element may each return an array: bound what all of them hold together
         if (result instanceof RangeValue) nestedCells += result.rows * result.cols;
       } catch (e) {
-        if (e instanceof EvalDepthError) throw e;
+        if (isControlError(e)) throw e;
         values[r * cols + c] = toErrorCode(e);
       }
       if (nestedCells > MAX_ARRAY_CELLS) throw new Error('#NUM!');

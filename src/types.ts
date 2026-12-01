@@ -653,6 +653,38 @@ export interface WorkbookLoadDetail {
   activeSheet: string;
 }
 
+/** Where a defined name or cell reference points, with the sheet's stable id (`resolveName()`). */
+export interface ResolvedName {
+  /** Stable id of the sheet (`SheetInfo.id`) */
+  sheetId: string;
+  /** Current name of the sheet */
+  sheet: string;
+  start: CellCoord;
+  end: CellCoord;
+}
+
+/** Detail for the `recalculate` event, fired after a formula recalculation finishes. */
+export interface RecalculateDetail {
+  /** Changed cell keys (`"row:col"`) per sheet id (`SheetInfo.id`) */
+  changes: Record<string, string[]>;
+}
+
+/** The unbuffered visible cell range in the grid's viewport (`getViewport()`). */
+export interface ViewportRange {
+  /** Stable id of the sheet currently shown */
+  sheetId: string;
+  /** Name of the sheet currently shown */
+  sheet: string;
+  /** First visible row (0-based, inclusive) */
+  startRow: number;
+  /** Last visible row (0-based, inclusive) */
+  endRow: number;
+  /** First visible column (0-based, inclusive) */
+  startCol: number;
+  /** Last visible column (0-based, inclusive) */
+  endCol: number;
+}
+
 /** Detail for the `sheet-change` event, fired after another sheet is shown. */
 export interface SheetChangeDetail {
   /** Name of the sheet now shown */
@@ -829,7 +861,9 @@ export interface FormatChangeDetail {
  * removing a format, leaving spilled values out of stored data) asks this, so a new per-cell flag is
  * added here and in `keptCellFlags()`, not at every one of those places.
  */
-export function keepsEmptyCell(cell: CellData | undefined): boolean {
+export function keepsEmptyCell(
+  cell: CellData | Pick<CellData, 'rawValue' | 'format' | 'readOnly' | 'unlocked'> | undefined
+): boolean {
   return !!cell && (!!cell.format || !!cell.readOnly || cell.unlocked === true);
 }
 

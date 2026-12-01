@@ -244,6 +244,10 @@ sheet.getSheetData('Orders')                  // like getData(), for any sheet
 sheet.setSheetData('Orders', data)            // like setData(), for any sheet
 sheet.replaceSheetData(sheetId, data, size?)  // by id: a local sheet's rows (see Collaboration); size { rows?, cols? }; emits nothing; TypeError for a shared sheet
 sheet.setSheetMeta('Orders', { query: 'open' }) // a sheet's host data, by name or id (null removes it)
+sheet.setSheetLocal('Orders', true)           // mark a sheet local (or shared again) by name or id; not undoable
+sheet.getCellValue(sheetId, '0:0')            // full-precision committed CellValue on any sheet (by id or name, key or A1 ref)
+sheet.resolveName('FilterDate')               // { sheetId, sheet, start, end } | null for a defined name or cell reference
+sheet.getViewport()                           // { sheetId, sheet, startRow, endRow, startCol, endCol } visible range
 sheet.removeSheet('Sheet2')
 
 // Co-editing (see Collaboration (operations))
@@ -1348,13 +1352,17 @@ import type {
   WorkbookLimits,        // { sheets, rows, cols, cellsPerSheet, cells, rawValueLength, formulaLength, names, conditionalFormatsPerSheet, metaBytes }
   WorkbookProblem,       // { path, message }: one entry of WorkbookError.problems
   WorkbookLoadDetail,    // { sheets: SheetInfo[], activeSheet }
+  ResolvedName,          // { sheetId, sheet, start, end }: resolveName()
+  RecalculateDetail,     // { changes: Record<sheetId, string[]> }: `recalculate` event
+  ViewportRange,         // { sheetId, sheet, startRow, endRow, startCol, endCol }: getViewport()
   LoadWorkbookOptions,   // { sheetCells?, preserveView?, preserveHistory?, limits? }
   GetWorkbookOptions,    // { omitCells? }
   CellValue,             // number | string | boolean | null | CellArray | { error }: FormulaEngine.cellValue()
   RenderedCell,          // { key, ref, raw, value, type, display, error?, spilledFrom?, spill? }
   RenderedSheet,         // { id, name, rows, cols, cells: RenderedCell[] }
-  HeadlessLoadOptions,   // { functions?, now?, sheetCells?, limits? }
-  FormulaEngineOptions,  // { now? }
+  HeadlessLoadOptions,   // { functions?, now?, sheetCells?, limits?, deadline? }
+  FormulaEngineOptions,  // { now?, calcLocale?, deadline? }
+  EvalTimeoutError,      // thrown when evaluation passes `deadline`
   LiteralValue,          // string | number | boolean | Date | null | undefined
   SheetChangeDetail,     // { sheet, previous, source }
   SheetsChangeDetail,    // { sheets, kind: 'add' | 'remove' | 'rename' | 'move', sheet, previous?, source }

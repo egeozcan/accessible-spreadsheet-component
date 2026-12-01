@@ -130,7 +130,6 @@ export const TR_TR: LocaleDefinition = deepFreeze({
     months: ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'],
     monthsShort: ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara'],
   },
-  // Array separators to be confirmed on Turkish Excel
   formula: { decimal: ',', argSep: ';', arrayCol: '\\', arrayRow: ';' },
   listSeparator: '; ',
 });
@@ -163,7 +162,7 @@ const RESERVED_IN_FORMULAS = /[\p{L}\p{N}\s"'(){}+\-*/^&=<>%@#!:$_]/u;
  * Register (or replace) a locale, so `resolveLocale(tag)` finds it.
  *
  * @throws {RangeError} When its formula syntax would be ambiguous: the decimal
- *   separator is the argument or array column separator, a separator is not a
+ *   separator is the argument or an array separator, a separator is not a
  *   single character, or one is a character formulas already use
  */
 export function defineLocale(tag: string, def: Omit<LocaleDefinition, 'tag'>): LocaleDefinition {
@@ -173,8 +172,8 @@ export function defineLocale(tag: string, def: Omit<LocaleDefinition, 'tag'>): L
       throw new RangeError(`Formula ${key} separator must be one character formulas do not otherwise use: ${JSON.stringify(ch)}`);
     }
   }
-  if (f.decimal === f.argSep || f.decimal === f.arrayCol) {
-    throw new RangeError('The decimal separator must differ from the argument and array column separators');
+  if (f.decimal === f.argSep || f.decimal === f.arrayCol || f.decimal === f.arrayRow) {
+    throw new RangeError('The decimal separator must differ from the argument and array separators');
   }
   if (f.arrayCol === f.arrayRow) throw new RangeError('The array column and row separators must differ');
   if (def.number.decimal === def.number.group) throw new RangeError('The decimal and thousands separators must differ');

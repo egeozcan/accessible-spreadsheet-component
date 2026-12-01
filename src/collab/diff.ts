@@ -9,9 +9,10 @@
  * Not part of a workbook operations can change: sheets only one of them has,
  * sizes, read-only and unlocked flags, the filter, a local sheet's content.
  */
-import type { ConditionalFormatRule } from '../types.js';
+import { type ConditionalFormatRule, parseKey } from '../types.js';
 import type { Workbook, WorkbookName } from '../engine/workbook.js';
 import { foldCase } from '../engine/values.js';
+import { hasOwn, jsonClone } from '../utils/json.js';
 import type { CellWrite, Operation } from './operations.js';
 
 function same(a: unknown, b: unknown): boolean {
@@ -24,12 +25,6 @@ function same(a: unknown, b: unknown): boolean {
   return ka.every((k) => same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
 }
 
-function copy<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
-}
-
-const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
-
 /** Operations that make `from` like `to` (see the module comment); empty when nothing differs. */
 export function diffWorkbooks(from: Workbook, to: Workbook): Operation[] {
   const ops: Operation[] = [];
@@ -41,11 +36,11 @@ export function diffWorkbooks(from: Workbook, to: Workbook): Operation[] {
       const writes: CellWrite[] = [];
       const keys = new Set([...Object.keys(was.cells), ...Object.keys(sheet.cells)]);
       for (const key of keys) {
-        const a = own(was.cells, key) ? was.cells[key] : undefined;
-        const b = own(sheet.cells, key) ? sheet.cells[key] : undefined;
+        const a = hasOwn(was.cells, key) ? was.cells[key] : undefined;
+        const b = hasOwn(sheet.cells, key) ? sheet.cells[key] : undefined;
         const write: CellWrite = { key };
         if ((a?.rawValue ?? '') !== (b?.rawValue ?? '')) write.value = b?.rawValue ?? '';
-        if (!same(a?.format, b?.format)) write.format = b?.format ? copy(b.format) : null;
+        if (!same(a?.format, b?.format)) write.format = b?.format ? jsonClone(b.format) : null;
         if (write.value !== undefined || write.format !== undefined) writes.push(write);
       }
       if (writes.length > 0) {
@@ -65,11 +60,11 @@ export function diffWorkbooks(from: Workbook, to: Workbook): Operation[] {
         ops.push({ type: 'setFrozen', sheet: sheet.id, rows: sheet.frozenRows ?? 0, cols: sheet.frozenCols ?? 0 });
       }
       if (!same(was.conditionalFormats ?? [], sheet.conditionalFormats ?? [])) {
-        ops.push({ type: 'setConditionalFormats', sheet: sheet.id, rules: copy(sheet.conditionalFormats ?? []) as ConditionalFormatRule[] });
+        ops.push({ type: 'setConditionalFormats', sheet: sheet.id, rules: jsonClone(sheet.conditionalFormats ?? []) as ConditionalFormatRule[] });
       }
     }
     if (!same(was.meta, sheet.meta)) {
-      ops.push({ type: 'setSheetMeta', sheet: sheet.id, meta: sheet.meta ? copy(sheet.meta) : null });
+      ops.push({ type: 'setSheetMeta', sheet: sheet.id, meta: sheet.meta ? jsonClone(sheet.meta) : null });
     }
   }
   ops.push(...diffNames(from.names ?? [], to.names ?? []));
@@ -105,7 +100,7 @@ export function diffNames(from: readonly WorkbookName[], to: readonly WorkbookNa
 }
 
 function compareKeys(a: string, b: string): number {
-  const [ra, ca] = a.split(':').map(Number);
-  const [rb, cb] = b.split(':').map(Number);
-  return ra - rb || ca - cb;
+  const pa = parseKey(a);
+  const pb = parseKey(b);
+  return pa.row - pb.row || pa.col - pb.col;
 }

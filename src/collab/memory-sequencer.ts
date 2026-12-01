@@ -19,6 +19,7 @@
  * DOM-free.
  */
 import type { Workbook } from '../engine/workbook.js';
+import { jsonClone } from '../utils/json.js';
 import { applyOperations } from './apply.js';
 import { type Operation, type Transaction, parseOperations } from './operations.js';
 import type { SequencedTransaction, SequencerMessage, Submission } from './session.js';
@@ -86,26 +87,26 @@ export function createMemorySequencer(initial: Workbook, options: MemorySequence
     readonly connectionId = `mem${++nextConnection}`;
     readonly outbox: SequencerMessage[] = [];
     closed = false;
-    private scheduled = false;
-    constructor(private readonly opts: MemoryConnectOptions) {}
+    private _scheduled = false;
+    constructor(private readonly _opts: MemoryConnectOptions) {}
     get author(): string {
-      return this.opts.author;
+      return this._opts.author;
     }
     get waiting(): number {
       return this.outbox.length;
     }
     submit(submission: Submission): void {
       if (this.closed) return;
-      inbox.push({ submission: JSON.parse(JSON.stringify(submission)) as Submission, connection: this });
+      inbox.push({ submission: jsonClone(submission), connection: this });
       if (!options.manual) sequencer.process();
     }
     send(message: SequencerMessage): void {
       if (this.closed) return;
-      this.outbox.push(JSON.parse(JSON.stringify(message)) as SequencerMessage);
-      if (this.opts.manual || this.scheduled) return;
-      this.scheduled = true;
+      this.outbox.push(jsonClone(message));
+      if (this._opts.manual || this._scheduled) return;
+      this._scheduled = true;
       void Promise.resolve().then(() => {
-        this.scheduled = false;
+        this._scheduled = false;
         this.deliver();
       });
     }
@@ -114,7 +115,7 @@ export function createMemorySequencer(initial: Workbook, options: MemorySequence
       while (n < count && this.outbox.length > 0 && !this.closed) {
         const message = this.outbox.shift()!;
         n++;
-        this.opts.onMessage(message);
+        this._opts.onMessage(message);
       }
       return n;
     }

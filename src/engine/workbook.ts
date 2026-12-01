@@ -18,6 +18,7 @@ import { foldCase } from './values.js';
 import { isValidName } from './formula-engine.js';
 import { validateSheetName } from '../utils/sheet-names.js';
 import { normalizeConditionalRule } from '../utils/conditional-format.js';
+import { formatValidationProblems, hasOwn } from '../utils/json.js';
 
 /** A stored cell: what was typed or set, never what it computes. */
 export interface WorkbookCell {
@@ -121,12 +122,7 @@ export interface WorkbookProblem {
 /** Thrown by `parseWorkbook()`, with every problem found (up to 100). */
 export class WorkbookError extends Error {
   constructor(readonly problems: WorkbookProblem[]) {
-    super(
-      `Invalid workbook: ${problems
-        .slice(0, 3)
-        .map((p) => `${p.path || '(workbook)'}: ${p.message}`)
-        .join('; ')}${problems.length > 3 ? ` (and ${problems.length - 3} more)` : ''}`
-    );
+    super(formatValidationProblems('Invalid workbook', '(workbook)', problems));
     this.name = 'WorkbookError';
   }
 }
@@ -149,7 +145,7 @@ type Json = Record<string, unknown>;
 
 /** An own property: a key named `__proto__` or `constructor` in the input is data, never the prototype. */
 export function own(object: Json, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(object, key) ? object[key] : undefined;
+  return hasOwn(object, key) ? object[key] : undefined;
 }
 
 export function isObject(value: unknown): value is Json {

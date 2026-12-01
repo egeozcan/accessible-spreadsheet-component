@@ -28,6 +28,10 @@ src/
   engine.ts                         # The DOM-free entry (`y11n-spreadsheet/engine`): engine, workbook format, types, pure utils
   types.ts                          # Shared types & coordinate utilities
   y11n-spreadsheet.ts               # Main component (<y11n-spreadsheet>)
+  grid/state-types.ts               # Internal sheet/filter/batch state types shared by the grid and its helpers
+  grid/workbook-codec.ts            # Workbook JSON serialisation helpers for <y11n-spreadsheet>
+  grid/presence.ts                  # Collaborator lookup cache, badge template (inlineStyle) and announcements
+  grid/collab-history.ts            # Stale-checked undo/redo, restore-over and history transforms over remote ops
   components/y11n-formula-bar.ts    # Formula bar sub-component
   components/y11n-toolbar.ts        # Toolbar: `items` picks the controls, `target` / `for` wires it to a grid; fires format-action / conditional-format-action / toolbar-action
   components/y11n-conditional-format-dialog.ts # Rule manager dialog; holds no rules, fires cf-save/cf-remove/cf-move/cf-close
@@ -52,6 +56,7 @@ src/
   collab/memory-sequencer.ts        # createMemorySequencer: that server in memory, for tests and single-page hosts
   utils/delimited.ts                # CSV/TSV parse + serialize (shared by clipboard and toCSV/fromCSV)
   utils/cells.ts                    # cloneCell, hasContent, storedCell (stored versus computed)
+  utils/json.ts                     # jsonClone, hasOwn, formatValidationProblems (DOM-free helpers)
   utils/literal.ts                  # literalFor / literalCell: values written so they read back exactly
   utils/references.ts               # Rewrites formula refs (copy/fill shift, row/column insert/delete, sheet rename), on the tokenizer
   utils/structure.ts                # Frozen panes, column widths and filter after a row/column insert/delete (grid and applyOperations)

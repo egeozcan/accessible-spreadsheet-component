@@ -45,6 +45,11 @@ export interface HeadlessLoadOptions {
   sheetCells?: Record<string, SheetCellsInput>;
   /** Bounds for `parseWorkbook()`, which checks the workbook first */
   limits?: Partial<WorkbookLimits>;
+  /**
+   * Optional Unix epoch timestamp (ms, e.g. `Date.now() + 5000`) after which
+   * formula evaluation aborts with `EvalTimeoutError`.
+   */
+  deadline?: number;
 }
 
 /** One cell as the grid would show it. */
@@ -106,7 +111,7 @@ export class HeadlessWorkbook {
    */
   static load(json: unknown, options: HeadlessLoadOptions = {}): HeadlessWorkbook {
     const workbook = parseWorkbook(json, options.limits);
-    const engine = new FormulaEngine({ now: options.now, calcLocale: workbook.calcLocale });
+    const engine = new FormulaEngine({ now: options.now, calcLocale: workbook.calcLocale, deadline: options.deadline });
     for (const [name, entry] of Object.entries(options.functions ?? {})) {
       if (typeof entry === 'function') engine.registerFunction(name, entry);
       else engine.registerFunction(name, entry.fn, entry.options);
@@ -156,9 +161,9 @@ export class HeadlessWorkbook {
     const next = sheetSizeFor(data, sheet, size);
     sheet.rows = next.rows;
     sheet.cols = next.cols;
-    this._engine.setData(data, sheet.name);
     this._engine.setSheetSize(next.rows, next.cols, sheet.name);
-    this._recalculate();
+    this._engine.replaceSheet(data, sheet.name);
+    this._applyChangedDisplay();
   }
 
   /**
@@ -220,6 +225,16 @@ export class HeadlessWorkbook {
     this._engine.recalculate();
     for (const sheet of this._sheets) {
       for (const [key, cell] of this._engine.getSheetData(sheet.name)) applyDisplay(this._engine, key, cell, sheet.name);
+    }
+  }
+
+  private _applyChangedDisplay(): void {
+    for (const [name, keys] of this._engine.changes) {
+      const data = this._engine.getSheetData(name);
+      for (const key of keys) {
+        const cell = data.get(key);
+        if (cell) applyDisplay(this._engine, key, cell, name);
+      }
     }
   }
 

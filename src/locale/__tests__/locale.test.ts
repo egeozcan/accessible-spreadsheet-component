@@ -52,12 +52,14 @@ describe('defineLocale', () => {
     expect(xx.formula.argSep).toBe(';');
   });
 
-  it('rejects a decimal separator that is also an argument or array column separator', () => {
+  it('rejects a decimal separator that is also an argument or array separator', () => {
     expect(() => defineLocale('x1', { ...base, formula: { ...base.formula, argSep: ',' } })).toThrow(RangeError);
     expect(() => defineLocale('x2', { ...base, formula: { ...base.formula, arrayCol: ',' } })).toThrow(RangeError);
+    expect(() => defineLocale('x2b', { ...base, formula: { decimal: ';', argSep: ',', arrayCol: '\\', arrayRow: ';' } })).toThrow(RangeError);
     expect(() => defineLocale('x3', { ...base, formula: { decimal: '.', argSep: ',', arrayCol: ',', arrayRow: ',' } })).toThrow(RangeError);
     expect(() => defineLocale('x4', { ...base, number: { decimal: '.', group: '.' } })).toThrow(RangeError);
     expect(resolveLocale('x1')).toBe(EN_US);
+    expect(resolveLocale('x2b')).toBe(EN_US);
   });
 
   it('rejects separators that are not one free character', () => {
