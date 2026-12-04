@@ -1815,33 +1815,25 @@ export class Y11nSpreadsheet extends LitElement {
   async settle(): Promise<void> {
     for (;;) {
       while (this._pending.size > 0) await Promise.allSettled([...this._pending]);
-      await this.updateComplete;
-      // A listener of an event fired by that update may have started more
-      if (this._pending.size === 0) return;
+      // False: the update asked for another one (a listener of an event it fired changed something)
+      const rendered = await this.updateComplete;
+      // A listener of an event fired by that update may also have started more
+      if (rendered && this._pending.size === 0) return;
     }
   }
 
   /**
    * End an edit as moving the focus away would: a value the cell accepts is
    * committed, a rejected one discarded (and announced). Also ends picking a
-   * reference with the pointer or on another sheet, and commits what was
-   * typed into the formula bar. Does nothing when no edit is open. A host
-   * calls this before it makes the grid read-only, which discards an open
-   * edit, in cases a blur does not commit (a reference being picked).
+   * reference with the pointer or on another sheet. Does nothing when no edit
+   * is open. A host calls this before it makes the grid read-only, which
+   * discards an open edit, for the cases a blur does not commit (a reference
+   * being picked). A formula bar draft needs nothing: leaving the bar commits it.
    */
   commitEdit(): void {
     if (this._refPickPointer) this._endGesture?.();
     this._exitRefMode();
-    if (this._isEditing) {
-      this._commitEdit('cancel');
-      return;
-    }
-    const bar = this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar');
-    if (!bar) return;
-    // A draft typed for a cell that has since moved (a remote row insert not yet rendered)
-    // would go to whatever is at its old address now: drop it instead
-    if (bar.cellRef === this._getActiveCellRef()) bar.commitDraft();
-    else bar.resetDraft();
+    if (this._isEditing) this._commitEdit('cancel');
   }
 
   /**
@@ -3932,6 +3924,11 @@ export class Y11nSpreadsheet extends LitElement {
     this._endEditForSheetChange();
     const name = nextSheetName(this.sheets);
     if (!this._confirmSheetsChange({ sheets: [...this.sheets, name], kind: 'add', sheet: name, source: 'user' })) return;
+    // A before-sheets-change listener may have added one meanwhile
+    if (this._sheets.length >= DEFAULT_WORKBOOK_LIMITS.sheets) {
+      this._modeAnnouncement = this._t('tooManySheets', { max: DEFAULT_WORKBOOK_LIMITS.sheets });
+      return;
+    }
     if (this.collaborative) {
       const op: AddSheetOperation = { type: 'addSheet', sheet: randomUuid(), name, index: this._sheets.length, rows: this.rows, cols: this.cols };
       this._propose({ kind: 'sheet', op });
@@ -5510,7 +5507,12 @@ export class Y11nSpreadsheet extends LitElement {
     const data = this._sheetCells(state);
     const sheet = this._isShown(state) ? undefined : state.name;
     const existing = data.get(key);
-    const evaluated = this._formulaEngine.evaluate(rawValue, key, sheet);
+    // With a budget, a formula is computed only by the recalculation every write is followed by,
+    // which the budget bounds; computed here too, a paste of costly formulas would pay in full
+    const evaluated =
+      this._budgetMs !== null && rawValue.startsWith('=')
+        ? { displayValue: '', type: 'text' as const }
+        : this._formulaEngine.evaluate(rawValue, key, sheet);
     const cell: CellData = {
       rawValue,
       displayValue: evaluated.displayValue,
@@ -12460,6 +12462,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   protected updated(): void {
+    // The render's budget is over: a query from code later (getConditionalFormatResult) has none
+    this._cfDeadline = null;
     if (this._cfTimedOut) {
       this._cfTimedOut = false;
       this._cf.invalidate();

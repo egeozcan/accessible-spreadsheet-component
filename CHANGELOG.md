@@ -13,15 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - For hosts that save as the user works (README: Saving as the user works):
   - `busy` and `settle()`: whether, and when no longer, a clipboard read or write or a paste, fill or clear applied over several frames is pending.
-  - `commitEdit()`: ends an open edit as a blur would, also while a reference is being picked with the pointer or on another sheet, where a blur keeps the edit open; commits a formula bar draft.
-  - `cancelGestures()`: ends a column resize, fill, selection, reference pick or sheet tab drag in progress as Escape would. `Y11nSheetTabs.cancelDrag()` and `Y11nFormulaBar.commitDraft()` back it.
-- `calcBudget` (`calc-budget`): a time limit for each recalculation, a load included, and for conditional-format formulas in each render. Formulas not finished show `#BUSY!` (now a recognised error value, so formulas reading one show it too), the next recalculation is a full one so spills keep their order, and the stop is announced (`calculationStopped`). A rule whose formula ran out of time is evaluated again in the next render. `FormulaEngine.setDeadline(deadline, 'busy')` and `FormulaEngine.timedOut` are the engine side.
+  - `commitEdit()`: ends an open edit as a blur would, also while a reference is being picked with the pointer or on another sheet, where a blur keeps the edit open.
+  - `cancelGestures()`: ends a column resize, fill, selection, reference pick or sheet tab drag in progress as Escape would. `Y11nSheetTabs.cancelDrag()` backs it.
+- `calcBudget` (`calc-budget`): a time limit for each recalculation, a load included, and for conditional-format formulas in each render. Formulas not finished show `#BUSY!` (now a recognised error value, so formulas reading one show it too), the next recalculation is a full one so spills keep their order, and the stop is announced (`calculationStopped`). A rule whose formula ran out of time is evaluated again in the next render. With a budget, a written formula is computed only by the budgeted recalculation, not also when it is written. `FormulaEngine.setDeadline(deadline, 'busy')` and `FormulaEngine.timedOut` are the engine side.
 - `y11n-spreadsheet/standalone`: everything in one file with Lit bundled, importing nothing, for lazy loading from a bundle with its own Lit.
 
 ### Changed
 
-- A workbook holds at most 64 sheets in the grid too: `addSheet()` throws a `RangeError` past it, and the user's Add Sheet is refused with an announcement (`tooManySheets`). `loadWorkbook()` already refused a 65th.
-- A range read larger than 10 million cells is `#NUM!`, instead of allocating it.
+- A workbook holds at most 64 sheets in the grid too: `addSheet()` throws a `RangeError` past it, and the user's Add Sheet is refused with an announcement (`tooManySheets`), also when a `before-sheets-change` listener added one. A co-editor's `addSheet` is applied as it comes. `loadWorkbook()` already refused a 65th.
+- A range read larger than 10 million cells is `#NUM!`, instead of allocating it; a formula whose whole-column input would be read that large counts as growing without end (`#SPILL!`).
 - Frozen rows and columns past the viewport are no longer rendered.
 - Filters are evaluated in time bounded by the rows plus the stored cells, not rows times filtered columns (a whole-sheet filter on an empty sheet took minutes to load).
 - The filter menu, the values popup and Paste Special fit a grid smaller than they are and scroll their content.

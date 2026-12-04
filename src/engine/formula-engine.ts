@@ -49,7 +49,7 @@ import {
   toText,
 } from './values.js';
 import { sameValue } from './functions-logical-info.js';
-import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, checkArraySize, power, registerPureBuiltins, transpose } from './functions.js';
+import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, power, registerPureBuiltins, transpose } from './functions.js';
 import { renameSheetInFormula } from '../utils/references.js';
 import { calcConventionsFor } from './calc-locale.js';
 
@@ -123,6 +123,13 @@ class EvalDepthError extends Error {
  * or `HeadlessWorkbook.load(wb, { deadline })`. Never caught by formula error handlers
  * (`IFERROR`, `IFNA`, etc.).
  */
+/** A range read larger than any array may be (`#NUM!` to formulas). */
+class RangeTooLargeError extends Error {
+  constructor() {
+    super('#NUM!');
+  }
+}
+
 export class EvalTimeoutError extends Error {
   constructor(message = 'Formula evaluation exceeded its deadline') {
     super(message);
@@ -1277,8 +1284,7 @@ export class FormulaEngine {
     this._busySpilling = new Set();
     this._reset();
     return this._inPass('commit', (pass) => {
-      // A formula that was spilling when it ran out of time goes first, as it would have
-      const stale = new Set<number>(busySpilling);
+      const stale = new Set<number>();
       // Spilled values are recomputed from scratch. Formulas that were spilling
       // go first, so of two overlapping spills the same one keeps its range.
       for (const sheet of this._sheets) {
@@ -1286,9 +1292,11 @@ export class FormulaEngine {
         for (const [key, cell] of sheet.data) {
           if (cell.spilledFrom !== undefined || (cell.rawValue === '' && (cell.spill || cell.array))) {
             this._releaseGhostCell(sheet, key, cell, pass);
-          } else if (cell.spill && cell.rawValue.startsWith('=')) {
+          } else if (cell.rawValue.startsWith('=')) {
             const { row, col } = parseKey(key);
-            stale.add(cellId(sheet, row, col));
+            const id = cellId(sheet, row, col);
+            // One that was spilling when a recalculation ran out of time lost its spill, not its place
+            if (cell.spill || busySpilling.has(id)) stale.add(id);
           }
         }
       }
@@ -1933,6 +1941,8 @@ export class FormulaEngine {
       }
     } catch (e) {
       if (isControlError(e)) throw e;
+      // Read in full, what it reads is larger than any array: it does not fit
+      if (e instanceof RangeTooLargeError) fits = false;
     } finally {
       pass.untrimmed = outer;
     }
@@ -2322,7 +2332,7 @@ export class FormulaEngine {
     const numCols = right - left + 1;
     // The values are read densely: a range larger than any array may be is refused before
     // anything is allocated (the deadline is checked only once reading starts)
-    checkArraySize(numRows, numCols);
+    if (!(numRows * numCols <= MAX_ARRAY_CELLS)) throw new RangeTooLargeError();
     // Filled, not sparse: array methods skip holes, and a blank cell is a value (undefined)
     const values: unknown[] = new Array(numRows * numCols).fill(undefined);
     // A cell that is being evaluated reads as #CIRC! here, which is only true for this reader

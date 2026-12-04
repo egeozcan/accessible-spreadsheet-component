@@ -116,22 +116,21 @@ describe('host coordination', () => {
       expect(raw(el, '999:0')).toBe('1000');
     });
 
-    it('settle() waits for a paste a listener starts during the update it awaits', async () => {
+    it('settle() waits for a paste started by a listener, in the update it awaits or one after', async () => {
       const el = await createSpreadsheet();
       let release!: () => void;
       internals(el)._clipboardManager.paste = () =>
         new Promise((resolve) => (release = () => resolve([{ id: '2:0', value: 'late' }])));
-      let started = false;
-      el.addEventListener('history-change', () => {
-        if (started) return;
-        started = true;
-        void press(el, 'v', { ctrlKey: true });
-      });
       await enterAt(el, 0, 0, 'x');
+      // Clearing the history fires history-change in the next update; its listener asks for
+      // another update (locale), whose locale-change listener starts a paste
+      el.addEventListener('history-change', () => (el.locale = 'en-US'), { once: true });
+      el.addEventListener('locale-change', () => void press(el, 'v', { ctrlKey: true }), { once: true });
+      el.setData(data({ '0:0': 'reset' }));
       let settled = false;
       const settling = el.settle().then(() => (settled = true));
-      await new Promise((r) => setTimeout(r, 20));
-      expect(started).toBe(true);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(el.busy).toBe(true);
       expect(settled).toBe(false);
       release();
       await settling;
@@ -166,41 +165,6 @@ describe('host coordination', () => {
       await el.updateComplete;
       expect(isEditing(el)).toBe(false);
       expect(raw(el, '0:0')).toBe('');
-    });
-
-    it('commits a formula bar draft', async () => {
-      const el = await createSpreadsheet();
-      const bar = shadow(el).querySelector('y11n-formula-bar')!;
-      await (bar as unknown as { updateComplete: Promise<unknown> }).updateComplete;
-      const input = bar.shadowRoot!.querySelector<HTMLInputElement>('input:not(.name-box)')!;
-      input.value = 'typed';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      el.commitEdit();
-      await el.updateComplete;
-      expect(raw(el, '0:0')).toBe('typed');
-    });
-
-    it('drops a formula bar draft whose cell a remote row insert has moved', async () => {
-      const wb = workbook([{ cells: { '0:0': { rawValue: 'a' } } }]);
-      const el = await createSpreadsheet();
-      el.loadWorkbook(JSON.parse(JSON.stringify(wb)));
-      const other = await createSpreadsheet();
-      other.loadWorkbook(JSON.parse(JSON.stringify(wb)));
-      const txs: unknown[] = [];
-      other.addEventListener('operation', (e) => txs.push((e as CustomEvent).detail.transaction));
-      other.insertRows(0);
-      await other.updateComplete;
-      await el.updateComplete;
-      const bar = shadow(el).querySelector('y11n-formula-bar')!;
-      const input = bar.shadowRoot!.querySelector<HTMLInputElement>('input:not(.name-box)')!;
-      input.value = 'draft for a';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      for (const tx of txs) el.applyRemote(JSON.parse(JSON.stringify(tx)));
-      // Before the grid renders again
-      el.commitEdit();
-      await el.updateComplete;
-      expect(raw(el, '0:0')).toBe('');
-      expect(raw(el, '1:0')).toBe('a');
     });
 
     it('does nothing when no edit is open', async () => {
@@ -239,6 +203,14 @@ describe('host coordination', () => {
       internals(el)._handleSheetAdd();
       expect(el.sheets.length).toBe(64);
     });
+  });
+
+  it('the user cannot pass 64 sheets when a before-sheets-change listener adds one', async () => {
+    const el = await createSpreadsheet();
+    el.loadWorkbook(workbook(Array.from({ length: 63 }, () => ({}))));
+    el.addEventListener('before-sheets-change', () => el.addSheet('Helper', { activate: false }), { once: true });
+    internals(el)._handleSheetAdd();
+    expect(el.sheets.length).toBe(64);
   });
 
   it('loads a sheet whose id is the name of an Object.prototype property', async () => {
@@ -415,6 +387,82 @@ describe('host coordination', () => {
       el.calcBudget = null;
       await el.updateComplete;
       expect(cf.resultFor(0, 1)).not.toBeNull();
+    });
+
+    it('a paste of costly formulas is bounded by the budget too', async () => {
+      const el = await createSpreadsheet(400, 2);
+      el.calcBudget = 200;
+      const tsv = Array.from({ length: 300 }, () => '=SUM(SEQUENCE(200000))').join('\n');
+      internals(el)._clipboardManager.paste = async () =>
+        Array.from({ length: 300 }, (_, r) => ({ id: `${r}:0`, value: '=SUM(SEQUENCE(200000))' }));
+      void tsv;
+      const started = performance.now();
+      await press(el, 'v', { ctrlKey: true });
+      await el.settle();
+      expect(performance.now() - started).toBeLessThan(1500);
+      expect(Array.from({ length: 300 }, (_, r) => display(el, `${r}:0`))).toContain('#BUSY!');
+    });
+
+    it('a spill finished before the budget ran out keeps its range afterwards', async () => {
+      // A2 spills over B2 after D1 changes; B1 would spill over B2 as well. A2 is computed first.
+      const run = async (timeout: boolean) => {
+        const el = await createSpreadsheet();
+        let expire = false;
+        el.registerFunction('TICK', () => {
+          if (timeout) expire = true;
+          return 0;
+        });
+        el.loadWorkbook(
+          workbook([
+            {
+              cells: {
+                '1:0': { rawValue: '=SEQUENCE(1,2,10+D1+TICK())' },
+                '0:1': { rawValue: '=SEQUENCE(D1,2,20)' },
+                '0:3': { rawValue: '1' },
+              },
+            },
+          ])
+        );
+        el.calcBudget = 50;
+        const real = Date.now.bind(Date);
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => (expire ? real() + 1e9 : real()));
+        // From the moment A2 has been computed in this recalculation, the clock is far past its deadline
+        expire = false;
+        await enterAt(el, 0, 3, '2');
+        clock.mockRestore();
+        if (timeout) expect(display(el, '0:1')).toBe('#BUSY!');
+        el.calcBudget = null;
+        await enterAt(el, 6, 5, 'x');
+        return ['1:0', '1:1', '0:1'].map((k) => display(el, k));
+      };
+      expect(await run(true)).toEqual(await run(false));
+    });
+
+    it('a formula reading itself through whole columns is still caught as growing without end', async () => {
+      const el = await createSpreadsheet();
+      const started = performance.now();
+      el.loadWorkbook(
+        workbook([{ rows: 1048576, cols: 16, cells: { '1:11': { rawValue: '=CHOOSECOLS(A:J,1)' }, '1:12': { rawValue: '=CHOOSECOLS(A:J,1)' } } }])
+      );
+      expect(performance.now() - started).toBeLessThan(5000);
+      expect([display(el, '1:11'), display(el, '1:12')]).toContain('#SPILL!');
+    }, 30_000);
+
+    it('a conditional-format query from code has no budget left over from the last render', async () => {
+      const el = await createSpreadsheet(1200, 3);
+      el.addConditionalFormat({
+        range: { start: { row: 999, col: 0 }, end: { row: 999, col: 0 } },
+        condition: { type: 'formula', formula: '=TRUE' },
+        format: { bold: true },
+      });
+      el.calcBudget = 100;
+      el.requestUpdate();
+      await el.updateComplete;
+      const real = Date.now.bind(Date);
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + 1000);
+      const result = el.getConditionalFormatResult('999:0');
+      clock.mockRestore();
+      expect(result).not.toBeNull();
     });
 
     it('changes nothing for a workbook that fits it', async () => {
