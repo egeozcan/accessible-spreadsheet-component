@@ -124,6 +124,7 @@ export interface GridStrings {
 
   // ─── Sheets ───
   sheetAdded: Message;
+  tooManySheets: Message;
   sheetRenamed: Message;
   sheetDeleted: Message;
   /** Another sheet is shown */
@@ -297,6 +298,7 @@ export interface GridStrings {
   refMode: Message;
   selecting: Message;
   refModeEnded: Message;
+  calculationStopped: Message;
 
   // ─── AutoSum ───
   noRoomBelow: Message;
@@ -454,6 +456,7 @@ export const gridEn: GridStrings = {
   invalidValueFallback: 'Invalid value',
 
   sheetAdded: 'Added {name}',
+  tooManySheets: 'A workbook holds at most {max} sheets. Delete one to add another.',
   sheetRenamed: 'Renamed {previous} to {name}',
   sheetDeleted: 'Deleted {name}',
   sheetShown: '{name}, sheet {position} of {total}',
@@ -585,6 +588,7 @@ export const gridEn: GridStrings = {
   refMode: 'Reference selection mode. Selecting {ref}',
   selecting: 'Selecting {ref}',
   refModeEnded: 'Reference selection ended',
+  calculationStopped: 'Calculation took too long and was stopped. Formulas it did not finish show #BUSY! and are calculated again after the next change',
 
   noRoomBelow: 'No room below the selection for the sums',
   noRoomRight: 'No room right of the selection for the sum',
@@ -718,6 +722,7 @@ export const gridTr: GridStrings = {
   invalidValueFallback: 'Geçersiz değer',
 
   sheetAdded: '{name} eklendi',
+  tooManySheets: 'Bir çalışma kitabında en çok {max} sayfa olabilir. Yeni bir sayfa eklemek için birini silin.',
   sheetRenamed: '{previous} sayfasının adı {name} olarak değiştirildi',
   sheetDeleted: '{name} silindi',
   sheetShown: '{name}, {total} sayfanın {position}. sayfası',
@@ -846,6 +851,7 @@ export const gridTr: GridStrings = {
   refMode: 'Başvuru seçme modu. {ref} seçiliyor',
   selecting: '{ref} seçiliyor',
   refModeEnded: 'Başvuru seçme sona erdi',
+  calculationStopped: 'Hesaplama çok uzun sürdüğü için durduruldu. Bitirilemeyen formüller #BUSY! gösteriyor ve bir sonraki değişiklikte yeniden hesaplanacak',
 
   noRoomBelow: 'Seçimin altında toplamlar için yer yok',
   noRoomRight: 'Seçimin sağında toplam için yer yok',

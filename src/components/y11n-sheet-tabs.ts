@@ -924,6 +924,11 @@ export class Y11nSheetTabs extends LitElement {
     this._stopDragging(drag);
   }
 
+  /** End a tab press or drag in progress as Escape would: releasing the pointer later moves nothing. */
+  cancelDrag(): void {
+    this._endDrag();
+  }
+
   /** Stop following the press, whatever state it is in. */
   private _endDrag(): void {
     const drag = this._drag;

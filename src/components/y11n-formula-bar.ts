@@ -158,6 +158,11 @@ export class Y11nFormulaBar extends LitElement {
     this._draft = this._sourceValue();
   }
 
+  /** Commit what was typed, as leaving the field does; nothing when the draft is the cell's value. */
+  commitDraft(): void {
+    if (this._draft !== this._sourceValue()) this._commit();
+  }
+
   /** Discard what was typed into the Name Box and show the selection again. */
   resetNameBox(): void {
     this._nameDraft = this._nameSource();

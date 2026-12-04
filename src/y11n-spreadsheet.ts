@@ -89,7 +89,7 @@ import { type Localization, type MessageParams, resolveLocalization } from './i1
 import type { CollabStrings, GridStrings, SpreadsheetStringsOverride } from './i18n/strings.js';
 import { arrayToFormula, listItemsOf, listToFormula, listToText, looksLikeList, parseListText } from './utils/list.js';
 import { formatSeriesNumber, seriesFor } from './utils/series.js';
-import { FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
+import { EvalTimeoutError, FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
 import { applyDisplay, displayText, localArrayItemText, localArrayText, prepareCells } from './engine/display.js';
 import {
   type Workbook,
@@ -97,10 +97,12 @@ import {
   type WorkbookLimits,
   type WorkbookName,
   type WorkbookSheet,
+  DEFAULT_WORKBOOK_LIMITS,
   WORKBOOK_VERSION,
   cellEntries,
   parseWorkbook,
 } from './engine/workbook.js';
+import { hasOwn } from './utils/json.js';
 import { sheetPrefix } from './engine/parser.js';
 import { foldCase } from './engine/values.js';
 import { nextSheetName, validateSheetName } from './utils/sheet-names.js';
@@ -179,6 +181,7 @@ import type {
 } from './components/y11n-conditional-format-dialog.js';
 import { conditionalIcon, conditionalIconStyles } from './components/conditional-icons.js';
 import './components/y11n-sheet-tabs.js';
+import type { Y11nSheetTabs } from './components/y11n-sheet-tabs.js';
 import './components/y11n-name-manager.js';
 import type { NameGoDetail, NameRemoveDetail, NameSaveDetail, Y11nNameManager } from './components/y11n-name-manager.js';
 import type { ToolbarAction, ToolbarItem } from './components/y11n-toolbar.js';
@@ -523,6 +526,14 @@ export class Y11nSpreadsheet extends LitElement {
   /** When true, all editing is disabled. Default: false */
   @property({ type: Boolean, attribute: 'read-only', reflect: true }) readOnly = false;
   /**
+   * Milliseconds a recalculation (loading a workbook included) may take.
+   * When it runs out, the formulas it had not finished show `#BUSY!`, keep
+   * their text and are tried again with the next change; the stop is
+   * announced. Unset (the default): no limit. For workbooks from people
+   * other than the reader, so a costly one cannot freeze the page.
+   */
+  @property({ type: Number, attribute: 'calc-budget' }) calcBudget: number | null = null;
+  /**
    * Protects the workbook's structure: users cannot add, delete, rename or
    * move sheets, or change defined names. Programmatic calls are not
    * restricted. Setting it fires `protection-change`. Default: false
@@ -734,6 +745,12 @@ export class Y11nSpreadsheet extends LitElement {
   /** Whether an async paste operation is currently in progress */
   private _pasteInProgress = false;
 
+  /** Clipboard reads and writes and progressive pastes that have not finished, for `settle()` and `busy` */
+  private _pending = new Set<Promise<unknown>>();
+
+  /** Ends the pointer drag being followed without applying it; null when there is none */
+  private _endGesture: (() => void) | null = null;
+
   /**
    * Bumped whenever rows/columns are inserted or deleted (including undo/redo),
    * so async clipboard work can tell that its cell coordinates went stale.
@@ -831,7 +848,8 @@ export class Y11nSpreadsheet extends LitElement {
     },
     evaluate: (formula, at) => {
       // Against what the grid shows: precedents are read as computed, not computed again
-      const result = this._formulaEngine.evaluateCommitted(formula, undefined, at);
+      const result = this._cfEvaluate(formula, at);
+      if (!result) return { kind: 'error' };
       switch (result.type) {
         case 'number':
           return { kind: 'number', value: Number(result.displayValue) };
@@ -845,6 +863,29 @@ export class Y11nSpreadsheet extends LitElement {
     },
     today: todaySerial,
   });
+  /** When conditional-format formulas stop being evaluated in this render (`calcBudget`); null: no limit */
+  private _cfDeadline: number | null = null;
+
+  /** A conditional-format formula's value, or null when this render's `calcBudget` ran out (the rule does not apply) */
+  private _cfEvaluate(formula: string, at?: CellCoord) {
+    if (this._cfDeadline === null) return this._formulaEngine.evaluateCommitted(formula, undefined, at);
+    this._formulaEngine.setDeadline(this._cfDeadline);
+    try {
+      return this._formulaEngine.evaluateCommitted(formula, undefined, at);
+    } catch (e) {
+      if (e instanceof EvalTimeoutError) return null;
+      throw e;
+    } finally {
+      this._formulaEngine.setDeadline(null);
+    }
+  }
+
+  /** `calcBudget` as a number of milliseconds, or null when there is no limit. */
+  private get _budgetMs(): number | null {
+    const budget = Number(this.calcBudget);
+    return this.calcBudget !== null && Number.isFinite(budget) && budget > 0 ? budget : null;
+  }
+
   /** Most rows / columns the values popup shows of one array */
   private static readonly ARRAY_CARD_MAX_ROWS = 200;
   private static readonly ARRAY_CARD_MAX_COLS = 20;
@@ -1544,6 +1585,9 @@ export class Y11nSpreadsheet extends LitElement {
     if (options.meta !== undefined && (typeof options.meta !== 'object' || options.meta === null || Array.isArray(options.meta))) {
       throw new TypeError('addSheet: meta must be an object');
     }
+    if (this._sheets.length >= DEFAULT_WORKBOOK_LIMITS.sheets) {
+      throw new RangeError(`addSheet: a workbook holds at most ${DEFAULT_WORKBOOK_LIMITS.sheets} sheets`);
+    }
     return this._addSheet(sheetName, options, 'programmatic');
   }
 
@@ -1748,6 +1792,74 @@ export class Y11nSpreadsheet extends LitElement {
     return this._workbookSnapshot(options);
   }
 
+  // ─── Host Coordination ───────────────────────────────
+
+  /**
+   * True while a clipboard read or write or a large paste, fill or clear
+   * applied over several frames is still to finish. The data can then hold
+   * part of the change, which `getWorkbook()` would return.
+   */
+  get busy(): boolean {
+    return this._pending.size > 0;
+  }
+
+  /**
+   * Resolves once nothing is pending (see `busy`) and the grid has rendered,
+   * so every change event of what was pending has been fired. A host that
+   * saves `getWorkbook()` awaits this first, so it never saves half a paste.
+   */
+  async settle(): Promise<void> {
+    while (this._pending.size > 0) await Promise.allSettled([...this._pending]);
+    await this.updateComplete;
+  }
+
+  /**
+   * End an edit as moving the focus away would: a value the cell accepts is
+   * committed, a rejected one discarded (and announced). Also ends picking a
+   * reference with the pointer or on another sheet, and commits what was
+   * typed into the formula bar. Does nothing when no edit is open. A host
+   * calls this before it makes the grid read-only, which discards an open
+   * edit, in cases a blur does not commit (a reference being picked).
+   */
+  commitEdit(): void {
+    if (this._refPickPointer) this._endGesture?.();
+    this._exitRefMode();
+    if (this._isEditing) {
+      this._commitEdit('cancel');
+      return;
+    }
+    this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar')?.commitDraft();
+  }
+
+  /**
+   * End a pointer drag in progress (column resize, fill, selection,
+   * reference pick, sheet tab move) as Escape would, so releasing the
+   * pointer later changes nothing.
+   */
+  cancelGestures(): void {
+    this._endGesture?.();
+    this._endGesture = null;
+    this.shadowRoot?.querySelector<Y11nSheetTabs>('y11n-sheet-tabs')?.cancelDrag();
+  }
+
+  /** Keep `work` in `_pending` until it settles. */
+  private _whilePending<T>(work: Promise<T>): Promise<T> {
+    this._pending.add(work);
+    const done = () => {
+      this._pending.delete(work);
+    };
+    work.then(done, done);
+    return work;
+  }
+
+  /** Follow a pointer drag until `controller` aborts; `cancel` ends it without applying it. */
+  private _followGesture(controller: AbortController, cancel: () => void): void {
+    this._endGesture = cancel;
+    controller.signal.addEventListener('abort', () => {
+      if (this._endGesture === cancel) this._endGesture = null;
+    });
+  }
+
   /** `getWorkbook()` without importing a pending `data` assignment first. */
   private _workbookSnapshot(options: GetWorkbookOptions = {}): Workbook {
     this._stashSheet(this._activeState);
@@ -1810,7 +1922,7 @@ export class Y11nSpreadsheet extends LitElement {
     const shownUid = this._activeState.uid;
     const states = wb.sheets.map((sheet) => {
       const old = previous.get(sheet.id);
-      const data = this._prepareSheetData(new Map(cellEntries(sheetCells[sheet.id] ?? sheet.cells)));
+      const data = this._prepareSheetData(new Map(cellEntries((hasOwn(sheetCells, sheet.id) ? sheetCells[sheet.id] : undefined) ?? sheet.cells)));
       // A sheet that stays keeps its internal id, so its undo history and its tab still find it
       // A local sheet grows to hold the cells given for it (`sheetCells`), as `replaceSheetData()` grows it
       const { rows, cols } = sheetSizeFor(data, sheet);
@@ -3798,6 +3910,11 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _handleSheetAdd(): void {
     if (this.readOnly || this._refuseStructureChange('cannotAddSheets')) return;
+    if (this._sheets.length >= DEFAULT_WORKBOOK_LIMITS.sheets) {
+      // More would make a workbook that loadWorkbook() refuses
+      this._modeAnnouncement = this._t('tooManySheets', { max: DEFAULT_WORKBOOK_LIMITS.sheets });
+      return;
+    }
     this._syncPendingData();
     this._endEditForSheetChange();
     const name = nextSheetName(this.sheets);
@@ -5153,9 +5270,23 @@ export class Y11nSpreadsheet extends LitElement {
     return this._formulaEngine.setSheetSize(Math.max(1, Math.round(this.rows)), Math.max(1, Math.round(this.cols)));
   }
 
+  /** Run a recalculation within `calcBudget`, and announce when it ran out. */
+  private _budgeted<T>(recalc: () => T): T {
+    const budget = this._budgetMs;
+    if (budget === null) return recalc();
+    this._formulaEngine.setDeadline(Date.now() + budget, 'busy');
+    try {
+      return recalc();
+    } finally {
+      const stopped = this._formulaEngine.timedOut;
+      this._formulaEngine.setDeadline(null);
+      if (stopped) this._modeAnnouncement = this._t('calculationStopped');
+    }
+  }
+
   private _recalcAll(): void {
     this._syncEngineSize();
-    this._formulaEngine.recalculate();
+    this._budgeted(() => this._formulaEngine.recalculate());
     this._reapplyNumberFormats();
     this._formatOtherSheets();
     this._cf.invalidate();
@@ -5201,7 +5332,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._recalcAffected(changedKeys);
       return;
     }
-    this._formulaEngine.recalculateAffected(changedKeys, state.name);
+    this._budgeted(() => this._formulaEngine.recalculateAffected(changedKeys, state.name));
     const shown = this._formulaEngine.changes.get(this._activeState.name);
     if (shown) {
       this._applyNumberFormatsToKeys(shown);
@@ -5218,7 +5349,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._recalcAll();
       return;
     }
-    const changed = this._formulaEngine.recalculateAffected(changedKeys);
+    const changed = this._budgeted(() => this._formulaEngine.recalculateAffected(changedKeys));
     this._applyNumberFormatsToKeys(changed);
     this._formatOtherSheets();
     // Conditional formats follow the values: the written cells and every formula that changed with them
@@ -5522,6 +5653,10 @@ export class Y11nSpreadsheet extends LitElement {
       this._executeUserBatch(batch);
       return;
     }
+    return this._whilePending(this._runProgressive(batch));
+  }
+
+  private async _runProgressive(batch: CommandBatch): Promise<void> {
     this._pasteInProgress = true;
     batch.sheetId = this._activeSheetId;
     const generation = this._generationOf(batch.sheetId);
@@ -6768,17 +6903,26 @@ export class Y11nSpreadsheet extends LitElement {
   ): boolean {
     for (const [col, values] of criteria) {
       if (col === ignoreCol) continue;
-      const array = data.get(cellKey(row, col))?.array;
-      if (array) {
-        if (!arrayScalars(array).some((item) => values.has(arrayItemText(item)))) return false;
-      } else if (!values.has(this._filterValue(row, col, data))) {
-        return false;
-      }
+      if (!this._cellMatches(row, col, values, data)) return false;
     }
     return true;
   }
 
-  /** A filter with the rows it hides worked out from the current data (of the sheet shown, unless given). */
+  /** Whether one cell meets its column's criterion (`values`: what is kept). */
+  private _cellMatches(row: number, col: number, values: Set<string>, data: GridData): boolean {
+    const array = data.get(cellKey(row, col))?.array;
+    if (array) return arrayScalars(array).some((item) => values.has(arrayItemText(item)));
+    return values.has(this._filterValue(row, col, data));
+  }
+
+  /**
+   * A filter with the rows it hides worked out from the current data (of the
+   * sheet shown, unless given). What `_rowMatches()` decides for every row,
+   * in time bounded by the rows plus the stored cells rather than rows times
+   * criteria (a whole-sheet filter on a stored workbook has 16,384): a row is
+   * checked only against the criterion columns it has cells in, and every
+   * other criterion column is blank there.
+   */
   private _evaluateFilter(
     range: SelectionRange,
     criteria: Map<number, Set<string>>,
@@ -6787,8 +6931,37 @@ export class Y11nSpreadsheet extends LitElement {
   ): FilterState {
     const hidden = new Set<number>();
     if (criteria.size > 0) {
-      for (let r = range.start.row + 1; r <= Math.min(range.end.row, rows - 1); r++) {
-        if (!this._rowMatches(r, criteria, -1, data)) hidden.add(r);
+      const first = range.start.row + 1;
+      const last = Math.min(range.end.row, rows - 1);
+      let blankRejecting = 0;
+      for (const values of criteria.values()) if (!values.has('')) blankRejecting++;
+      // The criterion columns each row has a cell in
+      const stored = new Map<number, number[]>();
+      for (const key of data.keys()) {
+        const { row, col } = parseKey(key);
+        if (row < first || row > last || !criteria.has(col)) continue;
+        const cols = stored.get(row);
+        if (cols) cols.push(col);
+        else stored.set(row, [col]);
+      }
+      for (let r = first; r <= last; r++) {
+        const cols = stored.get(r);
+        if (!cols) {
+          if (blankRejecting > 0) hidden.add(r);
+          continue;
+        }
+        // Criterion columns that refuse a blank and that this row has no cell in
+        let blankMisses = blankRejecting;
+        let matches = true;
+        for (const col of cols) {
+          const values = criteria.get(col)!;
+          if (!values.has('')) blankMisses--;
+          if (!this._cellMatches(r, col, values, data)) {
+            matches = false;
+            break;
+          }
+        }
+        if (!matches || blankMisses > 0) hidden.add(r);
       }
     }
     return { range: { start: { ...range.start }, end: { ...range.end } }, criteria, hidden };
@@ -7965,6 +8138,7 @@ export class Y11nSpreadsheet extends LitElement {
         this._announceWidths(cols, this._resizeColumns(cols.map((c) => ({ col: c, width })), 'user'));
       }
     };
+    this._followGesture(controller, () => finish(false));
     document.addEventListener('pointermove', onMove, { signal });
     document.addEventListener('pointerup', () => finish(true), { signal });
     document.addEventListener('pointercancel', () => finish(false), { signal });
@@ -8709,6 +8883,7 @@ export class Y11nSpreadsheet extends LitElement {
         this._editor?.setSelectionRange(this._refInsertEnd, this._refInsertEnd);
       });
     };
+    this._followGesture(controller, onPointerUp);
     document.addEventListener('pointermove', onPointerMove, { signal });
     document.addEventListener('pointerup', onPointerUp, { signal });
     document.addEventListener('pointercancel', onPointerUp, { signal });
@@ -9730,6 +9905,7 @@ export class Y11nSpreadsheet extends LitElement {
       }
     };
     const end = () => controller.abort();
+    this._followGesture(controller, end);
     document.addEventListener('pointermove', onPointerMove, { signal });
     document.addEventListener('pointerup', end, { signal });
     document.addEventListener('pointercancel', end, { signal });
@@ -9804,6 +9980,7 @@ export class Y11nSpreadsheet extends LitElement {
       cleanup();
     };
 
+    this._followGesture(controller, onPointerUp);
     document.addEventListener('pointermove', onPointerMove, { signal });
     document.addEventListener('pointerup', onPointerUp, { signal });
     document.addEventListener('pointercancel', onPointerUp, { signal });
@@ -9838,7 +10015,11 @@ export class Y11nSpreadsheet extends LitElement {
     await this._clipboardManager.copy(this._internalData, range, this._visibleRowsIn(range), this._computedValue);
   }
 
-  private async _handleCut(): Promise<void> {
+  private _handleCut(): Promise<void> {
+    return this._whilePending(this._cut());
+  }
+
+  private async _cut(): Promise<void> {
     if (this.readOnly || this._pasteInProgress) return;
 
     const mutations = this._mutationCount;
@@ -9898,7 +10079,11 @@ export class Y11nSpreadsheet extends LitElement {
   private _computedValue = (key: string, cell: CellData): string =>
     cell.array ? arrayToFormula(cell.array) : this._formulaEngine.resultFor(key, cell.rawValue).displayValue;
 
-  private async _handlePaste(options: Required<PasteSpecialOptions> = { mode: 'all', transpose: false }): Promise<void> {
+  private _handlePaste(options: Required<PasteSpecialOptions> = { mode: 'all', transpose: false }): Promise<void> {
+    return this._whilePending(this._paste(options));
+  }
+
+  private async _paste(options: Required<PasteSpecialOptions>): Promise<void> {
     if (this.readOnly || this._pasteInProgress) return;
 
     // Paste anchors at the top-left of the selection (not the head, which may
@@ -10267,6 +10452,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (apply && target) this._autoFill(source, target);
       this.updateComplete.then(() => this._focusActiveCell());
     };
+    this._followGesture(controller, () => finish(false));
     document.addEventListener('pointermove', onPointerMove, { signal });
     document.addEventListener('pointerup', () => finish(true), { signal });
     document.addEventListener('pointercancel', () => finish(false), { signal });
@@ -10713,9 +10899,11 @@ export class Y11nSpreadsheet extends LitElement {
     const { row: activeRow, col: activeCol } = this._selection.activeCell;
     const extraRows = [activeRow];
     const extraCols = [activeCol];
-    // Frozen rows and columns are always on screen
-    for (let r = 0; r < this._frozenRowCount; r++) extraRows.push(r);
-    for (let c = 0; c < this._frozenColCount; c++) extraCols.push(c);
+    // Frozen rows and columns are always on screen, those that start inside
+    // the viewport: the rest sit under its edge whatever the scroll, and a
+    // workbook freezing a million rows would otherwise render them all
+    for (let r = 0; r < this._frozenRowCount && this._rowTop(r) < viewHeight; r++) extraRows.push(r);
+    for (let c = 0; c < this._frozenColCount && this._colLeft(c) < viewWidth; c++) extraCols.push(c);
     if (this._refMode) {
       extraRows.push(this._refCursorRow);
       extraCols.push(this._refCursorCol);
@@ -11457,6 +11645,10 @@ export class Y11nSpreadsheet extends LitElement {
       flex-direction: column;
       gap: 6px;
       width: 220px;
+      /* A short or narrow grid: it scrolls rather than being cut off */
+      max-width: calc(100% - 16px);
+      max-height: calc(100% - 16px);
+      overflow: auto;
       padding: 10px;
       background: var(--ls-filter-menu-bg, #fff);
       border: 1px solid var(--_border-color);
@@ -11689,6 +11881,9 @@ export class Y11nSpreadsheet extends LitElement {
   ];
 
   protected render() {
+    // Conditional formats evaluate formulas for the cells about to be drawn: within the budget
+    const budget = this._budgetMs;
+    this._cfDeadline = budget === null ? null : Date.now() + budget;
     this._renderedCellSize = this._cellSize;
     const { rows, cols } = this._getVisibleRange();
     const activeCell = this._selection.activeCell;
@@ -11866,22 +12061,29 @@ export class Y11nSpreadsheet extends LitElement {
     `;
   }
 
-  /** Place the filter menu under its header cell, inside the grid area. */
+  /**
+   * Place the filter menu (or the values popup) under its header cell,
+   * inside the grid area. On a grid smaller than the menu it takes the whole
+   * area and its content scrolls, so every control stays reachable.
+   */
   private _getFilterMenuStyle(col: number, headerRow: number): Record<string, string> {
     const h = this._cellSize.height;
-    const width = 260;
     const gridEl = this._grid;
     const shellWidth = gridEl?.clientWidth ?? 0;
     const shellHeight = gridEl?.clientHeight ?? 0;
+    const margin = 4;
+    const width = shellWidth ? Math.max(0, Math.min(260, shellWidth - 2 * margin)) : 260;
     // The bottom of the header cell; frozen cells don't move with the scroll position
     let top = h + this._rowTop(headerRow) + h - (headerRow < this._frozenRowCount ? 0 : this._scrollTop);
     let left =
       Y11nSpreadsheet.ROW_HEADER_WIDTH + this._colLeft(col) - (col < this._frozenColCount ? 0 : this._scrollLeft);
-    if (shellWidth) left = Math.max(0, Math.min(left, shellWidth - width - 4));
-    const minHeight = 200;
-    if (shellHeight && top + minHeight > shellHeight) top = Math.max(0, shellHeight - minHeight - 4);
-    const styles: Record<string, string> = { top: `${Math.max(0, top)}px`, left: `${Math.max(0, left)}px`, width: `${width}px` };
-    if (shellHeight) styles['max-height'] = `${Math.max(minHeight, shellHeight - top - 4)}px`;
+    if (shellWidth) left = Math.max(margin, Math.min(left, shellWidth - width - margin));
+    // Room for 200px when the grid has it, moving up if needed; the whole height when it has not
+    const wanted = shellHeight ? Math.min(200, shellHeight - 2 * margin) : 200;
+    if (shellHeight && top + wanted > shellHeight - margin) top = shellHeight - wanted - margin;
+    top = Math.max(shellHeight ? margin : 0, top);
+    const styles: Record<string, string> = { top: `${top}px`, left: `${Math.max(0, left)}px`, width: `${width}px` };
+    if (shellHeight) styles['max-height'] = `${Math.max(0, shellHeight - top - margin)}px`;
     return styles;
   }
 

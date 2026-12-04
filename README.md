@@ -90,6 +90,7 @@ sheet.setData(data);
 | `cols` | `cols` | `number` | `26` | Number of columns |
 | `data` | - | `GridData` | `new Map()` | Sparse cell data (`Map<string, CellData>`) |
 | `readOnly` | `read-only` | `boolean` | `false` | Disables editing |
+| `calcBudget` | `calc-budget` | `number` | unset | Milliseconds a recalculation (a load included) may take, and conditional-format formulas in one render. Out of time, the formulas not finished show `#BUSY!` and are tried again with the next change (see [Saving as the user works](#saving-as-the-user-works)). Unset: no limit |
 | `structureProtected` | `structure-protected` | `boolean` | `false` | Users cannot add, delete, rename or move sheets, or change defined names (see [Sheet protection](#sheet-protection)) |
 | `functions` | - | `Record<string, FormulaFunction>` | `{}` | Custom formula functions |
 | `frozenRows` | `frozen-rows` | `number` | `0` | Rows at the top that stay in view while scrolling (see [Frozen panes](#frozen-panes)) |
@@ -115,6 +116,10 @@ sheet.getData()          // Returns a copy of the grid data (of the sheet being 
 sheet.setData(data)      // Replaces grid data (clears undo/redo)
 sheet.getWorkbook()      // the whole workbook as plain data to save (see Saving and loading workbooks)
 sheet.loadWorkbook(json) // checks it and replaces the whole workbook; fires workbook-load
+sheet.busy               // true while a clipboard operation or a large paste is still to finish
+await sheet.settle()     // resolves once nothing is (see Saving as the user works)
+sheet.commitEdit()       // ends an open edit as a blur would, also while a reference is being picked
+sheet.cancelGestures()   // ends a pointer drag in progress (resize, fill, selection, tab move) as Escape would
 sheet.registerFunction('DOUBLE', (ctx, val) => Number(val) * 2)
 sheet.registerFunction('NET', (ctx, gross) => gross / 1.19, { args: ['number'] }) // called once per element of a range
 
@@ -680,6 +685,17 @@ A workbook (`Workbook`) is `{ format: 'y11n-workbook', version: 1, sheets, names
 
 A sheet's `protection`, its cells' `unlocked` and the workbook's `protection.structure` are loaded into the grid and saved from it: loading protects those sheets (see [Sheet protection](#sheet-protection)) and sets `structureProtected`.
 
+A workbook has at most 64 sheets, the limit `parseWorkbook()` checks: `addSheet()` throws a `RangeError` past it, and the user's Add Sheet is refused with an announcement.
+
+### Saving as the user works
+
+A host that saves the workbook while the user edits it (a document that autosaves):
+
+- **What changed.** Listen to `operation` (every change to what `getWorkbook()` stores: edits, paste, fill, formats, rows and columns, sorts, widths, frozen panes, conditional formats, sheets, names, undo and redo), `filter-change` and `protection-change` (stored too, but not operations). Skip `source: 'programmatic'` (`transaction.source` for `operation`): those are your own calls.
+- **When to read it.** A paste whose clipboard read has not resolved, a cut whose clipboard write has not, and a paste, fill or clear of more than 500 cells applied over several frames are not finished: `busy` is true, and `getWorkbook()` can hold half of the change. `await sheet.settle()` before each `getWorkbook()`; it resolves once `busy` is false and the grid has fired the change's events. Where you cannot wait (`pagehide`), skip the save while `busy`.
+- **Before making it read-only.** Setting `readOnly` discards an open edit. A blur commits one (or discards a value the cell rejects), except while the user is picking a reference with the pointer or on another sheet. Call `commitEdit()` first: it ends the pick and commits as a blur would. `cancelGestures()` ends a drag still in progress (a column resize commits on `pointerup`, which may come after your read-only switch). Filters and column widths still work in read-only mode.
+- **Untrusted workbooks.** Set `calc-budget` (`1000` is a good start) when the workbook comes from someone other than the reader. A load or recalculation that runs out of it finishes with `#BUSY!` in every formula it had not finished, announces it, and computes those again with the next change; conditional-format formulas get one budget per render, and a rule that runs out of it does not apply to the cells left. The budget is checked before every cell and inside formulas, not inside one built-in call, so a single cell can overrun it by one call. Independently of the budget, a range read larger than 10 million cells is `#NUM!` (as a `SEQUENCE` that large is), frozen rows and columns past the viewport are not rendered, and filters are evaluated in time bounded by the rows plus the stored cells.
+
 ### Cell formats
 
 | Property | Type | Description |
@@ -1107,7 +1123,7 @@ y11n-spreadsheet::part(editor) {
 | Ctrl + Space | Select entire column(s) |
 | Shift + Space | Select entire row(s) |
 | Ctrl + Shift + Space, Ctrl+A | Select all |
-| Tab / Shift+Tab | Move right / left |
+| Tab / Shift+Tab | While editing: commit and move right / left. Otherwise: move to the next / previous control |
 | Enter / Shift+Enter (editing) | Commit edit and move down / up |
 | Ctrl/Cmd + Enter (editing) | Commit the value into every selected cell |
 | Enter, F2 | Start editing |
@@ -1437,7 +1453,7 @@ mapFormulaReferences('=Data!A1+B2', (ref, text) => text.sheet + '$' + formatRefe
 
 ## Exports
 
-The package has two entries. `y11n-spreadsheet` registers the custom elements and exports everything. `y11n-spreadsheet/engine` exports only what works without a browser (no custom elements, no Lit, no DOM): the formula engine, `HeadlessWorkbook` and `renderWorkbook`, `parseWorkbook`, `migrateWorkbook`, `WorkbookError`, `DEFAULT_WORKBOOK_LIMITS`, `literalCell`, `displayText`, `plainNumber`, the [operations](#collaboration-operations) functions, the types and every helper below except `SelectionManager`, `ClipboardManager` and `findDataEdge`. See [Using the engine on a server](#using-the-engine-on-a-server).
+The package has three entries. `y11n-spreadsheet` registers the custom elements and exports everything. `y11n-spreadsheet/standalone` is the same as one file with Lit bundled into it, for a page that loads the grid lazily from a bundle with its own copy of Lit (a shared `lit` import there would make the bundler import the page's entry chunk a second time); it imports nothing, so it is about 200 KB gzipped. `y11n-spreadsheet/engine` exports only what works without a browser (no custom elements, no Lit, no DOM): the formula engine, `HeadlessWorkbook` and `renderWorkbook`, `parseWorkbook`, `migrateWorkbook`, `WorkbookError`, `DEFAULT_WORKBOOK_LIMITS`, `literalCell`, `displayText`, `plainNumber`, the [operations](#collaboration-operations) functions, the types and every helper below except `SelectionManager`, `ClipboardManager` and `findDataEdge`. See [Using the engine on a server](#using-the-engine-on-a-server).
 
 The package also exports internal modules if you need them standalone:
 
@@ -1596,7 +1612,7 @@ stories/
 npm run build  # Outputs ES module to dist/
 ```
 
-The build externalizes `lit` as a peer dependency and produces `dist/index.js` and `dist/engine.js` (code they share is in `dist/chunks/`) with TypeScript declarations. `node scripts/check-engine-dist.mjs` then loads `y11n-spreadsheet/engine` from `dist/` in plain Node and fails if it reaches Lit or defines elements; `npm run typecheck` also compiles `src/engine.ts` without the DOM library (`tsconfig.engine.json`).
+The build externalizes `lit` as a peer dependency and produces `dist/index.js` and `dist/engine.js` (code they share is in `dist/chunks/`) with TypeScript declarations, then `dist/standalone.js` in a separate single-entry build with Lit bundled (`vite.standalone.config.ts`, which refuses a chunk that imports anything; `node scripts/check-standalone-dist.mjs` checks the result). `node scripts/check-engine-dist.mjs` then loads `y11n-spreadsheet/engine` from `dist/` in plain Node and fails if it reaches Lit or defines elements; `npm run typecheck` also compiles `src/engine.ts` without the DOM library (`tsconfig.engine.json`).
 
 ## License
 

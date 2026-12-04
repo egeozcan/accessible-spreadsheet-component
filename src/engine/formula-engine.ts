@@ -49,7 +49,7 @@ import {
   toText,
 } from './values.js';
 import { sameValue } from './functions-logical-info.js';
-import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, power, registerPureBuiltins, transpose } from './functions.js';
+import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, checkArraySize, power, registerPureBuiltins, transpose } from './functions.js';
 import { renameSheetInFormula } from '../utils/references.js';
 import { calcConventionsFor } from './calc-locale.js';
 
@@ -585,6 +585,8 @@ export class FormulaEngine {
   private _conventions: CalcConventions;
   private _deadline: number | null;
   private _deadlineSteps = 0;
+  private _onTimeout: 'throw' | 'busy' = 'throw';
+  private _timedOut = false;
 
   /**
    * Cells whose display value changed in the last `recalculate()` /
@@ -606,15 +608,40 @@ export class FormulaEngine {
     this._builtinFunctionNames = new Set(this._functions.keys());
   }
 
-  /** Set or clear the evaluation deadline (Unix epoch ms, or `null` for no limit). */
-  setDeadline(deadline: number | null): void {
+  /**
+   * Set or clear the evaluation deadline (Unix epoch ms, or `null` for no limit).
+   *
+   * @param onTimeout - `'throw'` (default): evaluation aborts with
+   *   `EvalTimeoutError`. `'busy'`: a recalculation finishes instead, and
+   *   every formula cell it had not finished when the deadline passed shows
+   *   `#BUSY!` and is volatile, so the next recalculation tries it again.
+   *   `timedOut` says whether that happened.
+   */
+  setDeadline(deadline: number | null, onTimeout: 'throw' | 'busy' = 'throw'): void {
     this._deadline = deadline;
+    this._onTimeout = onTimeout;
+    this._timedOut = false;
+  }
+
+  /** Whether the deadline set by the last `setDeadline()` has passed during evaluation. */
+  get timedOut(): boolean {
+    return this._timedOut;
   }
 
   private _checkDeadline(force = false): void {
     if (this._deadline === null) return;
+    // Once passed, every check fails at once: with 'busy' the cells left are not evaluated at all
+    if (this._timedOut) throw new EvalTimeoutError();
     if (!force && (++this._deadlineSteps & 0xff) !== 0) return;
-    if (Date.now() > this._deadline) throw new EvalTimeoutError();
+    if (Date.now() > this._deadline) {
+      this._timedOut = true;
+      throw new EvalTimeoutError();
+    }
+  }
+
+  /** Whether a passed deadline turns the cells left into `#BUSY!` rather than aborting. */
+  private get _timeoutIsBusy(): boolean {
+    return this._onTimeout === 'busy' && this._pass?.mode === 'commit';
   }
 
   // ─── Calculation locale ─────────────────────────────
@@ -1382,7 +1409,8 @@ export class FormulaEngine {
   }
 
   private _inOwnPass<T>(mode: Pass['mode'], fn: (pass: Pass) => T, committed: boolean): T {
-    this._checkDeadline(true);
+    // A recalculation under a 'busy' deadline always runs, to mark what it cannot finish
+    if (!(this._onTimeout === 'busy' && mode === 'commit')) this._checkDeadline(true);
     if (this._pass) {
       // Reentrant call (e.g. a custom function evaluating something): share the pass
       return fn(this._pass);
@@ -1422,7 +1450,12 @@ export class FormulaEngine {
       pass.shapeChanges = [];
 
       for (const id of stale) {
-        this._checkDeadline();
+        if (this._onTimeout === 'busy') {
+          // Checked before every cell, as one cell can take long; past it, the cells left become #BUSY!
+          if (!this._timedOut && this._deadline !== null && Date.now() > this._deadline) this._timedOut = true;
+        } else {
+          this._checkDeadline();
+        }
         if (pass.memo.has(id)) continue;
         const sheet = this._sheetsById.get(idSheet(id));
         if (!sheet) continue;
@@ -1627,6 +1660,7 @@ export class FormulaEngine {
     // Known before evaluating, so a volatile formula that fails is still volatile
     let volatile = false;
     try {
+      if (this._timedOut && this._timeoutIsBusy) throw new EvalTimeoutError();
       const ast = this._parse(raw);
       volatile = this._isVolatile(raw, ast);
       result = this._makeResult(raw, this._value(ast, { sheet, row, col, scope: null }));
@@ -1635,10 +1669,15 @@ export class FormulaEngine {
       }
       if (volatile || this._usedVolatile) result.volatile = true;
     } catch (e) {
-      if (isControlError(e)) throw e;
-      // Preserve specific error codes (#DIV/0!, #NAME?, #CIRC!)
-      result = { raw, error: toErrorCode(e) };
-      if (volatile || this._usedVolatile) result.volatile = true;
+      if (e instanceof EvalTimeoutError && this._timeoutIsBusy) {
+        // Out of time: shown as busy, and tried again by the next recalculation
+        result = { raw, error: '#BUSY!', volatile: true };
+      } else {
+        if (isControlError(e)) throw e;
+        // Preserve specific error codes (#DIV/0!, #NAME?, #CIRC!)
+        result = { raw, error: toErrorCode(e) };
+        if (volatile || this._usedVolatile) result.volatile = true;
+      }
     } finally {
       this._usedVolatile = outerVolatile;
       this._current = outerCurrent;
@@ -2266,6 +2305,9 @@ export class FormulaEngine {
 
     const numRows = bottom - top + 1;
     const numCols = right - left + 1;
+    // The values are read densely: a range larger than any array may be is refused before
+    // anything is allocated (the deadline is checked only once reading starts)
+    checkArraySize(numRows, numCols);
     // Filled, not sparse: array methods skip holes, and a blank cell is a value (undefined)
     const values: unknown[] = new Array(numRows * numCols).fill(undefined);
     // A cell that is being evaluated reads as #CIRC! here, which is only true for this reader
