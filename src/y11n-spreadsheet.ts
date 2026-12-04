@@ -745,6 +745,9 @@ export class Y11nSpreadsheet extends LitElement {
   /** Whether an async paste operation is currently in progress */
   private _pasteInProgress = false;
 
+  /** A formula bar commit made while a large paste was applied, applied when it is done */
+  private _barCommitAfterPaste: { value: string; cellRef: string } | null = null;
+
   /** Clipboard reads and writes and progressive pastes that have not finished, for `settle()` and `busy` */
   private _pending = new Set<Promise<unknown>>();
 
@@ -5697,6 +5700,12 @@ export class Y11nSpreadsheet extends LitElement {
       this._pasteInProgress = false;
       // Remote changes that arrived meanwhile
       this._flushRemoteQueue();
+      // A formula bar commit made meanwhile
+      const waiting = this._barCommitAfterPaste;
+      this._barCommitAfterPaste = null;
+      if (waiting && !this._applyFormulaBarCommit(waiting)) {
+        this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar')?.resetDraft();
+      }
     }
   }
 
@@ -8587,6 +8596,11 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _commitEdit(onInvalid: 'keep' | 'cancel' = 'cancel'): boolean {
     if (!this._isEditing || !this._editingCellKey) return true;
+    if (this._pasteInProgress && onInvalid === 'keep') {
+      // A key that commits (Enter, Tab) keeps the editor open, as for a rejected value: the write would be refused
+      this._modeAnnouncement = this._t('editWaitsForPaste');
+      return false;
+    }
     this._returnToEditSheet();
 
     const key = this._editingCellKey;
@@ -10809,6 +10823,12 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _handleFormulaBarCommit(e: CustomEvent<{ value: string; cellRef: string }>): void {
+    if (this._pasteInProgress) {
+      // The write would be refused: it waits for the paste, which applies it when done
+      this._barCommitAfterPaste = { ...e.detail };
+      this._modeAnnouncement = this._t('editWaitsForPaste');
+      return;
+    }
     if (!this._applyFormulaBarCommit(e.detail)) {
       // Rejected: drop the draft so it can't be committed into another cell later
       this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar')?.resetDraft();

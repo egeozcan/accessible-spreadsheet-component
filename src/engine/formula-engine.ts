@@ -100,6 +100,12 @@ const MAX_SPILL_ROUNDS = 2000;
  * in one recalculation before the engine checks whether the growth has an end.
  */
 const MAX_SPILL_GROWTHS = 3;
+/**
+ * Most cells a spill covers (a sheet's stored-cell limit, `DEFAULT_WORKBOOK_LIMITS.cellsPerSheet`).
+ * Every spilled cell is written into the sheet, which no deadline can interrupt: a larger
+ * array is #SPILL!, like one that would leave the sheet.
+ */
+const MAX_SPILL_CELLS = 250_000;
 
 /** Parsed formulas kept for reuse */
 const AST_CACHE_LIMIT = 20_000;
@@ -1699,7 +1705,8 @@ export class FormulaEngine {
         // Out of time: shown as busy, and tried again by the next recalculation
         result = { raw, error: '#BUSY!', volatile: true };
         this._busyCells.add(id);
-        if (sheet.data.get(cellKey(row, col))?.spill) this._busySpilling.add(id);
+        // Spilling before this pass, or already in it (the cell's metadata is written at its end)
+        if (sheet.data.get(cellKey(row, col))?.spill || this._spills.has(id)) this._busySpilling.add(id);
       } else {
         if (isControlError(e)) throw e;
         // Preserve specific error codes (#DIV/0!, #NAME?, #CIRC!)
@@ -1958,6 +1965,7 @@ export class FormulaEngine {
   /** Whether an array can't spill from a cell: it would leave the sheet, or a value or another spill is in the way. */
   private _spillBlocked(id: number, sheet: EngineSheet, row: number, col: number, full: RangeValue): boolean {
     if (row + full.rows > sheet.rows || col + full.cols > sheet.cols) return true;
+    if (full.rows * full.cols > MAX_SPILL_CELLS) return true;
     for (let r = 0; r < full.rows; r++) {
       for (let c = 0; c < full.cols; c++) {
         if (r === 0 && c === 0) continue;

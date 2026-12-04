@@ -983,6 +983,8 @@ export class ConditionalFormatEvaluator {
 
   private _operand(rule: ConditionalFormatRule, operand: ConditionalOperand, row: number, col: number): SortValue {
     if (typeof operand === 'string' && operand.startsWith('=')) {
+      // Shifting the formula costs time too: none of it once the budget is gone
+      if (this._source.expired?.()) return { kind: 'error' };
       return this._source.evaluate(
         shiftFormulaReferences(operand, row - rule.range.start.row, col - rule.range.start.col),
         { row, col }

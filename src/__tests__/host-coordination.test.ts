@@ -200,6 +200,60 @@ describe('host coordination', () => {
       expect(raw(el, '599:0')).toBe('v599');
     });
 
+    const heldPaste = async (el: Y11nSpreadsheet) => {
+      let release!: () => void;
+      internals(el)._clipboardManager.paste = () =>
+        new Promise((resolve) =>
+          (release = () => resolve(Array.from({ length: 600 }, (_, r) => ({ id: `${r}:0`, value: `v${r}` }))))
+        );
+      await select(el, 0, 0);
+      await press(el, 'v', { ctrlKey: true });
+      return () => release();
+    };
+    const holdFrames = async (start: () => void) => {
+      const held: FrameRequestCallback[] = [];
+      const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => (held.push(cb), 0));
+      start();
+      await vi.waitFor(() => expect(held.length).toBeGreaterThan(0));
+      return () => {
+        frame.mockRestore();
+        for (const cb of held.splice(0)) requestAnimationFrame(cb);
+      };
+    };
+
+    it('Enter during a large paste keeps the edit open instead of losing it', async () => {
+      const el = await createSpreadsheet(1200, 4);
+      const release = await heldPaste(el);
+      await select(el, 0, 2);
+      await press(el, 'F2');
+      await typeInEditor(el, 'typed');
+      const frames = await holdFrames(release);
+      editor(el).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+      await el.updateComplete;
+      expect(isEditing(el)).toBe(true);
+      frames();
+      await el.settle();
+      el.commitEdit();
+      await el.updateComplete;
+      expect(raw(el, '0:2')).toBe('typed');
+      expect(raw(el, '599:0')).toBe('v599');
+    });
+
+    it('a formula bar commit during a large paste is applied when the paste is done', async () => {
+      const el = await createSpreadsheet(1200, 4);
+      const release = await heldPaste(el);
+      await select(el, 0, 3);
+      const frames = await holdFrames(release);
+      shadow(el).querySelector('y11n-formula-bar')!.dispatchEvent(
+        new CustomEvent('formula-bar-commit', { detail: { value: 'from the bar', cellRef: 'D1' }, bubbles: true, composed: true })
+      );
+      expect(raw(el, '0:3')).toBe('');
+      frames();
+      await el.settle();
+      expect(raw(el, '0:3')).toBe('from the bar');
+      expect(raw(el, '599:0')).toBe('v599');
+    });
+
     it('does nothing when no edit is open', async () => {
       const el = await createSpreadsheet();
       el.setData(data({ '0:0': 'kept' }));
@@ -561,6 +615,43 @@ describe('host coordination', () => {
     el.loadWorkbook(workbook([{ rows: 1048576, cols: 12, cells: { '0:0': { rawValue: '=COUNTBLANK(B1:K1048576)' } } }]));
     expect(display(el, '0:0')).toBe('#NUM!');
   });
+
+  it('an array too large to spill into the sheet is #SPILL!, without writing it', async () => {
+    const el = await createSpreadsheet();
+    const started = performance.now();
+    el.loadWorkbook(workbook([{ rows: 300000, cols: 20, cells: { '0:0': { rawValue: '=SEQUENCE(250000,16)' }, '0:19': { rawValue: '=SEQUENCE(500,500)' } } }]));
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(display(el, '0:0')).toBe('#SPILL!');
+    expect(display(el, '0:19')).toBe('#SPILL!');
+    expect(el.getData().size).toBeLessThan(10);
+  });
+
+  it('conditional formats comparing with formulas stop at the render budget', async () => {
+    const el = await createSpreadsheet(30, 10);
+    const long = '=SUM(' + Array.from({ length: 1900 }, (_, i) => `A${(i % 30) + 1}`).join(',') + ')';
+    el.loadWorkbook(
+      workbook([
+        {
+          rows: 30,
+          cols: 10,
+          cells: Object.fromEntries(
+            Array.from({ length: 300 }, (_, i) => [`${Math.floor(i / 10)}:${i % 10}`, { rawValue: String(i) }])
+          ),
+          conditionalFormats: Array.from({ length: 200 }, (_, i) => ({
+            id: `rule-${i}`,
+            range: { start: { row: 0, col: 0 }, end: { row: 29, col: 9 } },
+            condition: { type: 'cellValue', operator: 'lessThan', value: long },
+            format: { bold: true },
+          })),
+        },
+      ])
+    );
+    el.calcBudget = 100;
+    const started = performance.now();
+    el.requestUpdate();
+    await el.updateComplete;
+    expect(performance.now() - started).toBeLessThan(1500);
+  }, 60_000);
 
   it('renders frozen panes only as far as the viewport', async () => {
     const el = await createSpreadsheet();
