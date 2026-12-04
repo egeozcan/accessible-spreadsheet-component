@@ -751,8 +751,10 @@ export class Y11nSpreadsheet extends LitElement {
   /** Clipboard reads and writes and progressive pastes that have not finished, for `settle()` and `busy` */
   private _pending = new Set<Promise<unknown>>();
 
-  /** Ends the pointer drag being followed without applying it; null when there is none */
-  private _endGesture: (() => void) | null = null;
+  /** How to end each pointer drag being followed without applying it (several pointers: several drags) */
+  private _gestures = new Set<() => void>();
+  /** That of a reference being picked with the pointer, which commitEdit() ends */
+  private _endRefPick: (() => void) | null = null;
 
   /**
    * Bumped whenever rows/columns are inserted or deleted (including undo/redo),
@@ -1840,7 +1842,7 @@ export class Y11nSpreadsheet extends LitElement {
    * being picked). A formula bar draft needs nothing: leaving the bar commits it.
    */
   commitEdit(): void {
-    if (this._refPickPointer) this._endGesture?.();
+    if (this._refPickPointer) this._endRefPick?.();
     this._exitRefMode();
     if (!this._isEditing) return;
     // During a large paste a write is refused: the edit stays open, for a call after settle()
@@ -1857,8 +1859,8 @@ export class Y11nSpreadsheet extends LitElement {
    * pointer later changes nothing.
    */
   cancelGestures(): void {
-    this._endGesture?.();
-    this._endGesture = null;
+    for (const cancel of [...this._gestures]) cancel();
+    this._gestures.clear();
     this.shadowRoot?.querySelector<Y11nSheetTabs>('y11n-sheet-tabs')?.cancelDrag();
   }
 
@@ -1873,10 +1875,12 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** Follow a pointer drag until `controller` aborts; `cancel` ends it without applying it. */
-  private _followGesture(controller: AbortController, cancel: () => void): void {
-    this._endGesture = cancel;
+  private _followGesture(controller: AbortController, cancel: () => void, refPick = false): void {
+    this._gestures.add(cancel);
+    if (refPick) this._endRefPick = cancel;
     controller.signal.addEventListener('abort', () => {
-      if (this._endGesture === cancel) this._endGesture = null;
+      this._gestures.delete(cancel);
+      if (this._endRefPick === cancel) this._endRefPick = null;
     });
   }
 
@@ -8925,7 +8929,7 @@ export class Y11nSpreadsheet extends LitElement {
         this._editor?.setSelectionRange(this._refInsertEnd, this._refInsertEnd);
       });
     };
-    this._followGesture(controller, onPointerUp);
+    this._followGesture(controller, onPointerUp, true);
     document.addEventListener('pointermove', onPointerMove, { signal });
     document.addEventListener('pointerup', onPointerUp, { signal });
     document.addEventListener('pointercancel', onPointerUp, { signal });

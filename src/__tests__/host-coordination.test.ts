@@ -254,6 +254,20 @@ describe('host coordination', () => {
       expect(raw(el, '599:0')).toBe('v599');
     });
 
+    it('cancelGestures() ends every drag in progress, not only the newest', async () => {
+      const el = await createSpreadsheet();
+      const follow = (el as unknown as { _followGesture(c: AbortController, cancel: () => void): void })._followGesture.bind(el);
+      const ended: string[] = [];
+      const first = new AbortController();
+      const second = new AbortController();
+      follow(first, () => (ended.push('resize'), first.abort()));
+      follow(second, () => (ended.push('selection'), second.abort()));
+      el.cancelGestures();
+      expect(ended.sort()).toEqual(['resize', 'selection']);
+      el.cancelGestures();
+      expect(ended).toHaveLength(2);
+    });
+
     it('does nothing when no edit is open', async () => {
       const el = await createSpreadsheet();
       el.setData(data({ '0:0': 'kept' }));
