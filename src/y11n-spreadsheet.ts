@@ -846,6 +846,11 @@ export class Y11nSpreadsheet extends LitElement {
         if (row >= range.start.row && row <= r1 && col >= range.start.col && col <= c1) visit(this._cfValue(key));
       }
     },
+    expired: () => {
+      if (this._cfDeadline === null || Date.now() <= this._cfDeadline) return false;
+      this._cfTimedOut = true;
+      return true;
+    },
     evaluate: (formula, at) => {
       // Against what the grid shows: precedents are read as computed, not computed again
       const result = this._cfEvaluate(formula, at);

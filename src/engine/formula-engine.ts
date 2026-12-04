@@ -49,7 +49,7 @@ import {
   toText,
 } from './values.js';
 import { sameValue } from './functions-logical-info.js';
-import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, power, registerPureBuiltins, transpose } from './functions.js';
+import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, checkArraySize, power, registerPureBuiltins, transpose } from './functions.js';
 import { renameSheetInFormula } from '../utils/references.js';
 import { calcConventionsFor } from './calc-locale.js';
 
@@ -842,6 +842,9 @@ export class FormulaEngine {
    */
   replaceSheets(sheets: EngineSheetInput[], names: Array<{ name: string; formula: string; sheet?: string }> = []): void {
     if (sheets.length === 0) throw new Error('A workbook needs at least one sheet');
+    // What a timed-out recalculation left is about the sheets being replaced (their ids are reused)
+    this._busyCells.clear();
+    this._busySpilling.clear();
     const seen = new Set<string>();
     for (const sheet of sheets) {
       if (seen.has(foldCase(sheet.name))) throw new Error(`Sheet already exists: ${sheet.name}`);
@@ -886,6 +889,8 @@ export class FormulaEngine {
     const s = this._sheet(sheet);
     s.data = data;
     s.used = null;
+    this._busyCells.clear();
+    this._busySpilling.clear();
     this._reset();
   }
 
@@ -2584,7 +2589,11 @@ export class FormulaEngine {
   private _binary(op: string, left: unknown, right: unknown): unknown {
     if (left instanceof LambdaValue || right instanceof LambdaValue) throw new Error('#VALUE!');
     if (left instanceof RangeValue || right instanceof RangeValue) {
-      return broadcast([left, right], ([a, b]) => this._binary(op, a, b));
+      return broadcast([left, right], ([a, b]) => {
+        // One operation per element, up to the array cap: within the deadline
+        this._checkDeadline();
+        return this._binary(op, a, b);
+      });
     }
     return this._scalarBinary(op, left, right);
   }
@@ -2928,7 +2937,7 @@ export class FormulaEngine {
       try {
         values = this._deref(v);
       } catch (e) {
-        if (isControlError(e)) throw e;
+        if (isControlError(e) || e instanceof RangeTooLargeError) throw e;
         return 0; // a cell holding an error is not blank
       }
       if (!(values instanceof RangeValue)) return blank(values) ? 1 : 0;
@@ -3427,6 +3436,8 @@ function broadcast(args: unknown[], fn: (elements: unknown[]) => unknown, propag
     }
     return { value, tolerant };
   });
+  // Two arrays that fit can make one that does not (a column plus a row)
+  checkArraySize(rows, cols);
   const values: unknown[] = new Array(rows * cols);
   const elements: unknown[] = new Array(args.length);
   let nestedCells = 0;

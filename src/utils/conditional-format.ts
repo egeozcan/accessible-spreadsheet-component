@@ -37,6 +37,8 @@ export interface ConditionalFormatSource {
   valueAt(row: number, col: number): SortValue;
   /** Call `visit` for every non-empty cell of a range, in any order */
   forEachValue(range: SelectionRange, visit: (value: SortValue) => void): void;
+  /** True once formula rules should stop being evaluated (a host's time budget ran out): they then do not apply */
+  expired?(): boolean;
   /**
    * Evaluate formula text (starting with `=`) on its own. `at` is the cell
    * the rule is being tested for, which `ROW()` and `COLUMN()` report.
@@ -1083,6 +1085,8 @@ export class ConditionalFormatEvaluator {
         return c.type === 'aboveAverage' ? value.value > mean : value.value < mean;
       }
       case 'formula': {
+        // Shifting the formula costs time too: none of it once the budget is gone
+        if (this._source.expired?.()) return false;
         const result = this._source.evaluate(
           shiftFormulaReferences(c.formula, row - rule.range.start.row, col - rule.range.start.col),
           { row, col }

@@ -355,18 +355,41 @@ describe('host coordination', () => {
       expect(Array.from({ length: 150 }, (_, r) => display(el, `${r}:0`))).not.toContain('#BUSY!');
     });
 
-    it('a formula reading an unfinished one shows #BUSY! too, and both finish later', async () => {
-      const cells: Record<string, { rawValue: string }> = { '0:1': { rawValue: '=A1' } };
-      for (let r = 0; r < 150; r++) cells[`${r}:0`] = { rawValue: '=SUM(SEQUENCE(200000))' };
+    it('a formula reading one that runs out of time shows #BUSY! too, and both finish later', async () => {
       const el = await createSpreadsheet();
+      let expire = false;
+      el.registerFunction('TICK', () => ((expire = true), 0));
+      // B1 comes first and pulls A2, which runs out of time while it computes
+      el.loadWorkbook(workbook([{ cells: { '0:1': { rawValue: '=A2*2' }, '1:0': { rawValue: '=TICK()+SUM(ABS(SEQUENCE(5000)))' } } }]));
       el.calcBudget = 50;
-      el.loadWorkbook(workbook([{ rows: 150, cols: 3, cells }]));
-      const busyRow = Array.from({ length: 150 }, (_, r) => display(el, `${r}:0`)).indexOf('#BUSY!');
-      expect(busyRow).toBeGreaterThanOrEqual(0);
-      if (display(el, '0:0') === '#BUSY!') expect(display(el, '0:1')).toBe('#BUSY!');
+      const real = Date.now.bind(Date);
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => (expire ? real() + 1e9 : real()));
+      expire = false;
+      el.loadWorkbook(workbook([{ cells: { '0:1': { rawValue: '=A2*2' }, '1:0': { rawValue: '=TICK()+SUM(ABS(SEQUENCE(5000)))' } } }]));
+      clock.mockRestore();
+      expect(display(el, '1:0')).toBe('#BUSY!');
+      expect(display(el, '0:1')).toBe('#BUSY!');
       el.calcBudget = null;
       await enterAt(el, 5, 2, 'x');
-      expect(display(el, '0:1')).toBe('20000100000');
+      expect(display(el, '1:0')).toBe('12502500');
+      expect(display(el, '0:1')).toBe('25005000');
+    });
+
+    it('what a timeout left does not carry over to the next workbook loaded', async () => {
+      const second = workbook([{ cells: { '0:1': { rawValue: '=SEQUENCE(2,2,100)' }, '1:0': { rawValue: '=SEQUENCE(2,2,10)' } } }]);
+      const fresh = await createSpreadsheet();
+      fresh.loadWorkbook(JSON.parse(JSON.stringify(second)));
+      const el = await createSpreadsheet();
+      el.loadWorkbook(workbook([{ cells: { '1:0': { rawValue: '=SEQUENCE(2,2,D1)' }, '0:3': { rawValue: '1' } } }]));
+      el.calcBudget = 1;
+      let now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 10));
+      await enterAt(el, 0, 3, '2');
+      clock.mockRestore();
+      expect(display(el, '1:0')).toBe('#BUSY!');
+      el.calcBudget = null;
+      el.loadWorkbook(JSON.parse(JSON.stringify(second)));
+      expect(['0:1', '1:0', '1:1'].map((k) => display(el, k))).toEqual(['0:1', '1:0', '1:1'].map((k) => display(fresh, k)));
     });
 
     it('keeps which overlapping spill wins when a recalculation runs out of time', async () => {
@@ -522,6 +545,20 @@ describe('host coordination', () => {
     const started = performance.now();
     el.loadWorkbook(workbook([{ rows: 20000, cols: 16384, cells: { '0:0': { rawValue: '=SUM(A2:XFD12208)' } } }]));
     expect(performance.now() - started).toBeLessThan(1000);
+    expect(display(el, '0:0')).toBe('#NUM!');
+  });
+
+  it('array arithmetic larger than any array may be is #NUM!, without building it', async () => {
+    const el = await createSpreadsheet();
+    const started = performance.now();
+    el.loadWorkbook(workbook([{ cells: { '0:0': { rawValue: '=ROWS(SEQUENCE(10001)+SEQUENCE(1,1000))' } } }]));
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(display(el, '0:0')).toBe('#NUM!');
+  });
+
+  it('COUNTBLANK of a range too large to read is #NUM!, not 0', async () => {
+    const el = await createSpreadsheet();
+    el.loadWorkbook(workbook([{ rows: 1048576, cols: 12, cells: { '0:0': { rawValue: '=COUNTBLANK(B1:K1048576)' } } }]));
     expect(display(el, '0:0')).toBe('#NUM!');
   });
 

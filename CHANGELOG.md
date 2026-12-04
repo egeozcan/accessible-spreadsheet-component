@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - A workbook holds at most 64 sheets in the grid too: `addSheet()` throws a `RangeError` past it, and the user's Add Sheet is refused with an announcement (`tooManySheets`), also when a `before-sheets-change` listener added one. A co-editor's `addSheet` is applied as it comes. `loadWorkbook()` already refused a 65th.
-- A range read larger than 10 million cells is `#NUM!`, instead of allocating it; a formula whose whole-column input would be read that large counts as growing without end (`#SPILL!`).
+- A range read, or the result of arithmetic on arrays, larger than 10 million cells is `#NUM!`, instead of allocating it (`COUNTBLANK` included); element-wise operators check the calculation deadline; a formula whose whole-column input would be read that large counts as growing without end (`#SPILL!`).
 - Frozen rows and columns past the viewport are no longer rendered.
 - Filters are evaluated in time bounded by the rows plus the stored cells, not rows times filtered columns (a whole-sheet filter on an empty sheet took minutes to load).
 - The filter menu, the values popup and Paste Special fit a grid smaller than they are and scroll their content.
