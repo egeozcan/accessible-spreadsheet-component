@@ -587,6 +587,10 @@ export class FormulaEngine {
   private _deadlineSteps = 0;
   private _onTimeout: 'throw' | 'busy' = 'throw';
   private _timedOut = false;
+  /** Cells left #BUSY! by a recalculation that ran out of time; the next one recomputes everything */
+  private _busyCells = new Set<number>();
+  /** Those of them that were spilling, which keep their place among the spills */
+  private _busySpilling = new Set<number>();
 
   /**
    * Cells whose display value changed in the last `recalculate()` /
@@ -1268,9 +1272,13 @@ export class FormulaEngine {
    *   (see `changes` for all sheets)
    */
   recalculate(): Set<string> {
+    const busySpilling = this._busySpilling;
+    this._busyCells = new Set();
+    this._busySpilling = new Set();
     this._reset();
     return this._inPass('commit', (pass) => {
-      const stale = new Set<number>();
+      // A formula that was spilling when it ran out of time goes first, as it would have
+      const stale = new Set<number>(busySpilling);
       // Spilled values are recomputed from scratch. Formulas that were spilling
       // go first, so of two overlapping spills the same one keeps its range.
       for (const sheet of this._sheets) {
@@ -1311,7 +1319,12 @@ export class FormulaEngine {
     const s = this._sheet(sheet);
     // If the dependency graph is empty but data exists, fall back to a full
     // recalculate so we never silently skip dependents after a setData() call.
-    if (this._precedents.size === 0 && this._results.size === 0 && this._sheets.some((sh) => sh.data.size > 0)) {
+    // So too after a recalculation ran out of time: what it left unfinished
+    // lost its spills and its place among them, which only a full pass restores.
+    if (
+      this._busyCells.size > 0 ||
+      (this._precedents.size === 0 && this._results.size === 0 && this._sheets.some((sh) => sh.data.size > 0))
+    ) {
       const changed = this.recalculate();
       return sheet === undefined || s === this._active ? changed : this.changes.get(s.name) ?? new Set();
     }
@@ -1672,6 +1685,8 @@ export class FormulaEngine {
       if (e instanceof EvalTimeoutError && this._timeoutIsBusy) {
         // Out of time: shown as busy, and tried again by the next recalculation
         result = { raw, error: '#BUSY!', volatile: true };
+        this._busyCells.add(id);
+        if (sheet.data.get(cellKey(row, col))?.spill) this._busySpilling.add(id);
       } else {
         if (isControlError(e)) throw e;
         // Preserve specific error codes (#DIV/0!, #NAME?, #CIRC!)

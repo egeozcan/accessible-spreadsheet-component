@@ -685,7 +685,7 @@ A workbook (`Workbook`) is `{ format: 'y11n-workbook', version: 1, sheets, names
 
 A sheet's `protection`, its cells' `unlocked` and the workbook's `protection.structure` are loaded into the grid and saved from it: loading protects those sheets (see [Sheet protection](#sheet-protection)) and sets `structureProtected`.
 
-A workbook has at most 64 sheets, the limit `parseWorkbook()` checks: `addSheet()` throws a `RangeError` past it, and the user's Add Sheet is refused with an announcement.
+A workbook has at most 64 sheets, the limit `parseWorkbook()` checks: `addSheet()` throws a `RangeError` past it, and the user's Add Sheet is refused with an announcement. A co-editor's `addSheet` operation is applied as it comes (`applyRemote()` never refuses what every replica must apply), so a collaborating host that enforces the limit does so where it sequences operations.
 
 ### Saving as the user works
 

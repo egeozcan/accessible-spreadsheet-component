@@ -2,7 +2,7 @@
 // What a host that saves the workbook as the user works relies on (2.2.0):
 // busy / settle(), commitEdit(), the sheet limit, and the bounds on what a
 // stored workbook can make the grid compute or render.
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CellData, GridData } from '../types.js';
 import type { Workbook } from '../engine/workbook.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
@@ -116,6 +116,28 @@ describe('host coordination', () => {
       expect(raw(el, '999:0')).toBe('1000');
     });
 
+    it('settle() waits for a paste a listener starts during the update it awaits', async () => {
+      const el = await createSpreadsheet();
+      let release!: () => void;
+      internals(el)._clipboardManager.paste = () =>
+        new Promise((resolve) => (release = () => resolve([{ id: '2:0', value: 'late' }])));
+      let started = false;
+      el.addEventListener('history-change', () => {
+        if (started) return;
+        started = true;
+        void press(el, 'v', { ctrlKey: true });
+      });
+      await enterAt(el, 0, 0, 'x');
+      let settled = false;
+      const settling = el.settle().then(() => (settled = true));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(started).toBe(true);
+      expect(settled).toBe(false);
+      release();
+      await settling;
+      expect(el.busy).toBe(false);
+    });
+
     it('resolve at once when nothing is pending', async () => {
       const el = await createSpreadsheet();
       await el.settle();
@@ -156,6 +178,29 @@ describe('host coordination', () => {
       el.commitEdit();
       await el.updateComplete;
       expect(raw(el, '0:0')).toBe('typed');
+    });
+
+    it('drops a formula bar draft whose cell a remote row insert has moved', async () => {
+      const wb = workbook([{ cells: { '0:0': { rawValue: 'a' } } }]);
+      const el = await createSpreadsheet();
+      el.loadWorkbook(JSON.parse(JSON.stringify(wb)));
+      const other = await createSpreadsheet();
+      other.loadWorkbook(JSON.parse(JSON.stringify(wb)));
+      const txs: unknown[] = [];
+      other.addEventListener('operation', (e) => txs.push((e as CustomEvent).detail.transaction));
+      other.insertRows(0);
+      await other.updateComplete;
+      await el.updateComplete;
+      const bar = shadow(el).querySelector('y11n-formula-bar')!;
+      const input = bar.shadowRoot!.querySelector<HTMLInputElement>('input:not(.name-box)')!;
+      input.value = 'draft for a';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      for (const tx of txs) el.applyRemote(JSON.parse(JSON.stringify(tx)));
+      // Before the grid renders again
+      el.commitEdit();
+      await el.updateComplete;
+      expect(raw(el, '0:0')).toBe('');
+      expect(raw(el, '1:0')).toBe('a');
     });
 
     it('does nothing when no edit is open', async () => {
@@ -228,6 +273,25 @@ describe('host coordination', () => {
       }
     });
 
+    it('counts a cell stored under two keys once', async () => {
+      const el = await createSpreadsheet();
+      el.loadWorkbook(
+        workbook([
+          {
+            cells: { '0:0': { rawValue: 'A' }, '0:1': { rawValue: 'B' }, '1:0': { rawValue: 'yes' }, '01:0': { rawValue: 'yes' } },
+            filter: {
+              range: { start: { row: 0, col: 0 }, end: { row: 3, col: 1 } },
+              columns: [
+                { col: 0, values: ['yes'] },
+                { col: 1, values: ['yes'] },
+              ],
+            },
+          },
+        ])
+      );
+      expect(el.getFilter()?.hiddenRows).toContain(1);
+    });
+
     it('loads a whole-sheet filter on an empty full-size sheet quickly', async () => {
       const el = await createSpreadsheet();
       const columns = Array.from({ length: 16384 }, (_, col) => ({ col, values: [''] }));
@@ -284,6 +348,73 @@ describe('host coordination', () => {
       el.calcBudget = null;
       await enterAt(el, 0, 1, 'x');
       expect(Array.from({ length: 150 }, (_, r) => display(el, `${r}:0`))).not.toContain('#BUSY!');
+    });
+
+    it('a formula reading an unfinished one shows #BUSY! too, and both finish later', async () => {
+      const cells: Record<string, { rawValue: string }> = { '0:1': { rawValue: '=A1' } };
+      for (let r = 0; r < 150; r++) cells[`${r}:0`] = { rawValue: '=SUM(SEQUENCE(200000))' };
+      const el = await createSpreadsheet();
+      el.calcBudget = 50;
+      el.loadWorkbook(workbook([{ rows: 150, cols: 3, cells }]));
+      const busyRow = Array.from({ length: 150 }, (_, r) => display(el, `${r}:0`)).indexOf('#BUSY!');
+      expect(busyRow).toBeGreaterThanOrEqual(0);
+      if (display(el, '0:0') === '#BUSY!') expect(display(el, '0:1')).toBe('#BUSY!');
+      el.calcBudget = null;
+      await enterAt(el, 5, 2, 'x');
+      expect(display(el, '0:1')).toBe('20000100000');
+    });
+
+    it('keeps which overlapping spill wins when a recalculation runs out of time', async () => {
+      // A2 spills over B2; B1 would spill over B2 too, and is blocked
+      const cells = {
+        '1:0': { rawValue: '=SEQUENCE(2,2,D2)' },
+        '0:1': { rawValue: '=SEQUENCE(2,2,D1)' },
+        '0:3': { rawValue: '1' },
+        '1:3': { rawValue: '10' },
+        '0:4': { rawValue: '=B2' },
+      };
+      const reference = await createSpreadsheet();
+      reference.loadWorkbook(workbook([{ cells }]));
+      expect(display(reference, '0:1')).toBe('#SPILL!');
+      const el = await createSpreadsheet();
+      el.loadWorkbook(workbook([{ cells }]));
+      // Both changes run out of time: each clock reading is 10 ms later
+      el.calcBudget = 1;
+      let now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 10));
+      await enterAt(el, 0, 3, '2');
+      await enterAt(el, 1, 3, '20');
+      clock.mockRestore();
+      expect(display(el, '1:0')).toBe('#BUSY!');
+      el.calcBudget = null;
+      await enterAt(el, 5, 5, 'x');
+      await enterAt(reference, 0, 3, '2');
+      await enterAt(reference, 1, 3, '20');
+      expect(display(reference, '0:4')).toBe('21');
+      expect(display(el, '1:0')).toBe(display(reference, '1:0'));
+      expect(display(el, '0:1')).toBe(display(reference, '0:1'));
+      expect(display(el, '0:4')).toBe(display(reference, '0:4'));
+    });
+
+    it('a conditional-format result that ran out of time is not kept past its render', async () => {
+      const el = await createSpreadsheet();
+      el.addConditionalFormat({
+        range: { start: { row: 0, col: 0 }, end: { row: 0, col: 1 } },
+        condition: { type: 'formula', formula: '=TRUE' },
+        format: { bold: true },
+      });
+      await el.updateComplete;
+      const cf = (el as unknown as { _cf: { invalidate(): void; resultFor(r: number, c: number): unknown } })._cf;
+      cf.invalidate();
+      el.calcBudget = 1;
+      let now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 10));
+      el.requestUpdate();
+      await el.updateComplete;
+      clock.mockRestore();
+      el.calcBudget = null;
+      await el.updateComplete;
+      expect(cf.resultFor(0, 1)).not.toBeNull();
     });
 
     it('changes nothing for a workbook that fits it', async () => {

@@ -865,6 +865,8 @@ export class Y11nSpreadsheet extends LitElement {
   });
   /** When conditional-format formulas stop being evaluated in this render (`calcBudget`); null: no limit */
   private _cfDeadline: number | null = null;
+  /** Set when a conditional-format formula ran out of the budget in this render */
+  private _cfTimedOut = false;
 
   /** A conditional-format formula's value, or null when this render's `calcBudget` ran out (the rule does not apply) */
   private _cfEvaluate(formula: string, at?: CellCoord) {
@@ -873,8 +875,10 @@ export class Y11nSpreadsheet extends LitElement {
     try {
       return this._formulaEngine.evaluateCommitted(formula, undefined, at);
     } catch (e) {
-      if (e instanceof EvalTimeoutError) return null;
-      throw e;
+      if (!(e instanceof EvalTimeoutError)) throw e;
+      // What the rules gave the cells left is not their answer: forgotten after this render
+      this._cfTimedOut = true;
+      return null;
     } finally {
       this._formulaEngine.setDeadline(null);
     }
@@ -1809,8 +1813,12 @@ export class Y11nSpreadsheet extends LitElement {
    * saves `getWorkbook()` awaits this first, so it never saves half a paste.
    */
   async settle(): Promise<void> {
-    while (this._pending.size > 0) await Promise.allSettled([...this._pending]);
-    await this.updateComplete;
+    for (;;) {
+      while (this._pending.size > 0) await Promise.allSettled([...this._pending]);
+      await this.updateComplete;
+      // A listener of an event fired by that update may have started more
+      if (this._pending.size === 0) return;
+    }
   }
 
   /**
@@ -1828,7 +1836,12 @@ export class Y11nSpreadsheet extends LitElement {
       this._commitEdit('cancel');
       return;
     }
-    this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar')?.commitDraft();
+    const bar = this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar');
+    if (!bar) return;
+    // A draft typed for a cell that has since moved (a remote row insert not yet rendered)
+    // would go to whatever is at its old address now: drop it instead
+    if (bar.cellRef === this._getActiveCellRef()) bar.commitDraft();
+    else bar.resetDraft();
   }
 
   /**
@@ -6936,13 +6949,14 @@ export class Y11nSpreadsheet extends LitElement {
       let blankRejecting = 0;
       for (const values of criteria.values()) if (!values.has('')) blankRejecting++;
       // The criterion columns each row has a cell in
-      const stored = new Map<number, number[]>();
+      // (a set: a loaded workbook may hold the same cell under two keys, `1:0` and `01:0`)
+      const stored = new Map<number, Set<number>>();
       for (const key of data.keys()) {
         const { row, col } = parseKey(key);
         if (row < first || row > last || !criteria.has(col)) continue;
         const cols = stored.get(row);
-        if (cols) cols.push(col);
-        else stored.set(row, [col]);
+        if (cols) cols.add(col);
+        else stored.set(row, new Set([col]));
       }
       for (let r = first; r <= last; r++) {
         const cols = stored.get(r);
@@ -12446,6 +12460,10 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   protected updated(): void {
+    if (this._cfTimedOut) {
+      this._cfTimedOut = false;
+      this._cf.invalidate();
+    }
     this._reportHistory();
     this._reportPresence();
     if (this._localeChanged) {

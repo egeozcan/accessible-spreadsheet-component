@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `busy` and `settle()`: whether, and when no longer, a clipboard read or write or a paste, fill or clear applied over several frames is pending.
   - `commitEdit()`: ends an open edit as a blur would, also while a reference is being picked with the pointer or on another sheet, where a blur keeps the edit open; commits a formula bar draft.
   - `cancelGestures()`: ends a column resize, fill, selection, reference pick or sheet tab drag in progress as Escape would. `Y11nSheetTabs.cancelDrag()` and `Y11nFormulaBar.commitDraft()` back it.
-- `calcBudget` (`calc-budget`): a time limit for each recalculation, a load included, and for conditional-format formulas in each render. Formulas not finished show `#BUSY!`, are volatile until they finish, and the stop is announced (`calculationStopped`). `FormulaEngine.setDeadline(deadline, 'busy')` and `FormulaEngine.timedOut` are the engine side.
+- `calcBudget` (`calc-budget`): a time limit for each recalculation, a load included, and for conditional-format formulas in each render. Formulas not finished show `#BUSY!` (now a recognised error value, so formulas reading one show it too), the next recalculation is a full one so spills keep their order, and the stop is announced (`calculationStopped`). A rule whose formula ran out of time is evaluated again in the next render. `FormulaEngine.setDeadline(deadline, 'busy')` and `FormulaEngine.timedOut` are the engine side.
 - `y11n-spreadsheet/standalone`: everything in one file with Lit bundled, importing nothing, for lazy loading from a bundle with its own Lit.
 
 ### Changed
