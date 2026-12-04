@@ -2750,6 +2750,8 @@ export class FormulaEngine {
     const single = (i: number) => kinds[i] === 'n' || kinds[i] === 't' || kinds[i] === 'v';
     const liftCall = (values: unknown[]): unknown => {
       if (!values.some((v, i) => single(i) && v instanceof RangeValue)) {
+        // One call per element of an array up to the array cap: within the deadline
+        this._checkDeadline();
         const callArgs = values.map((v, i) =>
           v === undefined && single(i) ? (kinds[i] === 'n' ? 0 : kinds[i] === 't' ? '' : undefined) : v
         );

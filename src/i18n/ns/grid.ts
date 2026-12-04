@@ -341,6 +341,7 @@ export interface GridStrings {
   cutBusy: Message;
   pasteStale: Message;
   pasteBusy: Message;
+  editWaitsForPaste: Message;
   noFormatsToPaste: Message;
   pastedValues: Message;
   pastedValuesTransposed: Message;
@@ -616,6 +617,7 @@ export const gridEn: GridStrings = {
   cutBusy: 'Cut not applied because another change is in progress',
   pasteStale: 'Paste not applied because rows, columns, the filter or data changed',
   pasteBusy: 'Paste not applied because another change is in progress',
+  editWaitsForPaste: 'Still pasting. The edit stays open until the paste is done',
   noFormatsToPaste: 'The clipboard has no formats to paste',
   pastedValues: 'Pasted values',
   pastedValuesTransposed: 'Pasted values, transposed',
@@ -879,6 +881,7 @@ export const gridTr: GridStrings = {
   cutBusy: 'Başka bir değişiklik sürdüğü için kesme uygulanmadı',
   pasteStale: 'Satırlar, sütunlar, filtre veya veriler değiştiği için yapıştırma uygulanmadı',
   pasteBusy: 'Başka bir değişiklik sürdüğü için yapıştırma uygulanmadı',
+  editWaitsForPaste: 'Yapıştırma sürüyor. Düzenleme, yapıştırma bitene kadar açık kalıyor',
   noFormatsToPaste: 'Panoda yapıştırılacak biçim yok',
   pastedValues: 'Değerler yapıştırıldı',
   pastedValuesTransposed: 'Değerler satırlar ve sütunlar yer değiştirerek yapıştırıldı',

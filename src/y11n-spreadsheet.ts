@@ -1826,14 +1826,21 @@ export class Y11nSpreadsheet extends LitElement {
    * End an edit as moving the focus away would: a value the cell accepts is
    * committed, a rejected one discarded (and announced). Also ends picking a
    * reference with the pointer or on another sheet. Does nothing when no edit
-   * is open. A host calls this before it makes the grid read-only, which
+   * is open, and leaves it open while a large paste is still being applied
+   * (writes wait for it): call it again after `settle()`. A host calls this before it makes the grid read-only, which
    * discards an open edit, for the cases a blur does not commit (a reference
    * being picked). A formula bar draft needs nothing: leaving the bar commits it.
    */
   commitEdit(): void {
     if (this._refPickPointer) this._endGesture?.();
     this._exitRefMode();
-    if (this._isEditing) this._commitEdit('cancel');
+    if (!this._isEditing) return;
+    // During a large paste a write is refused: the edit stays open, for a call after settle()
+    if (this._pasteInProgress) {
+      this._modeAnnouncement = this._t('editWaitsForPaste');
+      return;
+    }
+    this._commitEdit('cancel');
   }
 
   /**
@@ -10773,6 +10780,11 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _handleEditorBlur(e: FocusEvent): void {
     if (!this._isEditing || this._refPickPointer) return;
+    // A write during a large paste is refused: the edit stays open rather than be lost
+    if (this._pasteInProgress) {
+      this._modeAnnouncement = this._t('editWaitsForPaste');
+      return;
+    }
     // With a formula open, going to the sheet tabs is how a reference on another sheet is picked
     const next = e.relatedTarget as Node | null;
     if (next && this._editValue.startsWith('=') && this.renderRoot.querySelector('y11n-sheet-tabs')?.contains(next)) {

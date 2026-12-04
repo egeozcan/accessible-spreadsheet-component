@@ -167,6 +167,39 @@ describe('host coordination', () => {
       expect(raw(el, '0:0')).toBe('');
     });
 
+    it('leaves an edit open while a large paste is applied, and commits it after settle()', async () => {
+      const el = await createSpreadsheet(1200, 3);
+      let release!: () => void;
+      internals(el)._clipboardManager.paste = () =>
+        new Promise((resolve) =>
+          (release = () => resolve(Array.from({ length: 600 }, (_, r) => ({ id: `${r}:0`, value: `v${r}` }))))
+        );
+      await select(el, 0, 0);
+      await press(el, 'v', { ctrlKey: true });
+      // An edit opened while the clipboard is read
+      await select(el, 0, 2);
+      await press(el, 'F2');
+      await typeInEditor(el, 'typed');
+      // The paste's frames wait until released, so it is still being applied below
+      const held: FrameRequestCallback[] = [];
+      const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => (held.push(cb), 0));
+      release();
+      await vi.waitFor(() => expect(held.length).toBeGreaterThan(0));
+      expect(el.busy).toBe(true);
+      el.commitEdit();
+      await el.updateComplete;
+      expect(isEditing(el)).toBe(true);
+      expect(announcement(el)).toBe('Still pasting. The edit stays open until the paste is done');
+      frame.mockRestore();
+      for (const cb of held.splice(0)) requestAnimationFrame(cb);
+      await el.settle();
+      el.commitEdit();
+      await el.updateComplete;
+      expect(isEditing(el)).toBe(false);
+      expect(raw(el, '0:2')).toBe('typed');
+      expect(raw(el, '599:0')).toBe('v599');
+    });
+
     it('does nothing when no edit is open', async () => {
       const el = await createSpreadsheet();
       el.setData(data({ '0:0': 'kept' }));
@@ -464,6 +497,15 @@ describe('host coordination', () => {
       clock.mockRestore();
       expect(result).not.toBeNull();
     });
+
+    it('a function applied to each element of a large array stops at the budget', async () => {
+      const el = await createSpreadsheet();
+      el.calcBudget = 50;
+      const started = performance.now();
+      el.loadWorkbook(workbook([{ cells: { '0:0': { rawValue: '=SUM(ABS(SEQUENCE(1000000,10)))' } } }]));
+      expect(performance.now() - started).toBeLessThan(800);
+      expect(display(el, '0:0')).toBe('#BUSY!');
+    }, 30_000);
 
     it('changes nothing for a workbook that fits it', async () => {
       const el = await createSpreadsheet();
