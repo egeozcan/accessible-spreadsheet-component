@@ -102,6 +102,19 @@ describe('host coordination', () => {
     expect(el.getShownText('0:0')).toBe('12');
   });
 
+  it('reports the final values to selection listeners and omits unchanged results from recalculate', async () => {
+    const el = await createSpreadsheet();
+    el.fromCSV('1,=A1+1');
+    const changes: unknown[] = [];
+    const results: string[] = [];
+    el.addEventListener('recalculate', (event) => changes.push((event as CustomEvent).detail.changes));
+    el.addEventListener('selection-change', () => results.push(el.getShownText('0:1')));
+    el.fromCSV('=A1+1+0', { start: { row: 0, col: 1 } });
+    el.fromCSV('=A1+2', { start: { row: 0, col: 1 } });
+    expect(results).toEqual(['2', '3']);
+    expect(changes).toEqual([{}, { [el.getSheetId('Sheet1')!]: ['0:1'] }]);
+  });
+
   it('finishes a multi-frame paste before running formulas, formatting numbers and reporting changes', async () => {
     const el = await createSpreadsheet(502, 3);
     let calls = 0;
@@ -116,9 +129,18 @@ describe('host coordination', () => {
     const read = vi.fn(async () => ['=MARK(B501)\t1', ...Array(499).fill('1\t1'), '=SEQUENCE(2)\t0.5'].join('\n'));
     const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: read } });
+    const frames: FrameRequestCallback[] = [];
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => (frames.push(cb), 0));
     try {
-      await el.paste();
+      const paste = el.paste();
+      await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0));
+      // Leave both literals and formulas at their previous values until the whole batch is ready.
+      expect(el.getShownText('0:1')).toBe('');
+      expect(calls).toBe(0);
+      while (frames.length) frames.shift()!(0);
+      await paste;
     } finally {
+      frame.mockRestore();
       if (original) Object.defineProperty(navigator, 'clipboard', original);
       else Reflect.deleteProperty(navigator, 'clipboard');
     }
