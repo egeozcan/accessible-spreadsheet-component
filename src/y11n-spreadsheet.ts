@@ -9095,6 +9095,19 @@ export class Y11nSpreadsheet extends LitElement {
       return;
     }
 
+    // Ctrl+Shift+* selects the current region. Also accept the physical
+    // shortcut on layouts where Shift+8 produces a different character.
+    if (ctrl && !e.altKey && (e.key === '*' || (shift && e.code === 'Digit8') || e.code === 'NumpadMultiply')) {
+      e.preventDefault();
+      e.stopPropagation();
+      const active = this._selection.activeCell;
+      const region = this._currentRegion(active.row, active.col);
+      this._selection.setSelection(region?.start ?? active, region?.end ?? active, active);
+      this._dispatchSelectionChange();
+      this.updateComplete.then(() => this._focusActiveCell());
+      return;
+    }
+
     // Insert/delete rows or columns: Ctrl+Shift+= / Ctrl+Alt+= / Ctrl+NumpadAdd
     // and Ctrl+- / Ctrl+Alt+- / Ctrl+NumpadSubtract.
     if (ctrl && this._handleStructureShortcut(e)) return;

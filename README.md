@@ -1122,6 +1122,7 @@ y11n-spreadsheet::part(editor) {
 | Ctrl/Cmd + Shift + Arrow | Extend selection to the edge of the data region |
 | Ctrl + Space | Select entire column(s) |
 | Shift + Space | Select entire row(s) |
+| Ctrl/Cmd + Shift + 8 or Ctrl/Cmd + `*` | Select the block of data around the active cell, keeping focus there |
 | Ctrl + Shift + Space, Ctrl+A | Select all |
 | Tab / Shift+Tab | While editing: commit and move right / left. Otherwise: move to the next / previous control |
 | Enter / Shift+Enter (editing) | Commit edit and move down / up |
