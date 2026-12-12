@@ -241,6 +241,8 @@ export interface GridStrings {
 
   // ─── Filter ───
   filterRemoved: Message;
+  /** A filter outcome followed by the calculation timeout warning. */
+  filterWithCalculationStopped: Message;
   nothingToFilter: Message;
   filterAdded: Message;
   filterCancelled: Message;
@@ -552,6 +554,7 @@ export const gridEn: GridStrings = {
   sortHiddenNotMoved: { one: '{count} hidden row was not moved', other: '{count} hidden rows were not moved' },
 
   filterRemoved: 'Filter removed',
+  filterWithCalculationStopped: '{summary}. {stopped}',
   nothingToFilter: 'Nothing to filter: select a table whose first row has its headers',
   filterAdded: 'Filter added to {range}. Press Alt+Down on a header cell for filter options',
   filterCancelled: 'Filter change cancelled',
@@ -822,6 +825,7 @@ export const gridTr: GridStrings = {
   sortHiddenNotMoved: '{count} gizli satır taşınmadı',
 
   filterRemoved: 'Filtre kaldırıldı',
+  filterWithCalculationStopped: '{summary}. {stopped}',
   nothingToFilter: 'Filtrelenecek bir şey yok: ilk satırında başlıklar olan bir tablo seçin',
   filterAdded: '{range} aralığına filtre eklendi. Filtre seçenekleri için bir başlık hücresinde Alt+Down tuşlarına basın',
   filterCancelled: 'Filtre değişikliği iptal edildi',

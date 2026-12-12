@@ -94,6 +94,7 @@ import type { CollabStrings, GridStrings, SpreadsheetStringsOverride } from './i
 import { arrayToFormula, listItemsOf, listToFormula, listToText, looksLikeList, parseListText } from './utils/list.js';
 import { formatSeriesNumber, seriesFor } from './utils/series.js';
 import { EvalTimeoutError, FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
+import { arrayScalars, filterCellMatches, filteredRows } from './engine/filter.js';
 import { applyDisplay, displayText, localArrayItemText, localArrayText, prepareCells } from './engine/display.js';
 import {
   type Workbook,
@@ -249,18 +250,6 @@ function arrayText(array: CellArray): string {
     rows.push(array.values.slice(r * array.cols, (r + 1) * array.cols).map(arrayItemText).join(', '));
   }
   return array.cols === 1 ? rows.join(', ') : rows.join('; ');
-}
-
-/** Every single value in an array, going into nested arrays. */
-function arrayScalars(
-  array: CellArray,
-  out: Array<string | number | boolean | null> = []
-): Array<string | number | boolean | null> {
-  for (const item of array.values) {
-    if (item !== null && typeof item === 'object') arrayScalars(item, out);
-    else out.push(item);
-  }
-  return out;
 }
 
 /** "list of 3 items" / "array of 2 rows and 3 columns", for announcements. */
@@ -735,7 +724,12 @@ export class Y11nSpreadsheet extends LitElement {
   // ─── Controllers / Managers ─────────────────────────
 
   private _selection = new SelectionManager(this, this.rows, this.cols, (row) => this._isRowHidden(row));
-  private _formulaEngine = new FormulaEngine();
+  private _formulaEngine = new FormulaEngine({
+    filteredRows: (name) => {
+      const state = this._findSheet(name);
+      return state && this._sheetFilter(state)?.hidden;
+    },
+  });
   private _clipboardManager = new ClipboardManager();
   /** Only formulas actually cleared by the last cut can move on the next paste. */
   private _pendingCut: { formulas: Set<string>; mutations: number; claimed: boolean } | null = null;
@@ -2070,24 +2064,26 @@ export class Y11nSpreadsheet extends LitElement {
     this._lastSyncedDataRef = this.data;
     this._bumpGeneration();
     this._mutationCount++;
-    this._recalcAll();
-
-    // Which rows a filter hides is worked out again from the loaded values
-    wb.sheets.forEach((sheet, i) => {
-      if (!sheet.filter) return;
-      const state = states[i];
-      const criteria = new Map(sheet.filter.columns.map((c) => [c.col, new Set(c.values)]));
-      const filter = this._evaluateFilter(sheet.filter.range, criteria, state.data, state.rows);
-      if (state === active) this._filter = filter;
-      else state.filter = filter;
+    this._recalcAll(() => {
+      // Evaluate all saved filters against the same snapshot of formatted values.
+      const filtered: string[] = [];
+      wb.sheets.forEach((sheet, i) => {
+        if (!sheet.filter) return;
+        const state = states[i];
+        const criteria = new Map(sheet.filter.columns.map((c) => [c.col, new Set(c.values)]));
+        const filter = this._evaluateFilter(sheet.filter.range, criteria, state.data, state.rows);
+        this._setSheetFilter(state, filter);
+        if (filter.hidden.size) filtered.push(state.name);
+      });
+      this._filterRevision++;
+      const cell = this._selection.activeCell;
+      if (this._isRowHidden(cell.row)) {
+        const visible = { row: this._nearestVisibleRow(cell.row), col: cell.col };
+        this._selection.setSelection(visible, visible, null);
+      }
+      this._summaryCache = null;
+      return filtered;
     });
-    this._filterRevision++;
-    const cell = this._selection.activeCell;
-    if (this._isRowHidden(cell.row)) {
-      const visible = { row: this._nearestVisibleRow(cell.row), col: cell.col };
-      this._selection.setSelection(visible, visible, null);
-    }
-    this._summaryCache = null;
 
     const bar = this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar');
     bar?.resetDraft();
@@ -5412,20 +5408,34 @@ export class Y11nSpreadsheet extends LitElement {
     }
   }
 
-  private _recalcAll(): void {
+  private _recalcAll(restoreFilters?: () => string[]): void {
     this._syncEngineSize();
-    this._budgeted(() => this._formulaEngine.recalculate());
-    this._reapplyNumberFormats();
-    this._formatOtherSheets();
+    const changes = this._budgeted(() => {
+      this._formulaEngine.recalculate();
+      this._reapplyNumberFormats();
+      this._formatOtherSheets();
+      const initial = this._formulaEngine.changes;
+      const filtered = restoreFilters?.();
+      // One load, one budget and one event. Only subtotal readers and their dependents run again.
+      if (filtered?.length && this._formulaEngine.recalculateFilters(filtered)) {
+        this._formatChangedCells();
+        for (const [sheet, keys] of this._formulaEngine.changes) {
+          const earlier = initial.get(sheet);
+          if (!earlier) initial.set(sheet, keys);
+          else for (const key of keys) earlier.add(key);
+        }
+      }
+      return initial;
+    });
     this._cf.invalidate();
     this._nameRanges = null;
-    this._emitRecalculate();
+    this._emitRecalculate(changes);
   }
 
   /** Notify host listeners after recalculation, with changed keys per sheet id. */
-  private _emitRecalculate(): void {
+  private _emitRecalculate(bySheet = this._formulaEngine.changes): void {
     const changes: Record<string, string[]> = {};
-    for (const [name, keys] of this._formulaEngine.changes) {
+    for (const [name, keys] of bySheet) {
       if (keys.size === 0) continue;
       const state = this._findSheet(name);
       if (state) changes[state.uid] = [...keys];
@@ -5461,13 +5471,17 @@ export class Y11nSpreadsheet extends LitElement {
       return;
     }
     this._budgeted(() => this._formulaEngine.recalculateAffected(changedKeys, state.name));
+    this._formatChangedCells();
+    this._emitRecalculate();
+  }
+
+  private _formatChangedCells(): void {
     const shown = this._formulaEngine.changes.get(this._activeState.name);
     if (shown) {
       this._applyNumberFormatsToKeys(shown);
       this._cf.invalidate(shown);
     }
     this._formatOtherSheets();
-    this._emitRecalculate();
   }
 
   private _recalcAffected(changedKeys: string[]): void {
@@ -7028,11 +7042,6 @@ export class Y11nSpreadsheet extends LitElement {
     return normalized;
   }
 
-  /** The displayed value a filter compares for a cell. */
-  private _filterValue(row: number, col: number, data: GridData = this._internalData): string {
-    return data.get(cellKey(row, col))?.displayValue ?? '';
-  }
-
   /**
    * Whether a row meets every column's criteria, optionally leaving one
    * column out. A cell that holds several values matches when any one of
@@ -7046,68 +7055,18 @@ export class Y11nSpreadsheet extends LitElement {
   ): boolean {
     for (const [col, values] of criteria) {
       if (col === ignoreCol) continue;
-      if (!this._cellMatches(row, col, values, data)) return false;
+      if (!filterCellMatches(data.get(cellKey(row, col)), values)) return false;
     }
     return true;
   }
 
-  /** Whether one cell meets its column's criterion (`values`: what is kept). */
-  private _cellMatches(row: number, col: number, values: Set<string>, data: GridData): boolean {
-    const array = data.get(cellKey(row, col))?.array;
-    if (array) return arrayScalars(array).some((item) => values.has(arrayItemText(item)));
-    return values.has(this._filterValue(row, col, data));
-  }
-
-  /**
-   * A filter with the rows it hides worked out from the current data (of the
-   * sheet shown, unless given). What `_rowMatches()` decides for every row,
-   * in time bounded by the rows plus the stored cells rather than rows times
-   * criteria (a whole-sheet filter on a stored workbook has 16,384): a row is
-   * checked only against the criterion columns it has cells in, and every
-   * other criterion column is blank there.
-   */
   private _evaluateFilter(
     range: SelectionRange,
     criteria: Map<number, Set<string>>,
     data: GridData = this._internalData,
     rows = this.rows
   ): FilterState {
-    const hidden = new Set<number>();
-    if (criteria.size > 0) {
-      const first = range.start.row + 1;
-      const last = Math.min(range.end.row, rows - 1);
-      let blankRejecting = 0;
-      for (const values of criteria.values()) if (!values.has('')) blankRejecting++;
-      // The criterion columns each row has a cell in
-      // (a set: a loaded workbook may hold the same cell under two keys, `1:0` and `01:0`)
-      const stored = new Map<number, Set<number>>();
-      for (const key of data.keys()) {
-        const { row, col } = parseKey(key);
-        if (row < first || row > last || !criteria.has(col)) continue;
-        const cols = stored.get(row);
-        if (cols) cols.add(col);
-        else stored.set(row, new Set([col]));
-      }
-      for (let r = first; r <= last; r++) {
-        const cols = stored.get(r);
-        if (!cols) {
-          if (blankRejecting > 0) hidden.add(r);
-          continue;
-        }
-        // Criterion columns that refuse a blank and that this row has no cell in
-        let blankMisses = blankRejecting;
-        let matches = true;
-        for (const col of cols) {
-          const values = criteria.get(col)!;
-          if (!values.has('')) blankMisses--;
-          if (!this._cellMatches(r, col, values, data)) {
-            matches = false;
-            break;
-          }
-        }
-        if (!matches || blankMisses > 0) hidden.add(r);
-      }
-    }
+    const hidden = filteredRows(data, rows, range, criteria);
     return { range: { start: { ...range.start }, end: { ...range.end } }, criteria, hidden };
   }
 
@@ -7212,7 +7171,10 @@ export class Y11nSpreadsheet extends LitElement {
     } else if (result === 'unchanged') {
       this._modeAnnouncement = this._t('filterUnchanged');
     } else {
-      this._modeAnnouncement = applied ?? this._filterSummary();
+      const summary = applied ?? this._filterSummary();
+      this._modeAnnouncement = this._formulaEngine.hasBusyCells
+        ? this._t('filterWithCalculationStopped', { summary, stopped: this._t('calculationStopped') })
+        : summary;
     }
     return result === 'applied';
   }
@@ -7228,8 +7190,18 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _applyFilterBatch(batch: CommandBatch, side: 'before' | 'after', source: ChangeSource): void {
     const hadFocus = this._gridHasFocus();
-    this._filter = side === 'after' ? batch.filter!.after : batch.filter!.before;
-    this._filterRevision++;
+    const previous = this._filter;
+    this._setSheetFilter(this._activeState, side === 'after' ? batch.filter!.after : batch.filter!.before);
+    let changes: Map<string, Set<string>> | undefined;
+    if (previous?.hidden.size || this._filter?.hidden.size || this._formulaEngine.hasBusyCells) {
+      // Conditional rules and defined names can call SUBTOTAL even when no stored formula does.
+      this._cf.invalidate([]);
+      this._nameRanges = null;
+      if (this._budgeted(() => this._formulaEngine.recalculateFilters([this._activeState.name]))) {
+        this._formatChangedCells();
+        changes = this._formulaEngine.changes;
+      }
+    }
     if (this._filterMenu) this._closeFilterMenu(false);
     const selection = side === 'after' ? batch.selectionAfter : batch.selectionBefore;
     if (source === 'undo' || source === 'redo') {
@@ -7240,6 +7212,8 @@ export class Y11nSpreadsheet extends LitElement {
       this._dispatchSelectionChange();
       if (hadFocus) this.updateComplete.then(() => this._focusActiveCell());
     }
+    // Both selection and recalculation listeners must see a visible active cell and the new totals.
+    if (changes) this._emitRecalculate(changes);
     this.requestUpdate();
     this.updateComplete.then(() => {
       // Fewer rows can shrink the scroll range under the current position
