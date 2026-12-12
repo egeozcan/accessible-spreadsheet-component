@@ -179,7 +179,7 @@ function canonicalDigits(text: string, locale: LocaleDefinition): string {
 }
 
 /** What canonical raw text reads as a number (`1.5`, `-.5`, `1e3`), which a locale may write differently. */
-const CANONICAL_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+export const CANONICAL_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
 
 /** A text formula that keeps `text` as text when stored (`="1.5"`). */
 function textFormula(text: string): string {

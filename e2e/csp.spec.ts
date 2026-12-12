@@ -62,6 +62,11 @@ test.describe('Strict Content-Security-Policy', () => {
     expect(await presence.evaluate((el) => getComputedStyle(el).borderTopColor)).toBe('rgb(11, 87, 208)');
     await expect(page.locator('y11n-spreadsheet').locator('[data-row="2"][data-col="1"] .ls-presence-tag')).toHaveText('Bo +1');
 
+    // The validation picker is positioned at the active cell in the frozen row.
+    await grid.locator('[data-key="0:3"]').press('Alt+ArrowDown');
+    await expect(page.getByRole('listbox', { name: /D1/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+
     // The rule manager lists the rules with their swatches
     await page.locator('y11n-spreadsheet').evaluate((el) =>
       (el as unknown as { openConditionalFormatManager(): void }).openConditionalFormatManager()

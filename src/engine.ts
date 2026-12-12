@@ -73,6 +73,7 @@ export type {
   ProposedChange,
   BeforeChangeDetail,
   CellValidator,
+  ValidationRule,
   ValidationErrorDetail,
   StructureChangeDetail,
   SortDirection,

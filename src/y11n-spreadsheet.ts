@@ -22,6 +22,7 @@ import {
   type ProposedChange,
   type BeforeChangeDetail,
   type CellValidator,
+  type ValidationRule,
   type ValidationErrorDetail,
   type StructureChangeDetail,
   type SortDirection,
@@ -159,6 +160,7 @@ import {
   newSheetState,
 } from './grid/state-types.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
+import { type ChoiceRule, type InputRule, choiceInput, numberInstruction, prepareRules, ruleError } from './grid/validation.js';
 import {
   type PresenceCache,
   buildPresenceCache,
@@ -514,9 +516,9 @@ function currentTimeText(): string {
  * @fires history-change - When undo or redo becomes available or stops being available
  * @fires data-change - On bulk updates (paste, cut, clear, undo/redo)
  * @fires format-change - When cell formatting is modified
- * @fires cell-edit-start - Before the inline editor opens (cancelable)
+ * @fires cell-edit-start - Before the inline editor or a validation picker opens (cancelable)
  * @fires before-change - Before a user edit, paste, cut, clear or fill is applied (cancelable)
- * @fires validation-error - When `validateCell` rejects one or more values
+ * @fires validation-error - When a validation rule or `validateCell` rejects one or more values
  * @fires before-structure-change - Before a user inserts or deletes rows/columns (cancelable)
  * @fires structure-change - After rows/columns are inserted or deleted
  * @fires before-sort - Before a user sorts a range (cancelable)
@@ -582,6 +584,26 @@ export class Y11nSpreadsheet extends LitElement {
    * to accept it. Clearing a cell is never validated.
    */
   @property({ attribute: false }) validateCell?: CellValidator;
+  /**
+   * Fixed-address user input rules. Set a new array when a rule changes.
+   * The first matching rule runs before validateCell. Clearing is always allowed.
+   */
+  @property({ attribute: false })
+  get validationRules(): readonly ValidationRule[] {
+    return this._validationRules;
+  }
+  set validationRules(rules: readonly ValidationRule[]) {
+    this._inputRules = prepareRules(rules);
+    this._validationRules = rules;
+    this._clipboardManager.readLabel = this._inputRules.some(rule => rule.type === 'list')
+      ? (key, text) => {
+          const rule = this._ruleFor(key);
+          return rule?.type === 'list' ? choiceInput(rule, text) : undefined;
+        }
+      : null;
+  }
+  private _validationRules: readonly ValidationRule[] = [];
+  private _inputRules: readonly InputRule[] = [];
   /**
    * Number of rows at the top that stay in view while scrolling. At least
    * one row always scrolls. Default: 0
@@ -656,8 +678,9 @@ export class Y11nSpreadsheet extends LitElement {
   @state() private _modeAnnouncement = '';
   @state() private _contextRequest = 0;
 
-  /** Message from `validateCell` for the value in the editor, shown below it */
+  /** Validation message for the value in the editor, shown below it */
   @state() private _validationMessage = '';
+  @state() private _choicePicker: { key: string; rule: ChoiceRule; revision: number } | null = null;
 
   /** Find bar state */
   @state() private _findOpen = false;
@@ -951,6 +974,7 @@ export class Y11nSpreadsheet extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this._cellSizeObserver?.disconnect();
+    this._closeChoicePicker(false);
     this._closeFilterMenu(false);
     this._closePasteSpecial(false);
     this.closeConditionalFormatManager(false);
@@ -997,6 +1021,13 @@ export class Y11nSpreadsheet extends LitElement {
       // The grid became read-only mid-edit: discard the edit
       this._exitRefMode();
       this._cancelEdit();
+    }
+    if (this._choicePicker) {
+      if (this._arrayCard || this._filterMenu || this._pasteSpecial || this._cfManagerOpen || this._nameManagerOpen) {
+        this._closeChoicePicker(false);
+      } else if (!this._choiceCurrent()) {
+        this._closeChoicePicker(true);
+      }
     }
     if (changedProps.has('functions')) {
       // On first render the old value is undefined and this.functions is the
@@ -6177,9 +6208,29 @@ export class Y11nSpreadsheet extends LitElement {
     );
   }
 
-  /** Run `validateCell`; returns the rejection message, or null if valid. */
-  private _validate(cellId: string, value: string): string | null {
-    if (!this.validateCell || value === '') return null;
+  private _ruleAt(row: number, col: number): InputRule | undefined {
+    if (!this._inputRules.length) return undefined;
+    const sheet = this._activeState.uid;
+    return this._inputRules.find(rule => {
+      const { start, end } = rule.range;
+      return rule.sheet === sheet && row >= start.row && row <= end.row && col >= start.col && col <= end.col;
+    });
+  }
+
+  private _ruleFor(key: string): InputRule | null {
+    if (!this._inputRules.length) return null;
+    const { row, col } = parseKey(key);
+    return this._ruleAt(row, col) ?? null;
+  }
+
+  /** Run the first matching range rule, then the host's validator. */
+  private _validate(cellId: string, value: string, rule = this._ruleFor(cellId)): string | null {
+    if (value === '') return null;
+    if (rule) {
+      const message = ruleError(rule, value, this._l10n);
+      if (message) return message;
+    }
+    if (!this.validateCell) return null;
     try {
       const result = this.validateCell(cellId, value);
       return typeof result === 'string' && result !== '' ? result : null;
@@ -6207,10 +6258,13 @@ export class Y11nSpreadsheet extends LitElement {
 
   /**
    * Prepare a user batch for applying: drop read-only cells and values that
-   * `validateCell` rejects, then fire the cancelable `before-change` event
+   * validation rejects, then fire the cancelable `before-change` event
    * and apply the host's rewrites. Returns null when nothing is left to apply.
    */
-  private _vetUserBatch(batch: CommandBatch, options: { validate?: boolean } = {}): CommandBatch | null {
+  private _vetUserBatch(
+    batch: CommandBatch,
+    options: { validate?: boolean; validatedCell?: string } = {}
+  ): CommandBatch | null {
     const { validate = true } = options;
     // Re-checked here because async operations (paste, cut) await the
     // clipboard between their initial checks and applying.
@@ -6230,8 +6284,14 @@ export class Y11nSpreadsheet extends LitElement {
         locked++;
         return false;
       }
-      if (validate && d.after !== d.before) {
-        const message = this._validate(d.id, d.after);
+      if (validate && d.id !== options.validatedCell && d.after !== '' && d.after !== d.before) {
+        const rule = this._ruleFor(d.id);
+        // An internal copy or fill can bring a plain number such as 0012.
+        // Formula-shaped values are already in storage form. Never encode them twice.
+        if (rule?.type === 'list' && !d.after.startsWith('=')) {
+          d.after = rule.literals.get(d.after) ?? d.after;
+        }
+        const message = this._validate(d.id, d.after, rule);
         if (message) {
           errors.push({ cellId: d.id, value: d.after, message });
           return false;
@@ -7367,6 +7427,126 @@ export class Y11nSpreadsheet extends LitElement {
       })
     );
     return count;
+  }
+
+  // ─── Single-choice validation ────────────────────────────
+
+  private _validationHint(rule: InputRule, row: number, col: number): string {
+    if (rule.type === 'number') return numberInstruction(rule, this._l10n);
+    const otherPopup = this._isFilterHeader(row, col) || !!this._getCell(row, col)?.array;
+    return this._t('validationShortcut', { keys: otherPopup ? 'Alt+Shift+L' : 'Alt+Down' });
+  }
+
+  private _activeValidationHint(): string {
+    const { row, col } = this._selection.activeCell;
+    const rule = this._ruleAt(row, col);
+    return rule && !this.readOnly && !this._isCellLocked(cellKey(row, col))
+      ? this._validationHint(rule, row, col) : '';
+  }
+
+  private _handleChoicePointerDown(e: PointerEvent): void {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const key = (e.currentTarget as HTMLElement).closest<HTMLElement>('.ls-cell')!.dataset.key!;
+    if (this._choicePicker?.key === key) {
+      this._closeChoicePicker(true);
+      return;
+    }
+    if (!this._readyForCommand()) return;
+    const coord = parseKey(key);
+    this._selection.setSelection(coord, coord, null);
+    this._dispatchSelectionChange();
+    this._openChoicePicker();
+  }
+
+  private _openChoicePicker(): void {
+    const key = this._getActiveCellKey();
+    const rule = this._ruleFor(key);
+    if (this.readOnly) {
+      this._modeAnnouncement = this._t('readOnly');
+      return;
+    }
+    if (rule?.type !== 'list' || !this._canStartEdit(key)) return;
+    this._closeFilterMenu(false);
+    this.closeCellValues(false);
+    this._modeAnnouncement = '';
+    this._choicePicker = { key, rule, revision: this._structureRevision };
+    document.addEventListener('pointerdown', this._dismissChoicePicker);
+    this.updateComplete.then(() => this.renderRoot.querySelector<HTMLSelectElement>('#validation-choices')?.focus());
+  }
+
+  private _dismissChoicePicker = (event: PointerEvent): void => {
+    const dialog = this.renderRoot.querySelector('.ls-choice-picker');
+    if (dialog && !event.composedPath().includes(dialog)) this._closeChoicePicker(false);
+  };
+
+  /** A host can replace rules, protect a sheet or move the selection while the popup is open. */
+  private _choiceCurrent(): boolean {
+    const picker = this._choicePicker;
+    return !!picker && !this.readOnly && !this._isEditing && !this._pasteInProgress &&
+      picker.revision === this._structureRevision && picker.key === this._getActiveCellKey() &&
+      !this._isCellLocked(picker.key) && picker.rule === this._ruleFor(picker.key);
+  }
+
+  private _closeChoicePicker(focusCell: boolean): void {
+    if (!this._choicePicker) return;
+    document.removeEventListener('pointerdown', this._dismissChoicePicker);
+    this._choicePicker = null;
+    if (focusCell && !this._isEditing) this._focusCellUnlessOutside();
+  }
+
+  private _applyChoice(): void {
+    const picker = this._choicePicker;
+    if (!picker) return;
+    const choice = this.renderRoot.querySelector<HTMLSelectElement>('#validation-choices')?.value;
+    const value = choice && this._choiceCurrent() && picker.rule.literals.get(choice);
+    this._closeChoicePicker(true);
+    if (value) this._commitRawValue(picker.key, value);
+  }
+
+  private _handleChoiceKeydown(e: KeyboardEvent): void {
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      this._closeChoicePicker(true);
+    } else if (e.key === 'Enter' && e.target instanceof HTMLSelectElement) {
+      e.preventDefault();
+      this._applyChoice();
+    } else if (e.key === 'Tab') {
+      const dialog = e.currentTarget as HTMLElement;
+      const first = dialog.querySelector('select')!;
+      const last = dialog.querySelector<HTMLButtonElement>('button:last-child')!;
+      if (e.target === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    }
+  }
+
+  private _renderChoicePicker(key: string, rule: ChoiceRule) {
+    const { row, col } = parseKey(key);
+    const raw = this._internalData.get(key)?.rawValue;
+    const selected = Math.max(0, rule.values.findIndex(label => rule.literals.get(label) === raw));
+    return html`
+      <div
+        class="ls-choice-picker"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="validation-title"
+        style=${inlineStyle(this._getFilterMenuStyle(col, row))}
+        @keydown=${this._handleChoiceKeydown}
+      >
+        <label id="validation-title" for="validation-choices">${this._t('validationTitle', { ref: coordToRef({ row, col }) })}</label>
+        <select id="validation-choices" size=${Math.max(2, Math.min(8, rule.values.length))} @dblclick=${this._applyChoice}>
+          ${rule.values.map((label, i) => html`<option value=${label} .selected=${selected === i}>${label}</option>`)}
+        </select>
+        <div class="ls-filter-row ls-filter-buttons">
+          <button type="button" class="ls-filter-ok" @click=${this._applyChoice}>${this._t('ok')}</button>
+          <button type="button" class="ls-filter-action" @click=${() => this._closeChoicePicker(true)}>${this._t('cancel')}</button>
+        </div>
+      </div>
+    `;
   }
 
   private _handleArrayButtonPointerDown(e: PointerEvent): void {
@@ -8608,14 +8788,12 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Editing ────────────────────────────────────────
 
-  private _startEditing(initialValue?: string): void {
-    if (this.readOnly || this._isEditing || this._pasteInProgress) return;
-
-    const { row, col } = this._selection.activeCell;
-    const key = cellKey(row, col);
+  /** Both opening a choice picker and typing begin a cancelable user edit. */
+  private _canStartEdit(key: string): boolean {
+    if (this.readOnly || this._isEditing || this._pasteInProgress) return false;
     if (this._isCellLocked(key)) {
       this._modeAnnouncement = this._lockedCellMessage(key);
-      return;
+      return false;
     }
 
     const cell = this._internalData.get(key);
@@ -8626,8 +8804,13 @@ export class Y11nSpreadsheet extends LitElement {
       composed: true,
       cancelable: true,
     });
-    if (!this.dispatchEvent(event)) return;
+    return this.dispatchEvent(event);
+  }
 
+  private _startEditing(initialValue?: string): void {
+    const key = this._getActiveCellKey();
+    if (!this._canStartEdit(key)) return;
+    const cell = this._internalData.get(key);
     this._editingCellKey = key;
     this._editSheetId = this._activeSheetId;
     // Editing a list edits its items; typing over it replaces it
@@ -8640,7 +8823,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /**
-   * Commit the inline edit. Returns false if `validateCell` rejected the
+   * Commit the inline edit. Returns false if validation rejected the
    * value: with `onInvalid: 'keep'` (keyboard commits) the editor stays open
    * and shows the message; with `'cancel'` (focus moving away) the edit is
    * discarded and the message announced.
@@ -8726,12 +8909,15 @@ export class Y11nSpreadsheet extends LitElement {
     value: string,
     asList = false
   ): { value: string; format?: CellFormat; problem?: string } {
+    // A listed label is text even when it resembles a date, number, formula or multi-item list.
+    const rule = this._ruleFor(key);
+    if (rule?.type === 'list') return { value: choiceInput(rule, value) };
     const locale = this._loc;
     if (locale) {
       // Committing exactly the text the edit started from keeps the stored
       // value, so a no-op edit never rewrites an odd canonical formula
       const existing = this._internalData.get(key);
-      if (existing && existing.rawValue !== '' && value === this._editTextFor(existing)) return { value: existing.rawValue };
+      if (existing && existing.rawValue !== '' && value === this._editTextFor(existing, key)) return { value: existing.rawValue };
     }
     const separator = locale ? locale.listSeparator.trim() : ',';
     const decimal = locale ? locale.number.decimal : '.';
@@ -8793,8 +8979,14 @@ export class Y11nSpreadsheet extends LitElement {
    * formulas in its syntax (`=SUM(A1;1,5)`), lists with its separator, and a
    * text formula kept only to stay text (`="1.5"`) as the text itself.
    */
-  private _editTextFor(cell: CellData | undefined): string {
+  private _editTextFor(cell: CellData | undefined, key = this._getActiveCellKey()): string {
     const raw = cell?.rawValue ?? '';
+    // The literal that keeps one choice as text can itself name a different choice.
+    const rule = this._ruleFor(key);
+    if (rule?.type === 'list') {
+      const label = rule.labelsByLiteral.get(raw);
+      if (label !== undefined) return label;
+    }
     const locale = this._loc;
     // A list is edited as its items: Ann, Bob
     const items = listItemsOf(raw);
@@ -9196,20 +9388,26 @@ export class Y11nSpreadsheet extends LitElement {
       return;
     }
 
-    // Alt+Down on a filter header cell: open its filter menu. On a cell that
-    // holds several values: show them.
-    if (e.altKey && !shift && !ctrl && e.key === 'ArrowDown') {
+    // Keep Alt+Down on filter headers and multi-value cells. Alt+Shift+L
+    // reaches a validation picker even when Alt+Down opens another popup.
+    if (e.altKey && !ctrl && ((!shift && e.key === 'ArrowDown') || (shift && e.code === 'KeyL'))) {
       const { row, col } = this._selection.activeCell;
-      if (this._isFilterHeader(row, col)) {
+      if (!shift && this._isFilterHeader(row, col)) {
         e.preventDefault();
         e.stopPropagation();
         void this.openFilterMenu(col);
         return;
       }
-      if (this._getCell(row, col)?.array) {
+      if (!shift && this._getCell(row, col)?.array) {
         e.preventDefault();
         e.stopPropagation();
         void this.showCellValues();
+        return;
+      }
+      if (this._ruleAt(row, col)?.type === 'list') {
+        e.preventDefault();
+        e.stopPropagation();
+        this._openChoicePicker();
         return;
       }
     }
@@ -9775,8 +9973,10 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _renderStatusBar() {
     const summary = this._selectionSummary();
+    const hint = this._activeValidationHint();
     return html`
       <div class="ls-status" part="status-bar" title="${this._t('statusTitle')}">
+        ${hint ? html`<span class="ls-validation-hint" title=${hint}>${hint}</span>` : nothing}
         ${summary
           ? html`${summary.sum !== undefined
               ? html`<span>${this._t('statusAverage', { value: summary.average! })}</span><span
@@ -10287,7 +10487,8 @@ export class Y11nSpreadsheet extends LitElement {
     if (!batch && this._pendingCut === cut) this._pendingCut = null;
     const vetted = batch && this._vetUserBatch(batch);
     if (!vetted) return;
-    if (options.mode !== 'all' || options.transpose) {
+    // Keep the rejection announcement when some targets were skipped.
+    if (batch && vetted.deltas.length === batch.deltas.length && (options.mode !== 'all' || options.transpose)) {
       const what = options.mode === 'values' ? 'Values' : options.mode === 'formats' ? 'Formats' : 'Cells';
       this._modeAnnouncement = this._t(`pasted${what}${options.transpose ? 'Transposed' : ''}` as const);
     }
@@ -10794,7 +10995,8 @@ export class Y11nSpreadsheet extends LitElement {
   private _commitEditToSelection(): void {
     if (!this._isEditing || !this._editingCellKey) return;
     this._returnToEditSheet();
-    const origin = parseKey(this._editingCellKey);
+    const originKey = this._editingCellKey;
+    const origin = parseKey(originKey);
     const typed = this._editValue;
     const { start, end } = this._selection.range;
 
@@ -10803,14 +11005,15 @@ export class Y11nSpreadsheet extends LitElement {
       return;
     }
     const asList = this._editListMode;
-    const { value, problem } = this._interpretInput(this._editingCellKey, typed, asList);
+    const edited = this._interpretInput(originKey, typed, asList);
+    const { value, problem } = edited;
     if (problem) {
       this._refuseEditText(problem, 'keep');
       return;
     }
     // Validate the edited cell's value up front so the editor can stay open;
     // the other cells are validated individually when the batch is vetted.
-    if (!this._checkEditValue(this._editingCellKey, value, 'keep')) return;
+    if (!this._checkEditValue(originKey, value, 'keep')) return;
 
     this._isEditing = false;
     this._editingCellKey = null;
@@ -10820,11 +11023,13 @@ export class Y11nSpreadsheet extends LitElement {
     for (const r of this._visibleRowsBetween(start.row, end.row)) {
       for (let c = start.col; c <= end.col; c++) {
         const id = cellKey(r, c);
-        // Each cell reads the typed text itself: a percent cell turns 13 into 13%
-        const own = this._interpretInput(id, typed, asList);
+        // A percent cell turns 13 into 13%. A choice keeps the exact label,
+        // even when it looks like a reference that would otherwise move.
+        const own = id === originKey ? edited : this._interpretInput(id, typed, asList);
+        const shift = typed.startsWith('=') && this._ruleAt(r, c)?.type !== 'list';
         const update: CellUpdate = {
           id,
-          value: typed.startsWith('=') ? this._shiftFormula(value, r - origin.row, c - origin.col) : own.value,
+          value: shift ? this._shiftFormula(own.value, r - origin.row, c - origin.col) : own.value,
         };
         const format = own.format;
         if (format) update.format = format;
@@ -10835,7 +11040,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._modeAnnouncement = this._t('filledAlong', { count: cellCount });
 
     const batch = this._buildCellBatch(updates, 'fill', this._snapshotSelection());
-    const vetted = batch && this._vetUserBatch(batch);
+    const vetted = batch && this._vetUserBatch(batch, { validatedCell: originKey });
     if (vetted) void this._runUserBatch(vetted);
     this.updateComplete.then(() => this._focusActiveCell());
   }
@@ -11311,6 +11516,12 @@ export class Y11nSpreadsheet extends LitElement {
       overflow: hidden;
     }
 
+    .ls-validation-hint {
+      margin-right: auto;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
     .ls-grid-shell {
       position: relative;
       flex: 1 1 auto;
@@ -11761,11 +11972,21 @@ export class Y11nSpreadsheet extends LitElement {
       border-color: var(--_border-color);
     }
 
-    /* Filters: a dropdown button in each header cell of the filtered table */
-    .ls-cell.filter-header {
+    /* A validation dropdown and a filter button can share a cell. */
+    .ls-cell.filter-header,
+    .ls-cell.choice-cell {
       padding-right: 26px;
     }
 
+    .ls-cell.filter-header.choice-cell {
+      padding-right: 48px;
+    }
+
+    .ls-cell.filter-header .ls-choice-button {
+      right: 29px;
+    }
+
+    .ls-choice-button,
     .ls-filter-button {
       position: absolute;
       top: 50%;
@@ -11784,6 +12005,7 @@ export class Y11nSpreadsheet extends LitElement {
       cursor: pointer;
     }
 
+    .ls-choice-button:hover,
     .ls-filter-button:hover {
       border-color: var(--ls-filter-active-color, #1a73e8);
     }
@@ -11799,6 +12021,7 @@ export class Y11nSpreadsheet extends LitElement {
       color: var(--ls-filtered-row-header-color, #1a73e8);
     }
 
+    .ls-choice-picker,
     .ls-filter-menu {
       position: absolute;
       z-index: 20;
@@ -11812,6 +12035,17 @@ export class Y11nSpreadsheet extends LitElement {
       border-radius: 4px;
       box-shadow: var(--_editor-shadow);
       font-size: 13px;
+    }
+
+    .ls-choice-picker select {
+      flex: 0 0 auto;
+      font: inherit;
+    }
+
+    .ls-choice-picker option {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      padding: 4px;
     }
 
     .ls-paste-special {
@@ -11931,6 +12165,7 @@ export class Y11nSpreadsheet extends LitElement {
       color: var(--ls-find-status-color, #555);
     }
 
+    .ls-choice-picker :focus-visible,
     .ls-filter-menu button:focus-visible,
     .ls-filter-menu input:focus-visible {
       outline: var(--_focus-ring);
@@ -12117,6 +12352,9 @@ export class Y11nSpreadsheet extends LitElement {
           ${this._filterMenu && this._filter ? this._renderFilterMenu(this._filterMenu, this._filter) : nothing}
           ${this._pasteSpecial ? this._renderPasteSpecial(this._pasteSpecial) : nothing}
           ${this._arrayCard ? this._renderArrayCard(this._arrayCard) : nothing}
+          ${this._choicePicker
+            ? keyed(this._choicePicker, this._renderChoicePicker(this._choicePicker.key, this._choicePicker.rule))
+            : nothing}
           ${this._nameManagerOpen
             ? html`<y11n-name-manager
                 .l10n=${this._l10n}
@@ -12472,13 +12710,17 @@ export class Y11nSpreadsheet extends LitElement {
     const filterHeader = this._isFilterHeader(row, c);
     const filtered = filterHeader && this._filter!.criteria.has(c);
     const array = this._internalData.get(key)?.array;
-    const hasPopup = filterHeader || !!array;
-    const expanded = filterHeader ? this._filterMenu?.col === c : this._arrayCard?.key === key;
+    const rule = locked || this.readOnly ? undefined : this._ruleAt(row, c);
+    const hint = rule ? this._validationHint(rule, row, c) : '';
+    const choice = rule?.type === 'list';
+    const hasPopup = filterHeader || !!array || choice;
+    const expanded = (filterHeader && this._filterMenu?.col === c) ||
+      this._arrayCard?.key === key || this._choicePicker?.key === key;
     const presence = this._presenceAt(key);
 
     return html`
       <div
-        class="ls-cell ${isActive ? 'active-cell' : ''} ${isRefTarget ? 'ref-highlight' : ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''} ${inFillPreview ? 'fill-preview' : ''} ${filterHeader ? 'filter-header' : ''} ${cf ? this._cfClasses(cf) : ''} ${cellStyles['background-color'] ? 'has-fill' : ''} ${array ? 'array-cell' : ''} ${this._spillClasses(row, c)} ${this._frozenClasses(row, c)}"
+        class="ls-cell ${isActive ? 'active-cell' : ''} ${isRefTarget ? 'ref-highlight' : ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''} ${inFillPreview ? 'fill-preview' : ''} ${filterHeader ? 'filter-header' : ''} ${choice ? 'choice-cell' : ''} ${cf ? this._cfClasses(cf) : ''} ${cellStyles['background-color'] ? 'has-fill' : ''} ${array ? 'array-cell' : ''} ${this._spillClasses(row, c)} ${this._frozenClasses(row, c)}"
         role="gridcell"
         aria-colindex="${c + 2}"
         aria-selected="${isSelected}"
@@ -12506,6 +12748,16 @@ export class Y11nSpreadsheet extends LitElement {
           : nothing}
         <span class="cell-text ${cf && this._cfHidesValue(cf) ? 'sr-only' : ''}">${display}</span>
         ${array ? html`<span class="sr-only ls-array-label">, ${describeArray(array, this._l10n)}</span>` : nothing}
+        ${hint ? html`<span class="sr-only">, ${hint}</span>` : nothing}
+        ${choice
+          ? html`<span
+              class="ls-choice-button"
+              aria-hidden="true"
+              title=${hint}
+              @pointerdown=${this._handleChoicePointerDown}
+              @dblclick=${(e: Event) => e.stopPropagation()}
+            >${CHEVRON_ICON}</span>`
+          : nothing}
         ${cf && cf.labels.length > 0 ? html`<span class="sr-only ls-cf-label">, ${cf.labels.join(', ')}</span>` : nothing}
         ${presence ? this._renderPresence(presence) : nothing}
         ${filterHeader
@@ -12593,6 +12845,8 @@ export class Y11nSpreadsheet extends LitElement {
     if (this._isFilterHeader(activeCell.row, activeCell.col)) {
       base += `, ${this._t(this._filter!.criteria.has(activeCell.col) ? 'filterHeaderFilteredHint' : 'filterHeaderHint')}`;
     }
+    const hint = this._activeValidationHint();
+    if (hint) base += `, ${hint}`;
 
     const range = this._selection.range;
     const selRows = range.end.row - range.start.row + 1;

@@ -115,12 +115,20 @@ export interface GridStrings {
   /** Cells left out of a paste, fill or clear */
   skippedLocked: Message;
   skippedReadOnly: Message;
-  /** `{message}` comes from the host's `validateCell` */
+  /** `{message}` comes from a validation rule or the host's `validateCell` */
   invalidValue: Message;
   invalidValueCancelled: Message;
   valuesRejected: Message;
   /** When `validateCell` throws */
   invalidValueFallback: Message;
+  /** A single allowed value, chosen with the keyboard or the cell's dropdown. */
+  validationChoices: Message;
+  validationShortcut: Message;
+  validationTitle: Message;
+  /** Numeric limits as the reader writes them. */
+  validationMinimum: Message;
+  validationMaximum: Message;
+  validationBetween: Message;
 
   // ─── Sheets ───
   sheetAdded: Message;
@@ -455,6 +463,12 @@ export const gridEn: GridStrings = {
   invalidValueCancelled: 'Invalid value: {message}. Edit cancelled',
   valuesRejected: '{count} values were rejected: {message}',
   invalidValueFallback: 'Invalid value',
+  validationChoices: 'Choose one of these values: {values}',
+  validationShortcut: '{keys} to choose a value',
+  validationTitle: 'Choose a value for {ref}',
+  validationMinimum: 'Enter a number of at least {min}',
+  validationMaximum: 'Enter a number of at most {max}',
+  validationBetween: 'Enter a number from {min} to {max}',
 
   sheetAdded: 'Added {name}',
   tooManySheets: 'A workbook holds at most {max} sheets. Delete one to add another.',
@@ -722,6 +736,12 @@ export const gridTr: GridStrings = {
   invalidValueCancelled: 'Geçersiz değer: {message}. Düzenleme iptal edildi',
   valuesRejected: '{count} değer reddedildi: {message}',
   invalidValueFallback: 'Geçersiz değer',
+  validationChoices: 'Şu değerlerden birini seçin: {values}',
+  validationShortcut: 'Bir değer seçmek için {keys}',
+  validationTitle: '{ref} için bir değer seçin',
+  validationMinimum: '{min} veya daha büyük bir sayı girin',
+  validationMaximum: '{max} veya daha küçük bir sayı girin',
+  validationBetween: '{min} ile {max} arasında bir sayı girin',
 
   sheetAdded: '{name} eklendi',
   tooManySheets: 'Bir çalışma kitabında en çok {max} sayfa olabilir. Yeni bir sayfa eklemek için birini silin.',
