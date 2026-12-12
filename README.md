@@ -408,6 +408,10 @@ The bar under the grid shows the Average, Count and Sum of the selection when tw
 
 ### Paste Special
 
+Cut a formula and paste it once on the same sheet with Ctrl+V or `paste()` to keep its references. Moving `=A1` from B1 to B2 leaves it as `=A1`. Copying it instead gives `=A2`. Formulas elsewhere that refer to B1 still refer to B1. Undo once to remove the paste and again to restore the cut cells.
+
+Only formulas that Cut cleared count as moved. Locked cells and cells the host kept through `before-change` paste as copies. A successful paste (including Paste Special), Escape, a data edit or switching sheets ends the move. Later pastes shift references as copies do. The grid discards its saved formulas when it detects a clipboard replacement. With text-only clipboard access, identical text is indistinguishable.
+
 Ctrl+Shift+V pastes values: formulas copied in this grid paste as the values they had when copied, and the target cells keep their formats. Ctrl+Alt+V opens the Paste Special dialog, a modal dialog with All / Values / Formats radio buttons and a Transpose checkbox (arrow keys pick the mode, Space toggles Transpose, Enter pastes, Escape closes). Formats pastes only the copied cells' formats; the targets keep their values. Transpose turns copied rows into columns; formulas shift their relative references by how far each cell moved. All of this is also available through `paste(options)`.
 
 ### Frozen panes
@@ -426,7 +430,7 @@ On a header cell, Alt+Down (or a click on its button) opens the filter menu, a d
 
 Filters are a view, like column widths: they work in read-only mode, survive `setData()`, and aren't part of `getData()`. Every change is undoable, though. Rows don't hide or reappear as cells are edited (that would move rows out from under the cursor): the filter is evaluated when it is set, changed or reapplied. When the user changes or reapplies a filter, it first grows over rows of data added right below the table. The filter moves with inserted and deleted rows and columns; deleting its header row removes it.
 
-While rows are hidden, the user's actions skip them: arrow keys, Ctrl+Arrow, Page Up/Down and Ctrl+End step over them, and copy, cut, paste, Delete, fill (Ctrl+D, Ctrl+Alt+D, the fill handle), Ctrl+Enter and Ctrl+B/I/U only touch the visible rows. A paste goes to the visible rows from the anchor down, and formulas shift by how far each row actually moved. Sorting (from the menu, Alt+Shift+Up/Down or `sort()`) reorders only the visible rows; the hidden ones stay where they are. Deleting selected rows is refused while some of them are hidden. The find bar skips hidden cells, while `findCells()`, `toCSV()` and the other API methods see every row. Screen readers hear the real row numbers, since hidden rows keep their place in `aria-rowindex`.
+While rows are hidden, the user's actions skip them: arrow keys, Ctrl+Arrow, Page Up/Down and Ctrl+End step over them, and copy, cut, paste, Delete, fill (Ctrl+D, Ctrl+Alt+D, the fill handle), Ctrl+Enter and Ctrl+B/I/U only touch the visible rows. A paste goes to the visible rows from the anchor down, and copied formulas shift by how far each row actually moved. Sorting (from the menu, Alt+Shift+Up/Down or `sort()`) reorders only the visible rows; the hidden ones stay where they are. Deleting selected rows is refused while some of them are hidden. The find bar skips hidden cells, while `findCells()`, `toCSV()` and the other API methods see every row. Screen readers hear the real row numbers, since hidden rows keep their place in `aria-rowindex`.
 
 `filter-change` fires after every change (`{ range, columns, hiddenRows, source }`, with `range: null` once the filter is removed), including undo/redo and inserts or deletes that move the filter. User changes fire the cancelable `before-filter` first, with the same detail describing the result.
 

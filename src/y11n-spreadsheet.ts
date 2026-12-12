@@ -690,6 +690,8 @@ export class Y11nSpreadsheet extends LitElement {
   private _selection = new SelectionManager(this, this.rows, this.cols, (row) => this._isRowHidden(row));
   private _formulaEngine = new FormulaEngine();
   private _clipboardManager = new ClipboardManager();
+  /** Only formulas actually cleared by the last cut can move on the next paste. */
+  private _pendingCut: { formulas: Set<string>; mutations: number; claimed: boolean } | null = null;
 
   /** Internal data store - we keep a separate mutable copy */
   private _internalData: GridData = new Map();
@@ -9243,6 +9245,7 @@ export class Y11nSpreadsheet extends LitElement {
 
       case 'Escape':
         e.preventDefault();
+        this._pendingCut = null;
         this._selection.clearSelection();
         this._dispatchSelectionChange();
         break;
@@ -10055,20 +10058,31 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private async _handleCopy(): Promise<void> {
+    this._pendingCut = null;
     this._syncClipboardLocale();
     // Rows hidden by the filter are not copied
     const range = this._selection.range;
     await this._clipboardManager.copy(this._internalData, range, this._visibleRowsIn(range), this._computedValue);
   }
 
+  private _cutInFlight: Promise<void> | null = null;
+
   private _handleCut(): Promise<void> {
-    return this._whilePending(this._cut());
+    const work = this._cut().finally(() => {
+      if (this._cutInFlight === work) this._cutInFlight = null;
+    });
+    this._cutInFlight = work;
+    return this._whilePending(work);
   }
 
   private async _cut(): Promise<void> {
     if (this.readOnly || this._pasteInProgress) return;
 
     const mutations = this._mutationCount;
+    // The clear itself accounts for one mutation. Any other edit (including
+    // one made by a change listener), undo or sheet switch cancels the move.
+    const cut = { formulas: new Set<string>(), mutations: mutations + 1, claimed: false };
+    this._pendingCut = cut;
     const range = this._selection.range;
     this._syncClipboardLocale();
     const keysToDelete = await this._clipboardManager.cut(
@@ -10077,6 +10091,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._visibleRowsIn(range),
       this._computedValue
     );
+    if (this._pendingCut !== cut) return; // Escaped or superseded during the write
     // The grid changed while the clipboard was being written (rows moved, data
     // replaced, cells edited): clearing the saved coordinates could erase
     // something other than what was copied, so leave the data alone.
@@ -10099,9 +10114,13 @@ export class Y11nSpreadsheet extends LitElement {
 
     const batch = this._buildCommandBatch(updates, 'cut', selection, selection);
     const vetted = batch && this._vetUserBatch(batch);
-    if (vetted) {
+    if (vetted && this._pendingCut === cut) {
+      for (const { id, before, after } of vetted.deltas) {
+        if (after === '' && before.startsWith('=')) cut.formulas.add(id);
+      }
       this._executeUserBatch(vetted);
     }
+    if (cut.formulas.size === 0 && this._pendingCut === cut) this._pendingCut = null;
   }
 
   /**
@@ -10145,10 +10164,25 @@ export class Y11nSpreadsheet extends LitElement {
     const targets = this._filter ? this._visibleRowsBetween(row, this.rows - 1) : null;
     const rowFor = targets ? (i: number) => targets[i] ?? -1 : undefined;
     this._syncClipboardLocale();
+    const cut = this._pendingCut;
+    // Keep the destination captured at paste time, but wait until the source
+    // has actually been cleared before choosing move or copy semantics.
+    if (this._cutInFlight) {
+      await this._cutInFlight;
+      if (this._pendingCut && this._pendingCut !== cut) return;
+    }
     const updates = await this._clipboardManager.paste(row, col, this.rows, this.cols, rowFor, {
       values: options.mode === 'values',
       transpose: options.transpose,
+      movedFormulas: () => {
+        if (options.mode !== 'all' || options.transpose || !cut || this._pendingCut !== cut) return;
+        if (cut.claimed || this._changedSince(cut.mutations)) return;
+        // Two clipboard reads can finish together, before either paste commits.
+        cut.claimed = true;
+        return cut.formulas;
+      },
     });
+    if (cut) cut.claimed = false;
 
     if (!updates || updates.length === 0) return;
     if (
@@ -10186,12 +10220,15 @@ export class Y11nSpreadsheet extends LitElement {
       cellUpdates = updates.map((u) => ({ id: u.id, value: u.value, format: u.format }));
     }
     const batch = this._buildCellBatch(cellUpdates, 'paste', selection);
+    // Pasting onto identical cells is a completed paste. A veto can still be retried.
+    if (!batch && this._pendingCut === cut) this._pendingCut = null;
     const vetted = batch && this._vetUserBatch(batch);
     if (!vetted) return;
     if (options.mode !== 'all' || options.transpose) {
       const what = options.mode === 'values' ? 'Values' : options.mode === 'formats' ? 'Formats' : 'Cells';
       this._modeAnnouncement = this._t(`pasted${what}${options.transpose ? 'Transposed' : ''}` as const);
     }
+    if (this._pendingCut === cut) this._pendingCut = null;
     await this._runUserBatch(vetted);
   }
 
