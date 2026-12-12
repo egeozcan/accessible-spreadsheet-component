@@ -5561,40 +5561,36 @@ export class Y11nSpreadsheet extends LitElement {
     return coordToRef(this._selection.activeCell);
   }
 
-  private _setCellRaw(key: string, rawValue: string, state: SheetState = this._activeState): void {
-    const data = this._sheetCells(state);
-    const sheet = this._isShown(state) ? undefined : state.name;
-    const existing = data.get(key);
-    // With a budget, a formula is computed only by the recalculation every write is followed by,
-    // which the budget bounds; computed here too, a paste of costly formulas would pay in full
-    const evaluated =
-      this._budgetMs !== null && rawValue.startsWith('=')
-        ? { displayValue: '', type: 'text' as const }
-        : this._formulaEngine.evaluate(rawValue, key, sheet);
-    const cell: CellData = {
-      rawValue,
-      displayValue: evaluated.displayValue,
-      type: evaluated.type,
-      format: existing?.format,
-      ...(existing && keptCellFlags(existing)),
-    };
-    applyDisplay(this._formulaEngine, key, cell, sheet);
-    data.set(key, cell);
-  }
-
-  private _applyRawValueByString(key: string, rawValue: string, state: SheetState = this._activeState): void {
+  private _applyRawValueByString(
+    key: string, rawValue: string, state: SheetState = this._activeState, target = this._sheetCells(state)
+  ): void {
+    const existing = this._sheetCells(state).get(key);
     if (rawValue === '') {
-      const data = this._sheetCells(state);
-      const existing = data.get(key);
       if (existing && keepsEmptyCell(existing)) {
-        // Keep the entry so the format / read-only flag survives
-        data.set(key, { rawValue: '', displayValue: '', type: 'text', ...keptCellFlags(existing) });
+        target.set(key, { rawValue: '', displayValue: '', type: 'text', ...keptCellFlags(existing) });
       } else {
-        data.delete(key);
+        target.delete(key);
       }
       return;
     }
-    this._setCellRaw(key, rawValue, state);
+    const sheet = this._isShown(state) ? undefined : state.name;
+    // Leave the previous result for the engine's change comparison. A formula
+    // must not run (even for number formatting) until all its inputs are in place.
+    const formula = rawValue.startsWith('=');
+    // A key would invalidate the live cell during staging. Recalculation removes
+    // old dependencies and cached results when the literal is committed.
+    const result = formula ? existing : this._formulaEngine.evaluate(rawValue);
+    const cell: CellData = {
+      rawValue,
+      displayValue: result?.displayValue ?? '',
+      type: result?.type ?? 'text',
+      ...(existing && keptCellFlags(existing)),
+    };
+    // The engine compares plain results. A formatted number (e.g. the year
+    // "2023") may match the new plain result even though its display must change.
+    if (formula && cell.type === 'number' && cell.format?.numberFormat) cell.displayValue = '';
+    if (!formula) applyDisplay(this._formulaEngine, key, cell, sheet);
+    target.set(key, cell);
   }
 
   private _snapshotSelection(): SelectionSnapshot {
@@ -5605,7 +5601,7 @@ export class Y11nSpreadsheet extends LitElement {
     };
   }
 
-  private _restoreSelection(snapshot: SelectionSnapshot): void {
+  private _restoreSelection(snapshot: SelectionSnapshot, beforeNotify?: () => void): void {
     this._selection.setSelection(snapshot.anchor, snapshot.head, snapshot.active);
     const active = this._selection.activeCell;
     if (this._isRowHidden(active.row)) {
@@ -5613,6 +5609,7 @@ export class Y11nSpreadsheet extends LitElement {
       const cell = { row: this._nearestVisibleRow(active.row), col: active.col };
       this._selection.setSelection(cell, cell, null);
     }
+    beforeNotify?.();
     this._dispatchSelectionChange();
     // A change made from outside (a toolbar, the page's own buttons) leaves the focus there
     this._focusCellUnlessOutside();
@@ -5773,7 +5770,9 @@ export class Y11nSpreadsheet extends LitElement {
     source: ChangeSource,
     valueSide: 'before' | 'after'
   ): void {
-    this._recalcAffected(batch.deltas.map((d) => d.id));
+    // Both recalculate and selection-change listeners must see the final selection and results.
+    const selection = valueSide === 'after' ? batch.selectionAfter : batch.selectionBefore;
+    this._restoreSelection(selection, () => this._recalcAffected(batch.deltas.map((d) => d.id)));
     const state = this._activeState;
     if (this._emitsFor(state, source)) {
       const other = valueSide === 'after' ? 'before' : 'after';
@@ -5889,7 +5888,6 @@ export class Y11nSpreadsheet extends LitElement {
       }
     }
     this._lastSyncedDataRef = this.data;
-    this._restoreSelection(batch.selectionAfter);
     this._finalizeBatch(batch, source, 'after');
   }
 
@@ -5922,13 +5920,13 @@ export class Y11nSpreadsheet extends LitElement {
       }
     }
     this._lastSyncedDataRef = this.data;
-    this._restoreSelection(batch.selectionBefore);
     this._finalizeBatch(batch, 'undo', 'before');
   }
 
   /** Low-level: set or remove format on a cell */
-  private _applyCellFormat(cellId: string, format: CellFormat | undefined, state: SheetState = this._activeState): void {
-    const data = this._sheetCells(state);
+  private _applyCellFormat(
+    cellId: string, format: CellFormat | undefined, state: SheetState = this._activeState, data = this._sheetCells(state)
+  ): void {
     let cell = data.get(cellId);
     if (!cell) {
       // Create an empty cell to hold the format
@@ -5945,8 +5943,11 @@ export class Y11nSpreadsheet extends LitElement {
         return;
       }
     }
-    // The number in its new format, or plain when the format went
-    if (cell.type === 'number') {
+    // A numeric result never has an empty plain display. Force recalculation
+    // to reapply a changed format without masking a change from number to text.
+    if (cell.rawValue.startsWith('=') && cell.type === 'number') {
+      cell.displayValue = '';
+    } else if (cell.type === 'number') {
       cell.displayValue = displayText(this._formulaEngine, cellId, cell, this._isShown(state) ? undefined : state.name);
     }
   }
@@ -10372,6 +10373,9 @@ export class Y11nSpreadsheet extends LitElement {
     const generation = this._generationOf(sheetId);
     return new Promise((resolve) => {
       const deltas = batch.deltas;
+      // Stage mixed batches off-grid. A render between frames must never see
+      // new inputs beside uncalculated formulas. Literal-only fills stay progressive.
+      const staged: GridData | undefined = deltas.some((d) => d.after.startsWith('=')) ? new Map() : undefined;
       let offset = 0;
 
       const applyChunk = () => {
@@ -10387,23 +10391,28 @@ export class Y11nSpreadsheet extends LitElement {
         const written: string[] = [];
         for (let i = offset; i < end; i++) {
           const delta = deltas[i];
-          this._applyRawValueByString(delta.id, delta.after);
+          this._applyRawValueByString(delta.id, delta.after, this._activeState, staged);
           if ('formatAfter' in delta) {
-            this._applyCellFormat(delta.id, delta.formatAfter);
+            this._applyCellFormat(delta.id, delta.formatAfter, this._activeState, staged);
           }
-          written.push(delta.id);
+          if (!staged) written.push(delta.id);
         }
         // Frames drawn before the batch is finalized must not show stale conditional formats
-        this._cf.invalidate(written);
+        if (!staged) this._cf.invalidate(written);
 
         offset = end;
 
         if (offset < deltas.length) {
-          this.requestUpdate();
+          if (!staged) this.requestUpdate();
           requestAnimationFrame(applyChunk);
         } else {
-          // Final: restore selection, recalc, dispatch events
-          this._restoreSelection(batch.selectionAfter);
+          if (staged) {
+            for (const { id } of deltas) {
+              const cell = staged.get(id);
+              if (cell) this._internalData.set(id, cell);
+              else this._internalData.delete(id);
+            }
+          }
           this._finalizeBatch(batch, 'user', 'after');
           resolve(true);
         }

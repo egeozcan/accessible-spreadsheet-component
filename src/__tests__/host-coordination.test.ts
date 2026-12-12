@@ -84,6 +84,108 @@ describe('host coordination', () => {
     document.body.innerHTML = '';
   });
 
+  it('evaluates imported functions only against the finished batch, including redo', async () => {
+    const el = await createSpreadsheet();
+    const seen: unknown[] = [];
+    el.registerFunction('RECORDVALUE', (_ctx, value) => {
+      seen.push(value);
+      return value;
+    });
+    el.fromCSV('=RECORDVALUE(B1),12\n=RECORDVALUE(B2),34');
+    expect([...seen].sort()).toEqual([12, 34]);
+    expect(el.getShownText('1:0')).toBe('34');
+
+    el.undo();
+    seen.length = 0;
+    el.redo();
+    expect([...seen].sort()).toEqual([12, 34]);
+    expect(el.getShownText('0:0')).toBe('12');
+  });
+
+  it('reports the final values to selection listeners and omits unchanged results from recalculate', async () => {
+    const el = await createSpreadsheet();
+    el.fromCSV('1,=A1+1');
+    const changes: unknown[] = [];
+    const results: string[] = [];
+    el.addEventListener('recalculate', (event) => changes.push((event as CustomEvent).detail.changes));
+    el.addEventListener('selection-change', () => results.push(el.getShownText('0:1')));
+    el.fromCSV('=A1+1+0', { start: { row: 0, col: 1 } });
+    el.fromCSV('=A1+2', { start: { row: 0, col: 1 } });
+    expect(results).toEqual(['2', '3']);
+    expect(changes).toEqual([{}, { [el.getSheetId('Sheet1')!]: ['0:1'] }]);
+  });
+
+  it('reformats a formula whose plain result matches the previous formatted display', async () => {
+    const el = await createSpreadsheet();
+    el.setCellFormat('0:0', { numberFormat: { type: 'date', datePattern: 'YYYY' } });
+    el.fromCSV('=45000');
+    expect(el.getShownText('0:0')).toBe('2023');
+
+    const changes: unknown[] = [];
+    el.addEventListener('recalculate', (event) => changes.push((event as CustomEvent).detail.changes));
+    el.fromCSV('=2023');
+    expect(el.getShownText('0:0')).toBe('1905');
+    expect(el.toCSV()).toBe('1905');
+    expect(changes).toEqual([{ [el.getSheetId('Sheet1')!]: ['0:0'] }]);
+    el.undo();
+    expect(el.getShownText('0:0')).toBe('2023');
+    el.redo();
+    expect(el.getShownText('0:0')).toBe('1905');
+    el.loadWorkbook(el.getWorkbook());
+    expect(el.getShownText('0:0')).toBe('1905');
+  });
+
+  it('reports a pasted formula that changes a number to matching text while changing its format', async () => {
+    const el = await createSpreadsheet();
+    el.fromCSV('=7');
+    const changes: unknown[] = [];
+    el.addEventListener('recalculate', (event) => changes.push((event as CustomEvent).detail.changes));
+    internals(el)._clipboardManager.paste = async () => [{ id: '0:0', value: '="7"', format: { bold: true } }];
+    await el.paste();
+    expect(el.getData().get('0:0')).toMatchObject({ type: 'text', displayValue: '7', format: { bold: true } });
+    expect(changes).toEqual([{ [el.getSheetId('Sheet1')!]: ['0:0'] }]);
+  });
+
+  it('finishes a multi-frame paste before running formulas, formatting numbers and reporting changes', async () => {
+    const el = await createSpreadsheet(502, 3);
+    let calls = 0;
+    el.registerFunction('MARK', (_ctx, value) => {
+      calls++;
+      return value;
+    });
+    let ticks = 0;
+    el.locale = 'tr';
+    el.registerFunction('TICKVALUE', () => ++ticks, { volatile: true });
+    el.setData(data({ '0:1': '=TICKVALUE()', '0:2': '=A1*10' }));
+    await el.updateComplete;
+    el.setCellFormat('0:0', { numberFormat: { type: 'percent', decimals: 0 } });
+    const results: string[] = [];
+    el.addEventListener('recalculate', () => results.push(el.getShownText('0:0')));
+    const previous = el.getShownText('0:1');
+    const read = vi.fn(async () => ['=MARK(B501)\t1', ...Array(499).fill('1\t1'), '=SEQUENCE(2)\t0,5'].join('\n'));
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: read } });
+    const frames: FrameRequestCallback[] = [];
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => (frames.push(cb), 0));
+    try {
+      const paste = el.paste();
+      await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0));
+      // Leave both literals and formulas at their previous values until the whole batch is ready.
+      expect(el.getShownText('0:1')).toBe(previous);
+      expect(calls).toBe(0);
+      while (frames.length) frames.shift()!(0);
+      await paste;
+    } finally {
+      frame.mockRestore();
+      if (original) Object.defineProperty(navigator, 'clipboard', original);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+    expect(calls).toBe(1);
+    expect(results).toEqual(['%50']);
+    expect(el.getShownText('0:2')).toBe('5');
+    expect(el.getShownText('501:0')).toBe('2');
+  });
+
   describe('busy and settle()', () => {
     it('cover a clipboard read until the paste is applied', async () => {
       const el = await createSpreadsheet();
