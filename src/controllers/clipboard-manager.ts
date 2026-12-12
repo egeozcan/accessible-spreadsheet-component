@@ -181,7 +181,7 @@ export class ClipboardManager {
         if (this._copySourceData !== snapshot) return false;
         // Copy can still use the in-memory snapshot with clipboard access
         // denied. A cut must never clear the source after a failed write.
-        if (!this.fallbackCopy(tsv) && cut) {
+        if (!this._fallbackCopy(tsv) && cut) {
           this._forgetCopy();
           return false;
         }
@@ -753,7 +753,7 @@ export class ClipboardManager {
   // ─── Fallback ───────────────────────────────────────
 
   /** @deprecated Uses document.execCommand('copy') which is deprecated. Only used as a fallback when the Clipboard API is unavailable. */
-  private fallbackCopy(text: string): boolean {
+  private _fallbackCopy(text: string): boolean {
     console.warn('y11n-spreadsheet: Clipboard API unavailable, using deprecated execCommand fallback.');
     const textarea = document.createElement('textarea');
     textarea.value = text;

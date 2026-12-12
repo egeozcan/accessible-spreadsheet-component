@@ -10065,8 +10065,14 @@ export class Y11nSpreadsheet extends LitElement {
     await this._clipboardManager.copy(this._internalData, range, this._visibleRowsIn(range), this._computedValue);
   }
 
+  private _cutInFlight: Promise<void> | null = null;
+
   private _handleCut(): Promise<void> {
-    return this._whilePending(this._cut());
+    const work = this._cut().finally(() => {
+      if (this._cutInFlight === work) this._cutInFlight = null;
+    });
+    this._cutInFlight = work;
+    return this._whilePending(work);
   }
 
   private async _cut(): Promise<void> {
@@ -10159,6 +10165,12 @@ export class Y11nSpreadsheet extends LitElement {
     const rowFor = targets ? (i: number) => targets[i] ?? -1 : undefined;
     this._syncClipboardLocale();
     const cut = this._pendingCut;
+    // Keep the destination captured at paste time, but wait until the source
+    // has actually been cleared before choosing move or copy semantics.
+    if (this._cutInFlight) {
+      await this._cutInFlight;
+      if (this._pendingCut && this._pendingCut !== cut) return;
+    }
     const updates = await this._clipboardManager.paste(row, col, this.rows, this.cols, rowFor, {
       values: options.mode === 'values',
       transpose: options.transpose,
@@ -10208,6 +10220,8 @@ export class Y11nSpreadsheet extends LitElement {
       cellUpdates = updates.map((u) => ({ id: u.id, value: u.value, format: u.format }));
     }
     const batch = this._buildCellBatch(cellUpdates, 'paste', selection);
+    // Pasting onto identical cells is a completed paste. A veto can still be retried.
+    if (!batch && this._pendingCut === cut) this._pendingCut = null;
     const vetted = batch && this._vetUserBatch(batch);
     if (!vetted) return;
     if (options.mode !== 'all' || options.transpose) {

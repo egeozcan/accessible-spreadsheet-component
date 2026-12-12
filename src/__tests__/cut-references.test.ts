@@ -95,6 +95,23 @@ describe('moving formulas with Cut', () => {
     expect([raw('0:1'), raw('1:1')]).toEqual(['=A1', '=A2']);
   });
 
+  it('waits for a cut that is still writing the clipboard when paste starts', async () => {
+    const cut = grid.cut();
+    grid.goTo('B2');
+    await Promise.all([cut, grid.paste()]);
+    expect([raw('0:1'), raw('1:1')]).toEqual(['', '=A1']);
+  });
+
+  it('consumes the move even if the destination already contains the same formula', async () => {
+    grid.fromCSV('=A1', { start: { row: 1, col: 1 } });
+    await grid.cut();
+    grid.goTo('B2');
+    await grid.paste();
+    grid.goTo('B3');
+    await grid.paste();
+    expect(raw('2:1')).toBe('=A3');
+  });
+
   it('allows a retry after a vetoed paste', async () => {
     await grid.cut();
     grid.goTo('B2');
