@@ -5526,12 +5526,11 @@ export class Y11nSpreadsheet extends LitElement {
     const data = this._sheetCells(state);
     const sheet = this._isShown(state) ? undefined : state.name;
     const existing = data.get(key);
-    // With a budget, a formula is computed only by the recalculation every write is followed by,
-    // which the budget bounds; computed here too, a paste of costly formulas would pay in full
-    const evaluated =
-      this._budgetMs !== null && rawValue.startsWith('=')
-        ? { displayValue: '', type: 'text' as const }
-        : this._formulaEngine.evaluate(rawValue, key, sheet);
+    // Every write is followed by recalculation. Defer formulas until the whole batch
+    // is present so they never run against partially written inputs.
+    const evaluated = rawValue.startsWith('=')
+      ? { displayValue: '', type: 'text' as const }
+      : this._formulaEngine.evaluate(rawValue, key, sheet);
     const cell: CellData = {
       rawValue,
       displayValue: evaluated.displayValue,

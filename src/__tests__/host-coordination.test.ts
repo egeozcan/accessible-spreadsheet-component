@@ -84,6 +84,50 @@ describe('host coordination', () => {
     document.body.innerHTML = '';
   });
 
+  it('evaluates imported functions only against the finished batch, including redo', async () => {
+    const el = await createSpreadsheet();
+    const seen: unknown[] = [];
+    el.registerFunction('RECORDVALUE', (_ctx, value) => {
+      seen.push(value);
+      return value;
+    });
+    el.fromCSV('=RECORDVALUE(B1),12\n=RECORDVALUE(B2),34');
+    expect([...seen].sort()).toEqual([12, 34]);
+    expect(el.getShownText('1:0')).toBe('34');
+
+    el.undo();
+    seen.length = 0;
+    el.redo();
+    expect([...seen].sort()).toEqual([12, 34]);
+    expect(el.getShownText('0:0')).toBe('12');
+  });
+
+  it('finishes a multi-frame paste before running formulas, formatting numbers and reporting changes', async () => {
+    const el = await createSpreadsheet(502, 3);
+    let calls = 0;
+    el.registerFunction('MARK', (_ctx, value) => {
+      calls++;
+      return value;
+    });
+    el.setData(data({ '0:2': '=A1*10' }));
+    el.setCellFormat('0:0', { numberFormat: { type: 'percent', decimals: 0 } });
+    const results: string[] = [];
+    el.addEventListener('recalculate', () => results.push(el.getShownText('0:0')));
+    const read = vi.fn(async () => ['=MARK(B501)\t1', ...Array(499).fill('1\t1'), '=SEQUENCE(2)\t0.5'].join('\n'));
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: read } });
+    try {
+      await el.paste();
+    } finally {
+      if (original) Object.defineProperty(navigator, 'clipboard', original);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+    expect(calls).toBe(1);
+    expect(results).toEqual(['50%']);
+    expect(el.getShownText('0:2')).toBe('5');
+    expect(el.getShownText('501:0')).toBe('2');
+  });
+
   describe('busy and settle()', () => {
     it('cover a clipboard read until the paste is applied', async () => {
       const el = await createSpreadsheet();
