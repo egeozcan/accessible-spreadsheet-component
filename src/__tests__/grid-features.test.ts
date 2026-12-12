@@ -118,6 +118,17 @@ describe('grid features', () => {
       expect(el.getSelection().range.end).toEqual({ row: 19, col: 5 });
     });
 
+    it('respects focus moved outside the grid by a region selection listener', async () => {
+      const el = await createSpreadsheet();
+      el.fromCSV('a,b');
+      const button = document.createElement('button');
+      document.body.appendChild(button);
+      el.addEventListener('selection-change', () => button.focus(), { once: true });
+      el.focus();
+      await press(el, '*', { ctrlKey: true, shiftKey: true });
+      expect(document.activeElement === button).toBe(true);
+    });
+
     it('keeps an isolated blank cell selected with Ctrl+Shift+*', async () => {
       const el = await createSpreadsheet();
       el.goTo('D4');

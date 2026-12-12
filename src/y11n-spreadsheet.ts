@@ -9104,7 +9104,7 @@ export class Y11nSpreadsheet extends LitElement {
       const region = this._currentRegion(active.row, active.col);
       this._selection.setSelection(region?.start ?? active, region?.end ?? active, active);
       this._dispatchSelectionChange();
-      this.updateComplete.then(() => this._focusActiveCell());
+      this._focusCellUnlessOutside();
       return;
     }
 
