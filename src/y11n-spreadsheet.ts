@@ -10210,11 +10210,11 @@ export class Y11nSpreadsheet extends LitElement {
     const batch = this._buildCellBatch(cellUpdates, 'paste', selection);
     const vetted = batch && this._vetUserBatch(batch);
     if (!vetted) return;
-    if (this._pendingCut === cut) this._pendingCut = null;
     if (options.mode !== 'all' || options.transpose) {
       const what = options.mode === 'values' ? 'Values' : options.mode === 'formats' ? 'Formats' : 'Cells';
       this._modeAnnouncement = this._t(`pasted${what}${options.transpose ? 'Transposed' : ''}` as const);
     }
+    if (this._pendingCut === cut) this._pendingCut = null;
     await this._runUserBatch(vetted);
   }
 
