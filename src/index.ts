@@ -1,6 +1,6 @@
 // Everything that works without a browser (`y11n-spreadsheet/engine`), plus the components
 export * from './engine.js';
-export { Y11nSpreadsheet } from './y11n-spreadsheet.js';
+export { CSVOverflowError, Y11nSpreadsheet } from './y11n-spreadsheet.js';
 export { Y11nFormulaBar } from './components/y11n-formula-bar.js';
 export {
   Y11nToolbar,

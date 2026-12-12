@@ -174,6 +174,7 @@ sheet.toCSV()                                   // display values, A1 → last u
 sheet.toCSV({ values: 'raw', delimiter: '\t' }) // formulas, as TSV
 sheet.toCSV({ range: { start: { row: 0, col: 0 }, end: { row: 9, col: 3 } } })
 sheet.fromCSV(text)                             // write at A1 (undoable)
+sheet.fromCSV(text, { strict: true, literal: true }) // refuse overflow and preserve text
 sheet.fromCSV(text, { start: { row: 5, col: 0 }, delimiter: ';' })
 
 // Rows and columns (undoable; the grid grows/shrinks)
@@ -311,6 +312,10 @@ sheet.paste({ transpose: true })              // rows become columns
 sheet.openPasteSpecial()                      // the Paste Special dialog (Ctrl+Alt+V)
 ```
 
+`fromCSV` drops fields outside `rows` × `cols` by default. With `{ strict: true }`, it checks every row before writing and throws `CSVOverflowError` (a `RangeError` exported by the package) on overflow. `requiredRows` and `requiredCols` include the starting offset. `droppedFields` counts actual fields outside the grid, including empty fields. A negative or non-integer start always throws `RangeError`.
+
+Use `{ literal: true }` independently to preserve text such as `00123`, `TRUE` and `=2+2`. As with `literalCell`, ambiguous text is stored as a quoted text formula and error codes such as `#N/A` still read as errors. Empty fields clear cells. Both options also work with TSV.
+
 Inserting or deleting rows/columns moves cells with their formats and read-only flags, and rewrites formula references the way Excel does: references after the change move, ranges that span an insertion grow, ranges that lose rows/columns shrink, and references to deleted cells become `#REF!`. Absolute (`$A$1`) references move too. Out-of-range arguments throw a `RangeError`, and at least one row and column must remain.
 
 Sorting reorders the rows of a range; cells outside it don't move. Ascending order is numbers (smallest first), text (A to Z, ignoring case), `FALSE`, `TRUE`, then errors; descending reverses that, and blank cells go last either way. The sort is stable, and later keys break ties. Cells move with their formats and read-only flags. Formulas in moved cells shift their relative references by the rows they moved, as if copied (`=B2*C2` moved to row 5 becomes `=B5*C5`); references from outside the range, such as `=SUM(A2:A10)`, are left alone, as in Excel. `sort()` throws a `RangeError` for a range outside the grid or a key column outside the range, and returns whether anything moved.
@@ -415,8 +420,6 @@ Ctrl+Shift+V pastes values: formulas copied in this grid paste as the values the
 `<y11n-spreadsheet frozen-rows="1" frozen-cols="1">` keeps the first row and column in view while the rest scrolls. Frozen cells stay in the grid in their usual order, so screen readers report the same row and column numbers as without freezing. At least one row and one column always scroll. Freezing is a view setting: it isn't undoable and survives `setData()`. It follows the content like Excel: inserting rows or columns inside the frozen area grows it, and deleting frozen rows or columns shrinks it (and undo restores it).
 
 `freeze-change` (`{ rows, cols, source }`) fires when the frozen area changes through `freezePanes()`, `unfreezePanes()`, Alt+Shift+F or an insert/delete, not when you set the properties yourself. Frozen cells need an opaque background: set `--ls-cell-bg` to your grid's background color if it isn't white. Keep the frozen area smaller than the visible grid: cells below or right of a frozen area that fills the view can't be scrolled into sight (Alt+Shift+F refuses to freeze that much; the API and attributes don't check).
-
-`fromCSV` drops values outside `rows` × `cols` (and throws a `RangeError` for a negative or non-integer `start`); use the exported `parseDelimited(text)` to size the grid first if needed.
 
 ### Filters
 
