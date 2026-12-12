@@ -82,6 +82,7 @@ import {
   shiftIndex,
   type StructureChange,
 } from './utils/references.js';
+import { currentRegion } from './utils/current-region.js';
 import { compareSortValues, sortValueOf, type SortValue } from './utils/sort.js';
 import { canonicalLiteral, parseInput, parseLocalInput } from './utils/input-parse.js';
 import { canonicalizeFormula, localizeFormula } from './utils/formula-locale.js';
@@ -6868,33 +6869,7 @@ export class Y11nSpreadsheet extends LitElement {
    * block is a single empty cell.
    */
   private _currentRegion(row: number, col: number): SelectionRange | null {
-    let r0 = row;
-    let r1 = row;
-    let c0 = col;
-    let c1 = col;
-    const rowHasData = (r: number) => {
-      for (let c = Math.max(0, c0 - 1); c <= Math.min(this.cols - 1, c1 + 1); c++) {
-        if (this._isCellFilled(r, c)) return true;
-      }
-      return false;
-    };
-    const colHasData = (c: number) => {
-      for (let r = Math.max(0, r0 - 1); r <= Math.min(this.rows - 1, r1 + 1); r++) {
-        if (this._isCellFilled(r, c)) return true;
-      }
-      return false;
-    };
-    let grew = true;
-    while (grew) {
-      const before = [r0, r1, c0, c1].join();
-      if (r0 > 0 && rowHasData(r0 - 1)) r0--;
-      if (r1 < this.rows - 1 && rowHasData(r1 + 1)) r1++;
-      if (c0 > 0 && colHasData(c0 - 1)) c0--;
-      if (c1 < this.cols - 1 && colHasData(c1 + 1)) c1++;
-      grew = [r0, r1, c0, c1].join() !== before;
-    }
-    if (r0 === r1 && c0 === c1 && !this._isCellFilled(row, col)) return null;
-    return { start: { row: r0, col: c0 }, end: { row: r1, col: c1 } };
+    return currentRegion(row, col, this.rows, this.cols, (r, c) => this._isCellFilled(r, c));
   }
 
   /**
