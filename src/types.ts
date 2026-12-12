@@ -268,7 +268,7 @@ export type DataChangeOperation =
 
 /**
  * Detail for the cancelable `cell-edit-start` event, fired before the inline
- * editor opens. Call `preventDefault()` to keep the cell from being edited.
+ * editor or a choice picker opens. Call `preventDefault()` to keep the cell from being edited.
  */
 export interface CellEditStartDetail {
   /** Cell key in `"row:col"` format */
@@ -307,8 +307,20 @@ export interface BeforeChangeDetail {
  */
 export type CellValidator = (cellId: string, value: string) => string | null | undefined;
 
+/** A host's input constraint on fixed, zero-based addresses. The first matching rule wins. */
+export type ValidationRule = {
+  /** Stable sheet id, as returned by getSheetId(). */
+  sheet: string;
+  range: SelectionRange;
+} & (
+  /** Choose one text value, matched exactly. */
+  | { type: 'list'; values: readonly string[] }
+  /** Inclusive limits on the stored number, before display formatting. */
+  | { type: 'number'; min?: number; max?: number }
+);
+
 /**
- * Detail for the `validation-error` event, fired when `validateCell` rejects
+ * Detail for the `validation-error` event, fired when a rule or `validateCell` rejects
  * one or more values.
  */
 export interface ValidationErrorDetail {

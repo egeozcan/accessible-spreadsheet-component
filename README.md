@@ -96,6 +96,7 @@ sheet.setData(data);
 | `frozenRows` | `frozen-rows` | `number` | `0` | Rows at the top that stay in view while scrolling (see [Frozen panes](#frozen-panes)) |
 | `frozenCols` | `frozen-cols` | `number` | `0` | Columns at the left that stay in view while scrolling |
 | `validateCell` | - | `(cellId, value) => string \| null \| undefined` | - | Validates user-entered values; return a message to reject one (see [Validation and edit control](#validation-and-edit-control)) |
+| `validationRules` | - | `readonly ValidationRule[]` | `[]` | [Single-choice dropdowns and numeric limits](#validation-and-edit-control) on sheet ranges |
 | `rawInput` | `raw-input` | `boolean` | `false` | Store typed values exactly as entered, without recognising percentages, currency, dates and times (see [Typed input](#typed-input)) |
 | `hideStatusBar` | `hide-status-bar` | `boolean` | `false` | Hide the status bar under the grid |
 | `locale` | `locale` | `string` | unset | The reader's locale (BCP-47; built in: `en-US`, `tr-TR`): how numbers, dates and formulas are shown and typed, and the language of the grid's text. Unset: exactly as without localisation (see [Localisation](#localisation)) |
@@ -889,6 +890,37 @@ Events about changes carry a `source`: `'user'`, `'undo'`, `'redo'`, `'programma
 
 ### Validation and edit control
 
+Use `validationRules` to offer a fixed set of choices or limit a number. For example, this grid accepts one status in A2:A100 and a quantity from 0.5 through 100 in B2:B100.
+
+```js
+const id = sheet.getSheetId(sheet.activeSheet);
+sheet.validationRules = [
+  {
+    sheet: id,
+    range: { start: { row: 1, col: 0 }, end: { row: 99, col: 0 } },
+    type: 'list',
+    values: ['Open', 'In progress', 'Done'],
+  },
+  {
+    sheet: id,
+    range: { start: { row: 1, col: 1 }, end: { row: 99, col: 1 } },
+    type: 'number',
+    min: 0.5,
+    max: 100,
+  },
+];
+```
+
+The status bar and the active cell's announcement give the limits or the shortcut to hear the choices. On a choice cell, click the arrow or press **Alt+Down**. Use the arrow keys to browse, Enter or OK to accept one value, and Escape to cancel. Focus returns to the cell. **Alt+Shift+L** opens the same picker even on a filter header or a cell holding several values, where Alt+Down keeps its usual action.
+
+- A `list` rule accepts one of the supplied non-blank strings. Type a label exactly, including case, or pick it. Labels such as `0012` and `=2+2` use the same text formulas as [`literalCell`](#using-the-engine-on-a-server). Callbacks see the stored raw value. For several items in one cell, see [Lists and arrays in cells](#lists-and-arrays-in-cells).
+- A `number` rule needs a finite `min`, `max` or both. Bounds are inclusive and apply to the stored number, so `15%` typed with automatic formatting is checked as `0.15`. With `locale="tr-TR"`, type `1,5` for `1.5`. Formulas fail this check even if they return numbers.
+- Rules use stable sheet IDs and fixed, zero-based addresses. They follow a sheet through renames and moves. Inserting or deleting rows and columns leaves the addresses unchanged. Assign a new array to change the rules or `[]` to remove them. Rules belong to the host and stay out of workbook JSON, undo history and collaboration transactions.
+
+The grid skips locked cells first. For a changed, nonempty input, the **first matching rule** in array order runs before `validateCell`. Only inputs that pass reach the callback. Either can reject a value and trigger `validation-error`. The remaining changes go to `before-change`. Clearing a cell bypasses both validation steps. Programmatic writes, remote changes and undo/redo also bypass them.
+
+Opening the inline editor or a dropdown fires the cancelable `cell-edit-start` event. Accepting a choice makes one undoable edit.
+
 ```js
 // Lock individual cells: the user can't edit, clear, paste into, fill or format them
 sheet.setData(new Map([
@@ -1145,7 +1177,8 @@ y11n-spreadsheet::part(editor) {
 | Alt + Shift + 0 | Fit the selected columns to their content |
 | Alt + Shift + Up / Down | Sort ascending / descending by the active cell's column: the selection, or the table around the active cell (on macOS use Option) |
 | Ctrl/Cmd + Shift + L | Add a filter to the selection or the table around the active cell; remove the filter |
-| Alt + Down | On a filter header cell: open its filter menu. On a cell that holds several values: show them (on macOS use Option) |
+| Alt + Down | Open the filter menu on a header, show the values in a multi-value cell, or open a validation dropdown (on macOS use Option) |
+| Alt + Shift + L | Open the validation dropdown, including on filter headers and multi-value cells |
 | Alt + Shift + V | Show the values of a cell that holds several, also on a filter header cell (on macOS use Option) |
 | Ctrl/Cmd + J | Turn the comma-separated text of the selected cells into lists, or lists back into text; on an empty cell, start a new list. While editing: commit what was typed as a list |
 | Ctrl/Cmd + PageDown / PageUp (or Alt + PageDown / PageUp) | Show the next / previous sheet. While typing a formula: show it without ending the edit, to pick a reference there |
@@ -1393,6 +1426,7 @@ import type {
   ListConversionDetail,  // { cellIds, toList, source }
   ListItem,              // string | number | boolean
   CellValidator,
+  ValidationRule,        // { sheet, range, type: 'list', values } or { sheet, range, type: 'number', min?, max? }
 } from 'y11n-spreadsheet';
 ```
 
