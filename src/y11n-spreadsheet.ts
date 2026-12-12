@@ -5547,6 +5547,9 @@ export class Y11nSpreadsheet extends LitElement {
       type: result?.type ?? 'text',
       ...(existing && keptCellFlags(existing)),
     };
+    // The engine compares plain results. A formatted number (e.g. the year
+    // "2023") may match the new plain result even though its display must change.
+    if (formula && cell.type === 'number' && cell.format?.numberFormat) cell.displayValue = '';
     if (!formula) applyDisplay(this._formulaEngine, key, cell, sheet);
     target.set(key, cell);
   }
@@ -5901,10 +5904,10 @@ export class Y11nSpreadsheet extends LitElement {
         return;
       }
     }
-    // A formula's result may be stale. Let recalculation refresh it and apply
-    // its new format even if the numeric result itself stays the same.
+    // A numeric result never has an empty plain display. Force recalculation
+    // to reapply a changed format without masking a change from number to text.
     if (cell.rawValue.startsWith('=') && cell.type === 'number') {
-      cell.type = 'text';
+      cell.displayValue = '';
     } else if (cell.type === 'number') {
       cell.displayValue = displayText(this._formulaEngine, cellId, cell, this._isShown(state) ? undefined : state.name);
     }

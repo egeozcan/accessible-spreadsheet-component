@@ -115,6 +115,37 @@ describe('host coordination', () => {
     expect(changes).toEqual([{}, { [el.getSheetId('Sheet1')!]: ['0:1'] }]);
   });
 
+  it('reformats a formula whose plain result matches the previous formatted display', async () => {
+    const el = await createSpreadsheet();
+    el.setCellFormat('0:0', { numberFormat: { type: 'date', datePattern: 'YYYY' } });
+    el.fromCSV('=45000');
+    expect(el.getShownText('0:0')).toBe('2023');
+
+    const changes: unknown[] = [];
+    el.addEventListener('recalculate', (event) => changes.push((event as CustomEvent).detail.changes));
+    el.fromCSV('=2023');
+    expect(el.getShownText('0:0')).toBe('1905');
+    expect(el.toCSV()).toBe('1905');
+    expect(changes).toEqual([{ [el.getSheetId('Sheet1')!]: ['0:0'] }]);
+    el.undo();
+    expect(el.getShownText('0:0')).toBe('2023');
+    el.redo();
+    expect(el.getShownText('0:0')).toBe('1905');
+    el.loadWorkbook(el.getWorkbook());
+    expect(el.getShownText('0:0')).toBe('1905');
+  });
+
+  it('reports a pasted formula that changes a number to matching text while changing its format', async () => {
+    const el = await createSpreadsheet();
+    el.fromCSV('=7');
+    const changes: unknown[] = [];
+    el.addEventListener('recalculate', (event) => changes.push((event as CustomEvent).detail.changes));
+    internals(el)._clipboardManager.paste = async () => [{ id: '0:0', value: '="7"', format: { bold: true } }];
+    await el.paste();
+    expect(el.getData().get('0:0')).toMatchObject({ type: 'text', displayValue: '7', format: { bold: true } });
+    expect(changes).toEqual([{ [el.getSheetId('Sheet1')!]: ['0:0'] }]);
+  });
+
   it('finishes a multi-frame paste before running formulas, formatting numbers and reporting changes', async () => {
     const el = await createSpreadsheet(502, 3);
     let calls = 0;
