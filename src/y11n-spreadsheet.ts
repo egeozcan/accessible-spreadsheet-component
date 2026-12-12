@@ -573,6 +573,9 @@ export class Y11nSpreadsheet extends LitElement {
   set validationRules(rules: readonly ValidationRule[]) {
     this._inputRules = prepareRules(rules);
     this._validationRules = rules;
+    this._clipboardManager.preserveText = this._inputRules.some(rule => rule.type === 'list')
+      ? key => this._ruleFor(key)?.type === 'list'
+      : null;
   }
   private _validationRules: readonly ValidationRule[] = [];
   private _inputRules: readonly InputRule[] = [];
@@ -6187,7 +6190,10 @@ export class Y11nSpreadsheet extends LitElement {
    * validation rejects, then fire the cancelable `before-change` event
    * and apply the host's rewrites. Returns null when nothing is left to apply.
    */
-  private _vetUserBatch(batch: CommandBatch, options: { validate?: boolean } = {}): CommandBatch | null {
+  private _vetUserBatch(
+    batch: CommandBatch,
+    options: { validate?: boolean; validatedCell?: string } = {}
+  ): CommandBatch | null {
     const { validate = true } = options;
     // Re-checked here because async operations (paste, cut) await the
     // clipboard between their initial checks and applying.
@@ -6207,7 +6213,7 @@ export class Y11nSpreadsheet extends LitElement {
         locked++;
         return false;
       }
-      if (validate && d.after !== '' && d.after !== d.before) {
+      if (validate && d.id !== options.validatedCell && d.after !== '' && d.after !== d.before) {
         const rule = this._ruleFor(d.id);
         // Pasted or filled labels have no editor to preserve them as text.
         if (rule?.type === 'list' && !rule.stored.has(d.after)) {
@@ -10371,11 +10377,10 @@ export class Y11nSpreadsheet extends LitElement {
       cellUpdates = updates.map((u) => ({ id: u.id, value: u.value, format: u.format }));
     }
     const batch = this._buildCellBatch(cellUpdates, 'paste', selection);
-    if (!batch) return;
-    const vetted = this._vetUserBatch(batch);
+    const vetted = batch && this._vetUserBatch(batch);
     if (!vetted) return;
     // Keep the rejection announcement when some targets were skipped.
-    if (vetted.deltas.length === batch.deltas.length && (options.mode !== 'all' || options.transpose)) {
+    if (batch && vetted.deltas.length === batch.deltas.length && (options.mode !== 'all' || options.transpose)) {
       const what = options.mode === 'values' ? 'Values' : options.mode === 'formats' ? 'Formats' : 'Cells';
       this._modeAnnouncement = this._t(`pasted${what}${options.transpose ? 'Transposed' : ''}` as const);
     }
@@ -10859,7 +10864,8 @@ export class Y11nSpreadsheet extends LitElement {
   private _commitEditToSelection(): void {
     if (!this._isEditing || !this._editingCellKey) return;
     this._returnToEditSheet();
-    const origin = parseKey(this._editingCellKey);
+    const originKey = this._editingCellKey;
+    const origin = parseKey(originKey);
     const typed = this._editValue;
     const { start, end } = this._selection.range;
 
@@ -10868,14 +10874,15 @@ export class Y11nSpreadsheet extends LitElement {
       return;
     }
     const asList = this._editListMode;
-    const { value, problem } = this._interpretInput(this._editingCellKey, typed, asList);
+    const edited = this._interpretInput(originKey, typed, asList);
+    const { value, problem } = edited;
     if (problem) {
       this._refuseEditText(problem, 'keep');
       return;
     }
     // Validate the edited cell's value up front so the editor can stay open;
     // the other cells are validated individually when the batch is vetted.
-    if (!this._checkEditValue(this._editingCellKey, value, 'keep')) return;
+    if (!this._checkEditValue(originKey, value, 'keep')) return;
 
     this._isEditing = false;
     this._editingCellKey = null;
@@ -10885,11 +10892,13 @@ export class Y11nSpreadsheet extends LitElement {
     for (const r of this._visibleRowsBetween(start.row, end.row)) {
       for (let c = start.col; c <= end.col; c++) {
         const id = cellKey(r, c);
-        // Each cell reads the typed text itself: a percent cell turns 13 into 13%
-        const own = this._interpretInput(id, typed, asList);
+        // A percent cell turns 13 into 13%. A choice keeps the exact label,
+        // even when it looks like a reference that would otherwise move.
+        const own = id === originKey ? edited : this._interpretInput(id, typed, asList);
+        const shift = typed.startsWith('=') && this._ruleAt(r, c)?.type !== 'list';
         const update: CellUpdate = {
           id,
-          value: typed.startsWith('=') ? this._shiftFormula(value, r - origin.row, c - origin.col) : own.value,
+          value: shift ? this._shiftFormula(own.value, r - origin.row, c - origin.col) : own.value,
         };
         const format = own.format;
         if (format) update.format = format;
@@ -10900,7 +10909,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._modeAnnouncement = this._t('filledAlong', { count: cellCount });
 
     const batch = this._buildCellBatch(updates, 'fill', this._snapshotSelection());
-    const vetted = batch && this._vetUserBatch(batch);
+    const vetted = batch && this._vetUserBatch(batch, { validatedCell: originKey });
     if (vetted) void this._runUserBatch(vetted);
     this.updateComplete.then(() => this._focusActiveCell());
   }

@@ -1,6 +1,7 @@
 import type { CellCoord, ValidationRule } from '../types.js';
 import type { Localization } from '../i18n/messages.js';
 import { localArrayItemText } from '../engine/display.js';
+import { DEFAULT_WORKBOOK_LIMITS } from '../engine/workbook.js';
 import { CANONICAL_NUMBER } from '../utils/input-parse.js';
 import { literalFor } from '../utils/literal.js';
 
@@ -35,7 +36,12 @@ export function prepareRules(rules: readonly ValidationRule[]): InputRule[] {
         if (typeof value !== 'string' || !value.trim()) {
           throw new RangeError('validationRules: choices must be non-blank strings');
         }
-        literals.set(value, literalFor(value, 'text'));
+        const literal = literalFor(value, 'text');
+        const limit = literal.startsWith('=') ? DEFAULT_WORKBOOK_LIMITS.formulaLength : DEFAULT_WORKBOOK_LIMITS.rawValueLength;
+        if (literal.length > limit) {
+          throw new RangeError(`validationRules: a stored choice may contain at most ${limit} characters`);
+        }
+        literals.set(value, literal);
       }
       return { ...rule, values: [...literals.keys()], literals, stored: new Set(literals.values()) };
     }

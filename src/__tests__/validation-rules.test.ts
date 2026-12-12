@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BeforeChangeDetail, ValidationErrorDetail, ValidationRule, Y11nSpreadsheet } from '../index.js';
+import { DEFAULT_WORKBOOK_LIMITS } from '../engine.js';
 import '../y11n-spreadsheet.js';
 
 const range = (row = 0, col = 0, lastRow = row, lastCol = col) => ({
@@ -137,6 +138,40 @@ describe('host validation rules', () => {
     expect(raw('1:0')).toBe('');
   });
 
+  it('matches pasted choices exactly before normalizing Turkish numbers', async () => {
+    el.locale = 'tr-TR';
+    el.validationRules = [
+      { sheet, range: range(), type: 'list', values: ['1,5', '1.5'] },
+      { sheet, range: range(0, 1), type: 'list', values: ['1,5'] },
+      { sheet, range: range(0, 2), type: 'list', values: ['1.5'] },
+      { sheet, range: range(0, 3), type: 'number', min: 1.5 },
+    ];
+    const errors: ValidationErrorDetail[] = [];
+    el.addEventListener('validation-error', e => errors.push((e as CustomEvent).detail));
+    await paste('1,5\t1,5\t1,5\t1,5');
+    expect(el.getShownText('0:0')).toBe('1,5');
+    expect(raw('0:1')).toBe('1,5');
+    expect(raw('0:2')).toBe('');
+    expect(errors[0].errors[0]).toMatchObject({ cellId: '0:2', value: '1,5' });
+    expect(raw('0:3')).toBe('1.5');
+  });
+
+  it.each(['TSV', 'HTML'])('uses each transposed %s destination to decide whether to read a label or number', async kind => {
+    el.locale = 'tr-TR';
+    el.validationRules = [
+      { sheet, range: range(2, 1), type: 'list', values: ['1,5'] },
+      { sheet, range: range(2, 2), type: 'number', max: 2 },
+    ];
+    el.goTo('B3');
+    const html = '<table><tr><td x:num="1.5">1,5</td></tr><tr><td x:num="1.5">1,5</td></tr></table>';
+    const item = { types: ['text/html'], getType: async () => ({ text: async () => html }) };
+    const clipboard = kind === 'HTML' ? { read: async () => [item] } : { readText: async () => '1,5\n1,5' };
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
+    await el.paste({ transpose: true, mode: 'values' });
+    expect(raw('2:1')).toBe('1,5');
+    expect(raw('2:2')).toBe('1.5');
+  });
+
   it('skips invalid fill destinations, leaving them out of undo and before-change', async () => {
     el.validationRules = [
       { sheet, range: range(1, 0), type: 'number', min: 10 },
@@ -176,6 +211,20 @@ describe('host validation rules', () => {
     expect(log()).toContain('at most 3');
   });
 
+  it('validates the Ctrl+Enter origin once and shifts formulas only for non-choice targets', async () => {
+    el.validationRules = [{ sheet, range: range(0, 1), type: 'list', values: ['=A2', '=B2'] }];
+    const validate = vi.fn(() => null);
+    el.validateCell = validate;
+    el.goTo('A1:C1');
+    await el.updateComplete;
+    await press('F2');
+    editor().value = '=A2';
+    editor().dispatchEvent(new Event('input', { bubbles: true }));
+    await press('Enter', { ctrlKey: true }, editor());
+    expect(el.getShownText('0:1')).toBe('=A2');
+    expect(validate.mock.calls).toEqual([['0:0', '=A2'], ['0:1', '="=A2"'], ['0:2', '=C2']]);
+  });
+
   it('follows a sheet through renames and keeps rules out of saved workbooks', async () => {
     const before = el.getWorkbook();
     el.validationRules = [{ sheet, range: range(), type: 'list', values: ['One'] }];
@@ -202,6 +251,18 @@ describe('host validation rules', () => {
     ];
     for (const rule of bad) expect(() => { el.validationRules = [rule]; }).toThrow(RangeError);
     expect(el.validationRules[0]).toMatchObject({ min: 0 });
+  });
+
+  it('checks the stored length of choice labels including escaped quotes and the literal wrapper', () => {
+    const { formulaLength, rawValueLength } = DEFAULT_WORKBOOK_LIMITS;
+    const label = '="' + 'x'.repeat(formulaLength - 6);
+    const set = (value: string) => {
+      el.validationRules = [{ sheet, range: range(), type: 'list', values: [value] }];
+    };
+    expect(() => set(label)).not.toThrow();
+    expect(() => set(label + 'x')).toThrow(RangeError);
+    expect(() => set('x'.repeat(rawValueLength))).not.toThrow();
+    expect(() => set('x'.repeat(rawValueLength + 1))).toThrow(RangeError);
   });
 });
 

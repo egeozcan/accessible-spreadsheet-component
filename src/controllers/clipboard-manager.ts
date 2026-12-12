@@ -88,6 +88,8 @@ export class ClipboardManager {
    * locale (null: as it is). Excel's `x:num` is used when present.
    */
   readExternal: ((text: string) => string) | null = null;
+  /** Targets that take the exact external label, before number and formula conversion. */
+  preserveText: ((key: string) => boolean) | null = null;
 
   /**
    * Copy the selected range to the system clipboard.
@@ -242,7 +244,16 @@ export class ClipboardManager {
         if (item.types.includes('text/html')) {
           const blob = await item.getType('text/html');
           const htmlText = await blob.text();
-          const parsed = this.parseHTMLTableWithFormat(htmlText, options.values);
+          const preserve = this.preserveText;
+          // HTML parsing sees source coordinates. Text handling depends on
+          // the destination after transposition and skipping filtered rows.
+          const parsed = this.parseHTMLTableWithFormat(
+            htmlText,
+            options.values,
+            preserve
+              ? (r, c) => preserve(cellKey(toRow(options.transpose ? c : r), targetCol + (options.transpose ? r : c)))
+              : undefined
+          );
           if (parsed) {
             const rows = options.transpose ? transposeRows(parsed, () => ({ value: '' })) : parsed;
             return this._applyParsedRowsWithFormat(rows, targetCol, maxRows, maxCols, toRow);
@@ -261,12 +272,7 @@ export class ClipboardManager {
       return null;
     }
 
-    if (options.transpose) {
-      const read = this.readExternal ?? ((value: string) => value);
-      const rows = parseDelimited(text, '\t').map((r) => r.map((value) => ({ value: read(value) })));
-      return this._applyParsedRowsWithFormat(transposeRows(rows, () => ({ value: '' })), targetCol, maxRows, maxCols, toRow);
-    }
-    return this.parseTSV(text, targetRow, targetCol, maxRows, maxCols, toRow);
+    return this.parseTSV(text, targetRow, targetCol, maxRows, maxCols, toRow, options.transpose);
   }
 
   /**
@@ -334,7 +340,8 @@ export class ClipboardManager {
    */
   parseHTMLTableWithFormat(
     html: string,
-    values = false
+    values = false,
+    preserveText?: (row: number, col: number) => boolean
   ): Array<Array<{ value: string; format?: CellFormat }>> | null {
     const parser = new DOMParser();
     const doc = parser.parseFromString(html, 'text/html');
@@ -356,13 +363,15 @@ export class ClipboardManager {
 
         // data-raw holds the cell's formula; pasting values takes the shown text instead
         const raw = el.getAttribute('data-raw');
-        const text = (el.textContent ?? '').trim();
+        const label = el.textContent ?? '';
+        const exact = preserveText?.(r, col);
+        const text = exact ? label : label.trim();
         // data-spilled marks a value its (also copied) formula spills again; only a values paste writes it
         const spilled = el.hasAttribute('data-spilled') && !values;
         // data-value is the unformatted value behind a formula or a spilled cell
         const computed = el.getAttribute('data-value');
         let plain = computed ?? text;
-        if (computed === null && this.readExternal) {
+        if (computed === null && this.readExternal && !exact) {
           // From outside, in the reader's locale; Excel writes the number behind the text in x:num
           const xNum = el.getAttribute('x:num');
           plain = xNum && Number.isFinite(Number(xNum)) ? String(Number(xNum)) : this.readExternal(text);
@@ -443,6 +452,7 @@ export class ClipboardManager {
    * @param maxRows - Grid row count (for bounds clamping)
    * @param maxCols - Grid column count (for bounds clamping)
    * @param rowFor - The grid row the `i`-th pasted row goes to, or -1 to drop it
+   * @param transpose - Swap rows and columns before mapping and reading each target
    * @returns Array of cell updates with keys and values
    */
   parseTSV(
@@ -451,9 +461,11 @@ export class ClipboardManager {
     targetCol: number,
     maxRows: number,
     maxCols: number,
-    rowFor: RowMapper = (i) => targetRow + i
+    rowFor: RowMapper = (i) => targetRow + i,
+    transpose = false
   ): Array<{ id: string; value: string }> {
-    const rows = parseDelimited(text, '\t');
+    const parsed = parseDelimited(text, '\t');
+    const rows = transpose ? transposeRows(parsed, () => '') : parsed;
     const updates: Array<{ id: string; value: string }> = [];
 
     for (let r = 0; r < rows.length; r++) {
@@ -462,7 +474,9 @@ export class ClipboardManager {
       for (let c = 0; c < cells.length; c++) {
         const col = targetCol + c;
         if (row >= 0 && row < maxRows && col < maxCols) {
-          updates.push({ id: cellKey(row, col), value: this.readExternal ? this.readExternal(cells[c]) : cells[c] });
+          const id = cellKey(row, col);
+          const value = this.readExternal && !this.preserveText?.(id) ? this.readExternal(cells[c]) : cells[c];
+          updates.push({ id, value });
         }
       }
     }
