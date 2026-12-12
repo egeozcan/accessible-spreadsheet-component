@@ -1,5 +1,6 @@
 import { LitElement, html, css, nothing, svg } from 'lit';
 import { customElement, property, state, query } from 'lit/decorators.js';
+import { keyed } from 'lit/directives/keyed.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { inlineStyle } from './directives/inline-style.js';
 import {
@@ -569,6 +570,10 @@ export class Y11nSpreadsheet extends LitElement {
   private _structureProtected = false;
   /** Accessible label for the grid. Default: 'Spreadsheet' */
   @property({ type: String, attribute: 'grid-label' }) gridLabel = 'Spreadsheet';
+  /** Zero-based row containing column headings for Alt+Shift+H. */
+  @property({ type: Number, attribute: 'header-row' }) headerRow: number | null = null;
+  /** Zero-based column containing row labels for Alt+Shift+H. */
+  @property({ type: Number, attribute: 'label-column' }) labelColumn: number | null = null;
   /** Record of custom formula functions to register, keyed by name. */
   @property({ attribute: false }) functions: Record<string, FormulaFunction> = {};
   /**
@@ -649,6 +654,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Screen reader announcement text for mode changes */
   @state() private _modeAnnouncement = '';
+  @state() private _contextRequest = 0;
 
   /** Message from `validateCell` for the value in the editor, shown below it */
   @state() private _validationMessage = '';
@@ -4579,6 +4585,28 @@ export class Y11nSpreadsheet extends LitElement {
    */
   announce(message: string): void {
     this._modeAnnouncement = message;
+  }
+
+  /** Announce the active cell with its configured headings, even when they are offscreen. */
+  announceCellContext(): void {
+    const { row, col } = this._selection.activeCell;
+    const { headerRow, labelColumn } = this;
+    const labels = new Set<string>();
+    const value = this._getCellDisplay(row, col);
+    const addLabel = (label: string) => {
+      const text = label.trim();
+      if (text && text !== value.trim()) labels.add(text);
+    };
+    if (headerRow !== null && Number.isInteger(headerRow) && headerRow >= 0 && headerRow < this.rows && headerRow !== row) {
+      addLabel(this._getCellDisplay(headerRow, col));
+    }
+    if (labelColumn !== null && Number.isInteger(labelColumn) && labelColumn >= 0 && labelColumn < this.cols && labelColumn !== col) {
+      addLabel(this._getCellDisplay(row, labelColumn));
+    }
+    const ref = [this._getActiveCellRef(), ...labels].join(', ');
+    // A repeated request must update the live region even if the text is unchanged.
+    this._contextRequest++;
+    this.announce(value ? this._t('cellValue', { ref, value }) : ref);
   }
 
   /**
@@ -9468,6 +9496,7 @@ export class Y11nSpreadsheet extends LitElement {
    * - Ctrl+; / Ctrl+Shift+;: enter today's date / the current time
    * - Ctrl+' / Ctrl+Shift+': edit with the formula / value of the cell above
    * - Ctrl+Shift+1/3/4/5/`: number, date, currency, percent, general format
+   * - Alt+Shift+H: announce the active cell with row and column headings
    * - Alt+Shift+S: announce the selection's Sum, Average and Count
    * - Ctrl+Alt+V: open Paste Special
    * - Alt+Shift+C: open the conditional-format rule manager
@@ -9477,6 +9506,10 @@ export class Y11nSpreadsheet extends LitElement {
     const alt = e.altKey;
     if (alt && !ctrl && !shift && e.code === 'Equal') {
       this._autoSum();
+      return true;
+    }
+    if (alt && shift && !ctrl && e.code === 'KeyH') {
+      this.announceCellContext();
       return true;
     }
     if (alt && shift && !ctrl && e.code === 'KeyS') {
@@ -12156,7 +12189,7 @@ export class Y11nSpreadsheet extends LitElement {
           ${this._getAnnouncement(activeCell)}
         </div>
         <div class="sr-only" role="log" aria-live="assertive" aria-atomic="true">
-          ${this._modeAnnouncement}
+          ${keyed(this._contextRequest, this._modeAnnouncement)}
         </div>
         <div class="ls-remote-live" aria-live="polite" aria-atomic="true" data-remote-announcements>
           ${this._remoteAnnouncement}

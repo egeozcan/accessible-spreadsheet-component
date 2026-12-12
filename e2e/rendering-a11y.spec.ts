@@ -84,6 +84,27 @@ test.describe('Rendering & Accessibility', () => {
     await expect(rows.nth(1)).toHaveAttribute('aria-rowindex', '2');
   });
 
+  test('Alt+Shift+H reads offscreen table headings without moving focus', async ({ spreadsheet }) => {
+    await spreadsheet.setData({
+      '0:25': { rawValue: 'Total', displayValue: 'Total', type: 'text' },
+      '49:0': { rawValue: 'Widget A', displayValue: 'Widget A', type: 'text' },
+      '49:25': { rawValue: '59', displayValue: '59', type: 'number' },
+    });
+    await spreadsheet.host.evaluate((el) => {
+      el.setAttribute('header-row', '0');
+      el.setAttribute('label-column', '0');
+    });
+    await spreadsheet.clickCell(0, 0);
+    await spreadsheet.cell(0, 0).press('Control+End');
+    const cell = spreadsheet.cell(49, 25);
+    await expect(cell).toBeFocused();
+    await expect(spreadsheet.cell(0, 25)).toHaveCount(0);
+    await expect(spreadsheet.cell(49, 0)).toHaveCount(0);
+    await cell.press('Alt+Shift+h');
+    await expect(spreadsheet.shadow('[role="log"]')).toHaveText('Z50, Total, Widget A: 59');
+    await expect(cell).toBeFocused();
+  });
+
   test('has a live region for screen reader announcements', async ({ spreadsheet }) => {
     const liveRegion = spreadsheet.liveRegion;
     await expect(liveRegion).toHaveAttribute('aria-live', 'polite');

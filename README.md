@@ -102,6 +102,8 @@ sheet.setData(data);
 | `strings` | - | `SpreadsheetStringsOverride` | - | Messages to replace, by part, over the locale's own |
 | `collaborative` | `collaborative` | `boolean` | `false` | The user's sequenced actions (rows, columns, sorts, their undo, sheets, names) are proposals the server confirms (see [Collaboration](#collaboration-operations)) |
 | `calcLocale` | `calc-locale` | `string` | `'en-US'` | The workbook's calculation locale: how formulas turn text into numbers and numbers into text. Stored in the workbook, the same for every reader |
+| `headerRow` | `header-row` | `number` | unset | Zero-based row containing column headings for Alt+Shift+H |
+| `labelColumn` | `label-column` | `number` | unset | Zero-based column containing row labels for Alt+Shift+H |
 | `sheetTabs` | `sheet-tabs` | `boolean` | `false` | Show the sheet tabs even with a single sheet, so users can add sheets. With more than one sheet the tabs always show (see [Multiple sheets](#multiple-sheets)) |
 | `sheets` | - | `string[]` (read-only) | `['Sheet1']` | Names of the sheets, in tab order |
 | `activeSheet` | - | `string` | `'Sheet1'` | Name of the sheet being shown. Assign a sheet's name to show it |
@@ -165,6 +167,11 @@ sheet.canRedo
 
 // A message for screen readers, through the grid's live region
 sheet.announce('Saved')
+
+// Read the active cell with table labels, even if the labels have scrolled out of view
+sheet.headerRow = 0     // column headings in the first row
+sheet.labelColumn = 0   // row labels in column A
+sheet.announceCellContext() // e.g. "D42, Total, Widget A: $59.90"
 
 // Move the keyboard focus to the active cell (or to the editor while a cell is being edited)
 sheet.focus()
@@ -1142,6 +1149,7 @@ y11n-spreadsheet::part(editor) {
 | Ctrl + ; / Ctrl + Shift + ; | Enter today's date / the current time (inserted at the caret while editing) |
 | Ctrl + ' / Ctrl + Shift + ' | Edit with the formula / the value of the cell above |
 | Ctrl + Shift + 1 / 3 / 4 / 5 / ` | Number (2 decimals, separators) / date / currency / percent / general format |
+| Alt + Shift + H | Read the active cell with the headings from `headerRow` and `labelColumn`. The grid uses the same optional row and column indexes on every sheet. Empty or repeated labels are skipped. Normal navigation stays concise. |
 | Alt + Shift + S | Announce the Sum, Average and Count of the selection |
 | Ctrl/Cmd + D | Fill down (copy the top row of the selection into the rest) |
 | Ctrl/Cmd + R | Fill right (copy the left column of the selection into the rest) |

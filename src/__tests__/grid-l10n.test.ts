@@ -64,6 +64,49 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
+describe('active cell context', () => {
+  it('can repeat the same announcement and skips empty, duplicate and out-of-bounds labels', async () => {
+    const el = await createSpreadsheet(() => {});
+    el.goTo('B2');
+    el.announceCellContext();
+    await el.updateComplete;
+    expect(log(el)).toBe('B2: 1234.5');
+    el.headerRow = 0;
+    el.labelColumn = 0;
+    el.fromCSV('Ad,Name\nName');
+    el.announceCellContext();
+    await el.updateComplete;
+    expect(log(el)).toBe('B2, Name: 1234.5');
+    const changes: MutationRecord[] = [];
+    const observer = new MutationObserver((batch) => changes.push(...batch));
+    observer.observe(shadow(el).querySelector('[role="log"]')!, { childList: true, subtree: true, characterData: true });
+    el.announceCellContext();
+    await el.updateComplete;
+    observer.disconnect();
+    expect(changes.length).toBeGreaterThan(0);
+    el.labelColumn = 99;
+    el.headerRow = 5;
+    el.announceCellContext();
+    await el.updateComplete;
+    expect(log(el)).toBe('B2: 1234.5');
+  });
+
+  it('reads the current labels after a sort, filter and freeze', async () => {
+    const el = await createSpreadsheet((e) => {
+      e.headerRow = 0;
+      e.labelColumn = 0;
+    });
+    const range = { start: { row: 0, col: 0 }, end: { row: 3, col: 1 } };
+    el.sort(range, { col: 1, direction: 'ascending' }, { hasHeader: true });
+    el.setFilter(range, [{ col: 0, values: ['Cem'] }]);
+    el.freezePanes(1, 1);
+    el.goTo('B2');
+    el.announceCellContext();
+    await el.updateComplete;
+    expect(log(el)).toBe('B2, Tutar, Cem: 7');
+  });
+});
+
 describe('a grid with locale tr', () => {
   it('announces the active cell and the selection in Turkish', async () => {
     const el = await createSpreadsheet((e) => (e.locale = 'tr'));
@@ -75,6 +118,22 @@ describe('a grid with locale tr', () => {
     expect(status(el)).toBe('B3: 20, 2 satır, 2 sütun seçili');
     await goTo(el, 1, 2);
     expect(status(el)).toMatch(/^C2: .*, 3 öğeli liste\. Değerleri göstermek için Alt\+Down$/);
+  });
+
+  it('reads label text on demand without changing focus, selection or normal announcements', async () => {
+    const el = await createSpreadsheet((e) => {
+      e.locale = 'tr';
+      e.headerRow = 0;
+      e.labelColumn = 0;
+      e.readOnly = true;
+    });
+    await goTo(el, 1, 1);
+    const selection = el.getSelection();
+    const shortcut = { altKey: true, shiftKey: true, code: 'KeyH' };
+    await press(el, 'H', shortcut);
+    expect(log(el)).toBe('B2, Tutar, Ayşe: 1234,5');
+    expect(status(el)).toBe('B2: 1234,5');
+    expect(el.getSelection()).toEqual(selection);
   });
 
   it('announces editing and committing in Turkish', async () => {
