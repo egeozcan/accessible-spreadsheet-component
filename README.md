@@ -958,7 +958,7 @@ Formulas start with `=`. A formula is parsed once into a syntax tree and evaluat
 
 | Category | Functions |
 |----------|-----------|
-| Aggregates | `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `PRODUCT`, `MEDIAN`, `SUMPRODUCT` |
+| Aggregates | `SUM`, `SUBTOTAL`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `PRODUCT`, `MEDIAN`, `SUMPRODUCT` |
 | Statistics | `STDEV`, `STDEV.S`, `STDEV.P`, `VAR`, `VAR.S`, `VAR.P` |
 | Conditional aggregates | `SUMIF`, `COUNTIF`, `AVERAGEIF`, `SUMIFS`, `COUNTIFS`, `AVERAGEIFS` |
 | Logic | `IF`, `IFS`, `IFERROR`, `IFNA`, `AND`, `OR`, `NOT`, `TRUE`, `FALSE` |
@@ -976,6 +976,10 @@ Formulas start with `=`. A formula is parsed once into a syntax tree and evaluat
 The functions take their arguments in Excel's order. Omitted arguments use their defaults, e.g. `=XLOOKUP(75, A1:A9, B1:B9, , -1)`. Criteria in `SUMIF`/`COUNTIF`/`AVERAGEIF` and the `*IFS` functions accept operators (`">5"`, `"<>x"`) and wildcards (`*`, `?`, `~` to escape). `XLOOKUP` supports match modes `0`, `-1`, `1` (not wildcard mode `2`) and search modes `1`/`-1`, as does `XMATCH`. `XLOOKUP` returns a single value, or the whole matching row (or column) when the return range has several columns (or rows).
 
 Text that is compared ignoring case (`=` and `<>`, lookups, criteria, wildcards, `SEARCH`, `UNIQUE`, `SORT`, `SWITCH`, conditional formats, and sheet and name lookups) is compared the same way in every browser locale, and Turkish `İ` counts as `i`: `="İSTANBUL"="istanbul"` is `TRUE`, and `"İst*"` matches `istanbul`. The dotless `ı` is a letter of its own, so `"ISTANBUL"="ıstanbul"` is `FALSE`. `EXACT` and `FIND` stay case-sensitive, and `LOWER` and `UPPER` don't depend on the locale either (`LOWER("İ")` is `i` with a combining dot). The fold is exported as `foldCase(text)`.
+
+**Filtered totals.** `SUBTOTAL` skips rows hidden by a [filter](#filters) on the referenced sheet and cells whose formulas call `SUBTOTAL`. With 10, 20 and 30 in B2:B4, put `=SUBTOTAL(9,B2:B4)` in B5 and `=SUBTOTAL(109,B2:B5)` in B6. Both show 60, then 40 when you filter out 20. `=SUM(B2:B4)` stays at 60. Codes 1–11 and 101–111 behave alike because the grid only hides rows through filters.
+
+Each co-editor sees totals for their own filter. Changing, reapplying, undoing or removing a filter updates dependent formulas without sending a collaboration transaction. `HeadlessWorkbook.load()` and `renderWorkbook()` apply the saved criteria to the formatted values on load. With no saved filter, every row counts. Like grid edits, `setSheetCells()` keeps that row visibility until the next load. For a standalone `FormulaEngine`, supply `filteredRows(sheetName)` as an option returning a set of zero-based hidden row indices, then call `engine.recalculateFilters(['Data'])` when the filter on Data changes.
 
 **Arrays.** Operators and single-value functions work element by element on ranges and arrays, and a result that is an array spills (see [Dynamic arrays](#dynamic-arrays)): `=A1:A3*2`, `=IF(A1:A3>1, "yes", "no")`, `=SUMPRODUCT((A1:A3>1)*A1:A3)`. `HAS`, `HASANY`, `HASALL` and `FLATTEN` are described under [Lists and arrays in cells](#lists-and-arrays-in-cells).
 

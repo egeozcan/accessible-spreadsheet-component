@@ -1,6 +1,6 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
-import { FormulaEngine } from '../formula-engine.js';
+import { describe, expect, it, vi } from 'vitest';
+import { EvalTimeoutError, FormulaEngine } from '../formula-engine.js';
 import { HeadlessWorkbook, renderWorkbook } from '../headless.js';
 import { applyDisplay, displayText, plainNumber, prepareCells } from '../display.js';
 import type { Workbook } from '../workbook.js';
@@ -81,6 +81,82 @@ describe('FormulaEngine options and typed values', () => {
   });
 });
 
+describe('SUBTOTAL reference reads', () => {
+  it('keeps subtotal and ordinary reads of the same range separate, including errors and a changed nested formula', () => {
+    const hidden = new Set([1]);
+    const engine = new FormulaEngine({ filteredRows: () => hidden });
+    const data = grid({
+      '0:0': '3', '1:0': '=1/0', '2:0': '=SUBTOTAL(9,A1)',
+      '0:1': '=SUM(A1:A3)', '1:1': '=SUBTOTAL(109,A1:A3)', '2:1': '=SUBTOTAL(103,A1:A3)',
+    });
+    engine.setData(data);
+    engine.recalculate();
+    expect(engine.cellValue('0:1')).toEqual({ error: '#DIV/0!' });
+    expect(engine.cellValue('1:1')).toBe(3);
+    expect(engine.cellValue('2:1')).toBe(1);
+    data.get('2:0')!.rawValue = '=A1';
+    engine.recalculateAffected(['2:0']);
+    expect(engine.cellValue('1:1')).toBe(6);
+    hidden.clear();
+    engine.recalculateFilters(['Sheet1']);
+    expect(engine.cellValue('1:1')).toEqual({ error: '#DIV/0!' });
+    expect(engine.cellValue('2:1')).toBe(3);
+  });
+
+  it('keeps a self-reference circular even if an earlier subtotal skipped that cell', () => {
+    const engine = new FormulaEngine();
+    engine.setData(grid({ '0:1': '=SUBTOTAL(9,A1:A2)', '0:0': '=SUBTOTAL(9,A1:A2)', '1:0': '3' }));
+    engine.recalculate();
+    expect(engine.cellValue('0:1')).toBe(3);
+    expect(engine.cellValue('0:0')).toEqual({ error: '#CIRC!' });
+  });
+
+  it('reads the visible part of a spill even when its anchor is filtered before the first commit', () => {
+    const engine = new FormulaEngine({ filteredRows: () => new Set([1]) });
+    engine.setData(grid({ '1:0': '=SEQUENCE(3)' }));
+    expect(engine.evaluateValue('=SUBTOTAL(9,A2:A4)')).toBe(5);
+    expect(engine.evaluateValue('=SUBTOTAL(9,A2#)')).toBe(5);
+  });
+
+  it('updates spilled results and their readers without rolling volatile inputs again', () => {
+    const hidden = new Set<number>();
+    const engine = new FormulaEngine({ filteredRows: () => hidden });
+    let calls = 0;
+    engine.registerFunction('TICK', () => ++calls, { volatile: true });
+    engine.setData(grid({
+      '0:0': '=TICK()', '1:0': '2', '2:0': '3',
+      '0:1': '=SUBTOTAL({9;2},A1:A3)', '0:2': '=B2*10',
+    }));
+    engine.recalculate();
+    expect(engine.cellValue('0:2')).toBe(30);
+    hidden.add(1);
+    engine.recalculateFilters(['Sheet1']);
+    expect(calls).toBe(1);
+    expect(engine.cellValue('0:1')).toBe(4);
+    expect(engine.cellValue('0:2')).toBe(20);
+  });
+
+  it('uses the original deadline for the saved-filter pass', () => {
+    const wb = book();
+    const sheet = wb.sheets[0];
+    sheet.filter = {
+      range: { start: { row: 0, col: 0 }, end: { row: 1, col: 0 } },
+      columns: [{ col: 0, values: [] }],
+    };
+    sheet.cells['3:0'] = { rawValue: '=SUBTOTAL(9,A1:A2)+TICK()' };
+    let expired = false;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => expired ? 2 : 0);
+    try {
+      expect(() => HeadlessWorkbook.load(wb, {
+        functions: { TICK: () => { expired = true; return 0; } },
+        deadline: 1,
+      })).toThrow(EvalTimeoutError);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
 describe('display.ts', () => {
   it('formats number cells, formulas and spilled values alike', () => {
     const engine = new FormulaEngine();
@@ -113,6 +189,19 @@ describe('display.ts', () => {
 });
 
 describe('HeadlessWorkbook', () => {
+  it('takes its filter snapshot from the supplied local rows and keeps it when values change', () => {
+    const wb = book();
+    wb.sheets[1].filter = {
+      range: { start: { row: 0, col: 0 }, end: { row: 2, col: 0 } },
+      columns: [{ col: 0, values: ['2'] }],
+    };
+    wb.sheets[2].cells['0:0'].rawValue = '=SUBTOTAL(9,Rows!A:A)';
+    const loaded = HeadlessWorkbook.load(wb, { sheetCells: { s2: grid({ '1:0': '1', '2:0': '2' }) } });
+    expect(loaded.cell('s3', 'A1')?.value).toBe(2);
+    loaded.setSheetCells('s2', grid({ '1:0': '2', '2:0': '9' }));
+    expect(loaded.cell('s3', 'A1')?.value).toBe(9);
+  });
+
   it('fills local sheets from sheetCells and recomputes when they change', () => {
     const wb = HeadlessWorkbook.load(book(), {
       sheetCells: { s2: { '0:0': { rawValue: '1' }, '1:0': { rawValue: '2' } } },

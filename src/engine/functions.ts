@@ -55,7 +55,8 @@ export class ArgumentError {
  * `v` single value, blank as undefined and errors as their code ·
  * `a` array or value as is (a blank cell as 0) · `b` like `a`, but a blank
  * cell stays undefined · `r` reference as is · `x` like `a`, but an
- * error in the argument is captured as an `ArgumentError`.
+ * error in the argument is captured as an `ArgumentError` · `s` like `b`,
+ * but reads references without filtered rows or nested SUBTOTAL cells.
  * Arrays given for `n`/`t`/`v` arguments call the function per element.
  */
 export interface Registrar {

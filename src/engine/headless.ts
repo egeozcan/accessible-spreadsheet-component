@@ -23,6 +23,7 @@ import {
 import { sheetSizeFor } from '../utils/cells.js';
 import { parseA1Range } from '../utils/conditional-format.js';
 import { applyDisplay, prepareCells } from './display.js';
+import { filteredRows } from './filter.js';
 import { FormulaEngine } from './formula-engine.js';
 import { type WorkbookCell, type WorkbookLimits, cellEntries, parseWorkbook } from './workbook.js';
 
@@ -111,7 +112,11 @@ export class HeadlessWorkbook {
    */
   static load(json: unknown, options: HeadlessLoadOptions = {}): HeadlessWorkbook {
     const workbook = parseWorkbook(json, options.limits);
-    const engine = new FormulaEngine({ now: options.now, calcLocale: workbook.calcLocale, deadline: options.deadline });
+    const hidden = new Map<string, Set<number>>();
+    const engine = new FormulaEngine({
+      now: options.now, calcLocale: workbook.calcLocale, deadline: options.deadline,
+      filteredRows: (name) => hidden.get(name),
+    });
     for (const [name, entry] of Object.entries(options.functions ?? {})) {
       if (typeof entry === 'function') engine.registerFunction(name, entry);
       else engine.registerFunction(name, entry.fn, entry.options);
@@ -139,6 +144,15 @@ export class HeadlessWorkbook {
       sheets.map(({ id, name, rows, cols }) => ({ id, name, rows, cols }))
     );
     book._recalculate();
+    // Like a grid load, apply the saved criteria once, after formulas and formats are ready.
+    workbook.sheets.forEach(({ filter }, i) => {
+      if (!filter) return;
+      const { name, data, rows } = sheets[i];
+      const criteria = new Map(filter.columns.map((c) => [c.col, new Set(c.values)]));
+      const excluded = filteredRows(data, rows, filter.range, criteria);
+      if (excluded.size) hidden.set(name, excluded);
+    });
+    if (hidden.size && engine.recalculateFilters([...hidden.keys()])) book._applyChangedDisplay();
     return book;
   }
 

@@ -726,10 +726,10 @@ export function registerMathBuiltins(reg: Registrar): void {
 
   // ─── SUBTOTAL and AGGREGATE ──────────────────────────
 
-  // SUBTOTAL: 1-11 and 101-111 are the same here; no row is hidden by hand, so nothing is skipped.
+  // Both sets of codes skip filtered rows. There is no separate manual row hiding.
   def(
     'SUBTOTAL',
-    'nb',
+    'ns',
     (_ctx, functionNum, ...args) => {
       const fn = Math.trunc(toNumber(functionNum));
       if (!((fn >= 1 && fn <= 11) || (fn >= 101 && fn <= 111))) throw new Error('#VALUE!');

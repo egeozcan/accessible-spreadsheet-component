@@ -165,7 +165,7 @@ interface CellResult {
   volatile?: boolean;
 }
 
-type ArgKind = 'n' | 't' | 'v' | 'a' | 'b' | 'r' | 'x';
+type ArgKind = 'n' | 't' | 'v' | 'a' | 'b' | 'r' | 'x' | 's';
 
 interface FunctionEntry {
   fn?: FormulaFunction;
@@ -430,7 +430,7 @@ interface DefinedName {
  */
 interface Pass {
   mode: 'pure' | 'root' | 'commit';
-  /** pure: read formula cells from their cached results (volatile ones too) instead of computing them */
+  /** Read unchanged formula cells from the last commit, including volatile ones. */
   committed: boolean;
   memo: Map<number, CellResult>;
   /** Values of ranges read in this pass, grouped by sheet id for targeted spill invalidation */
@@ -466,6 +466,7 @@ interface Pass {
   pureSpills: Array<{ anchor: number; rows: number; cols: number }>;
 }
 
+const SUBTOTAL = new Set(['SUBTOTAL']);
 const COMPARISONS = new Set(['=', '<>', '<', '>', '<=', '>=']);
 
 /** Stands in for the sheet of a defined name whose sheet was removed: references without a sheet name are #REF! on it. */
@@ -530,6 +531,8 @@ export interface FormulaEngineOptions {
    * evaluation aborts with `EvalTimeoutError`.
    */
   deadline?: number;
+  /** Zero-based rows excluded by the filter on the named sheet. Call `recalculateFilters` after a change. */
+  filteredRows?: (sheet: string) => ReadonlySet<number> | undefined;
 }
 
 /** A sheet as `FormulaEngine.replaceSheets()` takes it. */
@@ -567,6 +570,9 @@ export class FormulaEngine {
   private _rangeNodes: Map<number, RangeNodeIndex> = new Map();
   /** The cell whose dependencies are being recorded */
   private _tracking: number | null = null;
+  private readonly _filteredRows: FormulaEngineOptions['filteredRows'];
+  /** Formula cell → sheets whose row visibility it reads through SUBTOTAL. */
+  private _filterReaders = new Map<number, Set<number>>();
 
   /** Results of formula cells, valid for the formula text they were computed from */
   private _results: Map<number, CellResult> = new Map();
@@ -606,8 +612,8 @@ export class FormulaEngine {
   private _busySpilling = new Set<number>();
 
   /**
-   * Cells whose display value changed in the last `recalculate()` /
-   * `recalculateAffected()`, by sheet name. Includes cells that started or
+   * Cells whose display value changed in the last recalculation,
+   * by sheet name. Includes cells that started or
    * stopped showing a spilled value.
    */
   changes: Map<string, Set<string>> = new Map();
@@ -620,6 +626,7 @@ export class FormulaEngine {
   constructor(options: FormulaEngineOptions = {}) {
     this._conventions = calcConventionsFor(options.calcLocale);
     this._deadline = options.deadline ?? null;
+    this._filteredRows = options.filteredRows;
     this._active = this._createSheet('Sheet1', new Map());
     this._registerBuiltins(options.now);
     this._builtinFunctionNames = new Set(this._functions.keys());
@@ -1030,6 +1037,7 @@ export class FormulaEngine {
     this._sheetResults.clear();
     this._volatileCells.clear();
     this._wholeReaders.clear();
+    this._filterReaders.clear();
     this._reach = null;
     this._ghosts.clear();
     this._spills.clear();
@@ -1373,6 +1381,43 @@ export class FormulaEngine {
       this._runCommit(pass, this._closure(roots));
       return this._finishCommit(pass, s);
     });
+  }
+
+  /**
+   * Recompute formulas that read the given sheets' filters, and their dependents.
+   * Keep the values (including volatile inputs) on which the filters were based.
+   * Returns whether a recalculation ran. See `changes` for the changed cells.
+   */
+  recalculateFilters(sheets: string[]): boolean {
+    const changed = new Set(sheets.map((name) => this._sheet(name).id));
+    // A previous timeout may have left a formula without its dependencies or its spill.
+    // During a load the original deadline still applies to the filter pass.
+    if (this._busyCells.size && !this._timedOut) {
+      this.recalculate();
+      return true;
+    }
+    const roots: number[] = [];
+    for (const [id, sources] of this._filterReaders) {
+      for (const sheet of sources) {
+        if (changed.has(sheet)) {
+          roots.push(id);
+          break;
+        }
+      }
+    }
+    if (!roots.length) {
+      this.changes = new Map();
+      return false;
+    }
+    this._inPass(
+      'commit',
+      (pass) => {
+        this._runCommit(pass, this._closure(roots));
+        this._finishCommit(pass);
+      },
+      true
+    );
+    return true;
   }
 
   /**
@@ -1740,16 +1785,10 @@ export class FormulaEngine {
     const memoized = pass.memo.get(id);
     if (memoized) return memoized;
     if (this._evaluating.has(id)) throw new Error('#CIRC!');
-    if (pass.committed) {
-      // What the last recalculation gave, as the sheet shows it
+    if ((pass.committed || pass.mode === 'commit') && !pass.stale?.has(id)) {
       const cached = this._results.get(id);
-      if (cached && cached.raw === raw) {
-        pass.memo.set(id, cached);
-        return cached;
-      }
-    } else if (pass.mode === 'commit' && !pass.stale?.has(id)) {
-      const cached = this._results.get(id);
-      if (cached && cached.raw === raw && !cached.volatile) {
+      // Filter changes and display reads keep the last committed volatile inputs.
+      if (cached && cached.raw === raw && (pass.committed || !cached.volatile)) {
         pass.memo.set(id, cached);
         return cached;
       }
@@ -1997,6 +2036,7 @@ export class FormulaEngine {
 
   private _clearDeps(id: number): void {
     this._wholeReaders.delete(id);
+    this._filterReaders.delete(id);
     const prec = this._precedents.get(id);
     if (!prec) return;
     for (const dep of prec.cells) {
@@ -2277,10 +2317,22 @@ export class FormulaEngine {
   }
 
   /** The values of a reference to several cells. Errors become error-code values. */
-  private _readRange(ref: RefValue): RangeValue {
+  private _readRange(ref: RefValue, subtotal = false): RangeValue {
     const { sheet, top, left } = ref;
     let { bottom, right } = ref;
     this._trackRange(sheet, top, left, bottom, right);
+    if (subtotal && this._tracking !== null) {
+      let sheets = this._filterReaders.get(this._tracking);
+      if (!sheets) this._filterReaders.set(this._tracking, (sheets = new Set()));
+      sheets.add(sheet.id);
+    }
+    // A different reader may already have cached this range with our subtotal skipped.
+    // Reading ourselves is still circular, regardless of which formula ran first.
+    if (subtotal && this._current !== null && idSheet(this._current) === sheet.id) {
+      const row = idRow(this._current);
+      const col = idCol(this._current);
+      if (row >= top && row <= bottom && col >= left && col <= right) throw new Error('#CIRC!');
+    }
     const pass = this._pass!;
     if (ref.whole) {
       if (this._tracking !== null && pass.mode === 'commit') {
@@ -2288,7 +2340,7 @@ export class FormulaEngine {
       }
       // Seeing how large the result can get: every row and column there is
       if (pass.untrimmed !== null && pass.untrimmed === this._tracking) {
-        return this._readRect(sheet, top, left, bottom, right, pass);
+        return this._readRect(sheet, top, left, bottom, right, pass, subtotal);
       }
       // Whole columns/rows end where the sheet's content ends. Outside a
       // recalculation, a formula read on the way can turn out to spill further
@@ -2297,12 +2349,12 @@ export class FormulaEngine {
         const extent = this._usedExtent(pass, this._current);
         const b = ref.whole === 'cols' ? Math.max(top, Math.min(bottom, extent.rows - 1)) : bottom;
         const r = ref.whole === 'rows' ? Math.max(left, Math.min(right, extent.cols - 1)) : right;
-        const range = this._readRect(sheet, top, left, b, r, pass);
+        const range = this._readRect(sheet, top, left, b, r, pass, subtotal);
         const after = this._usedExtent(pass, this._current);
         if (attempt >= 8 || (after.rows === extent.rows && after.cols === extent.cols)) return range;
       }
     }
-    return this._readRect(sheet, top, left, bottom, right, pass);
+    return this._readRect(sheet, top, left, bottom, right, pass, subtotal);
   }
 
   /**
@@ -2335,8 +2387,23 @@ export class FormulaEngine {
     return { rows, cols };
   }
 
-  private _readRect(sheet: EngineSheet, top: number, left: number, bottom: number, right: number, pass: Pass): RangeValue {
-    const cacheKey = `${top}:${left}:${bottom}:${right}`;
+  /** Match calls in the parsed formula, including wrapped calls but never quoted text. */
+  private _containsSubtotal(raw: string): boolean {
+    // Most formulas do not need parsing here (e.g. after the AST cache has rolled over).
+    if (!/subtotal/i.test(raw)) return false;
+    try {
+      return callsAny(this._parse(raw), SUBTOTAL);
+    } catch {
+      // A malformed formula contributes its usual error.
+      return false;
+    }
+  }
+
+  private _readRect(
+    sheet: EngineSheet, top: number, left: number, bottom: number, right: number, pass: Pass, subtotal: boolean
+  ): RangeValue {
+    // A subtotal sees excluded cells as blanks. Never share that range with SUM or other ordinary reads.
+    const cacheKey = `${subtotal ? 's' : ''}${top}:${left}:${bottom}:${right}`;
     const sheetCache = pass.ranges.get(sheet.id);
     const cached = sheetCache?.get(cacheKey);
     if (cached) return cached.value;
@@ -2350,9 +2417,24 @@ export class FormulaEngine {
     const values: unknown[] = new Array(numRows * numCols).fill(undefined);
     // A cell that is being evaluated reads as #CIRC! here, which is only true for this reader
     let cacheable = true;
+    const hidden = subtotal ? this._filteredRows?.(sheet.name) : undefined;
     let i = 0;
     for (let r = top; r <= bottom; r++) {
       this._checkDeadline();
+      if (hidden?.has(r)) {
+        // Outside a commit, a hidden formula can be the only way to discover
+        // a spill into visible rows. Its own value still stays out of the subtotal.
+        if (pass.mode !== 'commit' && !pass.committed) {
+          for (let c = left; c <= right; c++) {
+            const raw = sheet.data.get(cellKey(r, c))?.rawValue;
+            if (!raw?.startsWith('=') || this._containsSubtotal(raw)) continue;
+            const id = cellId(sheet, r, c);
+            if (!this._evaluating.has(id)) this._pull(id, sheet, r, c, raw);
+          }
+        }
+        i += numCols;
+        continue;
+      }
       for (let c = left; c <= right; c++, i++) {
         const cell = sheet.data.get(cellKey(r, c));
         const raw = cell?.rawValue ?? '';
@@ -2372,6 +2454,7 @@ export class FormulaEngine {
           // Errors become error-code values so functions like COUNTIF can
           // skip them while aggregates like SUM propagate them.
           const id = cellId(sheet, r, c);
+          if (subtotal && this._containsSubtotal(raw)) continue;
           if (this._evaluating.has(id)) {
             values[i] = '#CIRC!';
             cacheable = false;
@@ -2732,8 +2815,10 @@ export class FormulaEngine {
         continue;
       }
       let value: unknown;
-      if (kind === 'r') {
+      if (kind === 'r' || kind === 's') {
         value = this._eval(node, ctx);
+        // Even a single referenced cell has row identity, and may hold a blank or an error.
+        if (kind === 's' && value instanceof RefValue) value = this._readRange(value, true);
       } else if (kind === 'v' || kind === 'x') {
         try {
           value = this._value(node, ctx);
