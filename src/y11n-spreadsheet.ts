@@ -10405,11 +10405,25 @@ export class Y11nSpreadsheet extends LitElement {
     const updates: Array<{ id: string; value: string }> = [];
     const selection = this._snapshotSelection();
 
-    for (const r of this._visibleRowsBetween(range.start.row, range.end.row)) {
-      for (let c = range.start.col; c <= range.end.col; c++) {
-        const key = cellKey(r, c);
-        if (this._internalData.has(key)) {
-          updates.push({ id: key, value: '' });
+    const { start, end } = range;
+    const area = (end.row - start.row + 1) * (end.col - start.col + 1);
+    if (area > this._internalData.size) {
+      // A whole-sheet selection can dwarf the cells that actually exist. Keep
+      // before-change and undo in reading order even for unordered input.
+      const selected: CellCoord[] = [];
+      for (const [key, cell] of this._internalData) {
+        if (cell.rawValue === '') continue;
+        const { row, col } = parseKey(key);
+        if (row < start.row || row > end.row || col < start.col || col > end.col || this._isRowHidden(row)) continue;
+        selected.push({ row, col });
+      }
+      selected.sort((a, b) => a.row - b.row || a.col - b.col);
+      for (const { row, col } of selected) updates.push({ id: cellKey(row, col), value: '' });
+    } else {
+      for (const r of this._visibleRowsBetween(start.row, end.row)) {
+        for (let c = start.col; c <= end.col; c++) {
+          const key = cellKey(r, c);
+          if (this._internalData.has(key)) updates.push({ id: key, value: '' });
         }
       }
     }

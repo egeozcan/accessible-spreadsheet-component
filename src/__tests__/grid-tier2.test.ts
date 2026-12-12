@@ -231,6 +231,34 @@ describe('tier 2 grid features', () => {
     });
   });
 
+  it('clears only editable visible values in a sparse selection, in reading order and with one undo', async () => {
+    const el = await createSpreadsheet(50_000, 100);
+    el.setData(data({
+      '49999:99': 'last', '10:5': 'middle', '2:17': 'right', '2:1': { rawValue: 'left', format: { bold: true } },
+      '5:2': { rawValue: 'locked', readOnly: true }, '1:2': 'hidden', '0:0': 'header', '1:0': 'hide', '2:0': 'show',
+    }));
+    el.setFilter(range(0, 0, 2, 2), [{ col: 0, values: ['show'] }]);
+    el.goTo('B1:CV50000');
+    const changes: string[][] = [];
+    el.addEventListener('before-change', (e) => {
+      const { detail } = e as CustomEvent<BeforeChangeDetail>;
+      changes.push(detail.changes.map((change) => change.cellId));
+      if (changes.length === 1) e.preventDefault();
+    });
+    await press(el, 'Delete');
+    expect(raw(el, '49999:99')).toBe('last');
+    await press(el, 'Backspace');
+    const order = ['2:1', '2:17', '10:5', '49999:99'];
+    expect(changes).toEqual([order, order]);
+    expect(order.map((key) => raw(el, key))).toEqual(['', '', '', '']);
+    expect(el.getCellFormat('2:1')?.bold).toBe(true);
+    expect(raw(el, '1:2')).toBe('hidden');
+    expect(raw(el, '5:2')).toBe('locked');
+    expect(raw(el, '2:0')).toBe('show');
+    el.undo();
+    expect(order.map((key) => raw(el, key))).toEqual(['left', 'right', 'middle', 'last']);
+  });
+
   describe('before-change', () => {
     it('can cancel, rewrite or drop changes, and is not fired for undo', async () => {
       const el = await createSpreadsheet();
