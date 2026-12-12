@@ -652,6 +652,11 @@ export class FormulaEngine {
     return this._timedOut;
   }
 
+  /** Whether a timeout left unfinished formulas that the next recalculation must retry. */
+  get hasBusyCells(): boolean {
+    return this._busyCells.size > 0;
+  }
+
   private _checkDeadline(force = false): void {
     if (this._deadline === null) return;
     // Once passed, every check fails at once: with 'busy' the cells left are not evaluated at all
@@ -2232,7 +2237,7 @@ export class FormulaEngine {
   }
 
   /** The value an empty cell shows because another cell's formula spills into it. */
-  private _readGhost(id: number, row: number, col: number): unknown {
+  private _readGhost(id: number, row: number, col: number, subtotal = false): unknown {
     const pass = this._pass;
     if (pass && pass.pureSpills.length > 0) {
       // A spill computed in this pass that the sheet doesn't show (yet)
@@ -2241,7 +2246,12 @@ export class FormulaEngine {
         const r = row - idRow(spill.anchor);
         const c = col - idCol(spill.anchor);
         if (r < 0 || c < 0 || r >= spill.rows || c >= spill.cols || (r === 0 && c === 0)) continue;
-        const value = pass.memo.get(spill.anchor)?.full?.get(r, c);
+        const result = pass.memo.get(spill.anchor);
+        if (subtotal) {
+          this._trackCell(spill.anchor);
+          if (result && this._containsSubtotal(result.raw)) return undefined;
+        }
+        const value = result?.full?.get(r, c);
         if (isErrorCode(value)) throw new Error(value);
         return value;
       }
@@ -2259,6 +2269,9 @@ export class FormulaEngine {
     const cell = sheet?.data.get(cellKey(anchorRow, anchorCol));
     if (!sheet || !cell || !cell.rawValue.startsWith('=')) return undefined;
     this._trackCell(anchor);
+    // A spill belongs to its formula. Keep the dependency even when skipping
+    // this value so replacing the anchor with an ordinary formula counts it.
+    if (subtotal && this._containsSubtotal(cell.rawValue)) return undefined;
     const full = this._pull(anchor, sheet, anchorRow, anchorCol, cell.rawValue).full;
     const r = row - anchorRow;
     const c = col - anchorCol;
@@ -2443,7 +2456,7 @@ export class FormulaEngine {
           // (checked per cell: reading an earlier cell of the range can start a spill)
           if (this._ghosts.size > 0 || pass.claimed.size > 0 || pass.pureSpills.length > 0) {
             try {
-              values[i] = this._readGhost(cellId(sheet, r, c), r, c);
+              values[i] = this._readGhost(cellId(sheet, r, c), r, c, subtotal);
             } catch (e) {
               if (isControlError(e)) throw e;
               values[i] = toErrorCode(e);

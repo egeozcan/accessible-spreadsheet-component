@@ -118,6 +118,27 @@ describe('SUBTOTAL reference reads', () => {
     expect(engine.evaluateValue('=SUBTOTAL(9,A2#)')).toBe(5);
   });
 
+  it('skips spill children of a nested subtotal and follows changes to the anchor', () => {
+    const hidden = new Set<number>();
+    const engine = new FormulaEngine({ filteredRows: () => hidden });
+    const data = grid({
+      '0:0': '10', '1:0': '20', '0:1': '=SUBTOTAL({9;9},A1:A2)',
+      '0:2': '=SUBTOTAL(9,B1:B2)', '1:2': '=SUBTOTAL(9,B1#)', '2:2': '=SUBTOTAL(9,B2)', '3:2': '=SUM(B1#)',
+    });
+    engine.setData(data);
+    expect(engine.evaluateValue('=SUBTOTAL(9,B1#)')).toBe(0);
+    engine.recalculate();
+    const results = () => ['0:2', '1:2', '2:2', '3:2'].map((key) => engine.cellValue(key));
+    expect(results()).toEqual([0, 0, 0, 60]);
+    expect(engine.evaluateValue('=SUBTOTAL(9,B2)')).toBe(0);
+    hidden.add(0);
+    engine.recalculateFilters(['Sheet1']);
+    expect(results()).toEqual([0, 0, 0, 40]);
+    data.get('0:1')!.rawValue = '=SEQUENCE(2)';
+    engine.recalculateAffected(['0:1']);
+    expect(results()).toEqual([2, 2, 2, 3]);
+  });
+
   it('updates spilled results and their readers without rolling volatile inputs again', () => {
     const hidden = new Set<number>();
     const engine = new FormulaEngine({ filteredRows: () => hidden });

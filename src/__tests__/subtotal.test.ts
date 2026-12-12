@@ -148,6 +148,39 @@ describe('SUBTOTAL and the viewer’s filter', () => {
     expect(events[0].report).toContain('0:1');
   });
 
+  it('repairs the active cell before reporting a filter recalculation, including on redo and load', async () => {
+    const el = await grid();
+    el.goTo('B3');
+    const seen: boolean[] = [];
+    el.addEventListener('recalculate', () => seen.push(el.isRowHidden(el.getSelection().activeCell.row)));
+    el.setFilter(range, keep);
+    const saved = el.getWorkbook();
+    el.undo();
+    el.redo();
+    el.undo();
+    el.loadWorkbook(saved, { preserveView: true });
+    expect(seen).toEqual([false, false, false, false, false]);
+  });
+
+  it('announces a timeout alongside filter removal and retries when the next filter hides no rows', async () => {
+    const el = await grid();
+    el.setFilter(range, keep);
+    el.calcBudget = 1;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 10));
+    el.toggleFilter();
+    clock.mockRestore();
+    await el.updateComplete;
+    const message = el.shadowRoot!.querySelector('[role="log"]')!.textContent;
+    expect(message).toContain('Filter removed');
+    expect(message).toContain('Calculation took too long and was stopped');
+    expect(el.getCellValue('data', 'B5')).toEqual({ error: '#BUSY!' });
+    el.calcBudget = null;
+    el.setFilter(range);
+    expect(el.getCellValue('data', 'B5')).toBe(60);
+    expect(el.getCellValue('data', 'B8')).toBe(120);
+  });
+
   it.each(['filter', 'edit'])('honours the calculation budget and retries unfinished totals on the next %s', async (change) => {
     const el = await grid();
     el.calcBudget = 1;

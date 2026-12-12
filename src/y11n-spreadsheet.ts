@@ -1998,15 +1998,15 @@ export class Y11nSpreadsheet extends LitElement {
         this._setSheetFilter(state, filter);
         if (filter.hidden.size) filtered.push(state.name);
       });
+      this._filterRevision++;
+      const cell = this._selection.activeCell;
+      if (this._isRowHidden(cell.row)) {
+        const visible = { row: this._nearestVisibleRow(cell.row), col: cell.col };
+        this._selection.setSelection(visible, visible, null);
+      }
+      this._summaryCache = null;
       return filtered;
     });
-    this._filterRevision++;
-    const cell = this._selection.activeCell;
-    if (this._isRowHidden(cell.row)) {
-      const visible = { row: this._nearestVisibleRow(cell.row), col: cell.col };
-      this._selection.setSelection(visible, visible, null);
-    }
-    this._summaryCache = null;
 
     const bar = this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar');
     bar?.resetDraft();
@@ -7068,7 +7068,10 @@ export class Y11nSpreadsheet extends LitElement {
     } else if (result === 'unchanged') {
       this._modeAnnouncement = this._t('filterUnchanged');
     } else {
-      this._modeAnnouncement = applied ?? this._filterSummary();
+      const summary = applied ?? this._filterSummary();
+      this._modeAnnouncement = this._formulaEngine.hasBusyCells
+        ? this._t('filterWithCalculationStopped', { summary, stopped: this._t('calculationStopped') })
+        : summary;
     }
     return result === 'applied';
   }
@@ -7086,13 +7089,14 @@ export class Y11nSpreadsheet extends LitElement {
     const hadFocus = this._gridHasFocus();
     const previous = this._filter;
     this._setSheetFilter(this._activeState, side === 'after' ? batch.filter!.after : batch.filter!.before);
-    if (previous?.hidden.size || this._filter?.hidden.size) {
+    let changes: Map<string, Set<string>> | undefined;
+    if (previous?.hidden.size || this._filter?.hidden.size || this._formulaEngine.hasBusyCells) {
       // Conditional rules and defined names can call SUBTOTAL even when no stored formula does.
       this._cf.invalidate([]);
       this._nameRanges = null;
       if (this._budgeted(() => this._formulaEngine.recalculateFilters([this._activeState.name]))) {
         this._formatChangedCells();
-        this._emitRecalculate();
+        changes = this._formulaEngine.changes;
       }
     }
     if (this._filterMenu) this._closeFilterMenu(false);
@@ -7105,6 +7109,8 @@ export class Y11nSpreadsheet extends LitElement {
       this._dispatchSelectionChange();
       if (hadFocus) this.updateComplete.then(() => this._focusActiveCell());
     }
+    // Both selection and recalculation listeners must see a visible active cell and the new totals.
+    if (changes) this._emitRecalculate(changes);
     this.requestUpdate();
     this.updateComplete.then(() => {
       // Fewer rows can shrink the scroll range under the current position
