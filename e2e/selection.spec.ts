@@ -35,6 +35,16 @@ test.describe('Selection', () => {
     await expect(spreadsheet.cell(2, 2)).toHaveAttribute('aria-selected', 'false');
   });
 
+  test('Ctrl+Shift+* selects the current table and keeps focus on its active cell', async ({ spreadsheet }) => {
+    await spreadsheet.clickCell(2, 1);
+    await spreadsheet.cell(2, 1).press('Control+Shift+Digit8');
+    await expect(spreadsheet.cell(0, 0)).toHaveAttribute('aria-selected', 'true');
+    await expect(spreadsheet.cell(3, 3)).toHaveAttribute('aria-selected', 'true');
+    await expect(spreadsheet.cell(5, 0)).toHaveAttribute('aria-selected', 'false');
+    await expect(spreadsheet.cell(2, 1)).toBeFocused();
+    await expect(spreadsheet.liveRegion).toContainText('4 rows, 4 columns selected');
+  });
+
   test('Ctrl+A selects all cells', async ({ spreadsheet }) => {
     await spreadsheet.clickCell(0, 0);
     await spreadsheet.cell(0, 0).press('Control+a');

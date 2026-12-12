@@ -267,6 +267,28 @@ describe('filter', () => {
       expect(active(el)).toEqual({ row: 3, col: 0 });
     });
 
+    it('keeps focus visible when shrinking a region with a filtered last row', async () => {
+      const el = await createSpreadsheet();
+      el.setFilter(TABLE_RANGE, [{ col: 1, values: ['Apple'] }]);
+      el.goTo('C4');
+      await el.updateComplete;
+      el.focus();
+      await press(el, '*', { ctrlKey: true, shiftKey: true });
+      expect(el.getSelection().range).toEqual(TABLE_RANGE);
+
+      // C4 leaves the selection. The new corner B6 is filtered out.
+      await press(el, 'ArrowLeft', { shiftKey: true });
+      expect(el.getSelection().range.end).toEqual({ row: 5, col: 1 });
+      expect(el.getSelection().activeCell).toEqual({ row: 3, col: 1 });
+      expect(shadow(el).activeElement).toBe(cell(el, 3, 1));
+
+      await press(el, 'ArrowUp', { shiftKey: true });
+      expect(el.getSelection().range.end).toEqual({ row: 3, col: 1 });
+      await press(el, 'ArrowUp', { shiftKey: true });
+      expect(el.getSelection().activeCell).toEqual({ row: 1, col: 1 });
+      expect(shadow(el).activeElement).toBe(cell(el, 1, 1));
+    });
+
     it('Ctrl+Arrow and Ctrl+End skip hidden rows', async () => {
       const el = await createSpreadsheet(TABLE, 6, 3);
       el.setFilter(TABLE_RANGE, [{ col: 1, values: ['Apple'] }]);

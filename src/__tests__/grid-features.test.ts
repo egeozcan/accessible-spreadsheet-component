@@ -99,6 +99,44 @@ describe('grid features', () => {
       expect(internals(el)._selection.range).toEqual({ start: { row: 0, col: 0 }, end: { row: 19, col: 5 } });
     });
 
+    it.each([
+      { key: '*', ctrlKey: true, shiftKey: true, code: 'BracketRight' },
+      { key: '(', metaKey: true, shiftKey: true, code: 'Digit8' },
+      { key: '*', ctrlKey: true, code: 'NumpadMultiply' },
+    ])('selects only the surrounding table with $code, preserving the active cell', async (shortcut) => {
+      const el = await createSpreadsheet();
+      el.fromCSV('a,b,c\nd,e,f\ng,h,i\n\nother');
+      el.goTo('B2');
+      el.readOnly = true;
+      await el.updateComplete;
+      await press(el, shortcut.key, shortcut);
+      expect(el.getSelection()).toEqual({
+        activeCell: { row: 1, col: 1 },
+        range: { start: { row: 0, col: 0 }, end: { row: 2, col: 2 } },
+      });
+      await press(el, 'a', { ctrlKey: true });
+      expect(el.getSelection().range.end).toEqual({ row: 19, col: 5 });
+    });
+
+    it('respects focus moved outside the grid by a region selection listener', async () => {
+      const el = await createSpreadsheet();
+      el.fromCSV('a,b');
+      const button = document.createElement('button');
+      document.body.appendChild(button);
+      el.addEventListener('selection-change', () => button.focus(), { once: true });
+      el.focus();
+      await press(el, '*', { ctrlKey: true, shiftKey: true });
+      expect(document.activeElement === button).toBe(true);
+    });
+
+    it('keeps an isolated blank cell selected with Ctrl+Shift+*', async () => {
+      const el = await createSpreadsheet();
+      el.goTo('D4');
+      const before = el.getSelection();
+      await press(el, '*', { ctrlKey: true, shiftKey: true });
+      expect(el.getSelection()).toEqual(before);
+    });
+
     it('Shift+Space does not start editing', async () => {
       const el = await createSpreadsheet();
       await press(el, ' ', { shiftKey: true });
