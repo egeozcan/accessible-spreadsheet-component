@@ -314,7 +314,7 @@ sheet.openPasteSpecial()                      // the Paste Special dialog (Ctrl+
 
 `fromCSV` drops fields outside `rows` × `cols` by default. With `{ strict: true }`, it checks every row before writing and throws `CSVOverflowError` (a `RangeError` exported by the package) on overflow. `requiredRows` and `requiredCols` include the starting offset. `droppedFields` counts actual fields outside the grid, including empty fields. A negative or non-integer start always throws `RangeError`.
 
-Use `{ literal: true }` independently to preserve text such as `00123`, `TRUE` and `=2+2`. As with `literalCell`, ambiguous text is stored as a quoted text formula and error codes such as `#N/A` still read as errors. Empty fields clear cells. Both options also work with TSV.
+Use `{ literal: true }` independently to preserve text such as `00123`, `TRUE` and `=2+2`. As with `literalCell`, ambiguous text is stored as a quoted text formula and error codes such as `#N/A` still read as errors. Empty fields clear cells. Literal imports throw `RangeError` before writing if a stored field would exceed the default workbook limits (8,192 characters for an encoded formula or 32,767 for plain text). Both options also work with TSV.
 
 Inserting or deleting rows/columns moves cells with their formats and read-only flags, and rewrites formula references the way Excel does: references after the change move, ranges that span an insertion grow, ranges that lose rows/columns shrink, and references to deleted cells become `#REF!`. Absolute (`$A$1`) references move too. Out-of-range arguments throw a `RangeError`, and at least one row and column must remain.
 

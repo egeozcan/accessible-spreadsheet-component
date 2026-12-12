@@ -17,7 +17,8 @@ export function literalFor(value: string, type: CellData['type']): string {
   if (type !== 'text' || value === '') return value;
   const readsAsOther =
     value.startsWith('=') ||
-    (value.trim() !== '' && !isNaN(Number(value))) ||
+    // Whitespace alone would display as an empty cell. The empty string was handled above.
+    !isNaN(Number(value)) ||
     /^(true|false)$/i.test(value) ||
     ERROR_CODE_LIST.includes(value);
   return readsAsOther ? `="${value.replace(/"/g, '""')}"` : value;

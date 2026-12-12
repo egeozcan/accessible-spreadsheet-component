@@ -1111,7 +1111,14 @@ export class Y11nSpreadsheet extends LitElement {
         const row = start.row + r;
         const col = start.col + c;
         if (row < this.rows && col < this.cols) {
-          updates.push({ id: cellKey(row, col), value: options.literal ? literalFor(value, 'text') : value });
+          if (options.literal) {
+            value = literalFor(value, 'text');
+            const limit = value.startsWith('=') ? DEFAULT_WORKBOOK_LIMITS.formulaLength : DEFAULT_WORKBOOK_LIMITS.rawValueLength;
+            if (value.length > limit) {
+              throw new RangeError(`fromCSV cannot store the literal at ${coordToRef({ row, col })} within ${limit} characters`);
+            }
+          }
+          updates.push({ id: cellKey(row, col), value });
         }
       });
     });

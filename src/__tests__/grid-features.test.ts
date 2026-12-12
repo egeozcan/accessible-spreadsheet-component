@@ -304,6 +304,15 @@ describe('grid features', () => {
       expect(el.toCSV()).toBe('');
     });
 
+    it('preserves whitespace-only fields and rejects oversized literals before writing anything', async () => {
+      const el = await createSpreadsheet();
+      el.fromCSV('  ,"\n"', { literal: true });
+      expect(el.getShownText('0:0')).toBe('  ');
+      expect(el.getShownText('0:1')).toBe('\n');
+      expect(() => el.fromCSV('discard,=' + 'x'.repeat(8192), { literal: true })).toThrow(/B1/);
+      expect(el.getShownText('0:0')).toBe('  ');
+    });
+
     it('can import TSV literally without executing formulas or losing leading zeros, in one undo step', async () => {
       const el = await createSpreadsheet(2, 3);
       el.fromCSV('00123\t=2+2\tTRUE\n"=""a"""\t\tplain', {
