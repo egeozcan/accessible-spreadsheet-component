@@ -275,15 +275,18 @@ export class SelectionManager implements ReactiveController {
     return row;
   }
 
-  /**
-   * Keep the active-cell override only while extending and only while it is
-   * still inside the range; otherwise the head is the active cell again.
-   */
+  /** Preserve an active cell inside the selection while extending it. */
   private _syncActive(extend: boolean): void {
     if (!this._active) return;
-    if (!extend || !this.isCellSelected(this._active.row, this._active.col)) {
-      this._active = null;
+    const { row, col } = this._active;
+    if (extend && this.isCellSelected(row, col)) return;
+    // Narrowing a region can exclude the active column while its last row
+    // is filtered out. Keep focus on the visible row and leave the range intact.
+    if (extend && this._isRowHidden(this.head.row) && this.isCellSelected(row, this.head.col)) {
+      this._active = { row, col: this.head.col };
+      return;
     }
+    this._active = null;
   }
 
   /**
