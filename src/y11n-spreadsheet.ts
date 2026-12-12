@@ -1347,7 +1347,7 @@ export class Y11nSpreadsheet extends LitElement {
         throw new RangeError(`autoFitColumns: column ${col} is outside the grid (${this.cols} columns)`);
       }
     }
-    this._resizeColumns(cols.map((col) => ({ col, width: this._fitWidth(col) })), 'programmatic');
+    this._resizeColumns(this._fitWidths(cols), 'programmatic');
   }
 
   // ─── Frozen Panes API ────────────────────────────────
@@ -8100,7 +8100,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Alt+Shift+0 and header-border double-click: fit columns to their content. */
   private _autoFitUserColumns(cols: number[]): void {
-    this._announceWidths(cols, this._resizeColumns(cols.map((col) => ({ col, width: this._fitWidth(col) })), 'user'));
+    this._announceWidths(cols, this._resizeColumns(this._fitWidths(cols), 'user'));
   }
 
   /** Announce the widths after a user resize (also when they didn't change, e.g. at the minimum). */
@@ -8120,11 +8120,13 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /**
-   * The width that fits a column's widest displayed value, or null (the
-   * default width) for an empty column. Text is measured on a canvas, so
-   * rows outside the rendered window count too.
+   * Measure requested columns in one pass over stored cells, including those
+   * outside the rendered window. Empty columns revert to their default width.
    */
-  private _fitWidth(col: number): number | null {
+  private _fitWidths(cols: number[]): Array<{ col: number; width: number | null }> {
+    if (!cols.length) return [];
+    const widest = new Map<number, number>();
+    for (const col of cols) widest.set(col, 0);
     const host = getComputedStyle(this);
     const family = host.fontFamily || 'sans-serif';
     const baseSize = parseFloat(host.fontSize) || 13;
@@ -8136,11 +8138,11 @@ export class Y11nSpreadsheet extends LitElement {
       }
     }
     const ctx = this._measureCanvas;
-    let widest = 0;
     for (const [key, cell] of this._internalData) {
       if (!cell.displayValue) continue;
       const pos = parseKey(key);
-      if (pos.col !== col || pos.row >= this.rows) continue;
+      const current = widest.get(pos.col);
+      if (current === undefined || pos.row >= this.rows) continue;
       const fmt = cell.format;
       const size = fmt?.fontSize ?? baseSize;
       const shown = this._shownText(key, cell);
@@ -8151,11 +8153,13 @@ export class Y11nSpreadsheet extends LitElement {
       } else {
         width = shown.length * size * 0.6; // no canvas (e.g. a test DOM): estimate
       }
-      widest = Math.max(widest, width);
+      if (width > current) widest.set(pos.col, width);
     }
-    if (widest === 0) return null;
     // Cell padding (2 x 4px), right border, and a little room so text isn't cut off
-    return this._clampWidth(Math.ceil(widest) + 15);
+    return Array.from(widest, ([col, width]) => ({
+      col,
+      width: width === 0 ? null : this._clampWidth(Math.ceil(width) + 15),
+    }));
   }
 
   /** Pointer drag on a column header's right border: resize with a live preview. */
