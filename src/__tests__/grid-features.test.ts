@@ -286,6 +286,44 @@ describe('grid features', () => {
       expect(el.toCSV()).toBe('');
     });
 
+    it('reports the full size and number of fields lost before a strict import changes anything', async () => {
+      const el = await createSpreadsheet(3, 3);
+      el.fromCSV('keep', { start: { row: 1, col: 1 } });
+      const events: Event[] = [];
+      el.addEventListener('data-change', (e) => events.push(e));
+
+      const importData = () => el.fromCSV('1,2,3\n"two\nlines"\n4,5,6,7', {
+        strict: true, start: { row: 1, col: 1 },
+      });
+      expect(importData).toThrow(expect.objectContaining({
+        name: 'CSVOverflowError', requiredRows: 4, requiredCols: 5, droppedFields: 5,
+      }));
+      expect(events).toHaveLength(0);
+      expect(el.toCSV()).toBe(',\n,keep');
+      expect(el.undo()).toBe(true);
+      expect(el.toCSV()).toBe('');
+    });
+
+    it('preserves whitespace-only fields and rejects oversized literals before writing anything', async () => {
+      const el = await createSpreadsheet();
+      el.fromCSV('  ,"\n"', { literal: true });
+      expect(el.getShownText('0:0')).toBe('  ');
+      expect(el.getShownText('0:1')).toBe('\n');
+      expect(() => el.fromCSV('discard,=' + 'x'.repeat(8192), { literal: true })).toThrow(/B1/);
+      expect(el.getShownText('0:0')).toBe('  ');
+    });
+
+    it('can import TSV literally without executing formulas or losing leading zeros, in one undo step', async () => {
+      const el = await createSpreadsheet(2, 3);
+      el.fromCSV('00123\t=2+2\tTRUE\n"=""a"""\t\tplain', {
+        strict: true, literal: true, delimiter: '\t',
+      });
+      expect(el.toCSV()).toBe('00123,=2+2,TRUE\n"=""a""",,plain');
+      expect(el.getData().get('0:2')?.type).toBe('text');
+      expect(el.undo()).toBe(true);
+      expect(el.getData().size).toBe(0);
+    });
+
     it('fromCSV writes values and formulas, clamps to the grid, and is undoable', async () => {
       const el = await createSpreadsheet(3, 2);
       el.setData(data({ '0:0': 'keep' }));

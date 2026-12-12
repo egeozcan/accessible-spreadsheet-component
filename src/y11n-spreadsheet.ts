@@ -74,6 +74,7 @@ import {
 } from './types.js';
 import { SelectionManager, findDataEdge } from './controllers/selection-manager.js';
 import { parseDelimited, serializeDelimited } from './utils/delimited.js';
+import { literalFor } from './utils/literal.js';
 import {
   adjustFormulaForStructureChange,
   renameIsCaptured,
@@ -443,6 +444,22 @@ export interface CSVImportOptions {
   delimiter?: string;
   /** Top-left cell to write to. Default: A1 */
   start?: CellCoord;
+  /** Reject the entire import with a CSVOverflowError if any field would be clipped. */
+  strict?: boolean;
+  /** Import fields as literal text using the same conversion as literalCell(). */
+  literal?: boolean;
+}
+
+/** The grid size a strict import needs, including its start offset. */
+export class CSVOverflowError extends RangeError {
+  constructor(
+    readonly requiredRows: number,
+    readonly requiredCols: number,
+    readonly droppedFields: number
+  ) {
+    super(`fromCSV requires ${requiredRows} rows and ${requiredCols} columns (${droppedFields} fields outside the grid)`);
+    this.name = 'CSVOverflowError';
+  }
 }
 
 const STRUCTURE_OPERATIONS: Record<string, DataChangeOperation> = {
@@ -1068,7 +1085,8 @@ export class Y11nSpreadsheet extends LitElement {
    * with `operation: 'import'`.
    *
    * @param text - Delimited text
-   * @param options - Delimiter and top-left target cell
+   * @param options - Delimiter, top-left target cell, strict bounds and literal text handling
+   * @throws CSVOverflowError when strict is set and fields would be dropped
    */
   fromCSV(text: string, options: CSVImportOptions = {}): void {
     if (this._pasteInProgress) return;
@@ -1077,12 +1095,31 @@ export class Y11nSpreadsheet extends LitElement {
     if (!Number.isInteger(start.row) || !Number.isInteger(start.col) || start.row < 0 || start.col < 0) {
       throw new RangeError('fromCSV: start must be a cell with non-negative integer row and col');
     }
+    const rows = parseDelimited(text, delimiter);
+    if (options.strict) {
+      let requiredCols = 0;
+      let droppedFields = 0;
+      const availableCols = Math.max(0, this.cols - start.col);
+      rows.forEach((fields, r) => {
+        requiredCols = Math.max(requiredCols, start.col + fields.length);
+        const available = start.row + r < this.rows ? availableCols : 0;
+        droppedFields += Math.max(0, fields.length - available);
+      });
+      if (droppedFields) throw new CSVOverflowError(start.row + rows.length, requiredCols, droppedFields);
+    }
     const updates: CellUpdate[] = [];
-    parseDelimited(text, delimiter).forEach((fields, r) => {
+    rows.forEach((fields, r) => {
       fields.forEach((value, c) => {
         const row = start.row + r;
         const col = start.col + c;
         if (row < this.rows && col < this.cols) {
+          if (options.literal) {
+            value = literalFor(value, 'text');
+            const limit = value.startsWith('=') ? DEFAULT_WORKBOOK_LIMITS.formulaLength : DEFAULT_WORKBOOK_LIMITS.rawValueLength;
+            if (value.length > limit) {
+              throw new RangeError(`fromCSV cannot store the literal at ${coordToRef({ row, col })} within ${limit} characters`);
+            }
+          }
           updates.push({ id: cellKey(row, col), value });
         }
       });
