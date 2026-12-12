@@ -88,8 +88,8 @@ export class ClipboardManager {
    * locale (null: as it is). Excel's `x:num` is used when present.
    */
   readExternal: ((text: string) => string) | null = null;
-  /** Targets that take the exact external label, before number and formula conversion. */
-  preserveText: ((key: string) => boolean) | null = null;
+  /** Convert external choice labels to stored text. Undefined means ordinary clipboard input. */
+  readLabel: ((key: string, text: string) => string | undefined) | null = null;
 
   /**
    * Copy the selected range to the system clipboard.
@@ -244,14 +244,14 @@ export class ClipboardManager {
         if (item.types.includes('text/html')) {
           const blob = await item.getType('text/html');
           const htmlText = await blob.text();
-          const preserve = this.preserveText;
+          const readLabel = this.readLabel;
           // HTML parsing sees source coordinates. Text handling depends on
           // the destination after transposition and skipping filtered rows.
           const parsed = this.parseHTMLTableWithFormat(
             htmlText,
             options.values,
-            preserve
-              ? (r, c) => preserve(cellKey(toRow(options.transpose ? c : r), targetCol + (options.transpose ? r : c)))
+            readLabel
+              ? (r, c, text) => readLabel(cellKey(toRow(options.transpose ? c : r), targetCol + (options.transpose ? r : c)), text)
               : undefined
           );
           if (parsed) {
@@ -341,7 +341,7 @@ export class ClipboardManager {
   parseHTMLTableWithFormat(
     html: string,
     values = false,
-    preserveText?: (row: number, col: number) => boolean
+    readLabel?: (row: number, col: number, text: string) => string | undefined
   ): Array<Array<{ value: string; format?: CellFormat }>> | null {
     const parser = new DOMParser();
     const doc = parser.parseFromString(html, 'text/html');
@@ -364,14 +364,14 @@ export class ClipboardManager {
         // data-raw holds the cell's formula; pasting values takes the shown text instead
         const raw = el.getAttribute('data-raw');
         const label = el.textContent ?? '';
-        const exact = preserveText?.(r, col);
-        const text = exact ? label : label.trim();
+        const exact = readLabel?.(r, col, label);
+        const text = exact ?? label.trim();
         // data-spilled marks a value its (also copied) formula spills again; only a values paste writes it
         const spilled = el.hasAttribute('data-spilled') && !values;
         // data-value is the unformatted value behind a formula or a spilled cell
         const computed = el.getAttribute('data-value');
         let plain = computed ?? text;
-        if (computed === null && this.readExternal && !exact) {
+        if (computed === null && this.readExternal && exact === undefined) {
           // From outside, in the reader's locale; Excel writes the number behind the text in x:num
           const xNum = el.getAttribute('x:num');
           plain = xNum && Number.isFinite(Number(xNum)) ? String(Number(xNum)) : this.readExternal(text);
@@ -475,7 +475,7 @@ export class ClipboardManager {
         const col = targetCol + c;
         if (row >= 0 && row < maxRows && col < maxCols) {
           const id = cellKey(row, col);
-          const value = this.readExternal && !this.preserveText?.(id) ? this.readExternal(cells[c]) : cells[c];
+          const value = this.readLabel?.(id, cells[c]) ?? this.readExternal?.(cells[c]) ?? cells[c];
           updates.push({ id, value });
         }
       }

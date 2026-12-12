@@ -138,6 +138,69 @@ describe('host validation rules', () => {
     expect(raw('1:0')).toBe('');
   });
 
+  it('edits the choice label even when its stored text formula is also a choice', async () => {
+    el.validationRules = [{ sheet, range: range(), type: 'list', values: ['=2+2', '="=2+2"'] }];
+    await enter('=2+2');
+    el.goTo('A1');
+    await el.updateComplete;
+    expect(el.getShownText('0:0')).toBe('=2+2');
+    const changed = vi.fn();
+    el.addEventListener('before-change', changed);
+    await press('F2');
+    const draft = editor().value;
+    await press('Enter', {}, editor());
+    expect(el.getShownText('0:0')).toBe('=2+2');
+    expect(draft).toBe('=2+2');
+    expect(changed).not.toHaveBeenCalled();
+    el.goTo('A1');
+    await el.updateComplete;
+    expect(query('y11n-formula-bar').getAttribute('raw-value')).toBe('=2+2');
+    await enter('="=2+2"');
+    expect(el.getShownText('0:0')).toBe('="=2+2"');
+  });
+
+  it.each(['TSV', 'HTML'])('distinguishes a pasted %s label from a stored text formula', async kind => {
+    el.validationRules = [{ sheet, range: range(), type: 'list', values: ['0012', '="0012"'] }];
+    await enter('0012');
+    el.goTo('A1');
+    await el.updateComplete;
+    if (kind === 'TSV') {
+      await paste('="0012"');
+    } else {
+      const html = '<table><tr><td>="0012"</td></tr></table>';
+      const item = { types: ['text/html'], getType: async () => ({ text: async () => html }) };
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { read: async () => [item] } });
+      await el.paste({ mode: 'values' });
+    }
+    expect(el.getShownText('0:0')).toBe('="0012"');
+    el.undo();
+    expect(el.getShownText('0:0')).toBe('0012');
+  });
+
+  it('rejects an unlisted text formula as input but accepts the same bytes from an internal copy', async () => {
+    // Both the label and a twice-quoted version are allowed, but the once-quoted label is not.
+    el.validationRules = [{ sheet, range: range(0, 0, 0, 1), type: 'list', values: ['0012', '="=""0012"""'] }];
+    const rejected = vi.fn();
+    el.addEventListener('validation-error', rejected);
+    await paste('="0012"');
+    expect(raw()).toBe('');
+    await enter('="0012"');
+    expect(rejected).toHaveBeenCalledTimes(2);
+    expect(raw()).toBe('');
+    await press('Escape', {}, editor());
+
+    await enter('0012');
+    let text = '';
+    const clipboard = { writeText: async (value: string) => { text = value; }, readText: async () => text };
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
+    el.goTo('A1');
+    await el.copy();
+    el.goTo('B1');
+    await el.paste();
+    expect(el.getShownText('0:1')).toBe('0012');
+    expect(rejected).toHaveBeenCalledTimes(2);
+  });
+
   it('matches pasted choices exactly before normalizing Turkish numbers', async () => {
     el.locale = 'tr-TR';
     el.validationRules = [

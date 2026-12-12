@@ -158,7 +158,7 @@ import {
   newSheetState,
 } from './grid/state-types.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
-import { type ChoiceRule, type InputRule, numberInstruction, prepareRules, ruleError } from './grid/validation.js';
+import { type ChoiceRule, type InputRule, choiceInput, numberInstruction, prepareRules, ruleError } from './grid/validation.js';
 import {
   type PresenceCache,
   buildPresenceCache,
@@ -573,8 +573,11 @@ export class Y11nSpreadsheet extends LitElement {
   set validationRules(rules: readonly ValidationRule[]) {
     this._inputRules = prepareRules(rules);
     this._validationRules = rules;
-    this._clipboardManager.preserveText = this._inputRules.some(rule => rule.type === 'list')
-      ? key => this._ruleFor(key)?.type === 'list'
+    this._clipboardManager.readLabel = this._inputRules.some(rule => rule.type === 'list')
+      ? (key, text) => {
+          const rule = this._ruleFor(key);
+          return rule?.type === 'list' ? choiceInput(rule, text) : undefined;
+        }
       : null;
   }
   private _validationRules: readonly ValidationRule[] = [];
@@ -6215,8 +6218,9 @@ export class Y11nSpreadsheet extends LitElement {
       }
       if (validate && d.id !== options.validatedCell && d.after !== '' && d.after !== d.before) {
         const rule = this._ruleFor(d.id);
-        // Pasted or filled labels have no editor to preserve them as text.
-        if (rule?.type === 'list' && !rule.stored.has(d.after)) {
+        // An internal copy or fill can bring a plain number such as 0012.
+        // Formula-shaped values are already in storage form. Never encode them twice.
+        if (rule?.type === 'list' && !d.after.startsWith('=')) {
           d.after = rule.literals.get(d.after) ?? d.after;
         }
         const message = this._validate(d.id, d.after, rule);
@@ -8861,13 +8865,13 @@ export class Y11nSpreadsheet extends LitElement {
   ): { value: string; format?: CellFormat; problem?: string } {
     // A listed label is text even when it resembles a date, number, formula or multi-item list.
     const rule = this._ruleFor(key);
-    if (rule?.type === 'list') return { value: rule.literals.get(value) ?? value };
+    if (rule?.type === 'list') return { value: choiceInput(rule, value) };
     const locale = this._loc;
     if (locale) {
       // Committing exactly the text the edit started from keeps the stored
       // value, so a no-op edit never rewrites an odd canonical formula
       const existing = this._internalData.get(key);
-      if (existing && existing.rawValue !== '' && value === this._editTextFor(existing)) return { value: existing.rawValue };
+      if (existing && existing.rawValue !== '' && value === this._editTextFor(existing, key)) return { value: existing.rawValue };
     }
     const separator = locale ? locale.listSeparator.trim() : ',';
     const decimal = locale ? locale.number.decimal : '.';
@@ -8929,8 +8933,14 @@ export class Y11nSpreadsheet extends LitElement {
    * formulas in its syntax (`=SUM(A1;1,5)`), lists with its separator, and a
    * text formula kept only to stay text (`="1.5"`) as the text itself.
    */
-  private _editTextFor(cell: CellData | undefined): string {
+  private _editTextFor(cell: CellData | undefined, key = this._getActiveCellKey()): string {
     const raw = cell?.rawValue ?? '';
+    // The literal that keeps one choice as text can itself name a different choice.
+    const rule = this._ruleFor(key);
+    if (rule?.type === 'list') {
+      const label = rule.labelsByLiteral.get(raw);
+      if (label !== undefined) return label;
+    }
     const locale = this._loc;
     // A list is edited as its items: Ann, Bob
     const items = listItemsOf(raw);
