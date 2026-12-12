@@ -292,12 +292,17 @@ describe('column widths', () => {
   });
 
   describe('auto-fit', () => {
+    const measured: string[] = [];
     // jsdom has no canvas: measure 7px per character, 8px when bold
     beforeEach(() => {
+      measured.length = 0;
       vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function () {
         const ctx = {
           font: '',
-          measureText: (text: string) => ({ width: text.length * (ctx.font.includes('bold') ? 8 : 7) }),
+          measureText: (text: string) => {
+            measured.push(text);
+            return { width: text.length * (ctx.font.includes('bold') ? 8 : 7) };
+          },
         };
         return ctx as unknown as CanvasRenderingContext2D;
       } as never);
@@ -317,6 +322,24 @@ describe('column widths', () => {
       el.autoFitColumns([0, 1]);
       expect(el.getColumnWidth(0)).toBe(5 * 8 + 15);
       expect(el.getColumnWidths()).toEqual({ 0: 55 });
+    });
+
+    it('measures each requested cell once and resizes all requested columns in one step', async () => {
+      const el = await createSpreadsheet({
+        '0:0': 'short', '0:1': 'skip me', '0:2': '1234.5',
+        '150:0': { rawValue: 'longer text', format: { bold: true } },
+      }, 200);
+      el.locale = 'tr';
+      el.setColumnWidth(3, 300);
+      await el.updateComplete;
+      const events = listen<ColumnResizeDetail>(el, 'column-resize');
+      el.autoFitColumns([2, 0, 3, 2]);
+      expect(measured.sort()).toEqual(['1234,5', 'longer text', 'short']);
+      expect(el.getColumnWidths()).toEqual({ 0: 103, 2: 57 });
+      expect(events).toHaveLength(1);
+      expect(events[0].columns.map((c) => c.col)).toEqual([2, 0, 3]);
+      el.undo();
+      expect(el.getColumnWidths()).toEqual({ 3: 300 });
     });
 
     it('Alt+Shift+0 fits the selected columns', async () => {
