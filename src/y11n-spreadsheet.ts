@@ -5538,7 +5538,9 @@ export class Y11nSpreadsheet extends LitElement {
     // Leave the previous result for the engine's change comparison. A formula
     // must not run (even for number formatting) until all its inputs are in place.
     const formula = rawValue.startsWith('=');
-    const result = formula ? existing : this._formulaEngine.evaluate(rawValue, key, sheet);
+    // A key would invalidate the live cell during staging. Recalculation removes
+    // old dependencies and cached results when the literal is committed.
+    const result = formula ? existing : this._formulaEngine.evaluate(rawValue);
     const cell: CellData = {
       rawValue,
       displayValue: result?.displayValue ?? '',

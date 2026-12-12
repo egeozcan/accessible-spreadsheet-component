@@ -122,11 +122,16 @@ describe('host coordination', () => {
       calls++;
       return value;
     });
-    el.setData(data({ '0:2': '=A1*10' }));
+    let ticks = 0;
+    el.locale = 'tr';
+    el.registerFunction('TICKVALUE', () => ++ticks, { volatile: true });
+    el.setData(data({ '0:1': '=TICKVALUE()', '0:2': '=A1*10' }));
+    await el.updateComplete;
     el.setCellFormat('0:0', { numberFormat: { type: 'percent', decimals: 0 } });
     const results: string[] = [];
     el.addEventListener('recalculate', () => results.push(el.getShownText('0:0')));
-    const read = vi.fn(async () => ['=MARK(B501)\t1', ...Array(499).fill('1\t1'), '=SEQUENCE(2)\t0.5'].join('\n'));
+    const previous = el.getShownText('0:1');
+    const read = vi.fn(async () => ['=MARK(B501)\t1', ...Array(499).fill('1\t1'), '=SEQUENCE(2)\t0,5'].join('\n'));
     const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: read } });
     const frames: FrameRequestCallback[] = [];
@@ -135,7 +140,7 @@ describe('host coordination', () => {
       const paste = el.paste();
       await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0));
       // Leave both literals and formulas at their previous values until the whole batch is ready.
-      expect(el.getShownText('0:1')).toBe('');
+      expect(el.getShownText('0:1')).toBe(previous);
       expect(calls).toBe(0);
       while (frames.length) frames.shift()!(0);
       await paste;
@@ -145,7 +150,7 @@ describe('host coordination', () => {
       else Reflect.deleteProperty(navigator, 'clipboard');
     }
     expect(calls).toBe(1);
-    expect(results).toEqual(['50%']);
+    expect(results).toEqual(['%50']);
     expect(el.getShownText('0:2')).toBe('5');
     expect(el.getShownText('501:0')).toBe('2');
   });
