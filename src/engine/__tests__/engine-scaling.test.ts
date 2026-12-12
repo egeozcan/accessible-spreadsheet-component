@@ -171,6 +171,8 @@ describe('FormulaEngine incremental refresh & spatial range index', () => {
     expect(data.get('3:30')?.displayValue).toBe('17');
   });
 
+  // Setup and six timed loads take about 9 s on hosted runners. Allow for that
+  // work separately from the scaling ratio asserted below.
   it('scales linearly from 10k to 20k rows (ratio < 2.6x)', () => {
     const prepare = (rows: number) => ({
       wb: makeWorkbook(rows, 2, 120),
@@ -207,5 +209,5 @@ describe('FormulaEngine incremental refresh & spatial range index', () => {
     }
     ratios.sort((a, b) => a - b);
     expect(ratios[1]).toBeLessThan(2.6);
-  });
+  }, 30_000);
 });
