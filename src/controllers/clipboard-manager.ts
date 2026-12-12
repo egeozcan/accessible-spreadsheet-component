@@ -10,6 +10,7 @@ import { parseDelimited, quoteDelimitedField } from '../utils/delimited.js';
 import { shiftFormulaReferences } from '../utils/references.js';
 import { arrayToFormula } from '../utils/list.js';
 import { literalFor } from '../utils/literal.js';
+import { randomUuid } from '../utils/ids.js';
 
 /** Maps the index of a pasted row to the grid row it goes to (-1 drops it). */
 export type RowMapper = (index: number) => number;
@@ -41,6 +42,8 @@ export interface PasteOptions {
   values?: boolean;
   /** Swap rows and columns: the first copied row becomes the first column. */
   transpose?: boolean;
+  /** Source formulas actually cleared by Cut, checked after the async clipboard read. */
+  movedFormulas?: () => ReadonlySet<string> | undefined;
 }
 
 /** Swap the rows and columns of a ragged 2-D array, padding short rows with `empty`. */
@@ -76,6 +79,8 @@ export class ClipboardManager {
   private _copySourceValues: Map<string, string> | null = null;
   /** The TSV text we last wrote to the clipboard, used to detect external overwrites */
   private _lastWrittenText: string | null = null;
+  /** Distinguish a cut from another clipboard entry with the very same displayed text. */
+  private _cutMarker: string | null = null;
   /**
    * The text a cell shows the reader, written as `text/plain` and `<td>` text
    * so other spreadsheets in the reader's language read it (null: the
@@ -108,6 +113,16 @@ export class ClipboardManager {
     rows?: number[],
     valueOf?: (key: string, cell: CellData) => string
   ): Promise<void> {
+    await this._write(data, range, rows, valueOf, false);
+  }
+
+  private async _write(
+    data: GridData,
+    range: SelectionRange,
+    rows: number[] | undefined,
+    valueOf: ((key: string, cell: CellData) => string) | undefined,
+    cut: boolean
+  ): Promise<boolean> {
     this._copySourceRange = range;
     const copied = rows ?? rangeRows(range);
     this._copySourceRows = rows ?? null;
@@ -144,6 +159,7 @@ export class ClipboardManager {
     this._copySourceValues = values;
     const tsv = this.serializeRange(data, range, copied);
     this._lastWrittenText = tsv;
+    this._cutMarker = cut ? randomUuid() : null;
     const htmlStr = this._serializeRangeAsHTML(data, range, copied, valueOf);
 
     try {
@@ -157,12 +173,21 @@ export class ClipboardManager {
       await navigator.clipboard.write([item]);
     } catch {
       // Fall back to text-only clipboard write
+      if (this._copySourceData !== snapshot) return false;
+      this._cutMarker = null;
       try {
         await navigator.clipboard.writeText(tsv);
       } catch {
-        this.fallbackCopy(tsv);
+        if (this._copySourceData !== snapshot) return false;
+        // Copy can still use the in-memory snapshot with clipboard access
+        // denied. A cut must never clear the source after a failed write.
+        if (!this.fallbackCopy(tsv) && cut) {
+          this._forgetCopy();
+          return false;
+        }
       }
     }
+    return this._copySourceData === snapshot;
   }
 
   /**
@@ -172,7 +197,7 @@ export class ClipboardManager {
    * @param range - The rectangular range to cut
    * @param rows - The rows of the range to cut (default: all), as for `copy()`
    * @param valueOf - As for `copy()`
-   * @returns Array of cell keys (in `"row:col"` format) that were included in the cut
+   * @returns Cell keys (in `"row:col"` format), or none if the write failed or was superseded
    */
   async cut(
     data: GridData,
@@ -181,7 +206,8 @@ export class ClipboardManager {
     valueOf?: (key: string, cell: CellData) => string
   ): Promise<string[]> {
     const cutRows = rows ?? rangeRows(range);
-    await this.copy(data, range, cutRows, valueOf);
+    const written = await this._write(data, range, cutRows, valueOf, true);
+    if (!written) return [];
     const keys: string[] = [];
     for (const r of cutRows) {
       for (let c = range.start.col; c <= range.end.col; c++) {
@@ -189,6 +215,38 @@ export class ClipboardManager {
       }
     }
     return keys;
+  }
+
+  private _forgetCopy(): void {
+    this._copySourceRange = null;
+    this._copySourceRows = null;
+    this._copySourceData = null;
+    this._copySourceValues = null;
+    this._lastWrittenText = null;
+    this._cutMarker = null;
+  }
+
+  private async _matchesClipboard(): Promise<boolean> {
+    const marker = this._cutMarker;
+    if (marker && navigator.clipboard?.read) {
+      try {
+        const [item] = await navigator.clipboard.read();
+        if (!item?.types.includes('text/html')) return false;
+        const html = await item.getType('text/html');
+        return (await html.text()).includes(marker);
+      } catch {
+        // Some browsers allow only text reads.
+      }
+    }
+    try {
+      const currentText = await navigator.clipboard.readText();
+      // Some platforms rewrite \n as \r\n
+      const normalize = (t: string | null) => t?.replace(/\r\n?/g, '\n');
+      return normalize(currentText) === normalize(this._lastWrittenText);
+    } catch {
+      // Clipboard read denied — assume internal data is still valid
+      return true;
+    }
   }
 
   /**
@@ -219,20 +277,11 @@ export class ClipboardManager {
     // the system clipboard still contains what we wrote (i.e. the user
     // hasn't copied something from an external app since the last copy).
     if (this._copySourceRange && this._copySourceData) {
-      let clipboardMatchesInternal = false;
-      try {
-        const currentText = await navigator.clipboard.readText();
-        // Compare with normalized line endings: some platforms rewrite \n as \r\n
-        const normalize = (t: string | null) => t?.replace(/\r\n?/g, '\n');
-        clipboardMatchesInternal = normalize(currentText) === normalize(this._lastWrittenText);
-      } catch {
-        // Clipboard read denied — assume internal data is still valid
-        clipboardMatchesInternal = true;
-      }
-      if (clipboardMatchesInternal) {
-        const internalResult = this._pasteInternal(targetRow, targetCol, maxRows, maxCols, toRow, options);
-        if (internalResult) return internalResult;
-      }
+      const snapshot = this._copySourceData;
+      const matches = await this._matchesClipboard();
+      if (snapshot !== this._copySourceData) return null;
+      if (matches) return this._pasteInternal(targetRow, targetCol, maxRows, maxCols, toRow, options);
+      this._forgetCopy();
     }
 
     // Try reading HTML from clipboard first
@@ -286,6 +335,7 @@ export class ClipboardManager {
     if (!srcRange || !srcData) return null;
 
     const srcRows = this._copySourceRows ?? rangeRows(srcRange);
+    const moved = options.movedFormulas?.();
     const updates: PasteUpdate[] = [];
 
     srcRows.forEach((r, i) => {
@@ -306,7 +356,7 @@ export class ClipboardManager {
         } else if (value.startsWith('=')) {
           if (options.values) {
             value = cell?.displayValue ?? '';
-          } else {
+          } else if (!moved?.has(key)) {
             // Each cell shifts its references by how far it actually moved,
             // which differs per row when copied or pasted rows skip hidden ones
             value = this.adjustFormulaReferences(value, newRow - r, newCol - c);
@@ -560,7 +610,8 @@ export class ClipboardManager {
       rows.push(`<tr>${cells.join('')}</tr>`);
     }
 
-    return `<table>${rows.join('')}</table>`;
+    const marker = this._cutMarker ? ` data-y11n-cut="${this._cutMarker}"` : '';
+    return `<table${marker}>${rows.join('')}</table>`;
   }
 
   /** Convert CellFormat to a CSS inline style string */
@@ -702,7 +753,7 @@ export class ClipboardManager {
   // ─── Fallback ───────────────────────────────────────
 
   /** @deprecated Uses document.execCommand('copy') which is deprecated. Only used as a fallback when the Clipboard API is unavailable. */
-  private fallbackCopy(text: string): void {
+  private fallbackCopy(text: string): boolean {
     console.warn('y11n-spreadsheet: Clipboard API unavailable, using deprecated execCommand fallback.');
     const textarea = document.createElement('textarea');
     textarea.value = text;
@@ -711,10 +762,11 @@ export class ClipboardManager {
     document.body.appendChild(textarea);
     textarea.select();
     try {
-      document.execCommand('copy');
+      return document.execCommand('copy');
     } catch {
-      // Silent fail
+      return false;
+    } finally {
+      document.body.removeChild(textarea);
     }
-    document.body.removeChild(textarea);
   }
 }

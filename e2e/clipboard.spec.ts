@@ -87,6 +87,52 @@ test.describe('Clipboard Operations', () => {
     expect(clipboardText).toBe('Widget A');
   });
 
+  test('Ctrl+X keeps a moved formula pointing to A1 while Ctrl+C shifts it to A2', async ({ spreadsheet }) => {
+    await spreadsheet.setData({
+      '0:0': { rawValue: '7', displayValue: '7', type: 'number' },
+      '1:0': { rawValue: '99', displayValue: '99', type: 'number' },
+      '2:0': { rawValue: '123', displayValue: '123', type: 'number' },
+      '0:1': { rawValue: '=A1', displayValue: '7', type: 'number' },
+    });
+
+    await spreadsheet.clickCell(0, 1);
+    await spreadsheet.copyFromCell(0, 1, 'Control+x');
+    await spreadsheet.waitForCellText(0, 1, '');
+    await spreadsheet.clickCell(1, 1);
+    await spreadsheet.cell(1, 1).press('Control+v');
+    await spreadsheet.waitForCellText(1, 1, '7');
+    expect((await spreadsheet.getData())['1:1'].rawValue).toBe('=A1');
+
+    // A second paste needs the original clipboard snapshot to shift relative references.
+    await spreadsheet.clickCell(2, 1);
+    await spreadsheet.cell(2, 1).press('Control+v');
+    await spreadsheet.waitForCellText(2, 1, '123');
+    expect((await spreadsheet.getData())['2:1'].rawValue).toBe('=A3');
+
+    await spreadsheet.clickCell(1, 1);
+    await spreadsheet.copyFromCell(1, 1);
+    await spreadsheet.clickCell(2, 1);
+    await spreadsheet.cell(2, 1).press('Control+v');
+    await spreadsheet.waitForCellText(2, 1, '99');
+    expect((await spreadsheet.getData())['2:1'].rawValue).toBe('=A2');
+  });
+
+  test('replacing a cut formula with its displayed text pastes a literal', async ({ spreadsheet, page }) => {
+    await spreadsheet.setData({
+      '0:0': { rawValue: '7', displayValue: '7', type: 'number' },
+      '0:1': { rawValue: '=A1', displayValue: '7', type: 'number' },
+    });
+    await spreadsheet.clickCell(0, 1);
+    await spreadsheet.copyFromCell(0, 1, 'Control+x');
+    await spreadsheet.waitForCellText(0, 1, '');
+    await page.evaluate(() => navigator.clipboard.writeText('7'));
+
+    await spreadsheet.clickCell(1, 1);
+    await spreadsheet.cell(1, 1).press('Control+v');
+    await spreadsheet.waitForCellText(1, 1, '7');
+    expect((await spreadsheet.getData())['1:1'].rawValue).toBe('7');
+  });
+
   test('copy and paste a range of cells', async ({ spreadsheet }) => {
     await spreadsheet.setData({
       '0:0': { rawValue: 'A', displayValue: 'A', type: 'text' },
