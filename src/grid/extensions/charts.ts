@@ -325,7 +325,7 @@ export class ChartsExtension implements GridExtension {
       @pointerup=${(e: PointerEvent) => this._handlePointerUp(e)}
       @pointercancel=${() => this._cancelDrag(false)}
     >
-      ${behind ? html`<div class="ls-chart-name" aria-hidden="true">${this._title(chart)}</div>` : nothing}
+      ${behind ? html`<div class="ls-chart-name" aria-hidden="true" style=${inlineStyle({ top: `${Math.max(0, view.top - box.top)}px` })}>${this._title(chart)}</div>` : nothing}
       ${this._loaded
         ? html`<y11n-chart
             .l10n=${l10n}
@@ -469,7 +469,7 @@ export class ChartsExtension implements GridExtension {
   }
 
   private _handlePointerMove(e: PointerEvent): void {
-    if (this._pan?.id === e.pointerId) {
+    if (this._pan && this._pan.id === e.pointerId) {
       this._host.viewport.scrollBy(this._pan.x - e.clientX, this._pan.y - e.clientY);
       this._pan = { id: e.pointerId, x: e.clientX, y: e.clientY };
       return;

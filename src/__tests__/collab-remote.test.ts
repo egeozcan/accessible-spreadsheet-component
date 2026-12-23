@@ -479,6 +479,78 @@ describe('the round trip with tables', () => {
   });
 });
 
+const at = (r1: number, c1: number, r2: number, c2: number) => ({ start: { row: r1, col: c1 }, end: { row: r2, col: c2 } });
+
+const OBJECT_CASES: Case[] = [
+  { name: 'add a chart', act: (el) => el.addChart({ type: 'line', source: 'Towns!A1:B3' }) },
+  {
+    name: 'change, move and remove charts',
+    act: (el) => {
+      const [first, second] = [el.addChart({ source: 'Towns' }), el.addChart({ type: 'pie', source: 'A1:B3' })];
+      el.updateChart(first, { title: 'Sold', stacking: 'percent', series: [{ color: '#336699', trendline: true }] });
+      el.updateChart(second, { cell: { row: 6, col: 1 }, width: 300 });
+      el.removeChart(first);
+    },
+  },
+  {
+    name: 'a chart follows rows, columns and names',
+    act: (el) => {
+      el.addChart({ source: 'Towns!$A$1:$B$3', cell: { row: 5, col: 2 } });
+      el.addChart({ source: 'Towns[Sold]', cell: { row: 1, col: 4 } });
+      el.insertRows(1, 2);
+      el.deleteColumns(2, 1);
+      el.renameSheet('Towns', 'Cities');
+      el.updateTable(el.getTables()[0].id, { name: 'Places' });
+    },
+  },
+  {
+    name: 'add sparklines, over others, and remove some',
+    act: (el) => {
+      el.addSparklines({ range: at(1, 4, 2, 5), source: 'B2:C2' });
+      el.addSparklines({ range: at(2, 5, 3, 5), source: 'B3:C3', type: 'winLoss' });
+      el.removeSparklines(at(1, 4, 1, 4));
+      el.insertColumns(0, 1);
+    },
+  },
+  {
+    name: 'insert, change and move a pivot table',
+    act: (el) => {
+      const { sheet, cell } = el.insertPivotTable({ source: 'Towns', rows: [{ field: 'City' }], values: [{ field: 'Sold', summary: 'sum' }] }, { sheet: 'Towns', cell: { row: 5, col: 3 } });
+      el.updatePivotTable(cell, { source: 'Towns', rows: [{ field: 'City' }], values: [{ field: 'Sold', summary: 'max' }] }, { sheet });
+      el.insertRows(4, 1);
+    },
+  },
+];
+
+describe('the round trip with pivot tables, charts and sparklines', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it.each(OBJECT_CASES)('$name, and its undo and redo', async ({ act }) => {
+    const a = await mount();
+    const b = await mount();
+    const log: Transaction[] = [];
+    await withTable(a);
+    await roundTrip(a, b, log);
+    const before = withoutFilters(a.getWorkbook());
+    const history = (a as unknown as { _undoStack: unknown[] })._undoStack;
+    const from = history.length;
+    await act(a);
+    await roundTrip(a, b, log);
+    const after = withoutFilters(a.getWorkbook());
+    const steps = history.length - from;
+    expect(steps).toBeGreaterThan(0);
+    for (let i = 0; i < steps; i++) expect(internals(a)._undo()).toBe(true);
+    await roundTrip(a, b, log, false);
+    // A renamed sheet stays renamed
+    expect(JSON.parse(JSON.stringify(withoutFilters(a.getWorkbook())).replaceAll('Cities', 'Towns'))).toEqual(before);
+    for (let i = 0; i < steps; i++) expect(internals(a)._redo()).toBe(true);
+    await roundTrip(a, b, log, false);
+    expect(withoutFilters(a.getWorkbook())).toEqual(after);
+  });
+});
+
 describe('the round trip: A emits, B applies, both store the same', () => {
   afterEach(() => {
     document.body.innerHTML = '';

@@ -1784,10 +1784,12 @@ export class FormulaEngine {
   }
 
   /** Evaluate an expression that belongs to no cell. */
-  private _computeExpression(rawValue: string, sheet: EngineSheet, row: number, col: number): CellResult {
+  private _computeExpression(rawValue: string, sheet: EngineSheet, row: number, col: number, blanks = false): CellResult {
     try {
       const ast = this._parse(rawValue);
-      return this._makeResult(rawValue, this._value(ast, { sheet, row, col, scope: null }));
+      const value = this._value(ast, { sheet, row, col, scope: null });
+      const result = this._makeResult(rawValue, value);
+      return blanks && value instanceof RangeValue && value.rows * value.cols > 0 && value.values.includes(undefined) ? { raw: rawValue, full: value } : result;
     } catch (e) {
       if (isControlError(e)) throw e;
       return { raw: rawValue, error: toErrorCode(e) };
@@ -3556,11 +3558,12 @@ export class FormulaEngine {
   /**
    * The array a formula gives, computed without writing anything (a preview,
    * a chart's values); an error as its code. Formula cells are read as they
-   * were last computed.
+   * were last computed. With `blanks`, empty cells are `undefined` in it and
+   * not 0, which they are in a cell that shows them.
    */
-  evaluateArray(rawValue: string, sheet?: string, at = { row: 0, col: 0 }): RangeValue | string {
+  evaluateArray(rawValue: string, sheet?: string, { blanks = false } = {}): RangeValue | string {
     const s = this._sheet(sheet);
-    const result = this._inPass('pure', () => this._deferring(null, () => this._computeExpression(rawValue, s, at.row, at.col)), true);
+    const result = this._inPass('pure', () => this._deferring(null, () => this._computeExpression(rawValue, s, 0, 0, blanks)), true);
     return result.full ?? result.error ?? asArray(result.value);
   }
 

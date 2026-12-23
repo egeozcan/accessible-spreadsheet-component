@@ -13,7 +13,7 @@ export function engineChartCells(
   locale: LocaleDefinition | null = null
 ): ChartCells {
   return {
-    evaluate: (formula) => engine.evaluateArray(formula, sheet),
+    evaluate: (formula) => engine.evaluateArray(formula, sheet, { blanks: true }),
     referenceOf: (formula) => engine.referenceOf(formula, sheet),
     layout(name, row, col) {
       const key = cellKey(row, col);

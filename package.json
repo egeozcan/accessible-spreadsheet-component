@@ -17,6 +17,11 @@
       "import": "./dist/engine.js",
       "default": "./dist/engine.js"
     },
+    "./chart": {
+      "types": "./dist/chart.d.ts",
+      "import": "./dist/chart.js",
+      "default": "./dist/chart.js"
+    },
     "./standalone": {
       "types": "./dist/standalone.d.ts",
       "import": "./dist/standalone.js",
@@ -41,7 +46,8 @@
     "test:e2e:headed": "playwright test --headed",
     "storybook": "storybook dev -p 6006",
     "build-storybook": "storybook build",
-    "prepublishOnly": "npm run build && node scripts/check-engine-dist.mjs && node scripts/check-standalone-dist.mjs && npm test",
+    "prepublishOnly": "npm run build && node scripts/check-engine-dist.mjs && node scripts/check-chart-dist.mjs && node scripts/check-standalone-dist.mjs && npm test",
+    "check:chart-dist": "node scripts/check-chart-dist.mjs",
     "check:standalone-dist": "node scripts/check-standalone-dist.mjs"
   },
   "keywords": [

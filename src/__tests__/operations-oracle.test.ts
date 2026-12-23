@@ -7,7 +7,7 @@
  * operation that describes it.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import type { CellData, GridData } from '../types.js';
+import type { CellData, GridData, SheetChart } from '../types.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
 import '../y11n-spreadsheet.js';
 import type { Workbook } from '../engine/workbook.js';
@@ -18,6 +18,10 @@ const BOLD = { bold: true };
 
 const TOWNS = { start: { row: 13, col: 0 }, end: { row: 16, col: 2 } };
 const TABLE_STYLE = { name: 'blue' as const, bandedRows: true, bandedColumns: false, firstColumn: false, lastColumn: false };
+
+const CHART_REST = { seriesIn: 'auto', headers: 'auto', legend: 'auto', dataLabels: false } as const;
+const ANCHOR = { row: 3, col: 3, dx: 4, dy: 5, width: 480, height: 288 };
+const QTY_CHART: SheetChart = { id: 'qty', type: 'column', source: '=$A$1:$B$5', title: 'Quantities', ...CHART_REST, anchor: ANCHOR };
 
 /** A workbook where every structural change has something to rewrite. */
 const INITIAL: Workbook = {
@@ -66,6 +70,16 @@ const INITIAL: Workbook = {
       tables: [
         { id: 't', name: 'Towns', range: TOWNS, totalsRow: true, style: TABLE_STYLE },
       ],
+      charts: [
+        { id: 'far', type: 'line', source: "='Other sheet'!$A$1:$A$3", ...CHART_REST, anchor: { ...ANCHOR, row: 19, col: 5 } },
+        QTY_CHART,
+        { id: 'sold', type: 'pie', source: '=Towns', ...CHART_REST, anchor: { ...ANCHOR, row: 0, col: 0, dx: 0, dy: 0 } },
+      ],
+      sparklines: [
+        { id: 'both', range: { start: { row: 14, col: 5 }, end: { row: 15, col: 5 } }, source: "='Other sheet'!A1:A$3", type: 'column', markers: false, axis: 'group', color: '#336699' },
+        { id: 'own', range: { start: { row: 1, col: 5 }, end: { row: 4, col: 5 } }, source: '=B2:C2', type: 'line', markers: true, axis: 'own' },
+      ],
+      pivots: [{ id: 'p', name: 'Sums', cell: { row: 9, col: 3 }, valueFormats: [{ type: 'number', decimals: 1 }], labelFormats: [null], style: 'pivot' }],
       frozenRows: 1,
       frozenCols: 1,
       colWidths: { '1': 120, '3': 80 },
@@ -112,6 +126,7 @@ const INITIAL: Workbook = {
           format: { italic: true },
         },
       ],
+      charts: [{ id: 'near', type: 'bar', source: '=Main!$A$1:$B$5', ...CHART_REST, anchor: { ...ANCHOR, row: 1, col: 1 } }],
     },
   ],
   names: [
@@ -417,6 +432,28 @@ const CASES: Case[] = [
     name: 'insert a column into a table (it gets a name)',
     act: (el) => el.insertColumns(1, 1),
     ops: [{ type: 'structure', sheet: 'a', axis: 'col', kind: 'insert', index: 1, count: 1 }],
+  },
+  {
+    name: 'change a chart',
+    act: (el) => el.updateChart('qty', { type: 'line', title: undefined, cell: { row: 1, col: 2 } }),
+    ops: [{ type: 'setObject', sheet: 'a', list: 'charts', object: { id: 'qty', type: 'line', source: '=$A$1:$B$5', ...CHART_REST, anchor: { ...ANCHOR, row: 1, col: 2, dx: 0, dy: 0 } } }],
+  },
+  {
+    name: 'remove a chart on another sheet',
+    act: (el) => el.removeChart('near'),
+    ops: [{ type: 'removeObject', sheet: 'b', list: 'charts', id: 'near' }],
+  },
+  {
+    name: 'remove part of the sparklines',
+    act: (el) => el.removeSparklines({ start: { row: 1, col: 5 }, end: { row: 2, col: 5 } }),
+    ops: [
+      {
+        type: 'setObject',
+        sheet: 'a',
+        list: 'sparklines',
+        object: { id: 'own', range: { start: { row: 3, col: 5 }, end: { row: 4, col: 5 } }, source: '=B4:C4', type: 'line', markers: true, axis: 'own' },
+      },
+    ],
   },
 ];
 

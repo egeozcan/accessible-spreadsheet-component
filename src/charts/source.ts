@@ -32,15 +32,17 @@ export interface SourcedChart extends Omit<ReadChart, 'at'> {
   cellOf(series: number, point: number): CellPlace | null;
 }
 
-/** `Sales` is a table's data without its column names: a chart wants those too. */
-function withNames(formula: string): string {
+/** `Sales` is a table's data without its column names: a chart wants those too. Null when it says what it wants. */
+function withNames(formula: string): string | null {
   try {
     const node = parseFormula(formula.slice(1));
-    if (node.t !== 'struct' || !node.table || node.ref.items.length > 0) return formula;
+    // A name may also be one of the workbook's: reading it as a table then gives an error
+    if (node.t === 'name') return `=${node.name}${formatStruct({ items: ['headers', 'data'] })}`;
+    if (node.t !== 'struct' || !node.table || node.ref.items.length > 0) return null;
     return `=${node.table}${formatStruct({ ...node.ref, items: ['headers', 'data'] })}`;
   } catch {
     // Not a formula: reading it says so
-    return formula;
+    return null;
   }
 }
 
@@ -69,8 +71,10 @@ export function sourceChart(
   cells: ChartCells,
   names: { series(n: number): string }
 ): SourcedChart | string {
-  const formula = withNames(chart.source);
-  const array = cells.evaluate(formula);
+  const named = withNames(chart.source);
+  const table = named === null ? '' : cells.evaluate(named);
+  const formula = typeof table === 'string' ? chart.source : named!;
+  const array = typeof table === 'string' ? cells.evaluate(formula) : table;
   if (typeof array === 'string') return array;
   const ref = cells.referenceOf(formula);
   let { rows } = array;

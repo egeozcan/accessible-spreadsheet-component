@@ -94,6 +94,11 @@ type Command =
   | { t: 'addRow'; c: number }
   | { t: 'addTable'; c: number; row: number }
   | { t: 'removeTable'; c: number }
+  | { t: 'addChart'; c: number; row: number }
+  | { t: 'changeChart'; c: number; title: string }
+  | { t: 'removeChart'; c: number }
+  | { t: 'sparklines'; c: number; row: number }
+  | { t: 'removeSparklines'; c: number; row: number }
   | { t: 'resync'; c: number };
 
 const client = fc.integer({ min: 0, max: 2 });
@@ -120,6 +125,11 @@ const command: fc.Arbitrary<Command> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ t: fc.constant('addRow' as const), c: client }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('addTable' as const), c: client, row: fc.integer({ min: 0, max: 9 }) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('removeTable' as const), c: client }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('addChart' as const), c: client, row: fc.integer({ min: 0, max: 9 }) }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('changeChart' as const), c: client, title: fc.constantFrom('A', 'B') }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('removeChart' as const), c: client }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('sparklines' as const), c: client, row: fc.integer({ min: 0, max: 7 }) }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('removeSparklines' as const), c: client, row: fc.integer({ min: 0, max: 7 }) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('resync' as const), c: client }) }
 );
 
@@ -232,6 +242,23 @@ async function run(w: World, cmd: Command): Promise<void> {
         // No room for a table there
         if (!(e instanceof RangeError)) throw e;
       }
+      break;
+    case 'addChart':
+      if (cmd.row + 1 < rows && cols > 1) g.addChart({ source: `$A$${cmd.row + 1}:$B$${cmd.row + 2}` });
+      break;
+    case 'changeChart':
+    case 'removeChart': {
+      const chart = g.getCharts()[0];
+      if (!chart) break;
+      if (cmd.t === 'removeChart') g.removeChart(chart.id);
+      else g.updateChart(chart.id, { title: cmd.title });
+      break;
+    }
+    case 'sparklines':
+      if (cmd.row + 1 < rows && cols > 2) g.addSparklines({ range: { start: { row: cmd.row, col: 2 }, end: { row: cmd.row + 1, col: 2 } }, source: `A${cmd.row + 1}:B${cmd.row + 1}` });
+      break;
+    case 'removeSparklines':
+      if (cmd.row < rows && cols > 2) g.removeSparklines({ start: { row: cmd.row, col: 2 }, end: { row: cmd.row, col: 2 } });
       break;
     case 'resync':
       w.sequencer.requestResync(c.connection.connectionId);

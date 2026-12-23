@@ -30,6 +30,10 @@ const config: StorybookConfig = {
             find: /^y11n-spreadsheet\/engine$/,
             replacement: fileURLToPath(new URL('../src/engine.ts', import.meta.url)),
           },
+          {
+            find: /^y11n-spreadsheet\/chart$/,
+            replacement: fileURLToPath(new URL('../src/chart.ts', import.meta.url)),
+          },
         ],
       },
     });

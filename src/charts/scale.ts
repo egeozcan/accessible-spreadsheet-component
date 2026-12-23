@@ -19,7 +19,10 @@ export function roundStep(rough: number): number {
 }
 
 function decimalsOf(step: number): number {
-  for (let d = 0; d < 12; d++) if (Math.abs(step * 10 ** d - Math.round(step * 10 ** d)) < 1e-6) return d;
+  for (let d = 0; d < 12; d++) {
+    const whole = Math.round(step * 10 ** d);
+    if (whole > 0 && Math.abs((step * 10 ** d) / whole - 1) < 1e-6) return d;
+  }
   return 12;
 }
 
