@@ -107,6 +107,61 @@ describe('getWorkbook / loadWorkbook', () => {
     expect(el2.getWorkbook()).toEqual(RICH);
   });
 
+  // RICH is as release 2.2 wrote it: nothing in it may change because tables and charts exist
+  it('round-trips tables, pivot tables, charts and sparklines as version 2', async () => {
+    const range = (r1: number, c1: number, r2: number, c2: number) => ({ start: { row: r1, col: c1 }, end: { row: r2, col: c2 } });
+    const cell = (rawValue: string) => ({ rawValue });
+    const book: Workbook = {
+      format: 'y11n-workbook',
+      version: 2,
+      sheets: [
+        {
+          id: 'sales',
+          name: 'Sales data',
+          rows: 30,
+          cols: 12,
+          cells: {
+            '0:0': cell('Region'), '0:1': cell('Q1'), '0:2': cell('Q2'),
+            '1:0': cell('North'), '1:1': cell('1'), '1:2': cell('2'),
+            '2:0': cell('South'), '2:1': cell('3'), '2:2': cell('4'),
+            '3:0': cell('Total'), '3:1': cell('=SUBTOTAL(109,Sales[Q1])'),
+            '0:4': cell('=GROUPBY(Sales[Region],Sales[Q1],SUM)'),
+          },
+          tables: [
+            { id: 't1', name: 'Sales', range: range(0, 0, 3, 2), totalsRow: true,
+              style: { name: 'green', bandedRows: true, bandedColumns: false, firstColumn: true, lastColumn: false } },
+          ],
+          pivots: [
+            { id: 'p1', name: 'ByRegion', cell: { row: 0, col: 4 }, valueFormats: [{ type: 'currency', decimals: 0 }], labelFormats: [null], style: 'pivot' },
+          ],
+          charts: [
+            { id: 'c1', type: 'combo', stacking: 'stacked', source: '=Sales', seriesIn: 'columns', headers: { row: true, col: true },
+              title: 'Sales', alt: 'More every quarter', axes: { value: { title: 'EUR', min: 0 } }, legend: 'right', dataLabels: true,
+              series: [null, { type: 'line', axis: 'secondary', color: '#123456', trendline: true, name: 'Second' }],
+              anchor: { row: 5, col: 2, dx: 4, dy: 6, width: 400, height: 300 } },
+          ],
+          sparklines: [
+            { id: 's1', range: range(1, 8, 2, 8), source: '=B2:C2', type: 'winLoss', markers: false, color: '#abcdef', axis: 'group' },
+          ],
+        },
+        { id: 'empty', name: 'Empty', rows: 5, cols: 5, cells: {} },
+      ],
+    };
+    const el = await mount();
+    el.loadWorkbook(clone(book));
+    expect(el.getWorkbook()).toEqual(book);
+    expect(el.getData().get('3:1')?.displayValue).toBe('4');
+
+    // Without them it is a version 1 workbook again, which 2.2 can read
+    el.removeSparklines(range(1, 8, 2, 8));
+    el.removeChart('c1');
+    el.removeTable('t1');
+    expect(el.getWorkbook().version).toBe(2);
+    el.setData(new Map());
+    el.loadWorkbook({ ...clone(book), version: 1, sheets: [clone(book).sheets[1]] });
+    expect(el.getWorkbook()).toEqual({ ...book, version: 1, sheets: [book.sheets[1]] });
+  });
+
   it('computes every sheet once loaded, local sheets from sheetCells', async () => {
     const el = await mount();
     el.loadWorkbook(clone(RICH), { sheetCells: { lookup: LOOKUP } });

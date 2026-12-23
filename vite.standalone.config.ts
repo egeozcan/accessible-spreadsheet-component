@@ -28,7 +28,8 @@ export default defineConfig({
         const chunks = Object.values(bundle).filter((file) => file.type === 'chunk');
         if (chunks.length !== 1) this.error(`expected one chunk, got ${chunks.map((c) => c.fileName).join(', ')}`);
         const [chunk] = chunks;
-        const imports = [...chunk.imports, ...chunk.dynamicImports];
+        // Modules the grid imports when they are needed are in the chunk itself
+        const imports = [...chunk.imports, ...chunk.dynamicImports].filter((file) => file !== chunk.fileName);
         if (imports.length > 0) this.error(`${chunk.fileName} imports ${imports.join(', ')}`);
       },
     },

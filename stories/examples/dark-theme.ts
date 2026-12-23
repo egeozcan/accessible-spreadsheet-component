@@ -21,6 +21,7 @@ export default function darkTheme() {
     background: #1e1e1e;
     --ls-font-family: ui-monospace, 'JetBrains Mono', 'Fira Code', monospace;
     --ls-text-color: #e0e0e0;
+    --ls-find-status-color: #b0b0b0;
     --ls-cell-bg: #1e1e1e;
     --ls-cell-width: 160px;
     --ls-cell-height: 32px;
@@ -32,6 +33,7 @@ export default function darkTheme() {
     --ls-focus-ring: 2px solid #bb86fc;
     --ls-fill-handle-color: #bb86fc;
     --ls-editor-bg: #1e1e1e;
+    --ls-filter-menu-bg: #2d2d2d;
     --ls-editor-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
     --ls-formula-bar-bg: #2d2d2d;
     --ls-formula-ref-bg: #1e1e1e;

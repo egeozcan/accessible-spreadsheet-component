@@ -9,6 +9,9 @@ import { sheetTabsEn } from './ns/sheetTabs.js';
 import { formulaBarEn } from './ns/formulaBar.js';
 import { sheetNamesEn } from './ns/sheetNames.js';
 import { collabEn } from './ns/collab.js';
+import { tablesEn } from './ns/tables.js';
+import { pivotEn } from './ns/pivot.js';
+import { chartsEn } from './ns/charts.js';
 
 export const enStrings: SpreadsheetStrings = {
   grid: gridEn,
@@ -20,4 +23,7 @@ export const enStrings: SpreadsheetStrings = {
   formulaBar: formulaBarEn,
   sheetNames: sheetNamesEn,
   collab: collabEn,
+  tables: tablesEn,
+  pivot: pivotEn,
+  charts: chartsEn,
 };

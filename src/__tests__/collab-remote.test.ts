@@ -405,6 +405,150 @@ const CASES: Case[] = [
   },
 ];
 
+/** A table on its own cells, so the cases above stay as they are. */
+async function withTable(el: Y11nSpreadsheet): Promise<string> {
+  el.addSheet('Towns', {
+    id: 'towns',
+    rows: 12,
+    cols: 6,
+    data: gridData({ '0:0': 'City', '0:1': 'Sold', '0:2': 'Twice', '1:0': 'Bursa', '1:1': '4', '1:2': '=B2*2', '2:0': 'Ankara', '2:1': '6', '2:2': '=B3*2', '8:0': '=SUM(Towns[Sold])' }),
+  });
+  el.activateSheet('Towns');
+  return el.addTable({ start: { row: 0, col: 0 }, end: { row: 2, col: 2 } }, { name: 'Towns' });
+}
+
+const TABLE_CASES: Case[] = [
+  { name: 'create a table', act: () => undefined },
+  { name: 'grow by typing below (cells and table)', act: (el) => enter(el, 3, 1, '9') },
+  { name: 'grow by typing beside, a formula fills the column', act: (el) => enter(el, 1, 3, '=[@Sold]+1') },
+  { name: 'rename a column by its header', act: (el) => enter(el, 0, 1, 'Net') },
+  { name: 'rename a table', act: (el) => el.updateTable(el.getTables()[0].id, { name: 'Cities' }) },
+  { name: 'totals', act: (el) => el.updateTable(el.getTables()[0].id, { totalsRow: true, totals: { Sold: 'max' } }) },
+  { name: 'restyle', act: (el) => el.updateTable(el.getTables()[0].id, { style: { name: 'green', bandedColumns: true } }) },
+  { name: 'convert to a range', act: (el) => el.removeTable(el.getTables()[0].id) },
+  {
+    name: 'add a row above the totals',
+    act: async (el) => {
+      el.updateTable(el.getTables()[0].id, { totalsRow: true });
+      await select(el, 1, 0);
+      el.addTableRow();
+    },
+  },
+  {
+    name: 'insert a row and a column in it, sort it, delete a column',
+    act: async (el) => {
+      await select(el, 2, 1);
+      el.insertRowsAtSelection('above');
+      el.insertColumnsAtSelection('left');
+      await enter(el, 2, 2, '5');
+      await select(el, 1, 2);
+      el.sortSelection('descending');
+      await select(el, 0, 0);
+      el.deleteSelectedColumns();
+    },
+  },
+  { name: 'delete it with its rows', act: (el) => el.deleteRows(0, 4) },
+];
+
+describe('the round trip with tables', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it.each(TABLE_CASES)('$name, and its undo and redo', async ({ act }) => {
+    const a = await mount();
+    const b = await mount();
+    const log: Transaction[] = [];
+    await withTable(a);
+    await roundTrip(a, b, log);
+    await act(a);
+    await roundTrip(a, b, log);
+    const after = a.getWorkbook();
+    let steps = 0;
+    while (internals(a)._undo()) {
+      await roundTrip(a, b, log, false);
+      steps++;
+    }
+    expect(a.getTables('Towns')).toEqual([]);
+    for (let i = 0; i < steps; i++) expect(internals(a)._redo()).toBe(true);
+    await roundTrip(a, b, log, false);
+    expect(withoutFilters(a.getWorkbook())).toEqual(withoutFilters(after));
+    expect(b.canUndo).toBe(false);
+  });
+});
+
+const at = (r1: number, c1: number, r2: number, c2: number) => ({ start: { row: r1, col: c1 }, end: { row: r2, col: c2 } });
+
+const OBJECT_CASES: Case[] = [
+  { name: 'add a chart', act: (el) => el.addChart({ type: 'line', source: 'Towns!A1:B3' }) },
+  {
+    name: 'change, move and remove charts',
+    act: (el) => {
+      const [first, second] = [el.addChart({ source: 'Towns' }), el.addChart({ type: 'pie', source: 'A1:B3' })];
+      el.updateChart(first, { title: 'Sold', stacking: 'percent', series: [{ color: '#336699', trendline: true }] });
+      el.updateChart(second, { cell: { row: 6, col: 1 }, width: 300 });
+      el.removeChart(first);
+    },
+  },
+  {
+    name: 'a chart follows rows, columns and names',
+    act: (el) => {
+      el.addChart({ source: 'Towns!$A$1:$B$3', cell: { row: 5, col: 2 } });
+      el.addChart({ source: 'Towns[Sold]', cell: { row: 1, col: 4 } });
+      el.insertRows(1, 2);
+      el.deleteColumns(2, 1);
+      el.renameSheet('Towns', 'Cities');
+      el.updateTable(el.getTables()[0].id, { name: 'Places' });
+    },
+  },
+  {
+    name: 'add sparklines, over others, and remove some',
+    act: (el) => {
+      el.addSparklines({ range: at(1, 4, 2, 5), source: 'B2:C2' });
+      el.addSparklines({ range: at(2, 5, 3, 5), source: 'B3:C3', type: 'winLoss' });
+      el.removeSparklines(at(1, 4, 1, 4));
+      el.insertColumns(0, 1);
+    },
+  },
+  {
+    name: 'insert, change and move a pivot table',
+    act: (el) => {
+      const { sheet, cell } = el.insertPivotTable({ source: 'Towns', rows: [{ field: 'City' }], values: [{ field: 'Sold', summary: 'sum' }] }, { sheet: 'Towns', cell: { row: 5, col: 3 } });
+      el.updatePivotTable(cell, { source: 'Towns', rows: [{ field: 'City' }], values: [{ field: 'Sold', summary: 'max' }] }, { sheet });
+      el.insertRows(4, 1);
+    },
+  },
+];
+
+describe('the round trip with pivot tables, charts and sparklines', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it.each(OBJECT_CASES)('$name, and its undo and redo', async ({ act }) => {
+    const a = await mount();
+    const b = await mount();
+    const log: Transaction[] = [];
+    await withTable(a);
+    await roundTrip(a, b, log);
+    const before = withoutFilters(a.getWorkbook());
+    const history = (a as unknown as { _undoStack: unknown[] })._undoStack;
+    const from = history.length;
+    await act(a);
+    await roundTrip(a, b, log);
+    const after = withoutFilters(a.getWorkbook());
+    const steps = history.length - from;
+    expect(steps).toBeGreaterThan(0);
+    for (let i = 0; i < steps; i++) expect(internals(a)._undo()).toBe(true);
+    await roundTrip(a, b, log, false);
+    // A renamed sheet stays renamed
+    expect(JSON.parse(JSON.stringify(withoutFilters(a.getWorkbook())).replaceAll('Cities', 'Towns'))).toEqual(before);
+    for (let i = 0; i < steps; i++) expect(internals(a)._redo()).toBe(true);
+    await roundTrip(a, b, log, false);
+    expect(withoutFilters(a.getWorkbook())).toEqual(after);
+  });
+});
+
 describe('the round trip: A emits, B applies, both store the same', () => {
   afterEach(() => {
     document.body.innerHTML = '';

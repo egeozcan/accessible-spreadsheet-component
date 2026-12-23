@@ -3,7 +3,8 @@
  * `style-src 'self'`: it shows everything that sets inline styles (column
  * widths, frozen panes, virtual-scroll spacers, conditional-format bars,
  * meters and icons, sheet tabs, toolbar color indicators, the rule manager,
- * co-editors' outlines and name tags, validation dropdowns).
+ * co-editors' outlines and name tags, validation dropdowns, tables, pivot
+ * tables, charts and sparklines).
  */
 import './page.css';
 import '../../src/index.js';
@@ -30,6 +31,16 @@ sheet.addConditionalFormat({ range: range(2), condition: { type: 'iconSet', icon
 sheet.setData(data);
 sheet.freezePanes(1, 1);
 sheet.addSheet('Second');
+// A table, a pivot table, every type of chart and sparklines
+const rows = [['Quarter', 'Revenue', 'Cost'], ['Q1', '8', '5'], ['Q2', '9', '6'], ['Q3', '7', '6'], ['Q4', '12', '7']];
+sheet.addSheet('Objects', { data: new Map(rows.flatMap((cells, r) => cells.map((rawValue, c) => [`${r}:${c}`, { rawValue, displayValue: rawValue, type: 'text' as const }]))) });
+sheet.addTable({ start: { row: 0, col: 0 }, end: { row: 4, col: 2 } }, { name: 'Sales', sheet: 'Objects' });
+sheet.addSparklines({ sheet: 'Objects', range: { start: { row: 1, col: 3 }, end: { row: 4, col: 3 } }, source: 'B2:C2', type: 'column' });
+sheet.insertPivotTable({ source: 'Sales', rows: [{ field: 'Quarter' }], values: [{ field: 'Revenue', summary: 'sum' }] }, { sheet: 'Objects', cell: { row: 6, col: 0 } });
+for (const [i, type] of (['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter', 'combo'] as const).entries()) {
+  sheet.addChart({ sheet: 'Objects', type, source: 'Sales', cell: { row: 1 + Math.floor(i / 3) * 6, col: 4 + (i % 3) * 2 }, width: 200, height: 150 });
+}
+sheet.activateSheet('Sheet1');
 // Co-editors: one in the frozen corner, two on the same scrolled cell
 const first = sheet.getSheetId('Sheet1');
 sheet.validationRules = [{ sheet: first, range: range(3), type: 'list', values: ['Colored', 'Plain'] }];

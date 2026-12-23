@@ -68,6 +68,8 @@ export interface LocaleDefinition {
   formula: FormulaSyntax;
   /** Between the items of a list shown as text (`Ann, Bob`) */
   listSeparator: string;
+  /** The words pivot functions label their totals with, in workbooks calculated in this locale. Default: Total, Grand Total */
+  totals?: { total: string; grandTotal: string };
 }
 
 /** The syntax stored formulas are written in. */
@@ -132,6 +134,7 @@ export const TR_TR: LocaleDefinition = deepFreeze({
   },
   formula: { decimal: ',', argSep: ';', arrayCol: '\\', arrayRow: ';' },
   listSeparator: '; ',
+  totals: { total: 'Toplam', grandTotal: 'Genel Toplam' },
 });
 
 const registry = new Map<string, LocaleDefinition>([

@@ -24,7 +24,20 @@
 import type { Workbook } from '../engine/workbook.js';
 import type { OperationDetail, RejectTransactionOptions } from '../types.js';
 import { jsonClone } from '../utils/json.js';
-import { type CellWrite, type LwwOperation, type Operation, type Transaction, isSequenced, transformOperation } from './operations.js';
+import {
+  type LwwOperation,
+  type Operation,
+  type Transaction,
+  entityKeyOf,
+  isSequenced,
+  operationFieldEntries,
+  operationFields,
+} from './operation-types.js';
+import { transformOperation } from './operations.js';
+import { compactOperations, headerWrite, writtenFields } from './batch.js';
+
+// Moved to operation-types.ts; kept here so existing imports keep working
+export { operationFields };
 
 /** What the session needs of a grid (`<y11n-spreadsheet>` has all of it). */
 export interface CollabGrid {
@@ -119,95 +132,6 @@ interface Entry {
 }
 
 const DEFAULT_RETRIABLE = new Set(['STALE_BASE', 'STALE_STRUCTURE']);
-
-type FieldId =
-  | { kind: 'cell'; sheet: string; key: string; part: 'v' | 'f' }
-  | { kind: 'width'; sheet: string; col: number }
-  | { kind: 'frozen'; sheet: string }
-  | { kind: 'cf'; sheet: string }
-  | { kind: 'meta'; sheet: string };
-
-function encodeFieldId(id: FieldId): string {
-  switch (id.kind) {
-    case 'cell':
-      return `c|${id.sheet}|${id.key}|${id.part}`;
-    case 'width':
-      return `w|${id.sheet}|${id.col}`;
-    case 'frozen':
-      return `z|${id.sheet}`;
-    case 'cf':
-      return `r|${id.sheet}`;
-    case 'meta':
-      return `m|${id.sheet}`;
-  }
-}
-
-function entityKeyOf(id: FieldId): string {
-  switch (id.kind) {
-    case 'cell':
-      return `c|${id.sheet}|${id.key}`;
-    case 'width':
-      return `w|${id.sheet}|${id.col}`;
-    case 'frozen':
-      return `z|${id.sheet}`;
-    case 'cf':
-      return `r|${id.sheet}`;
-    case 'meta':
-      return `m|${id.sheet}`;
-  }
-}
-
-function operationFieldEntries(op: LwwOperation): Array<[FieldId, LwwOperation]> {
-  switch (op.type) {
-    case 'setCells': {
-      const out: Array<[FieldId, LwwOperation]> = [];
-      for (const w of op.cells) {
-        if (w.value !== undefined)
-          out.push([{ kind: 'cell', sheet: op.sheet, key: w.key, part: 'v' }, { type: 'setCells', sheet: op.sheet, cells: [{ key: w.key, value: w.value }] }]);
-        if (w.format !== undefined)
-          out.push([{ kind: 'cell', sheet: op.sheet, key: w.key, part: 'f' }, { type: 'setCells', sheet: op.sheet, cells: [{ key: w.key, format: w.format }] }]);
-      }
-      return out;
-    }
-    case 'setColumnWidths':
-      return op.columns.map((c) => [{ kind: 'width', sheet: op.sheet, col: c.col }, { type: 'setColumnWidths', sheet: op.sheet, columns: [{ ...c }] }]);
-    case 'setFrozen':
-      return [[{ kind: 'frozen', sheet: op.sheet }, op]];
-    case 'setConditionalFormats':
-      return [[{ kind: 'cf', sheet: op.sheet }, op]];
-    case 'setSheetMeta':
-      return [[{ kind: 'meta', sheet: op.sheet }, op]];
-  }
-}
-
-/** The fields an LWW operation writes, each as an operation writing only it. */
-export function operationFields(op: LwwOperation): Array<[string, LwwOperation]> {
-  return operationFieldEntries(op).map(([id, single]) => [encodeFieldId(id), single]);
-}
-
-/** Single-field operations as few operations: one `setCells` / `setColumnWidths` per sheet. */
-function compact(ops: Iterable<LwwOperation>): Operation[] {
-  const cells = new Map<string, Map<string, CellWrite>>();
-  const widths = new Map<string, Map<number, number | null>>();
-  const rest: Operation[] = [];
-  for (const op of ops) {
-    if (op.type === 'setCells') {
-      const sheet = cells.get(op.sheet) ?? new Map<string, CellWrite>();
-      cells.set(op.sheet, sheet);
-      for (const w of op.cells) sheet.set(w.key, { ...sheet.get(w.key), ...w });
-    } else if (op.type === 'setColumnWidths') {
-      const sheet = widths.get(op.sheet) ?? new Map<number, number | null>();
-      widths.set(op.sheet, sheet);
-      for (const c of op.columns) sheet.set(c.col, c.width);
-    } else {
-      rest.push(op);
-    }
-  }
-  const out: Operation[] = [];
-  for (const [sheet, writes] of cells) out.push({ type: 'setCells', sheet, cells: [...writes.values()] });
-  for (const [sheet, cols] of widths) out.push({ type: 'setColumnWidths', sheet, columns: [...cols].map(([col, width]) => ({ col, width })) });
-  return [...out, ...rest];
-}
 
 /** One co-editing session of one grid. */
 export class CollabSession {
@@ -389,7 +313,7 @@ export class CollabSession {
           }
         }
         if (release.length > 0) {
-          this.grid.applyRemote({ id: `seq:${this._head}`, ops: compact(release), sequenced: false, source: 'remote', applied: true });
+          this.grid.applyRemote({ id: `seq:${this._head}`, ops: compactOperations(release), sequenced: false, source: 'remote', applied: true });
         }
         this._pump();
       }
@@ -406,14 +330,14 @@ export class CollabSession {
       if (own.unapplied) {
         // Taken only now: made here now, over what came in before it, but under the changes made after it
         const later = this._waitingFields();
-        const ops = compact(
+        const ops = compactOperations(
           own.ops.flatMap((op) => (isSequenced(op) ? [] : operationFields(op as LwwOperation).filter(([f]) => !later.has(f)).map(([, fop]) => fop)))
         );
         if (ops.length > 0) this.grid.applyRemote({ id: `seq:${tx.seq}`, ops, sequenced: false, source: 'remote', applied: true });
       }
       if (tx.sequenced) this._lastStructural = tx.seq;
       // What the entry wrote now stands after what was held back
-      for (const op of own.ops) if (!isSequenced(op)) for (const [f] of operationFields(op as LwwOperation)) this._shadows.delete(f);
+      for (const f of writtenFields(own.ops).keys()) this._shadows.delete(f);
       if (own.proposal) {
         // Changes made since were made on the workbook before it: they move over it
         const names = this._names();
@@ -421,6 +345,10 @@ export class CollabSession {
           if (!isSequenced(op)) continue;
           this._transformWaiting(op, names);
           this._followNames(op, names);
+        }
+        // What was written here since goes back to what the server holds if it is refused
+        for (const [f, fop] of writtenFields(own.ops)) {
+          this._queue.find((e) => !e.proposal && !e.sequenced && this._writes(e, f))?.inverse.set(f, fop);
         }
         this.grid.confirmTransaction(own.gridIds[0]);
         // A structural change made here at once after it was made without it: reload
@@ -446,6 +374,13 @@ export class CollabSession {
         this._transformWaiting(op, names);
         this._followNames(op, names);
         apply.push(op);
+        // A column rename writes its header cell: one written here meanwhile wins, and is put back over it
+        const header = headerWrite(op);
+        if (header && !this._holdBack(header)) {
+          const [f] = operationFields(header)[0];
+          const mine = this._waitingWrite(f);
+          if (mine) apply.push(mine);
+        }
         continue;
       }
       const kept = this._holdBack(op as LwwOperation);
@@ -544,7 +479,7 @@ export class CollabSession {
         });
       }
     }
-    this.grid.rejectTransaction(entry.gridIds, { reason, restore: compact(ops) });
+    this.grid.rejectTransaction(entry.gridIds, { reason, restore: compactOperations(ops) });
   }
 
   /** Whether a structural change applied here at once (not a proposal) waits for the server. */
@@ -567,8 +502,22 @@ export class CollabSession {
       }
     }
     if (!held) return op;
-    const ops = compact(kept);
+    const ops = compactOperations(kept);
     return ops.length > 0 ? ops[0] : null;
+  }
+
+  private _writes(entry: Entry, field: string): boolean {
+    return entry.ops.some((op) => !isSequenced(op) && operationFields(op).some(([f]) => f === field));
+  }
+
+  /** The newest waiting write of a field. */
+  private _waitingWrite(field: string): LwwOperation | undefined {
+    let found: LwwOperation | undefined;
+    for (const e of [...(this._inFlight ? [this._inFlight] : []), ...this._queue]) {
+      if (e.proposal || e.sequenced) continue;
+      for (const op of e.ops) for (const [f, single] of operationFields(op as LwwOperation)) if (f === field) found = single;
+    }
+    return found;
   }
 
   /** The fields the waiting cell changes write. */

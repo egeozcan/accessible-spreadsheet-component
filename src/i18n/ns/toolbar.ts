@@ -26,6 +26,15 @@ export interface ToolbarStrings {
   /** Sorting, filter, lists and AutoSum */
   groupData: Message;
   /** Freeze panes, Find and Name manager */
+  groupObjects: Message;
+  /** The table button: creates a table, or changes the one the active cell is in */
+  table: Message;
+  /** Creates a pivot table, or changes the one the active cell is in */
+  pivotTable: Message;
+  /** Creates a chart */
+  chart: Message;
+  /** Adds small charts in cells, or changes those of the active cell */
+  sparklines: Message;
   groupView: Message;
 
   undo: Message;
@@ -138,6 +147,11 @@ export const toolbarEn: ToolbarStrings = {
   groupStyles: 'Styles',
   groupCells: 'Rows and columns',
   groupData: 'Data',
+  groupObjects: 'Tables and charts',
+  table: 'Table',
+  pivotTable: 'Pivot table',
+  chart: 'Chart',
+  sparklines: 'Sparklines',
   groupView: 'View',
 
   undo: 'Undo',
@@ -232,6 +246,11 @@ export const toolbarTr: ToolbarStrings = {
   groupStyles: 'Stiller',
   groupCells: 'Satırlar ve sütunlar',
   groupData: 'Veri',
+  groupObjects: 'Tablolar ve grafikler',
+  table: 'Tablo',
+  pivotTable: 'Pivot tablo',
+  chart: 'Grafik',
+  sparklines: 'Mini grafikler',
   groupView: 'Görünüm',
 
   undo: 'Geri al',

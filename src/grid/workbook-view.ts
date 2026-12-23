@@ -1,0 +1,74 @@
+/** `WorkbookView` over the grid's sheets: what commands and extensions read. */
+import type { ConditionalFormatRule, GridData, SelectionRange } from '../types.js';
+import { displayText } from '../engine/display.js';
+import type { FormulaEngine } from '../engine/formula-engine.js';
+import { foldCase } from '../engine/values.js';
+import type { SheetView, WorkbookView } from '../objects/command.js';
+import { storedCell } from '../utils/cells.js';
+import type { SheetState } from './state-types.js';
+
+/** Where a sheet's current state is: for the sheet shown in the grid's own fields, for the others in `SheetState`. */
+export interface ViewSource {
+  readonly sheets: readonly SheetState[];
+  readonly engine: FormulaEngine;
+  rows(state: SheetState): number;
+  cols(state: SheetState): number;
+  cells(state: SheetState): GridData;
+  widths(state: SheetState): Map<number, number>;
+  frozen(state: SheetState): { rows: number; cols: number };
+  rules(state: SheetState): readonly ConditionalFormatRule[];
+  filterRange(state: SheetState): SelectionRange | null;
+}
+
+function sheetView(state: SheetState, source: ViewSource): SheetView {
+  return {
+    get id() {
+      return state.uid;
+    },
+    get name() {
+      return state.name;
+    },
+    get rows() {
+      return source.rows(state);
+    },
+    get cols() {
+      return source.cols(state);
+    },
+    cell: (key) => storedCell(source.cells(state).get(key)),
+    columnWidth: (col) => source.widths(state).get(col) ?? null,
+    frozen: () => source.frozen(state),
+    rules: () => source.rules(state),
+    meta: () => state.meta,
+    objects: () => state.objects,
+    filter: () => source.filterRange(state),
+  };
+}
+
+export function createWorkbookView(source: ViewSource): WorkbookView {
+  const find = (id: string) => source.sheets.find((s) => s.uid === id);
+  return {
+    sheet(id) {
+      const state = find(id);
+      return state && sheetView(state, source);
+    },
+    sheets: () => source.sheets.map((s) => sheetView(s, source)),
+    isNameTaken: (name) => source.engine.findTable(name) !== null || source.engine.hasName(name),
+    definedName(name) {
+      const key = foldCase(name);
+      const def = source.engine.getNames().find((n) => foldCase(n.name) === key);
+      if (!def) return undefined;
+      return { name: def.name, refersTo: def.formula, sheet: source.sheets.find((s) => s.name === def.sheet)?.uid ?? null };
+    },
+    isSpill(id, { row, col }) {
+      const state = find(id);
+      return !!state && source.cells(state).get(`${row}:${col}`)?.spilledFrom !== undefined;
+    },
+    shown(id, { row, col }) {
+      const state = find(id);
+      const key = `${row}:${col}`;
+      const cell = state && source.cells(state).get(key);
+      if (!cell) return undefined;
+      return { text: displayText(source.engine, key, cell, state.name), type: cell.type, format: cell.format };
+    },
+  };
+}

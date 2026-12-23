@@ -11,22 +11,23 @@ import type {
   FilterColumn,
   NumberFormatOptions,
   SelectionRange,
+  SheetChart,
+  SheetPivot,
   SheetProtection,
+  SheetSparkline,
+  SheetTable,
+  WorkbookCell,
 } from '../types.js';
-import { MAX_COLS, MAX_FORMULA_LENGTH, MAX_ROWS } from './parser.js';
+
+// Moved to types.ts; kept here so existing imports keep working
+export type { WorkbookCell };
+import { MAX_COLS, MAX_FORMULA_LENGTH, MAX_ROWS, isValidName } from './parser.js';
 import { foldCase } from './values.js';
-import { isValidName } from './formula-engine.js';
 import { validateSheetName } from '../utils/sheet-names.js';
 import { normalizeConditionalRule } from '../utils/conditional-format.js';
 import { formatValidationProblems, hasOwn } from '../utils/json.js';
-
-/** A stored cell: what was typed or set, never what it computes. */
-export interface WorkbookCell {
-  rawValue: string;
-  format?: CellFormat;
-  readOnly?: true;
-  unlocked?: true;
-}
+import { hasObjects, objectsOf, readObjects, storeObjects } from '../sheet-objects.js';
+import { rangesOverlap } from '../objects/collection.js';
 
 /** A defined name. `sheet` is the id of the sheet its unqualified references point to (null: none). */
 export interface WorkbookName {
@@ -37,7 +38,8 @@ export interface WorkbookName {
 
 export interface Workbook {
   format: 'y11n-workbook';
-  version: 1;
+  /** 2 when a sheet has tables, pivot tables, charts or sparklines (2.2 and older cannot read them), else 1 */
+  version: 1 | 2;
   /** In tab order */
   sheets: WorkbookSheet[];
   names?: WorkbookName[];
@@ -74,12 +76,26 @@ export interface WorkbookSheet {
   filter?: { range: SelectionRange; columns: FilterColumn[] };
   conditionalFormats?: ConditionalFormatRule[];
   protection?: SheetProtection | null;
+  tables?: SheetTable[];
+  /** How the pivot tables of the sheet are presented (their formulas are in `cells`) */
+  pivots?: SheetPivot[];
+  charts?: SheetChart[];
+  sparklines?: SheetSparkline[];
   /** Opaque host data for this sheet, kept as is */
   meta?: Record<string, unknown>;
 }
 
-/** The version `parseWorkbook()` produces and `getWorkbook()` writes. */
-export const WORKBOOK_VERSION = 1;
+/** The newest version this release reads. What is written is the oldest that can say it (`requiredVersion()`). */
+export const WORKBOOK_VERSION = 2;
+
+/**
+ * The version a workbook has to be saved as: 1 unless it has something
+ * version 1 readers would drop. So a workbook without tables, pivot tables,
+ * charts and sparklines stays readable by 2.2.
+ */
+export function requiredVersion(sheets: readonly WorkbookSheet[]): 1 | 2 {
+  return sheets.some((sheet) => hasObjects(objectsOf(sheet))) ? 2 : 1;
+}
 
 /** What `parseWorkbook()` accepts at most. */
 export interface WorkbookLimits {
@@ -96,6 +112,8 @@ export interface WorkbookLimits {
   formulaLength: number;
   names: number;
   conditionalFormatsPerSheet: number;
+  /** Tables, pivot tables, charts and sparkline groups on a sheet, of each kind (at most four times what a user may add) */
+  objectsPerSheet: number;
   /** Bytes of `meta` as JSON, for the workbook and for each sheet */
   metaBytes: number;
 }
@@ -110,6 +128,7 @@ export const DEFAULT_WORKBOOK_LIMITS: Readonly<WorkbookLimits> = Object.freeze({
   formulaLength: MAX_FORMULA_LENGTH,
   names: 10_000,
   conditionalFormatsPerSheet: 1_000,
+  objectsPerSheet: 4_096,
   metaBytes: 65_536,
 });
 
@@ -350,8 +369,8 @@ export function workbookValidators(lim: WorkbookLimits, problem: (path: string, 
 
 /**
  * Bring a saved workbook up to the current version, one version at a time
- * (`v → v + 1`). Version 1 is the first, so this checks the version and
- * returns the input as it is.
+ * (`v → v + 1`). Version 2 only added fields (tables, pivot tables, charts,
+ * sparklines), so this checks the version and returns the input as it is.
  *
  * @throws {WorkbookError} If the version is unknown or newer than this release reads
  */
@@ -366,7 +385,7 @@ export function migrateWorkbook(json: unknown): unknown {
       { path: 'version', message: `version ${String(version)} is newer than this release reads (${WORKBOOK_VERSION})` },
     ]);
   }
-  // Each later version adds a step here: if (version === 1) json = v1ToV2(json); ...
+  // A later version that encodes something differently adds a step here: if (version === 2) json = v2ToV3(json); ...
   return json;
 }
 
@@ -392,7 +411,8 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
   done();
   const input = migrateWorkbook(json) as Json;
 
-  const { meta, text, range, cell, conditionalRule } = workbookValidators(lim, problem);
+  const check = workbookValidators(lim, problem);
+  const { meta, text, range, cell, conditionalRule } = check;
 
   const out: Workbook = { format: 'y11n-workbook', version: 1, sheets: [] };
   const sheets = own(input, 'sheets');
@@ -403,6 +423,8 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
   const ids = new Set<string>();
   const names: string[] = [];
   let totalCells = 0;
+  const tableNames = new Set<string>();
+  const tableIds = new Set<string>();
   (sheets as unknown[]).forEach((value, index) => {
     const path = `sheets[${index}]`;
     if (!isObject(value)) return problem(path, 'must be an object');
@@ -537,6 +559,21 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
       }
     }
 
+    const objects = readObjects(
+      value,
+      { path, rows: R, cols: C, formulaLength: lim.formulaLength, problem, check },
+      (limit) => Math.min(lim.objectsPerSheet, limit * 4)
+    );
+    objects.tables.forEach((table, i) => {
+      const tpath = `${path}.tables (${table.id})`;
+      if (tableNames.has(foldCase(table.name))) problem(tpath, `"${table.name}" is the name of another table`);
+      tableNames.add(foldCase(table.name));
+      if (tableIds.has(table.id)) problem(tpath, `"${table.id}" is the id of another table`);
+      tableIds.add(table.id);
+      if (objects.tables.slice(0, i).some((other) => rangesOverlap(other.range, table.range))) problem(tpath, 'overlaps another table');
+    });
+    storeObjects(sheet, objects);
+
     const sheetMeta = meta(own(value, 'meta'), `${path}.meta`);
     if (sheetMeta) sheet.meta = sheetMeta;
     out.sheets.push(sheet);
@@ -555,6 +592,7 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
         const name = own(value, 'name');
         if (typeof name !== 'string' || name.length > 255 || !isValidName(name)) return problem(`${path}.name`, 'is not a valid name');
         if (seen.has(foldCase(name))) return problem(`${path}.name`, `"${name}" is defined twice`);
+        if (tableNames.has(foldCase(name))) return problem(`${path}.name`, `"${name}" is the name of a table`);
         seen.add(foldCase(name));
         const refersTo = text(own(value, 'refersTo'), `${path}.refersTo`, lim.formulaLength);
         const sheet = own(value, 'sheet');
@@ -586,6 +624,7 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
   const bookMeta = meta(own(input, 'meta'), 'meta');
   if (bookMeta) out.meta = bookMeta;
   done();
+  out.version = requiredVersion(out.sheets);
   return out;
 }
 

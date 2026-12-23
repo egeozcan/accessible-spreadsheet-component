@@ -136,6 +136,9 @@ export interface GridStrings {
   sheetRenamed: Message;
   sheetDeleted: Message;
   /** Another sheet is shown */
+  /** `what`: a table, chart, ... by name */
+  undone: Message;
+  redone: Message;
   sheetShown: Message;
   sheetShownProtected: Message;
   /** Another sheet is shown while a formula is edited */
@@ -151,6 +154,15 @@ export interface GridStrings {
   conflictStored: Message;
   nameAdded: Message;
   nameChanged: Message;
+  /** Refusal of a change of tables, pivot tables and charts */
+  cannotChangeObjects: Message;
+  /** A dialog takes a moment to load */
+  dialogLoading: Message;
+  /** A dialog could not be loaded */
+  dialogFailed: Message;
+  /** Name of the menu of things to insert (Alt+Shift+N) */
+  insertMenu: Message;
+  nameIsTable: Message;
   nameDeleted: Message;
   nameNotCells: Message;
   /** A reference or name typed in the Name Box points outside the sheet */
@@ -476,6 +488,8 @@ export const gridEn: GridStrings = {
   tooManySheets: 'A workbook holds at most {max} sheets. Delete one to add another.',
   sheetRenamed: 'Renamed {previous} to {name}',
   sheetDeleted: 'Deleted {name}',
+  undone: 'Undone: {what}',
+  redone: 'Redone: {what}',
   sheetShown: '{name}, sheet {position} of {total}',
   sheetShownProtected: '{name}, sheet {position} of {total}, protected',
   sheetStillEditing: '{name}, still editing {ref}',
@@ -487,6 +501,11 @@ export const gridEn: GridStrings = {
   conflictStored: '{formula} (a conditional format, or a formula undo would bring back)',
   nameAdded: 'Name added: {name}',
   nameChanged: 'Name changed: {name}',
+  cannotChangeObjects: 'Cannot change tables, pivot tables or charts',
+  dialogLoading: 'Loading…',
+  dialogFailed: 'This could not be loaded. Try again',
+  insertMenu: 'Insert',
+  nameIsTable: '{name} is the name of a table',
   nameDeleted: 'Name deleted: {name}',
   nameNotCells: '{name} does not refer to cells',
   outsideSheet: '{name} is outside the sheet',
@@ -750,6 +769,8 @@ export const gridTr: GridStrings = {
   tooManySheets: 'Bir çalışma kitabında en çok {max} sayfa olabilir. Yeni bir sayfa eklemek için birini silin.',
   sheetRenamed: '{previous} sayfasının adı {name} olarak değiştirildi',
   sheetDeleted: '{name} silindi',
+  undone: 'Geri alındı: {what}',
+  redone: 'Yinelendi: {what}',
   sheetShown: '{name}, {total} sayfanın {position}. sayfası',
   sheetShownProtected: '{name}, {total} sayfanın {position}. sayfası, korumalı',
   sheetStillEditing: '{name}, {ref} hâlâ düzenleniyor',
@@ -761,6 +782,11 @@ export const gridTr: GridStrings = {
   conflictStored: '{formula} (bir koşullu biçim ya da geri almanın geri getireceği bir formül)',
   nameAdded: 'Ad eklendi: {name}',
   nameChanged: 'Ad değiştirildi: {name}',
+  cannotChangeObjects: 'Tablolar, pivot tablolar ve grafikler değiştirilemez',
+  dialogLoading: 'Yükleniyor…',
+  dialogFailed: 'Yüklenemedi. Yeniden deneyin',
+  insertMenu: 'Ekle',
+  nameIsTable: '{name} bir tablonun adı',
   nameDeleted: 'Ad silindi: {name}',
   nameNotCells: '{name} hücrelere başvurmuyor',
   outsideSheet: '{name} sayfanın dışında',

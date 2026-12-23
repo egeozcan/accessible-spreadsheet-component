@@ -15,16 +15,25 @@ import {
   type FormulaFunctionOptions,
   type GridData,
   type SelectionRange,
+  type SheetChart,
   type SheetSizeOptions,
+  type TableInfo,
   coordToRef,
   parseKey,
   refToCoord,
 } from '../types.js';
+import type { ChartData } from '../charts/data.js';
+import { chartTitle, describeChart } from '../charts/describe.js';
+import { sourceChart } from '../charts/source.js';
+import { resolveLocalization } from '../i18n/messages.js';
+import { engineChartCells } from './chart-cells.js';
 import { sheetSizeFor } from '../utils/cells.js';
 import { parseA1Range } from '../utils/conditional-format.js';
-import { applyDisplay, prepareCells } from './display.js';
+import { applyDisplay, prepareCells, setPivotFormats } from './display.js';
 import { filteredRows } from './filter.js';
 import { FormulaEngine } from './formula-engine.js';
+import { type SheetObjects, fitSheetObjects, objectsOf } from '../sheet-objects.js';
+import { jsonClone } from '../utils/json.js';
 import { type WorkbookCell, type WorkbookLimits, cellEntries, parseWorkbook } from './workbook.js';
 
 /** A sheet's cells as given to `load({ sheetCells })` or `setSheetCells()`: a `GridData` map or the JSON form. */
@@ -83,7 +92,21 @@ export interface RenderedSheet {
   cells: RenderedCell[];
 }
 
+/** A chart as `charts()` gives it. */
+export interface RenderedChart {
+  chart: SheetChart;
+  /** Its title, or what it is called without one */
+  title: string;
+  /** What it draws; null when its source is an error */
+  data: ChartData | null;
+  /** The error code of its source */
+  error?: string;
+  /** What it shows, in words */
+  description: string;
+}
+
 interface HeadlessSheet {
+  objects: SheetObjects;
   id: string;
   name: string;
   rows: number;
@@ -99,7 +122,9 @@ function compareKeys(a: string, b: string): number {
 export class HeadlessWorkbook {
   private constructor(
     private readonly _engine: FormulaEngine,
-    private readonly _sheets: HeadlessSheet[]
+    private readonly _sheets: HeadlessSheet[],
+    /** The rows filters hide, by sheet name */
+    private readonly _hidden: ReadonlyMap<string, ReadonlySet<number>>
   ) {}
 
   /**
@@ -127,7 +152,8 @@ export class HeadlessWorkbook {
     }
     const sheets = workbook.sheets.map((s) => {
       const data = prepareCells(engine, cellEntries(sheetCells[s.id] ?? s.cells));
-      return { id: s.id, name: s.name, data, ...sheetSizeFor(data, s) };
+      const size = sheetSizeFor(data, s);
+      return { id: s.id, name: s.name, data, ...size, objects: objectsOf(s) };
     });
     const nameOf = new Map(workbook.sheets.map((s) => [s.id, s.name]));
     engine.replaceSheets(
@@ -139,9 +165,14 @@ export class HeadlessWorkbook {
         sheet: (n.sheet !== null && nameOf.get(n.sheet)) || '',
       }))
     );
+    for (const s of sheets) {
+      engine.setTables(s.objects.tables, s.name);
+      setPivotFormats(engine, s.objects.pivots, s.name, []);
+    }
     const book = new HeadlessWorkbook(
       engine,
-      sheets.map(({ id, name, rows, cols }) => ({ id, name, rows, cols }))
+      sheets.map(({ id, name, rows, cols, objects }) => ({ id, name, rows, cols, objects })),
+      hidden
     );
     book._recalculate();
     // Like a grid load, apply the saved criteria once, after formulas and formats are ready.
@@ -158,7 +189,7 @@ export class HeadlessWorkbook {
 
   /** The sheets in tab order. */
   get sheets(): Array<{ id: string; name: string; rows: number; cols: number }> {
-    return this._sheets.map((s) => ({ ...s }));
+    return this._sheets.map(({ id, name, rows, cols }) => ({ id, name, rows, cols }));
   }
 
   /**
@@ -176,6 +207,9 @@ export class HeadlessWorkbook {
     sheet.rows = next.rows;
     sheet.cols = next.cols;
     this._engine.setSheetSize(next.rows, next.cols, sheet.name);
+    sheet.objects = fitSheetObjects(sheet.objects, next.rows, next.cols);
+    this._engine.setTables(sheet.objects.tables, sheet.name);
+    setPivotFormats(this._engine, sheet.objects.pivots, sheet.name, []);
     this._engine.replaceSheet(data, sheet.name);
     this._applyChangedDisplay();
   }
@@ -226,7 +260,41 @@ export class HeadlessWorkbook {
 
   /** Every sheet with every cell, as the grid shows them. */
   render(): RenderedSheet[] {
-    return this._sheets.map((s) => ({ ...s, cells: this.cells(s.id) }));
+    return this.sheets.map((s) => ({ ...s, cells: this.cells(s.id) }));
+  }
+
+  /**
+   * The tables of a sheet with their column names.
+   *
+   * @throws {RangeError} If there is no sheet with that id
+   */
+  tables(sheetId: string): TableInfo[] {
+    return this._require(sheetId, 'tables').objects.tables.map((table) => ({
+      ...jsonClone(table),
+      columns: [...(this._engine.findTable(table.name)?.columns ?? [])],
+    }));
+  }
+
+  /**
+   * The charts of a sheet: how each is drawn, its values, and what it shows
+   * in words, for a report or an alternative text.
+   *
+   * @param locale - Language of the description, as a BCP 47 tag. Default: English
+   * @throws {RangeError} If there is no sheet with that id
+   */
+  charts(sheetId: string, { locale }: { locale?: string } = {}): RenderedChart[] {
+    const sheet = this._require(sheetId, 'charts');
+    const l10n = resolveLocalization(locale, null);
+    const { strings } = l10n;
+    const cells = engineChartCells(this._engine, sheet.name, (name) => this._hidden.get(name), l10n.explicit ? l10n.locale : null);
+    return sheet.objects.charts.map((chart) => {
+      const read = sourceChart(chart, cells, { series: (number) => l10n.t(strings.charts.defaultSeries, { number }) });
+      const copy = jsonClone(chart);
+      if (typeof read === 'string') {
+        return { chart: copy, title: chartTitle(null, chart, l10n), data: null, error: read, description: l10n.t(strings.charts.sourceError, { error: read }) };
+      }
+      return { chart: copy, title: chartTitle(read.data, chart, l10n), data: read.data, description: describeChart(read.data, chart, l10n, read.left) };
+    });
   }
 
   private _require(sheetId: string, method: string): HeadlessSheet {

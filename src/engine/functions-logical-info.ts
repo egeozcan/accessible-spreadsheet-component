@@ -240,8 +240,11 @@ export function registerLogicalInfoBuiltins(reg: Registrar): void {
     return 1;
   }, { arity: [1, 1] });
 
-  // ERROR.TYPE: the number of an error value, #N/A for anything else
+  // ERROR.TYPE: the number of an error value, #N/A for anything else; of an array, for each of its values
   def('ERROR.TYPE', 'x', (_ctx, value) => {
+    if (value instanceof RangeValue) {
+      return new RangeValue(value.values.map((v) => (isErrorCode(v) ? ERROR_NUMBERS.get(v as string) ?? '#N/A' : '#N/A')), value.rows, value.cols);
+    }
     const code = value instanceof ArgumentError ? value.code : undefined;
     const n = code === undefined ? undefined : ERROR_NUMBERS.get(code);
     if (n === undefined) throw new Error('#N/A');

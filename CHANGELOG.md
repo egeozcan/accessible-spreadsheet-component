@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-23
+
+### Added
+
+- **Tables** (README: Tables). A range with a name whose first row holds the column names: `addTable()`, `getTables()`, `updateTable()`, `removeTable()`, `addTableRow()`, `openTableDialog()`, the events `before-table-change` and `table-change`, and `autoExpandTables`.
+  - Structured references in every formula: `Sales[Amount]`, `[@Price]`, `Sales[[#Headers],[Region]:[Amount]]`, `#All`, `#Data`, `#Headers`, `#Totals`, `#This Row`. They follow renamed tables and columns.
+  - Tables grow when the user types or pastes below or beside them, fill a formula down an empty column, have a totals row, and are changed in a dialog or from a menu (Shift+F10, Menu key, right click).
+- **Pivot tables** (README: Pivot tables): a dialog that writes and reads back a `GROUPBY` or `PIVOTBY` formula, `insertPivotTable()`, `getPivotTables()`, `getPivotTable()`, `updatePivotTable()`, `openPivotDialog()`, `showPivotDetails()`, the events `before-pivot-change` and `pivot-change`.
+  - The functions `GROUPBY`, `PIVOTBY`, `PERCENTOF` and `GETPIVOTDATA`, and function names where a `LAMBDA` is expected (`=BYROW(A1:C3, SUM)`).
+- **Charts and sparklines** (README: Charts): column, bar, line, area, pie, doughnut, scatter and combo charts, with a description in words, a table of their values, and points the keyboard moves through. `addChart()`, `getCharts()`, `updateChart()`, `removeChart()`, `openChartDialog()`, `focusChart()`, `addSparklines()`, `getSparklines()`, `removeSparklines()`, `openSparklineDialog()`, the events `before-chart-change` and `chart-change`.
+  - `y11n-spreadsheet/chart`: `<y11n-chart>` alone, for a page without a grid.
+- The Insert menu (Alt+Shift+N, `openInsertMenu()`), Alt+Shift+J to go to the next chart, and the toolbar group `objects` (`table`, `pivotTable`, `chart`, `sparklines`), which a toolbar without `items` shows too.
+- `HeadlessWorkbook.tables()` and `.charts()` (the values and a description of each chart).
+- Operations for all of these: `setTable`, `removeTable`, `renameTable`, `renameTableColumn`, `setObject`, `removeObject`, and `OPERATIONS_VERSION` (2).
+
+### Changed
+
+- The workbook format has a version 2, written only for a workbook with tables, pivot tables, charts or sparklines; others are stored as before. **2.2 and older refuse a version 2 workbook and the new operations** (they do not drop anything silently): when co-editing, upgrade the server first, then the clients.
+- Names of tables and defined names share one namespace.
+- The bundle is larger: `index.js` 146 kB (109 kB in 2.2) and `standalone.js` 317 kB (213 kB), gzipped. The dialogs and the drawing of charts are separate files that load when first used, except in `standalone.js`.
+- `ERROR.TYPE` of an array gives the number for each of its values.
+- A right click, Shift+F10 or the Menu key on a cell of a table or pivot table opens their menu instead of the browser's (Shift with a right click still opens the browser's).
+
+### Fixed
+
+- Undoing the deletion of rows or columns gives back a deleted cell also when the cell that moved into its place had the same value. It was lost.
+
 ## [2.2.0] - 2026-12-04
 
 ### Added

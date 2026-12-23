@@ -43,3 +43,6 @@ jobs:
 
       - name: Engine entry loads in plain Node
         run: node scripts/check-engine-dist.mjs
+
+      - name: Chart entry holds the chart alone
+        run: node scripts/check-chart-dist.mjs

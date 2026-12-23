@@ -70,6 +70,10 @@ export type ToolbarAction =
   | 'reapplyFilter'
   | 'list'
   | 'autoSum'
+  | 'table'
+  | 'pivotTable'
+  | 'chart'
+  | 'sparklines'
   | 'freeze'
   | 'freezeFirstRow'
   | 'freezeFirstColumn'
@@ -114,6 +118,10 @@ export type ToolbarItem =
   | 'reapplyFilter'
   | 'list'
   | 'autoSum'
+  | 'table'
+  | 'pivotTable'
+  | 'chart'
+  | 'sparklines'
   | 'freeze'
   | 'find'
   | 'names';
@@ -128,6 +136,7 @@ export type ToolbarGroup =
   | 'styles'
   | 'cells'
   | 'data'
+  | 'objects'
   | 'view';
 
 /** The toolbar's groups and their items, in the order the toolbar shows them by default. */
@@ -140,6 +149,7 @@ export const TOOLBAR_GROUPS: Readonly<Record<ToolbarGroup, readonly ToolbarItem[
   styles: ['conditionalFormat', 'clearFormat'],
   cells: ['insert', 'delete', 'autoFit'],
   data: ['sortAscending', 'sortDescending', 'filter', 'reapplyFilter', 'list', 'autoSum'],
+  objects: ['table', 'pivotTable', 'chart', 'sparklines'],
   view: ['freeze', 'find', 'names'],
 };
 
@@ -159,6 +169,7 @@ const GROUP_LABELS: Record<ToolbarGroup, keyof ToolbarStrings> = {
   styles: 'groupStyles',
   cells: 'groupCells',
   data: 'groupData',
+  objects: 'groupObjects',
   view: 'groupView',
 };
 
@@ -236,6 +247,9 @@ const SYNC_EVENTS = [
   'structure-change',
   'sheet-change',
   'protection-change',
+  'table-change',
+  'pivot-change',
+  'chart-change',
   'workbook-load',
   'locale-change',
 ];
@@ -276,6 +290,10 @@ const ICONS = {
   list: svg`<path d="M6 4h8M6 8h8M6 12h8"/><path d="M2.5 4h.01M2.5 8h.01M2.5 12h.01" stroke-width="2.25"/>`,
   freeze: svg`<path d="M2.75 2.75h10.5v2.5H2.75zM2.75 6.75h2.5v6.5h-2.5z" fill="currentColor" stroke="none" opacity="0.45"/><rect x="2" y="2" width="12" height="12" rx="1"/><path d="M2 6h12M6 2v12"/>`,
   find: svg`<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>`,
+  table: svg`<rect x="2" y="2.5" width="12" height="11" rx="1"/><path d="M2.5 3h11v3h-11z" fill="currentColor" stroke="none"/><path d="M2 9.75h12M6 6v7.5M10 6v7.5" stroke-width="1.25"/>`,
+  pivotTable: svg`<rect x="2" y="2.5" width="12" height="11" rx="1"/><path d="M2.5 3h11v3h-7.5v7h-3.5z" fill="currentColor" stroke="none"/><path d="M8.5 11h3V8.25M10 9.5l1.5-1.5L13 9.5" stroke-width="1.25"/>`,
+  chart: svg`<path d="M2 2v12h12"/><path d="M4.5 9h2v5h-2zM8 5h2v9H8zM11.5 7h2v7h-2z" fill="currentColor" stroke="none"/>`,
+  sparklines: svg`<rect x="1.5" y="4" width="13" height="8" rx="1"/><path d="M3.5 9.5L6 7l2 2 2.5-3 2 1.5" stroke-width="1.25"/>`,
   names: svg`<path d="M2.5 2.5h5l6 6-5 5-6-6z"/><circle cx="5.5" cy="5.5" r="0.75" fill="currentColor"/>`,
 };
 
@@ -1008,6 +1026,18 @@ export class Y11nToolbar extends LitElement {
       case 'find':
         void grid.openFind();
         break;
+      case 'table':
+        void grid.openTableDialog();
+        break;
+      case 'pivotTable':
+        void grid.openPivotDialog();
+        break;
+      case 'chart':
+        void grid.openChartDialog();
+        break;
+      case 'sparklines':
+        void grid.openSparklineDialog();
+        break;
       case 'names':
         void grid.openNameManager();
         break;
@@ -1550,6 +1580,14 @@ export class Y11nToolbar extends LitElement {
         );
       case 'find':
         return this._button(item, 'find', icon('find'), () => this._act('find'), { shortcut: 'Ctrl+F' });
+      case 'table':
+        return this._button(item, 'table', icon('table'), () => this._act('table'), { disabled: d });
+      case 'pivotTable':
+        return this._button(item, 'pivotTable', icon('pivotTable'), () => this._act('pivotTable'), { disabled: d });
+      case 'chart':
+        return this._button(item, 'chart', icon('chart'), () => this._act('chart'), { disabled: d });
+      case 'sparklines':
+        return this._button(item, 'sparklines', icon('sparklines'), () => this._act('sparklines'), { disabled: d });
       case 'names':
         return this._button(item, 'nameManager', icon('names'), () => this._act('names'), { shortcut: 'Ctrl+F3' });
     }

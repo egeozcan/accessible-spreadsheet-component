@@ -22,7 +22,7 @@ declare const process: { env: Record<string, string | undefined> };
 
 const INITIAL: Workbook = {
   format: 'y11n-workbook',
-  version: 1,
+  version: 2,
   sheets: [
     {
       id: 'm',
@@ -40,7 +40,23 @@ const INITIAL: Workbook = {
         '3:1': { rawValue: '7' },
         '4:1': { rawValue: '=SUM(B2:B4)' },
         '5:2': { rawValue: '=B2*2', format: { bold: true } },
+        '7:0': { rawValue: 'City' },
+        '7:1': { rawValue: 'Sold' },
+        '7:2': { rawValue: 'Twice' },
+        '8:0': { rawValue: 'Bursa' },
+        '8:1': { rawValue: '4' },
+        '8:2': { rawValue: '=Towns[@Sold]*2' },
+        '6:3': { rawValue: '=SUM(Towns[Sold])' },
       },
+      tables: [
+        {
+          id: 't',
+          name: 'Towns',
+          range: { start: { row: 7, col: 0 }, end: { row: 8, col: 2 } },
+          totalsRow: false,
+          style: { name: 'blue', bandedRows: true, bandedColumns: false, firstColumn: false, lastColumn: false },
+        },
+      ],
       colWidths: { '1': 90 },
     },
     { id: 'o', name: 'Other', rows: 6, cols: 3, cells: { '0:0': { rawValue: '=Main!B3+1' } } },
@@ -72,6 +88,17 @@ type Command =
   | { t: 'process'; n: number }
   | { t: 'reject'; c: number; reason: 'DENIED' | 'STALE_BASE' }
   | { t: 'insertRows'; c: number; row: number }
+  | { t: 'type'; c: number; row: number; col: number; value: string }
+  | { t: 'renameTable'; c: number; name: string }
+  | { t: 'totals'; c: number; on: boolean }
+  | { t: 'addRow'; c: number }
+  | { t: 'addTable'; c: number; row: number }
+  | { t: 'removeTable'; c: number }
+  | { t: 'addChart'; c: number; row: number }
+  | { t: 'changeChart'; c: number; title: string }
+  | { t: 'removeChart'; c: number }
+  | { t: 'sparklines'; c: number; row: number }
+  | { t: 'removeSparklines'; c: number; row: number }
   | { t: 'resync'; c: number };
 
 const client = fc.integer({ min: 0, max: 2 });
@@ -91,12 +118,38 @@ const command: fc.Arbitrary<Command> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ t: fc.constant('reject' as const), c: client, reason: fc.constantFrom('DENIED' as const, 'STALE_BASE' as const) }) },
   // Programmatic: applied at once, so a refusal makes the client reload
   { weight: 1, arbitrary: fc.record({ t: fc.constant('insertRows' as const), c: client, row: fc.integer({ min: 0, max: 8 }) }) },
+  // Typed by the user in and around the table: header renames, growth and column fills are proposals
+  { weight: 6, arbitrary: fc.record({ t: fc.constant('type' as const), c: client, row: fc.integer({ min: 6, max: 11 }), col: fc.integer({ min: 0, max: 3 }), value: fc.constantFrom('7', 'Net', 'Izmir', '=[@Sold]+1', '=SUM(Towns[Sold])', '') }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('renameTable' as const), c: client, name: fc.constantFrom('Towns', 'Cities') }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('totals' as const), c: client, on: fc.boolean() }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('addRow' as const), c: client }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('addTable' as const), c: client, row: fc.integer({ min: 0, max: 9 }) }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('removeTable' as const), c: client }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('addChart' as const), c: client, row: fc.integer({ min: 0, max: 9 }) }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('changeChart' as const), c: client, title: fc.constantFrom('A', 'B') }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('removeChart' as const), c: client }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('sparklines' as const), c: client, row: fc.integer({ min: 0, max: 7 }) }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('removeSparklines' as const), c: client, row: fc.integer({ min: 0, max: 7 }) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('resync' as const), c: client }) }
 );
 
 function select(g: Y11nSpreadsheet, r1: number, c1: number, r2 = r1, c2 = c1): void {
   inner(g)._selection.moveTo(r1, c1);
   inner(g)._selection.moveTo(r2, c2, true);
+}
+
+async function typeInto(g: Y11nSpreadsheet, row: number, col: number, text: string): Promise<void> {
+  select(g, row, col);
+  g.requestUpdate();
+  await g.updateComplete;
+  const grid = g.shadowRoot!.querySelector('.ls-grid')!;
+  grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true, composed: true }));
+  await g.updateComplete;
+  const editor = g.shadowRoot!.querySelector<HTMLInputElement>('#editor');
+  if (!editor) return;
+  editor.value = text;
+  editor.dispatchEvent(new Event('input', { bubbles: true }));
+  editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
 }
 
 async function run(w: World, cmd: Command): Promise<void> {
@@ -161,6 +214,51 @@ async function run(w: World, cmd: Command): Promise<void> {
       break;
     case 'insertRows':
       if (cmd.row < rows) g.insertRows(cmd.row, 1);
+      break;
+    case 'type':
+      if (cmd.row < rows && cmd.col < cols) await typeInto(g, cmd.row, cmd.col, cmd.value);
+      break;
+    case 'renameTable':
+    case 'totals':
+    case 'removeTable': {
+      const table = g.getTables()[0];
+      if (!table) break;
+      if (cmd.t === 'removeTable') g.removeTable(table.id);
+      else if (cmd.t === 'totals') g.updateTable(table.id, { totalsRow: cmd.on });
+      else if (!g.getTables().some((t) => t.name === cmd.name)) g.updateTable(table.id, { name: cmd.name });
+      break;
+    }
+    case 'addRow': {
+      const table = g.getTables()[0];
+      if (!table) break;
+      select(g, table.range.start.row, 0);
+      g.addTableRow();
+      break;
+    }
+    case 'addTable':
+      try {
+        g.addTable({ start: { row: cmd.row, col: 0 }, end: { row: cmd.row + 1, col: 1 } });
+      } catch (e) {
+        // No room for a table there
+        if (!(e instanceof RangeError)) throw e;
+      }
+      break;
+    case 'addChart':
+      if (cmd.row + 1 < rows && cols > 1) g.addChart({ source: `$A$${cmd.row + 1}:$B$${cmd.row + 2}` });
+      break;
+    case 'changeChart':
+    case 'removeChart': {
+      const chart = g.getCharts()[0];
+      if (!chart) break;
+      if (cmd.t === 'removeChart') g.removeChart(chart.id);
+      else g.updateChart(chart.id, { title: cmd.title });
+      break;
+    }
+    case 'sparklines':
+      if (cmd.row + 1 < rows && cols > 2) g.addSparklines({ range: { start: { row: cmd.row, col: 2 }, end: { row: cmd.row + 1, col: 2 } }, source: `A${cmd.row + 1}:B${cmd.row + 1}` });
+      break;
+    case 'removeSparklines':
+      if (cmd.row < rows && cols > 2) g.removeSparklines({ start: { row: cmd.row, col: 2 }, end: { row: cmd.row, col: 2 } });
       break;
     case 'resync':
       w.sequencer.requestResync(c.connection.connectionId);

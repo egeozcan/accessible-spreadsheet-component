@@ -7,6 +7,8 @@ import {
   type FormulaFunction,
   type FormulaFunctionOptions,
   type GridData,
+  type NumberFormatOptions,
+  type SheetTable,
   cellKey,
   colToLetter,
   keepsEmptyCell,
@@ -18,8 +20,10 @@ import {
   MAX_ROWS,
   type Node,
   type RefInfo,
+  type StructRef,
   callsAny,
   functionKey,
+  isValidName,
   parseFormula,
   sheetPrefix,
 } from './parser.js';
@@ -36,6 +40,7 @@ import {
   flattenDeep,
   foldCase,
   foldText,
+  functionError,
   isErrorCode,
   literalValue,
   looseNumber,
@@ -50,11 +55,17 @@ import {
 } from './values.js';
 import { sameValue } from './functions-logical-info.js';
 import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, checkArraySize, power, registerPureBuiltins, transpose } from './functions.js';
+import { type ArrayLayout, type SpillFormats, layoutFormat } from './arrays.js';
+import { type AggregateFunction, type GroupRequest, computeGroups, numberList, pivotCell } from './group.js';
 import { renameSheetInFormula } from '../utils/references.js';
 import { calcConventionsFor } from './calc-locale.js';
+import { TableLookup } from '../tables/lookup.js';
+import { resolveStruct } from '../tables/structured-refs.js';
 
 // Moved to utils/references.ts; kept here so existing imports keep working
 export { renameSheetInFormula };
+// Moved to parser.ts
+export { isValidName };
 
 export { RangeValue, RefValue, LambdaValue } from './values.js';
 
@@ -503,16 +514,6 @@ const PUBLIC_KINDS: Record<FormulaArgumentKind, ArgKind> = {
   reference: 'r',
 };
 
-/**
- * Whether a name can be a defined name: an identifier (letters of any script, digits, `_`, `.`,
- * not starting with a digit) that is not a cell reference or a boolean.
- */
-export function isValidName(name: string): boolean {
-  if (!/^[\p{L}_\\][\p{L}\p{N}_.]*$/u.test(name)) return false;
-  if (/^[A-Za-z]{1,3}[0-9]+$/.test(name) || /^[Rr][0-9]*[Cc][0-9]*$/.test(name)) return false;
-  return !/^(true|false)$/i.test(name);
-}
-
 /** Options for `new FormulaEngine()`. */
 export interface FormulaEngineOptions {
   /** The current date and time as a date serial (days since 1899-12-30), for NOW() and TODAY() */
@@ -559,6 +560,10 @@ export class FormulaEngine {
   private _nameDepth = 0;
   private _lambdaDepth = 0;
 
+  private readonly _tables = new TableLookup((id) => this._sheetsById.get(id)?.data);
+  /** Formula cells that looked up a table: the folded names they used, `''` for brackets without a name */
+  private _tableReaders: Map<number, Set<string>> = new Map();
+
   private _evaluating: Set<number> = new Set(); // circular reference detection
   private _evalDepth = 0;
 
@@ -600,6 +605,8 @@ export class FormulaEngine {
 
   private _pass: Pass | null = null;
   private _asts: Map<string, Node | Error> = new Map();
+  /** Number formats of pivot tables, by sheet and cell */
+  private _spillFormats = new Map<number, ReadonlyMap<string, SpillFormats>>();
   /** The calculation locale's conventions, current while this engine evaluates */
   private _conventions: CalcConventions;
   private _deadline: number | null;
@@ -804,6 +811,8 @@ export class FormulaEngine {
     if (this._sheets.length === 1) throw new Error('A workbook needs at least one sheet');
     this._sheets = this._sheets.filter((s) => s !== sheet);
     this._sheetsByName.delete(foldCase(name));
+    this._tables.set(sheet.id, []);
+    this._spillFormats.delete(sheet.id);
     this._sheetsById.delete(sheet.id);
     if (this._active === sheet) this._active = this._sheets[0];
     this._reset();
@@ -872,6 +881,7 @@ export class FormulaEngine {
     this._sheetsByName.clear();
     this._sheetsById.clear();
     this._nextSheetId = 1;
+    this._tables.clear();
     for (const sheet of sheets) {
       this._createSheet(sheet.name, sheet.data);
       this.setSheetSize(sheet.rows ?? MAX_ROWS, sheet.cols ?? MAX_COLS, sheet.name);
@@ -926,6 +936,7 @@ export class FormulaEngine {
     for (const key of changedKeys) {
       const { row, col } = parseKey(key);
       const id = cellId(s, row, col);
+      this._tables.cellChanged(s.id, row, col);
       this._clearDeps(id);
       this._deleteResult(id);
     }
@@ -983,6 +994,8 @@ export class FormulaEngine {
 
     s.data = data;
     s.used = null;
+    this._tables.forgetColumns();
+    for (const id of this._tableReaders.keys()) roots.push(id);
     return this._inPass('commit', (pass) => {
       for (const [key, cell] of s.data) {
         if (cell.spilledFrom !== undefined || (cell.rawValue === '' && (cell.spill || cell.array))) {
@@ -1043,6 +1056,8 @@ export class FormulaEngine {
     this._volatileCells.clear();
     this._wholeReaders.clear();
     this._filterReaders.clear();
+    this._tableReaders.clear();
+    this._tables.forgetColumns();
     this._reach = null;
     this._ghosts.clear();
     this._spills.clear();
@@ -1072,6 +1087,10 @@ export class FormulaEngine {
   /** Remove a defined name. Returns whether it existed. */
   removeName(name: string): boolean {
     return this._names.delete(foldCase(name));
+  }
+
+  hasName(name: string): boolean {
+    return this._names.has(foldCase(name));
   }
 
   /** All defined names with their formulas and the sheet their unqualified references point to. */
@@ -1121,6 +1140,61 @@ export class FormulaEngine {
         sheetId: NO_SHEET.id,
       });
     }
+  }
+
+  // ─── Tables ─────────────────────────────────────────
+
+  /**
+   * Set the tables of a sheet, which structured references (`Sales[Amount]`)
+   * resolve to. Their column names are read from the header cells. The next
+   * `recalculateAffected()` (with or without changed cells) or
+   * `recalculate()` recomputes the formulas that use them.
+   */
+  setTables(tables: readonly SheetTable[], sheet?: string): void {
+    this._tables.set(this._sheet(sheet).id, tables);
+  }
+
+  /** The table with a name, ignoring case, with its sheet and column names. */
+  findTable(name: string): { table: SheetTable; sheet: string; columns: readonly string[] } | null {
+    const entry = this._tables.byName(foldCase(name));
+    const sheet = entry && this._sheetsById.get(entry.sheetId);
+    return sheet ? { table: entry.table, sheet: sheet.name, columns: this._tables.columns(entry) } : null;
+  }
+
+  /** The formulas that looked up a table that changed, and those whose spill is or was blocked by one. */
+  private _changedTableReaders(): number[] {
+    const changed = this._tables.takeChanges();
+    if (changed.size === 0) return [];
+    const roots: number[] = [];
+    for (const [id, names] of this._tableReaders) {
+      if (names.has('')) roots.push(id);
+      else for (const name of names) if (changed.has(name)) { roots.push(id); break; }
+    }
+    // Where a table now is, nothing may spill; where one was, it may again
+    for (const id of this._blocked.keys()) roots.push(id);
+    for (const id of this._spills.keys()) roots.push(id);
+    return roots;
+  }
+
+  /** Remember that the cell being computed depends on what `name` means as a table. */
+  private _trackTable(name: string): void {
+    if (this._tracking === null) return;
+    let names = this._tableReaders.get(this._tracking);
+    if (!names) this._tableReaders.set(this._tracking, (names = new Set()));
+    names.add(name);
+  }
+
+  private _structRef(name: string | null, ref: StructRef, ctx: EvalCtx): RefValue {
+    const key = name === null ? '' : foldCase(name);
+    this._trackTable(key);
+    const entry = name === null ? this._tables.at(ctx.sheet.id, ctx.row, ctx.col) : this._tables.byName(key);
+    const sheet = entry && this._sheetsById.get(entry.sheetId);
+    if (!sheet) throw new Error('#REF!');
+    const { range, totalsRow } = entry.table;
+    const cells = resolveStruct(ref, { range, totalsRow, columns: this._tables.columns(entry) }, ctx.sheet === sheet ? ctx.row : null);
+    if (typeof cells === 'string') throw new Error(cells);
+    const { start, end } = cells;
+    return this._makeRef(sheet, start.row, start.col, end.row, end.col, null, start.row !== end.row || start.col !== end.col);
   }
 
   // ─── Evaluation API ─────────────────────────────────
@@ -1369,6 +1443,7 @@ export class FormulaEngine {
         const { row, col } = parseKey(key);
         const id = cellId(s, row, col);
         roots.push(id);
+        this._tables.cellChanged(s.id, row, col);
         // A value written into a spill range blocks the spill; one removed from
         // a blocked range lets it through
         const anchor = this._ghosts.get(id);
@@ -1380,6 +1455,7 @@ export class FormulaEngine {
           if (row >= r0 && row < r0 + size.rows && col >= c0 && col < c0 + size.cols) roots.push(blockedId);
         }
       }
+      for (const id of this._changedTableReaders()) roots.push(id);
       for (const id of this._volatileCells) roots.push(id);
       // The change may have moved the end of the used part of the workbook
       for (const id of this._movedWholeReaders(pass)) roots.push(id);
@@ -1427,7 +1503,7 @@ export class FormulaEngine {
 
   /**
    * The cells a reference or a defined name stands for: `"B5"`, `"A1:C3"`,
-   * `"Sheet2!A:A"`, `"sales"`. Null when the text is neither, or the name
+   * `"Sheet2!A:A"`, `"sales"`, `"A1#"`. Null when the text is neither, or the name
    * does not refer to cells (a constant, a LAMBDA).
    *
    * @param text - A reference or name, with or without a leading `=`
@@ -1444,7 +1520,7 @@ export class FormulaEngine {
         const ast = this._parse(formula);
         // Only something that names cells: no arithmetic, no function calls
         const names = (node: Node): boolean =>
-          node.t === 'ref' || node.t === 'name' || (node.t === 'bin' && node.op === ':' && names(node.l) && names(node.r));
+          node.t === 'ref' || node.t === 'name' || node.t === 'struct' || (node.t === 'unary' && node.op === '#' && names(node.x)) || (node.t === 'bin' && node.op === ':' && names(node.l) && names(node.r));
         if (!names(ast)) return null;
         const ref = this._eval(ast, { sheet: s, row: 0, col: 0, scope: null });
         if (!(ref instanceof RefValue)) return null;
@@ -1708,10 +1784,12 @@ export class FormulaEngine {
   }
 
   /** Evaluate an expression that belongs to no cell. */
-  private _computeExpression(rawValue: string, sheet: EngineSheet, row: number, col: number): CellResult {
+  private _computeExpression(rawValue: string, sheet: EngineSheet, row: number, col: number, blanks = false): CellResult {
     try {
       const ast = this._parse(rawValue);
-      return this._makeResult(rawValue, this._value(ast, { sheet, row, col, scope: null }));
+      const value = this._value(ast, { sheet, row, col, scope: null });
+      const result = this._makeResult(rawValue, value);
+      return blanks && value instanceof RangeValue && value.rows * value.cols > 0 && value.values.includes(undefined) ? { raw: rawValue, full: value } : result;
     } catch (e) {
       if (isControlError(e)) throw e;
       return { raw: rawValue, error: toErrorCode(e) };
@@ -1833,9 +1911,13 @@ export class FormulaEngine {
 
   /** Turn the value of a formula into the cell's result: its own value, plus the array to spill. */
   private _makeResult(raw: string, value: unknown): CellResult {
-    if (value instanceof LambdaValue) return { raw, error: '#CALC!' };
+    if (value instanceof LambdaValue) return { raw, error: functionError(value, '#CALC!') };
     if (value instanceof RangeValue) {
       if (value.rows * value.cols === 0) return { raw, error: '#CALC!' };
+      if (value.values.some((v) => v instanceof LambdaValue)) {
+        const shown = value.values.map((v) => (v instanceof LambdaValue ? functionError(v, '#CALC!') : v));
+        return this._makeResult(raw, new RangeValue(shown, value.rows, value.cols));
+      }
       const first = value.values[0];
       if (value.rows * value.cols === 1) {
         // A 1×1 array is its element; an element that is an array stays in the cell
@@ -2010,6 +2092,9 @@ export class FormulaEngine {
   private _spillBlocked(id: number, sheet: EngineSheet, row: number, col: number, full: RangeValue): boolean {
     if (row + full.rows > sheet.rows || col + full.cols > sheet.cols) return true;
     if (full.rows * full.cols > MAX_SPILL_CELLS) return true;
+    const end = { row: row + full.rows - 1, col: col + full.cols - 1 };
+    // As in Excel, nothing spills into, or inside, a table
+    if (this._tables.size > 0 && this._tables.overlaps(sheet.id, { start: { row, col }, end })) return true;
     for (let r = 0; r < full.rows; r++) {
       for (let c = 0; c < full.cols; c++) {
         if (r === 0 && c === 0) continue;
@@ -2042,6 +2127,7 @@ export class FormulaEngine {
   private _clearDeps(id: number): void {
     this._wholeReaders.delete(id);
     this._filterReaders.delete(id);
+    this._tableReaders.delete(id);
     const prec = this._precedents.get(id);
     if (!prec) return;
     for (const dep of prec.cells) {
@@ -2234,6 +2320,14 @@ export class FormulaEngine {
     const value = literalValue(raw);
     if (isErrorCode(value)) throw new Error(value);
     return value;
+  }
+
+  /** The cell whose formula spills over a cell now, or the cell itself. */
+  private _spillAnchor(id: number): number {
+    const spill = this._pass?.pureSpills.find(
+      ({ anchor, rows, cols }) => idSheet(anchor) === idSheet(id) && idRow(id) >= idRow(anchor) && idRow(id) < idRow(anchor) + rows && idCol(id) >= idCol(anchor) && idCol(id) < idCol(anchor) + cols
+    );
+    return spill?.anchor ?? this._ghosts.get(id) ?? id;
   }
 
   /** The value an empty cell shows because another cell's formula spills into it. */
@@ -2563,6 +2657,8 @@ export class FormulaEngine {
         return this._refFromInfo(node.ref, ctx);
       case 'name':
         return this._lookupName(node.name, ctx);
+      case 'struct':
+        return this._structRef(node.table, node.ref, ctx);
       case 'unary':
         return this._unary(node, ctx);
       case 'bin': {
@@ -2592,7 +2688,7 @@ export class FormulaEngine {
   private _elementValue(node: Node, ctx: EvalCtx): unknown {
     try {
       const value = this._value(node, ctx);
-      if (value instanceof LambdaValue) return '#CALC!';
+      if (value instanceof LambdaValue) return functionError(value, '#CALC!');
       return value;
     } catch (e) {
       if (isControlError(e)) throw e;
@@ -2610,7 +2706,11 @@ export class FormulaEngine {
       }
     }
     const def = this._names.get(key);
-    if (!def) throw new Error('#NAME?');
+    if (!def) {
+      if (this._tables.byName(key)) return this._structRef(name, { items: [] }, ctx);
+      this._trackTable(key);
+      return this._functionValue(name, ctx);
+    }
     // The sheet only says where references without a sheet name point: a name
     // whose sheet is gone still works as long as it has no such reference
     const sheet = this._sheetsById.get(def.sheetId) ?? NO_SHEET;
@@ -2624,6 +2724,32 @@ export class FormulaEngine {
     } finally {
       this._nameDepth--;
     }
+  }
+
+  /**
+   * A function's name without arguments (`SUM` in `BYROW(A1:C3, SUM)`): the
+   * function as a value, called like a LAMBDA. Its arguments become names of
+   * a scope of their own, so every kind of function gets them as it would
+   * get any expression.
+   */
+  private _functionValue(name: string, ctx: EvalCtx): LambdaValue {
+    const upper = name.toUpperCase();
+    const entry = this._functions.get(upper);
+    if (!entry) throw new Error('#NAME?');
+    if (entry.volatile) this._usedVolatile = true;
+    // PERCENTOF is the one built-in that is about a part and its whole
+    const params = upper === 'PERCENTOF' ? ['a', 'b'] : ['a'];
+    const call = (args: unknown[]): unknown => {
+      let scope: Scope | null = null;
+      const nodes = args.map((value, i): Node | null => {
+        if (value === undefined) return null;
+        const id = `\u0000${i}`;
+        scope = { name: id, value, parent: scope };
+        return { t: 'name', name: id };
+      });
+      return this._call(upper, nodes, { sheet: ctx.sheet, row: ctx.row, col: ctx.col, scope });
+    };
+    return new LambdaValue(params, { t: 'name', name: upper }, null, call, upper);
   }
 
   private _rangeOf(left: unknown, right: unknown): RefValue {
@@ -2691,7 +2817,7 @@ export class FormulaEngine {
   }
 
   private _binary(op: string, left: unknown, right: unknown): unknown {
-    if (left instanceof LambdaValue || right instanceof LambdaValue) throw new Error('#VALUE!');
+    if (left instanceof LambdaValue || right instanceof LambdaValue) throw new Error(functionError(left instanceof LambdaValue ? left : right));
     if (left instanceof RangeValue || right instanceof RangeValue) {
       return broadcast([left, right], ([a, b]) => {
         // One operation per element, up to the array cap: within the deadline
@@ -2842,7 +2968,7 @@ export class FormulaEngine {
       } else {
         value = this._value(node, ctx);
       }
-      if (value instanceof LambdaValue && kind !== 'a') throw new Error('#VALUE!');
+      if (value instanceof LambdaValue && kind !== 'a') throw new Error(functionError(value));
       if (value === undefined) {
         // An empty cell reads as 0 (or "" for text)
         if (kind === 'n' || kind === 'a' || kind === 'x') value = 0;
@@ -2895,7 +3021,7 @@ export class FormulaEngine {
           if (v !== undefined && counts(v)) flat.push(v);
         }
       } else if (value instanceof LambdaValue) {
-        throw new Error('#VALUE!');
+        throw new Error(functionError(value));
       } else if (value !== undefined && (!(evaluated instanceof RefValue) || counts(value))) {
         flat.push(value);
       }
@@ -3299,7 +3425,7 @@ export class FormulaEngine {
       } catch {
         throw new Error('#REF!');
       }
-      if (ast.t !== 'ref' && ast.t !== 'name' && !(ast.t === 'bin' && ast.op === ':')) throw new Error('#REF!');
+      if (ast.t !== 'ref' && ast.t !== 'name' && ast.t !== 'struct' && !(ast.t === 'bin' && ast.op === ':')) throw new Error('#REF!');
       let ref: unknown;
       try {
         ref = this._eval(ast, { sheet: ctx.sheet, row: ctx.row, col: ctx.col, scope: null });
@@ -3329,6 +3455,10 @@ export class FormulaEngine {
       return acc;
     },
 
+    GROUPBY: (args, ctx) => this._groupBy(args, ctx, false),
+    PIVOTBY: (args, ctx) => this._groupBy(args, ctx, true),
+    GETPIVOTDATA: (args, ctx) => this._getPivotData(args, ctx),
+
     BYROW: (args, ctx) => this._byVector(args, ctx, true),
     BYCOL: (args, ctx) => this._byVector(args, ctx, false),
   };
@@ -3337,6 +3467,146 @@ export class FormulaEngine {
     const value = node ? this._eval(node, ctx) : undefined;
     if (!(value instanceof LambdaValue)) throw new Error('#VALUE!');
     return value;
+  }
+
+  /**
+   * GROUPBY(row_fields, values, function, [field_headers], [total_depth], [sort_order], [filter_array], [field_relationship])
+   * PIVOTBY(row_fields, col_fields, values, function, [field_headers], [row_total_depth], [row_sort_order],
+   *   [col_total_depth], [col_sort_order], [filter_array], [relative_to])
+   */
+  private _groupBy(args: Array<Node | null>, ctx: EvalCtx, pivot: boolean): unknown {
+    const required = pivot ? 4 : 3;
+    if (args.length < required || args.length > (pivot ? 11 : 8)) throw new Error('#VALUE!');
+    if (args.slice(0, required).includes(null)) throw new Error('#VALUE!');
+    const value = (i: number): unknown => (args[i] ? this._value(args[i]!, ctx) : undefined);
+    const array = (i: number): RangeValue => asArray(value(i));
+    const whole = (i: number): number | undefined => numberList(value(i))?.[0];
+    const at = pivot ? 1 : 0;
+    const rowFields = array(0);
+    const colFields = pivot ? array(1) : null;
+    const values = array(1 + at);
+    const filter = value(pivot ? 9 : 6);
+    const relationship = pivot ? 0 : (whole(7) ?? 0);
+    if (relationship !== 0 && relationship !== 1) throw new Error('#VALUE!');
+    return computeGroups({
+      rowFields,
+      colFields,
+      values,
+      ...this._aggregateFunctions(value(2 + at)),
+      headers: whole(3 + at),
+      rowTotals: whole(4 + at),
+      rowSort: numberList(value(5 + at)),
+      colTotals: pivot ? whole(7) : undefined,
+      colSort: pivot ? numberList(value(8)) : undefined,
+      filter: filter === undefined ? undefined : asArray(filter),
+      flat: relationship === 1,
+      relativeTo: pivot ? (whole(10) ?? 0) : 2,
+      words: this._conventions.locale.totals ?? { total: 'Total', grandTotal: 'Grand Total' },
+      check: () => this._checkDeadline(),
+    });
+  }
+
+  /** The functions of GROUPBY / PIVOTBY: one, or a row or column of them, with or without names for them beside. */
+  private _aggregateFunctions(given: unknown): Pick<GroupRequest, 'functions' | 'stacked' | 'labelled'> {
+    const array = asArray(given);
+    // Which way the functions go shows in the second element: a function, or the first one's name
+    const stacked = array.cols === 1 ? array.rows > 1 && array.get(1, 0) instanceof LambdaValue : !(array.get(0, 1) instanceof LambdaValue);
+    const count = stacked ? array.rows : array.cols;
+    const breadth = stacked ? array.cols : array.rows;
+    if (breadth > 2) throw new Error('#VALUE!');
+    const cell = (i: number, j: number) => (stacked ? array.get(i, j) : array.get(j, i));
+    const functions = Array.from({ length: count }, (_, i): AggregateFunction => {
+      const fn = cell(i, 0);
+      if (!(fn instanceof LambdaValue)) throw new Error(isErrorCode(fn) ? fn : '#VALUE!');
+      return {
+        label: breadth === 2 ? toText(cell(i, 1)) : (fn.builtin ?? 'CUSTOM'),
+        wantsTotal: fn.params.length > 1,
+        call: (values, total) => {
+          try {
+            const result = this._deref(fn.call(total ? [values, total] : [values]));
+            return result instanceof LambdaValue ? functionError(result, '#CALC!') : result;
+          } catch (e) {
+            if (isControlError(e)) throw e;
+            return toErrorCode(e);
+          }
+        },
+      };
+    });
+    return { functions, stacked, labelled: breadth === 2 };
+  }
+
+  /** GETPIVOTDATA(data_field, pivot_table, [field, item]...) over what a GROUPBY or PIVOTBY formula shows. */
+  private _getPivotData(args: Array<Node | null>, ctx: EvalCtx): unknown {
+    if (args.length < 2 || args.length % 2 !== 0 || !args[0] || !args[1]) throw new Error('#VALUE!');
+    const field = toText(this._value(args[0], ctx));
+    const ref = this._eval(args[1], ctx);
+    if (!(ref instanceof RefValue)) throw new Error('#REF!');
+    // Any cell of the pivot table will do: the formula is where the cell spilled from. It may not have
+    // been computed yet; this cell is then computed again once it has spilled, as a reader of the cell.
+    const at = cellId(ref.sheet, ref.top, ref.left);
+    const id = this._spillAnchor(at);
+    const [row, col] = [idRow(id), idCol(id)];
+    this._trackCell(at);
+    this._trackCell(id);
+    const raw = ref.sheet.data.get(cellKey(row, col))?.rawValue ?? '';
+    if (!raw.startsWith('=')) throw new Error('#REF!');
+    const { full } = this._pull(id, ref.sheet, row, col, raw);
+    if (!full?.layout) throw new Error('#REF!');
+    const wanted: Array<{ field: string; item: unknown }> = [];
+    for (let i = 2; i < args.length; i += 2) {
+      if (!args[i] || !args[i + 1]) throw new Error('#VALUE!');
+      wanted.push({ field: toText(this._value(args[i]!, ctx)), item: this._value(args[i + 1]!, ctx) });
+    }
+    const found = pivotCell(full.layout, field, wanted);
+    if (!found) throw new Error('#REF!');
+    const result = full.get(found.row, found.col);
+    if (isErrorCode(result)) throw new Error(result);
+    return result;
+  }
+
+  /**
+   * The array a formula gives, computed without writing anything (a preview,
+   * a chart's values); an error as its code. Formula cells are read as they
+   * were last computed. With `blanks`, empty cells are `undefined` in it and
+   * not 0, which they are in a cell that shows them.
+   */
+  evaluateArray(rawValue: string, sheet?: string, { blanks = false } = {}): RangeValue | string {
+    const s = this._sheet(sheet);
+    const result = this._inPass('pure', () => this._deferring(null, () => this._computeExpression(rawValue, s, 0, 0, blanks)), true);
+    return result.full ?? result.error ?? asArray(result.value);
+  }
+
+  /** The number formats of the pivot tables of a sheet, by the key of their formula's cell. Only `display.ts` reads them. */
+  setSpillFormats(formats: ReadonlyMap<string, SpillFormats>, sheet?: string): void {
+    const s = this._sheet(sheet);
+    if (formats.size > 0) this._spillFormats.set(s.id, formats);
+    else this._spillFormats.delete(s.id);
+  }
+
+  /** The number format a pivot table gives one of its cells. */
+  spillFormat(key: string, sheet?: string): NumberFormatOptions | undefined {
+    if (this._spillFormats.size === 0) return undefined;
+    const s = this._sheet(sheet);
+    const formats = this._spillFormats.get(s.id);
+    const anchor = formats && (s.data.get(key)?.spilledFrom ?? key);
+    const own = anchor === undefined ? undefined : formats!.get(anchor);
+    const found = own && this.arrayLayout(anchor!, sheet);
+    if (!found) return undefined;
+    const from = parseKey(anchor!);
+    const cell = parseKey(key);
+    return layoutFormat(found.layout, own, cell.row - from.row, cell.col - from.col) ?? undefined;
+  }
+
+  /**
+   * What the rows and columns of the GROUPBY or PIVOTBY result around a cell
+   * are, with the key of the formula's cell. Null when the cell shows none.
+   */
+  arrayLayout(key: string, sheet?: string): { anchor: string; layout: ArrayLayout } | null {
+    const s = this._sheet(sheet);
+    const anchor = s.data.get(key)?.spilledFrom ?? key;
+    const { row, col } = parseKey(anchor);
+    const layout = this._results.get(cellId(s, row, col))?.full?.layout;
+    return layout ? { anchor, layout } : null;
   }
 
   private _byVector(args: Array<Node | null>, ctx: EvalCtx, byRow: boolean): unknown {
@@ -3370,7 +3640,7 @@ export class FormulaEngine {
         let value = this._deref(lambda.call([vector]));
         // One value per row: a 1×1 array is that value
         if (value instanceof RangeValue && value.values.length === 1) value = value.values[0];
-        results.push(value instanceof LambdaValue ? '#CALC!' : value);
+        results.push(value instanceof LambdaValue ? functionError(value, '#CALC!') : value);
       } catch (e) {
         if (isControlError(e)) throw e;
         results.push(toErrorCode(e));
@@ -3513,7 +3783,7 @@ class Tolerant {
 
 /** Apply a function of one scalar to a value, element by element for arrays. */
 function mapValue(value: unknown, fn: (v: unknown) => unknown): unknown {
-  if (value instanceof LambdaValue) throw new Error('#VALUE!');
+  if (value instanceof LambdaValue) throw new Error(functionError(value));
   if (!(value instanceof RangeValue)) return fn(value);
   return broadcast([value], ([v]) => mapValue(v, fn));
 }
@@ -3567,7 +3837,7 @@ function broadcast(args: unknown[], fn: (elements: unknown[]) => unknown, propag
       }
       try {
         const result = fn(elements.slice());
-        values[r * cols + c] = result instanceof LambdaValue ? '#CALC!' : result;
+        values[r * cols + c] = result instanceof LambdaValue ? functionError(result, '#CALC!') : result;
         // A call per element may each return an array: bound what all of them hold together
         if (result instanceof RangeValue) nestedCells += result.rows * result.cols;
       } catch (e) {

@@ -5,7 +5,7 @@
  * renders exactly what users see. Localised text is made here too, from the
  * canonical `displayValue`, which itself never changes with the reader.
  */
-import { type CellArray, type CellArrayItem, type CellData, type GridData, formatNumber } from '../types.js';
+import { type CellArray, type CellArrayItem, type CellData, type GridData, type NumberFormatOptions, type SheetPivot, cellKey, formatNumber } from '../types.js';
 import { type LocaleDefinition, resolveLocale } from '../locale/locale.js';
 import { cloneCell, storedCell } from '../utils/cells.js';
 import type { FormulaEngine } from './formula-engine.js';
@@ -74,6 +74,33 @@ export function plainNumber(engine: FormulaEngine, key: string, cell: CellData, 
     : Number(cell.rawValue);
 }
 
+/** The number format a cell shows its number in: its own, or for a pivot table's cell the one of its field. */
+export function numberFormatOf(engine: FormulaEngine, key: string, cell: CellData, sheet?: string): NumberFormatOptions | undefined {
+  return cell.format?.numberFormat ?? (cell.spilledFrom !== undefined || cell.spill ? engine.spillFormat(key, sheet) : undefined);
+}
+
+/**
+ * Give the engine the number formats of a sheet's pivot tables, and write
+ * the display text of the cells of those that changed.
+ */
+export function setPivotFormats(engine: FormulaEngine, pivots: readonly SheetPivot[], sheet: string, changed: readonly SheetPivot[] = pivots): void {
+  const formats = new Map(
+    pivots.filter((p) => [...p.valueFormats, ...p.labelFormats].some((f) => f !== null)).map((p) => [cellKey(p.cell.row, p.cell.col), p])
+  );
+  engine.setSpillFormats(formats, sheet);
+  const data = engine.getSheetData(sheet);
+  for (const { cell } of changed) {
+    const spill = data.get(cellKey(cell.row, cell.col))?.spill;
+    for (let row = 0; spill && row < spill.rows; row++) {
+      for (let col = 0; col < spill.cols; col++) {
+        const key = cellKey(cell.row + row, cell.col + col);
+        const shown = data.get(key);
+        if (shown?.type === 'number') shown.displayValue = displayText(engine, key, shown, sheet);
+      }
+    }
+  }
+}
+
 /**
  * The text a cell shows, given its type as the engine resolved it: a number
  * in the cell's number format (or as plain text without one); anything else
@@ -93,7 +120,7 @@ export function displayText(
     // Several values in one cell: their numbers are written in the locale too
     return locale && cell.array && !writesCanonically(locale) ? localArrayText(cell.array, locale) : cell.displayValue;
   }
-  const format = cell.format?.numberFormat;
+  const format = numberFormatOf(engine, key, cell, sheet);
   if (format) return formatNumber(plainNumber(engine, key, cell, sheet), format, locale ?? undefined);
   const text = engine.resultFor(key, cell.rawValue, sheet).displayValue;
   return locale ? localGeneral(text, locale) : text;
@@ -112,7 +139,7 @@ export function applyDisplay(
   sheet?: string,
   opts?: DisplayOptions
 ): void {
-  if (cell.type === 'number' && cell.format?.numberFormat) {
+  if (cell.type === 'number' && numberFormatOf(engine, key, cell, sheet)) {
     cell.displayValue = displayText(engine, key, cell, sheet, { ...opts, locale: undefined });
   }
 }

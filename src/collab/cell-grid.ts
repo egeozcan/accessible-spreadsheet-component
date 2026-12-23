@@ -6,7 +6,7 @@
  * one splice of the row array rather than a new key for every cell below.
  * Either way the JSON cells are read once and written once per call.
  */
-import type { WorkbookCell } from '../engine/workbook.js';
+import type { WorkbookCell } from '../types.js';
 import { hasOwn } from '../utils/json.js';
 
 type Row = Map<number, WorkbookCell>;

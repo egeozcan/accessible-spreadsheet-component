@@ -7,10 +7,11 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   build: {
     lib: {
-      // `engine` is the DOM-free entry (`y11n-spreadsheet/engine`); what both share goes into chunks/
+      // `engine` is the DOM-free entry (`y11n-spreadsheet/engine`), `chart` only `<y11n-chart>`; what they share goes into chunks/
       entry: {
         index: resolve(__dirname, 'src/index.ts'),
         engine: resolve(__dirname, 'src/engine.ts'),
+        chart: resolve(__dirname, 'src/chart.ts'),
       },
       formats: ['es'],
       fileName: (_format, name) => `${name}.js`,

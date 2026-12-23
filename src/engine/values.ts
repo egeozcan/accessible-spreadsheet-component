@@ -33,6 +33,8 @@ export class RangeValue {
   readonly values: unknown[];
   readonly rows: number;
   readonly cols: number;
+  /** What its rows and columns are, when a pivot function made it. Whatever is computed from it is a new array without one */
+  layout?: import('./arrays.js').ArrayLayout;
 
   constructor(values: unknown[], rows: number, cols: number) {
     this.values = values;
@@ -126,7 +128,9 @@ export class LambdaValue {
     readonly body: Node,
     readonly scope: Scope | null,
     /** Runs the body with the given argument values */
-    readonly call: (args: unknown[]) => unknown
+    readonly call: (args: unknown[]) => unknown,
+    /** The name of the built-in or custom function it stands for (`SUM` given as a value) */
+    readonly builtin?: string
   ) {}
 }
 
@@ -229,6 +233,14 @@ export function looseNumber(v: unknown): number {
 }
 
 /**
+ * The error of a function where a value is wanted: the bare name of a
+ * built-in or custom function (`=SUM(A1:A3)*Rate`) is an unknown name there.
+ */
+export function functionError(v: unknown, otherwise = '#VALUE!'): string {
+  return v instanceof LambdaValue && v.builtin !== undefined ? '#NAME?' : otherwise;
+}
+
+/**
  * Coerce an operand of an arithmetic operator to a number.
  * Empty values are 0 and booleans are 1/0 (Excel semantics); anything else
  * that is not numeric is a #VALUE! error rather than a silent NaN. Text is
@@ -243,7 +255,7 @@ export function toNumber(v: unknown): number {
     const n = textNumber(v);
     if (v.trim() !== '' && !isNaN(n)) return n;
   }
-  throw new Error('#VALUE!');
+  throw new Error(functionError(v));
 }
 
 /** Text of a scalar as the `&` operator and text functions see it: numbers in the calculation's locale. */
@@ -258,6 +270,7 @@ export function toText(v: unknown): string {
     for (let r = 0; r < v.rows; r++) rows.push(v.getRow(r).map((x) => (x instanceof RangeValue ? `{${toText(x)}}` : toText(x))).join(current.listSeparator));
     return rows.join(current.listSeparator);
   }
+  if (v instanceof LambdaValue) throw new Error(functionError(v));
   return String(v);
 }
 

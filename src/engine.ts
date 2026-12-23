@@ -11,7 +11,7 @@
 export { FormulaEngine, EvalTimeoutError, RangeValue, RefValue, LambdaValue, isValidName } from './engine/formula-engine.js';
 export type { FormulaEngineOptions, EngineSheetInput } from './engine/formula-engine.js';
 export { HeadlessWorkbook, renderWorkbook } from './engine/headless.js';
-export type { HeadlessLoadOptions, HeadlessFunction, RenderedCell, RenderedSheet, SheetCellsInput } from './engine/headless.js';
+export type { HeadlessLoadOptions, HeadlessFunction, RenderedCell, RenderedChart, RenderedSheet, SheetCellsInput } from './engine/headless.js';
 export { displayText, plainNumber } from './engine/display.js';
 export type { DisplayOptions } from './engine/display.js';
 export { parseWorkbook, migrateWorkbook, WorkbookError, WORKBOOK_VERSION, DEFAULT_WORKBOOK_LIMITS } from './engine/workbook.js';
@@ -27,7 +27,23 @@ export { literalCell } from './utils/literal.js';
 export type { LiteralCell, LiteralValue } from './utils/literal.js';
 export { parseFormula, tokenizeFormula, sheetPrefix } from './engine/parser.js';
 export { foldCase } from './engine/values.js';
-export type { Node as FormulaNode, Token as FormulaToken, RefInfo, RefEnd } from './engine/parser.js';
+export { isPivotFormula } from './pivot/formula.js';
+export type { ChartData, ChartSeriesData } from './charts/data.js';
+export { PIVOT_SUMMARIES } from './pivot/model.js';
+export type {
+  PivotField,
+  PivotFilter,
+  PivotGrouping,
+  PivotItem,
+  PivotModel,
+  PivotShareOf,
+  PivotSummary,
+  PivotTotals,
+  PivotValue,
+  PivotValueSort,
+} from './pivot/model.js';
+export type { ArrayLayout, LayoutGroup } from './engine/arrays.js';
+export type { Node as FormulaNode, Token as FormulaToken, RefInfo, RefEnd, StructRef, StructItem } from './engine/parser.js';
 export type {
   CellCoord,
   CellData,
@@ -45,6 +61,8 @@ export type {
   AddSheetOptions,
   SheetSizeOptions,
   SheetInfo,
+  PivotTarget,
+  BeforePivotChangeDetail,
   WorkbookLoadDetail,
   ResolvedName,
   RecalculateDetail,
@@ -99,6 +117,26 @@ export type {
   ConditionalThreshold,
   ConditionalColorStop,
   ConditionalIconSetName,
+  ObjectsChangeDetail,
+  SheetTable,
+  TableInfo,
+  AddTableOptions,
+  TableChanges,
+  BeforeTableChangeDetail,
+  TableStyle,
+  TableStyleName,
+  SheetPivot,
+  SheetChart,
+  ChartType,
+  ChartAxis,
+  ChartAnchor,
+  ChartSeriesOptions,
+  SheetSparkline,
+  AddChartOptions,
+  ChartChanges,
+  AddSparklinesOptions,
+  BeforeChartChangeDetail,
+  SharedObjectKind,
 } from './types.js';
 export { cellKey, parseKey, colToLetter, letterToCol, refToCoord, coordToRef, formatsEqual, formatNumber, formatGeneral, dateToSerial, dateSerialToDate } from './types.js';
 export { parseDelimited, serializeDelimited, quoteDelimitedField } from './utils/delimited.js';
@@ -148,6 +186,7 @@ export {
   invertOperation,
   OperationError,
   DEFAULT_OPERATION_LIMITS,
+  OPERATIONS_VERSION,
 } from './collab/operations.js';
 export type {
   Operation,
@@ -168,6 +207,14 @@ export type {
   SetNameOperation,
   RemoveNameOperation,
   RenameNameOperation,
+  SetTableOperation,
+  RemoveTableOperation,
+  RenameTableOperation,
+  RenameTableColumnOperation,
+  SetObjectOperation,
+  RemoveObjectOperation,
+  RemovedTable,
+  TableOperation,
   Transaction,
   TransactionSource,
   OperationLimits,

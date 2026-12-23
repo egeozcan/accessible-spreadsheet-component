@@ -33,7 +33,7 @@ while (queue.length) {
   seen.add(file);
   const text = readFileSync(file, 'utf8');
   if (/customElements\s*\.\s*define|\bLitElement\b/.test(text)) fail(`${file} defines custom elements`);
-  for (const m of text.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g)) {
+  for (const m of text.matchAll(/(?<![.\w$])(?:from\s*|import\s*\(?\s*)["']([^"'\s]+)["']/g)) {
     const spec = m[1];
     if (!spec.startsWith('.')) fail(`${file} imports "${spec}"`);
     queue.push(resolve(dirname(file), spec));

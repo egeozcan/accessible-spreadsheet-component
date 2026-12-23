@@ -1,0 +1,268 @@
+/**
+ * The seam between the grid and the features on it (tables, pivot tables,
+ * charts). A feature is a `GridExtension`: the grid asks it what it adds and
+ * has no feature branches of its own. What a feature may do to the grid is
+ * `ObjectsHost`; nothing else of the grid is reachable from an extension.
+ */
+import type { TemplateResult } from 'lit';
+import type { CellCoord, CellData, SelectionRange, SheetTable } from '../types.js';
+import { MAX_FORMULA_LENGTH } from '../engine/parser.js';
+import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../engine/workbook.js';
+import type { ObjectKind } from '../objects/kind.js';
+import type { FormulaEngine } from '../engine/formula-engine.js';
+import type { Localization } from '../i18n/messages.js';
+import type { ChartCells } from '../charts/source.js';
+import type { Command, SheetView, WorkbookView } from '../objects/command.js';
+import type { Operation } from '../collab/operation-types.js';
+import type { StructureChange } from '../utils/references.js';
+import type { CommandBatch } from './state-types.js';
+
+export interface RunOptions {
+  /** Default: `user` (checked, can be vetoed) */
+  source?: 'user' | 'programmatic';
+  /** What to say once it is done */
+  announce?: string | (() => string);
+  /** The cells it writes were checked with the user's own change */
+  vetted?: boolean;
+  /** Called once it is done: at once, or when the server confirmed it */
+  done?(): void;
+}
+
+/** A dialog or menu over the grid. Loaded when it is first needed. */
+export interface HostDialog {
+  /** Loads the element; the grid keeps the focus until it is there */
+  load(): Promise<unknown>;
+  /** Rendered again with the grid, so it always has the current state */
+  render(): TemplateResult;
+  /** Its element, which has `focusInitial()` */
+  selector: string;
+}
+
+/** Where the cells of the sheet shown are, in px from the first cell, and what of them is in view. */
+export interface HostViewport {
+  /** Changes whenever a value, format or filter on any sheet may have */
+  readonly revision: number;
+  /** The scrolled view, without its scrollbars; 0 before it has a size */
+  readonly width: number;
+  readonly height: number;
+  readonly scrollLeft: number;
+  readonly scrollTop: number;
+  /** Width of the row headers and height of the column headers */
+  readonly headers: { width: number; height: number };
+  /** The frozen area, in px and in cells */
+  readonly frozen: { width: number; height: number; rows: number; cols: number };
+  readonly rowHeight: number;
+  /** Where a column or row starts; the one after the last where the sheet ends */
+  left(col: number): number;
+  top(row: number): number;
+  colAt(x: number): number;
+  rowAt(y: number): number;
+  /** Whether the focus is on a cell, or one is edited */
+  readonly focused: boolean;
+  /** Scroll by an amount (down: once it adds up to a row, since rows snap); false when it is at its end already */
+  scrollBy(x: number, y: number): boolean;
+}
+
+export interface MenuEntry {
+  id: string;
+  label: string;
+  /** For a choice that is on or off */
+  checked?: boolean;
+  disabled?: boolean;
+  /** Set apart from the entry before it */
+  separate?: boolean;
+  run(): void;
+}
+
+/** What a feature may ask of the grid. */
+export interface ObjectsHost {
+  /** Sheets, stored cells, objects and names, read only */
+  readonly view: WorkbookView;
+  readonly l10n: Localization;
+  readonly readOnly: boolean;
+  /** Whether the user can't change objects here: read-only, or the sheet is protected. `refuse()` says why */
+  readonly locked: boolean;
+  /** Whether typing next to a table makes it grow (`autoExpandTables`) */
+  readonly autoExpand: boolean;
+  /** The sheet shown and what is selected on it */
+  readonly selection: { sheet: string; range: SelectionRange; active: CellCoord };
+  /** An id no other client makes */
+  newId(): string;
+  /** A cell of the sheet shown as the reader sees it, in their locale */
+  text(cell: CellCoord): string;
+  /** The names of a table's columns */
+  columns(table: SheetTable): readonly string[];
+  /** What formulas give: arrays computed without writing them, and what the results on the sheets are */
+  readonly computed: Pick<FormulaEngine, 'evaluateArray' | 'arrayLayout' | 'blockedSpill'>;
+  readonly viewport: HostViewport;
+  /** The workbook as charts read it: formulas are on `sheet`, texts in the reader's locale */
+  chartCells(sheet: SheetView): ChartCells;
+  /** The value of a formula entered in a cell of the sheet shown, as text to store */
+  evaluate(formula: string, cell: CellCoord): string;
+  /** Whether a row of the sheet shown is in view, frozen or not */
+  isRowInView(row: number): boolean;
+
+  /** Make a command: checked, applied (or proposed to the server), recorded for undo and sent to co-editors */
+  run(command: Command, options?: RunOptions): boolean;
+  /** Fires a cancelable event; false when a listener refused */
+  allowed(event: string, detail: unknown): boolean;
+  /** What would no longer mean the same if a table or name were renamed (a formula with a variable of that name), or undefined */
+  renameConflict(from: string, to: string): string | undefined;
+  /** Whether objects can't be changed now (read-only, protected sheet), which has been said */
+  refuse(): boolean;
+  /** Insert rows or columns into the sheet shown as the user does; `done` once they are there */
+  insertCells(axis: 'row' | 'col', index: number, count: number, done: () => void): boolean;
+  /** Add a sheet after the others and show it; `done` once it is there, with its id. `name` gets a number when it is taken */
+  addSheet(sheet: { name: string; rows: number; cols: number }, source: 'user' | 'programmatic', done: (id: string) => void): boolean;
+  /** Set or remove the filter of the sheet shown, as the user does */
+  setFilter(range: SelectionRange | null): boolean;
+
+  select(sheet: string, range: SelectionRange, active?: CellCoord): void;
+  /** Put the focus on the active cell, scrolled into view */
+  focusCells(): void;
+  /** Undo or redo as the user does */
+  history(step: 'undo' | 'redo'): void;
+  announce(text: string): void;
+  openDialog(dialog: HostDialog): Promise<boolean>;
+  closeDialog(focus?: boolean): void;
+  requestUpdate(): void;
+}
+
+/** A command and what to say once it is made. */
+export interface Step {
+  command: Command;
+  announce?: RunOptions['announce'];
+}
+
+/** What a feature adds to a cell being drawn. */
+export interface CellDecoration {
+  classes?: string;
+  /** Under the cell's own format, which wins */
+  style?: Record<string, string>;
+  graphic?: unknown;
+  /** For screen readers, after the value */
+  label?: string;
+}
+
+/** What is said with a cell. */
+export interface Spoken {
+  before?: string;
+  after?: string;
+  /** What the cell is part of is known from it: which formula it spilled from is left out */
+  placed?: boolean;
+}
+
+/** A user's change of cells of the sheet shown, after its checks. */
+export type UserEdit = Pick<CommandBatch, 'deltas' | 'operation'> & { sheet: string };
+
+/**
+ * What the grid asks of a feature. Several are combined by
+ * `combineExtensions()`; everything is optional.
+ */
+export interface GridExtension {
+  cell?(cell: CellCoord, data: CellData | undefined): CellDecoration | null;
+  /** Said with the active cell: before its reference and value, and after them */
+  announce?(cell: CellCoord, previous: CellCoord | null): Spoken | null;
+  /** The headings of a cell, read by Alt+Shift+H */
+  headings?(cell: CellCoord): string[] | null;
+  /** What to show with a column's letter */
+  columnHeading?(col: number): string | null;
+  /** Before a user's change is applied: takes the part that needs a command of its own out of it */
+  divert?(edit: UserEdit): Step[];
+  /** After a user's change: what follows from it, each its own undo step */
+  committed?(edit: UserEdit): Step[];
+  /** After the user inserted or deleted rows or columns */
+  restructured?(change: StructureChange): Step[];
+  /** Why the user can't insert or delete these rows or columns, or null when they can */
+  refuseStructure?(change: StructureChange): string | null;
+  /** The cells, with a header row, that a sort or filter started from one cell covers */
+  dataRegion?(cell: CellCoord): SelectionRange | null;
+  /** A formula the user typed into a cell of the sheet shown, as it is stored */
+  interpret?(formula: string, cell: CellCoord): string;
+  /** How a picked range is written into a formula in `from`; null for a plain reference */
+  reference?(range: SelectionRange, from: CellCoord | null): string | null;
+  /** Commands for a cell (right click, Shift+F10), under a name */
+  menu?(cell: CellCoord): { label: string; entries: MenuEntry[] } | null;
+  /** Entries of the Insert menu */
+  insert?(): MenuEntry[];
+  /** Said after a sheet's name when the user shows it */
+  sheetShown?(): string | null;
+  /** What undone or redone operations were about ("table Sales"), or null when it is not this feature's */
+  names?(ops: readonly Operation[]): string | null;
+  /** Whether something of it has the focus, which then stays there when a command is undone or redone */
+  holdsFocus?(): boolean;
+  /** The focus came to the cells or left them, or the view got another size */
+  viewChanged?(): void;
+  /** Drawn over the cells */
+  layer?(): TemplateResult | null;
+  key?(e: KeyboardEvent): boolean;
+}
+
+type Hook<K extends keyof GridExtension> = NonNullable<GridExtension[K]>;
+
+/** Several extensions as one, by fixed rules: each asked in order; merged, collected, or the first answer. */
+export function combineExtensions(all: readonly GridExtension[]): Required<Omit<GridExtension, 'key' | 'layer'>> & {
+  layers(): TemplateResult[];
+  key(e: KeyboardEvent): boolean;
+} {
+  const first = <K extends keyof GridExtension>(name: K, ...args: Parameters<Hook<K>>): ReturnType<Hook<K>> | null => {
+    for (const extension of all) {
+      const result = (extension[name] as ((...a: unknown[]) => ReturnType<Hook<K>>) | undefined)?.apply(extension, args);
+      if (result !== null && result !== undefined) return result;
+    }
+    return null;
+  };
+  const collect = <T>(results: Array<T[] | null | undefined>): T[] => results.flatMap((r) => r ?? []);
+  const join = (texts: Array<string | undefined>, separator: string) => texts.filter(Boolean).join(separator) || undefined;
+  return {
+    cell(cell, data) {
+      const found = all.flatMap((e) => e.cell?.(cell, data) ?? []);
+      if (found.length < 2) return found[0] ?? null;
+      return {
+        classes: join(found.map((d) => d.classes), ' '),
+        style: Object.assign({}, ...found.map((d) => d.style)),
+        graphic: found.map((d) => d.graphic),
+        label: join(found.map((d) => d.label), ', '),
+      };
+    },
+    announce(cell, previous) {
+      const found = all.flatMap((e) => e.announce?.(cell, previous) ?? []);
+      return { before: join(found.map((a) => a.before), '. '), after: join(found.map((a) => a.after), ', '), placed: found.some((a) => a.placed) };
+    },
+    headings: (cell) => first('headings', cell),
+    columnHeading: (col) => first('columnHeading', col),
+    divert: (edit) => collect(all.map((e) => e.divert?.(edit))),
+    committed: (edit) => collect(all.map((e) => e.committed?.(edit))),
+    restructured: (change) => collect(all.map((e) => e.restructured?.(change))),
+    refuseStructure: (change) => first('refuseStructure', change),
+    dataRegion: (cell) => first('dataRegion', cell),
+    interpret: (formula, cell) => all.reduce((text, e) => e.interpret?.(text, cell) ?? text, formula),
+    reference: (range, from) => first('reference', range, from),
+    menu(cell) {
+      const menus = all.flatMap((e) => e.menu?.(cell) ?? []);
+      return menus.length === 0 ? null : { label: menus[0].label, entries: menus.flatMap((m) => m.entries) };
+    },
+    insert: () => collect(all.map((e) => e.insert?.())),
+    sheetShown: () => all.map((e) => e.sheetShown?.()).filter(Boolean).join('. ') || null,
+    names: (ops) => all.map((e) => e.names?.(ops)).filter(Boolean).join(', ') || null,
+    holdsFocus: () => all.some((e) => e.holdsFocus?.() === true),
+    viewChanged: () => all.forEach((e) => e.viewChanged?.()),
+    layers: () => all.flatMap((e) => e.layer?.() ?? []),
+    key: (e) => all.some((extension) => extension.key?.(e) === true),
+  };
+}
+
+/** An object given through the API as it would be stored. Throws a `RangeError` that says what is wrong with it. */
+export function checkedObject<T extends { id: string }>(
+  kind: ObjectKind<T>,
+  input: unknown,
+  sheet: Pick<SheetView, 'rows' | 'cols'>,
+  method: string
+): T {
+  const problems: string[] = [];
+  const problem = (path: string, message: string) => void problems.push(`${path} ${message}`);
+  const check = workbookValidators(DEFAULT_WORKBOOK_LIMITS, problem);
+  const object = kind.normalize(input, { path: method, rows: sheet.rows, cols: sheet.cols, formulaLength: MAX_FORMULA_LENGTH, problem, check });
+  if (!object || problems.length > 0) throw new RangeError(problems[0] ?? `${method}: not valid`);
+  return object;
+}

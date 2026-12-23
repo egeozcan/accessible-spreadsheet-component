@@ -16,10 +16,10 @@ import {
   keepsEmptyCell,
   parseKey,
 } from '../types.js';
-import type { CellWrite } from '../collab/operations.js';
+import type { CellWrite } from '../collab/operation-types.js';
 import type { Localization } from '../i18n/messages.js';
 import { cloneCell, storedCell } from '../utils/cells.js';
-import { adjustRulesForStructureChange } from '../utils/conditional-format.js';
+import { adjustRulesForStructureChange, conditionalRulesEqual } from '../utils/conditional-format.js';
 import { jsonClone } from '../utils/json.js';
 import { type StructureChange, adjustFormulaForStructureChange, shiftIndex } from '../utils/references.js';
 import { filterAfterStructureChange } from '../utils/structure.js';
@@ -93,7 +93,8 @@ export function staleCheckedBatch(
     });
   }
   let conditional = batch.conditional;
-  if (conditional && conditional[expect] !== currentRules) {
+  // By value: undoing a command writes them back as a new list
+  if (conditional && !conditionalRulesEqual(conditional[expect], currentRules)) {
     noteStale('cf');
     conditional = undefined;
   }

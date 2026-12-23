@@ -1,0 +1,106 @@
+/**
+ * The kinds of objects a sheet can have beside its cells, in one list.
+ * Storage, operations, structure changes and undo go through this module
+ * and the kinds; adding a kind means adding it here.
+ */
+import type { SharedObjectKind, SheetChart, SheetPivot, SheetSparkline, SheetTable } from './types.js';
+import { CHARTS } from './charts/chart.js';
+import { SPARKLINES } from './charts/sparkline.js';
+import { field, mapObjects, normalizeObjects } from './objects/collection.js';
+import type { SheetObjects } from './objects/command.js';
+import type { NormalizeContext, ObjectKind } from './objects/kind.js';
+import { PIVOTS } from './pivot/pivot.js';
+import { TABLES } from './tables/table.js';
+import { jsonClone } from './utils/json.js';
+import type { StructureChange } from './utils/references.js';
+
+interface ObjectTypes {
+  tables: SheetTable;
+  pivots: SheetPivot;
+  charts: SheetChart;
+  sparklines: SheetSparkline;
+}
+
+export type { SheetObjects };
+
+export type ObjectKey = keyof ObjectTypes;
+export type SheetObject = ObjectTypes[ObjectKey];
+
+
+/** The same lists as a stored sheet has them: left out when empty. */
+export type StoredSheetObjects = { [K in ObjectKey]?: ObjectTypes[K][] };
+
+const KINDS: { readonly [K in ObjectKey]: ObjectKind<ObjectTypes[K]> } = {
+  tables: TABLES,
+  pivots: PIVOTS,
+  charts: CHARTS,
+  sparklines: SPARKLINES,
+};
+
+export const OBJECT_KEYS = Object.keys(KINDS) as ObjectKey[];
+export const NO_OBJECTS: SheetObjects = Object.freeze({ tables: [], pivots: [], charts: [], sparklines: [] });
+
+/** A kind by its key, its objects as `SheetObject`s: what callers that treat all kinds alike use. */
+export function objectKind(key: ObjectKey): ObjectKind<SheetObject> {
+  return KINDS[key] as unknown as ObjectKind<SheetObject>;
+}
+
+export function isSharedKind(key: unknown): key is SharedObjectKind {
+  return typeof key === 'string' && OBJECT_KEYS.includes(key as ObjectKey) && KINDS[key as ObjectKey].lastWriterWins;
+}
+
+/** The objects with one list replaced; the same when it is the same list. */
+export function withList(objects: SheetObjects, key: ObjectKey, list: readonly SheetObject[]): SheetObjects {
+  return objects[key] === list ? objects : ({ ...objects, [key]: list } as SheetObjects);
+}
+
+function mapLists(objects: SheetObjects, map: (key: ObjectKey, list: readonly SheetObject[]) => readonly SheetObject[]): SheetObjects {
+  let out = objects;
+  for (const key of OBJECT_KEYS) out = withList(out, key, map(key, objects[key]));
+  return out;
+}
+
+/** The objects of the sheet whose rows or columns changed (`sheet` is its name); the same when none is affected. */
+export function adjustSheetObjects(objects: SheetObjects, change: StructureChange, sheet: string): SheetObjects {
+  return mapLists(objects, (key, list) => mapObjects(list, (o) => objectKind(key).adjust(o, change, sheet)));
+}
+
+/** Rewrite the formulas the objects hold; the same objects when nothing changes. */
+export function mapSheetObjectFormulas(
+  objects: SheetObjects,
+  map: (formula: string, at?: { row: number; col: number }) => string
+): SheetObjects {
+  return mapLists(objects, (key, list) => mapObjects(list, (o) => objectKind(key).mapFormulas(o, map)));
+}
+
+/** The objects on a sheet of another size (its data was replaced); the same when all fit. */
+export function fitSheetObjects(objects: SheetObjects, rows: number, cols: number): SheetObjects {
+  return mapLists(objects, (key, list) => mapObjects(list, (o) => objectKind(key).fit(o, rows, cols)));
+}
+
+export function hasObjects(objects: SheetObjects): boolean {
+  return OBJECT_KEYS.some((key) => objects[key].length > 0);
+}
+
+/** A stored sheet's objects. */
+export function objectsOf(sheet: StoredSheetObjects): SheetObjects {
+  if (!OBJECT_KEYS.some((key) => sheet[key]?.length)) return NO_OBJECTS;
+  return mapLists(NO_OBJECTS, (key) => sheet[key] ?? NO_OBJECTS[key]);
+}
+
+/** Put objects into a stored sheet: copies, lists left out when empty. */
+export function storeObjects(sheet: StoredSheetObjects, objects: SheetObjects): void {
+  for (const key of OBJECT_KEYS) {
+    if (objects[key].length > 0) (sheet as Record<string, unknown>)[key] = jsonClone(objects[key]);
+    else delete sheet[key];
+  }
+}
+
+/** The objects in an input sheet, checked; at most `max(kind)` of each. */
+export function readObjects(input: Record<string, unknown>, ctx: NormalizeContext, max: (limit: number) => number): SheetObjects {
+  return mapLists(NO_OBJECTS, (key) => {
+    const kind = objectKind(key);
+    const list = normalizeObjects(kind, field(input, key), { ...ctx, path: `${ctx.path}.${key}` }, max(kind.limit));
+    return list.length > 0 ? list : NO_OBJECTS[key];
+  });
+}

@@ -56,6 +56,7 @@
   {"f":"=ERROR.TYPE(D1)","e":2,"src":"excel"},
   {"f":"=ERROR.TYPE(NA())","e":7,"src":"excel"},
   {"f":"=ERROR.TYPE(#VALUE!)","e":3,"src":"excel"},
+  {"f":"=SUM(IFERROR(ERROR.TYPE({1,#N/A,#REF!}),0))","e":11,"src":"expected"},
   {"f":"=ERROR.TYPE(#REF!)","e":4,"src":"excel"},
   {"f":"=ERROR.TYPE(#NAME?)","e":5,"src":"excel"},
   {"f":"=ERROR.TYPE(#NUM!)","e":6,"src":"excel"},
