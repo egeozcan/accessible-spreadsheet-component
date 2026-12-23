@@ -93,6 +93,7 @@ export class Y11nChart extends LitElement {
       box-sizing: border-box;
       min-width: 0;
       height: 320px;
+      container-type: inline-size;
       color: var(--ls-text-color, #333);
       background: var(--ls-cell-bg, #fff);
       font-family: var(--ls-font-family, system-ui, -apple-system, sans-serif);
@@ -137,6 +138,34 @@ export class Y11nChart extends LitElement {
       display: flex;
       flex: none;
       gap: 2px;
+    }
+
+    /* Little room: the title takes it, and the buttons come over it when they are wanted */
+    @container (max-width: 300px) {
+      .head {
+        position: relative;
+      }
+
+      .title {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      @media (hover: hover) {
+        .buttons {
+          position: absolute;
+          inset-inline-end: 0;
+          z-index: 1;
+          background: var(--_surface);
+          opacity: 0;
+        }
+
+        figure:hover .buttons,
+        figure:focus-within .buttons {
+          opacity: 1;
+        }
+      }
     }
 
     button {
@@ -307,7 +336,7 @@ export class Y11nChart extends LitElement {
       max-width: min(260px, 90%);
       padding: 6px 8px;
       color: var(--_text);
-      background: var(--ls-filter-menu-bg, #fff);
+      background: var(--ls-filter-menu-bg, var(--_surface));
       border: 1px solid var(--_line);
       border-radius: 4px;
       box-shadow: var(--ls-editor-shadow, 0 2px 6px rgba(0, 0, 0, 0.2));
@@ -503,9 +532,13 @@ export class Y11nChart extends LitElement {
     }
     const next = this._focusNext;
     this._focusNext = null;
-    if (next === 'point') this.renderRoot.querySelectorAll<HTMLElement>('.point')[this._proxy]?.focus();
-    else if (next === 'plot') this.focus();
-    else if (next === 'table') this.renderRoot.querySelector<HTMLElement>('.table')?.focus();
+    if (!next) return;
+    // Focusing changes what is drawn (the hint, the values): once this update is over
+    queueMicrotask(() => {
+      if (next === 'point') this.renderRoot.querySelectorAll<HTMLElement>('.point')[this._proxy]?.focus();
+      else if (next === 'plot') this.focus();
+      else this.renderRoot.querySelector<HTMLElement>('.table')?.focus();
+    });
   }
 
   private _fire(name: string, detail?: unknown): void {

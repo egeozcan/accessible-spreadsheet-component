@@ -241,7 +241,10 @@ export abstract class ModalDialog extends LitElement {
 
   /** Focus the control a keyboard user should start on. */
   focusInitial(): void {
-    this.renderRoot.querySelector<HTMLElement>('[data-initial]:not(:disabled), input:not(:disabled), select:not(:disabled), button:not(:disabled)')?.focus();
+    const first = this.renderRoot.querySelector<HTMLElement>('[data-initial]:not(:disabled), input:not(:disabled), select:not(:disabled), button:not(:disabled)');
+    // Tab stops at the button of a radio group that is on
+    const on = first instanceof HTMLInputElement && first.type === 'radio' && this.renderRoot.querySelector<HTMLElement>(`input[type="radio"][name="${first.name}"]:checked`);
+    (on || first)?.focus();
   }
 
   /** A text field with its label, a hint, and what is wrong with what is in it. */

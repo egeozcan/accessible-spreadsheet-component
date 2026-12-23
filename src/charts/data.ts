@@ -61,6 +61,23 @@ export const MAX_CHART_POINTS = 100_000;
 const isBlank = (v: unknown) => v === undefined || v === '';
 const isText = (v: unknown) => typeof v === 'string' && v !== '' && !isErrorCode(v);
 
+/** How many of the first columns are text next to columns of numbers: `Region`, `City` beside `Sales`. */
+function labelColumns(source: ChartSource, from: number): number {
+  const { rows, cols } = source;
+  let count = 0;
+  while (count < cols - 1) {
+    let texts = 0;
+    for (let r = from; r < Math.min(rows, 1000); r++) {
+      const v = source.value(r, count);
+      if (typeof v === 'number') return Math.max(1, count);
+      if (isText(v)) texts++;
+    }
+    if (texts === 0) break;
+    count++;
+  }
+  return Math.max(1, count);
+}
+
 /** Whether a source starts with a row and a column of names, as Excel reads it. */
 export function guessHeaders(source: ChartSource): { row: boolean; col: boolean } {
   const { rows, cols } = source;
@@ -90,6 +107,8 @@ export function readChart(source: ChartSource, chart: Pick<SheetChart, 'type' | 
   const { groups } = source;
   const headers = groups ? { row: true, col: true } : chart.headers === 'auto' ? guessHeaders(source) : chart.headers;
   const first = { row: headers.row && source.rows > 1 ? 1 : 0, col: headers.col && source.cols > 1 ? 1 : 0 };
+  // Several columns of text are the names of the points together, where nobody said how many there are
+  if (chart.headers === 'auto' && first.col === 1) first.col = labelColumns(source, first.row);
   const lines = (from: number, count: number, keep: (i: number) => boolean) =>
     Array.from({ length: Math.max(0, count - from) }, (_, i) => i + from).filter(keep);
   const rows = groups ? groups.rows.map((r) => r.at) : lines(first.row, source.rows, (r) => !source.hidden?.(r));
@@ -118,7 +137,6 @@ export function readChart(source: ChartSource, chart: Pick<SheetChart, 'type' | 
   series = series.slice(0, MAX_CHART_SERIES);
   points = points.slice(0, MAX_CHART_POINTS);
 
-  const textAt = (s: number, p: number) => source.text(cell(s, p).row, cell(s, p).col);
   const nameOf = (list: ChartGroups['rows'], at: number) => list.find((g) => g.at === at)?.name ?? '';
   const numbers = (s: number) => points.map((p) => (typeof value(s, p) === 'number' ? (value(s, p) as number) : null));
   const formatOf = (s: number) => {
@@ -126,10 +144,12 @@ export function readChart(source: ChartSource, chart: Pick<SheetChart, 'type' | 
     return p === undefined ? null : source.format(cell(s, p).row, cell(s, p).col);
   };
 
+  /** What the first columns say of a row, the first row of a column */
+  const label = (row: number) => Array.from({ length: Math.max(1, first.col) }, (_, c) => source.text(row, c)).filter(Boolean).join(', ');
   const rowNames = groups && new Map(groups.rows.map((r) => [r.at, r.name]));
   const categories = points.map((p, i) => {
     if (groups) return across ? nameOf(groups.columns, p) : (rowNames!.get(p) ?? '');
-    return hasCategories ? textAt(0, p) : String(i + 1);
+    return !hasCategories ? String(i + 1) : across ? source.text(0, p) : label(p);
   });
   const data: ChartData = {
     categories,
@@ -139,7 +159,7 @@ export function readChart(source: ChartSource, chart: Pick<SheetChart, 'type' | 
         const v = value(s, p);
         if (isErrorCode(v)) errors[at] = v;
       });
-      const own = groups ? nameOf(across ? groups.rows : groups.columns, s) : hasNames ? source.text(across ? s : 0, across ? 0 : s) : '';
+      const own = groups ? nameOf(across ? groups.rows : groups.columns, s) : hasNames ? (across ? label(s) : source.text(0, s)) : '';
       return {
         name: own || names.series(i + 1),
         values: numbers(s),
@@ -148,7 +168,7 @@ export function readChart(source: ChartSource, chart: Pick<SheetChart, 'type' | 
       };
     }),
   };
-  const corner = groups ? groups.categoryName : hasCategories && hasNames ? source.text(0, 0) : '';
+  const corner = groups ? groups.categoryName : hasCategories && hasNames ? label(0) : '';
   if (corner) data.categoryName = corner;
   if (xAt !== null) {
     data.x = numbers(xAt);

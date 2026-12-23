@@ -274,8 +274,8 @@ export class ChartsExtension implements GridExtension {
     const { headers, frozen } = viewport;
     const active = viewport.focused && this._inside === null ? this._over(this._host.selection.active) : undefined;
     // A chart that starts in the frozen rows or columns stays with them; the others are cut off below them
-    return html`${[false, true].flatMap((rowFrozen) =>
-      [false, true].map((colFrozen) => {
+    return html`${[true, false].flatMap((rowFrozen) =>
+      [true, false].map((colFrozen) => {
         const own = charts.filter((c) => c.anchor.row < frozen.rows === rowFrozen && c.anchor.col < frozen.cols === colFrozen);
         if (own.length === 0) return nothing;
         const x = colFrozen ? 0 : frozen.width;
@@ -287,7 +287,7 @@ export class ChartsExtension implements GridExtension {
           height: viewport.height > 0 ? viewport.height - headers.height - y : 1e6,
         };
         return html`<div
-          class="ls-charts"
+          class="ls-charts ${rowFrozen || colFrozen ? 'ls-charts-frozen' : ''}"
           style=${inlineStyle({
             left: `${headers.width + x}px`,
             top: `${headers.height + y}px`,
@@ -334,6 +334,7 @@ export class ChartsExtension implements GridExtension {
             .left=${typeof read === 'string' ? null : read.left}
             .problem=${typeof read === 'string' ? this._t('sourceError', { error: read }) : ''}
             .actions=${actions}
+            .headingLevel=${2}
             .idle=${!overlaps(box, near)}
             point-select
             @chart-point-select=${(e: CustomEvent<ChartPointDetail>) => this._goToCell(chart, e.detail)}
@@ -965,11 +966,13 @@ export class ChartsExtension implements GridExtension {
 export const chartStyles = css`
   .ls-charts {
     position: absolute;
-    z-index: 9;
+    z-index: 8;
     overflow: hidden;
     overflow: clip;
     pointer-events: none;
   }
+
+  .ls-charts-frozen { z-index: 9; }
 
   .ls-chart {
     position: absolute;

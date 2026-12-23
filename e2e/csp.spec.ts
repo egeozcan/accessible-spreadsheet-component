@@ -53,7 +53,7 @@ test.describe('Strict Content-Security-Policy', () => {
     await expect(page.locator('y11n-spreadsheet').locator('.ls-cf-bar').first()).toBeAttached();
     await expect(page.locator('y11n-spreadsheet').locator('.ls-cf-meter').first()).toBeAttached();
     await expect(page.locator('y11n-spreadsheet').locator('.ls-cf-icon').first()).toBeAttached();
-    await expect(page.locator('y11n-spreadsheet').locator('[role="tab"]')).toHaveCount(2);
+    await expect(page.locator('y11n-spreadsheet').locator('[role="tab"]')).toHaveCount(3);
     await expect(page.locator('y11n-toolbar').locator('.indicator').first()).toBeAttached();
 
     // Co-editors' outlines in their colour (set through a custom property) with their name tags
@@ -80,6 +80,33 @@ test.describe('Strict Content-Security-Policy', () => {
       el.scrollLeft = 1500;
     });
     await page.waitForTimeout(200);
+
+    // Tables, pivot tables, charts and sparklines, and their dialogs, which are loaded when they are needed
+    const host = page.locator('y11n-spreadsheet');
+    await host.evaluate((el) => {
+      const sheet = el as unknown as { closeConditionalFormatManager(): void; activateSheet(name: string): void };
+      sheet.closeConditionalFormatManager();
+      sheet.activateSheet('Objects');
+    });
+    await expect(host.locator('y11n-chart')).toHaveCount(8);
+    await expect(host.locator('y11n-chart .plot svg').first()).toBeVisible();
+    await expect(host.locator('.ls-sparkline')).toHaveCount(4);
+    const place = await host.locator('.ls-chart').first().evaluate((el) => (el as HTMLElement).style.width);
+    expect(place).toBe('200px');
+    await host.locator('y11n-chart .plot').first().focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(host.locator('y11n-chart .tip').first()).toBeVisible();
+    for (const [open, tag] of [
+      ['openChartDialog', 'y11n-chart-dialog'],
+      ['openTableDialog', 'y11n-table-dialog'],
+      ['openPivotDialog', 'y11n-pivot-dialog'],
+      ['openSparklineDialog', 'y11n-sparkline-dialog'],
+    ]) {
+      await host.evaluate((el, method) => void (el as unknown as Record<string, () => unknown>)[method](), open);
+      await expect(host.locator(`${tag} [role="dialog"]`)).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(host.locator(tag)).toHaveCount(0);
+    }
 
     const violations = await page.evaluate(() => (window as unknown as { __cspViolations: string[] }).__cspViolations);
     expect(violations).toEqual([]);

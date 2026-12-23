@@ -46,6 +46,13 @@ describe('reading series', () => {
     expect(readChart(wide, { ...auto, seriesIn: 'columns' }, names).data.series.map((s) => s.name)).toEqual(['Jan', 'Feb', 'Mar']);
   });
 
+  it('takes several columns of text for the names of the points together', () => {
+    const rows = source([['Region', 'City', 'Sold'], ['North', 'Sinop', 1], ['South', 'Mersin', 2]]);
+    expect(readChart(rows, auto, names).data).toMatchObject({ categoryName: 'Region, City', categories: ['North, Sinop', 'South, Mersin'], series: [{ name: 'Sold', values: [1, 2] }] });
+    // Unless told that there is one
+    expect(readChart(rows, { ...auto, headers: { row: true, col: true } }, names).data.series.map((s) => s.name)).toEqual(['City', 'Sold']);
+  });
+
   it('numbers what has no name', () => {
     const { data } = readChart(source([[1], [2], [3]]), auto, names);
     expect(data).toMatchObject({ categories: ['1', '2', '3'], series: [{ name: 'Series 1', values: [1, 2, 3] }] });
