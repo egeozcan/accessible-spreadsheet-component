@@ -7,6 +7,7 @@ import {
   type FormulaFunction,
   type FormulaFunctionOptions,
   type GridData,
+  type NumberFormatOptions,
   type SheetTable,
   cellKey,
   colToLetter,
@@ -39,6 +40,7 @@ import {
   flattenDeep,
   foldCase,
   foldText,
+  functionError,
   isErrorCode,
   literalValue,
   looseNumber,
@@ -53,7 +55,7 @@ import {
 } from './values.js';
 import { sameValue } from './functions-logical-info.js';
 import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, checkArraySize, power, registerPureBuiltins, transpose } from './functions.js';
-import type { ArrayLayout } from './arrays.js';
+import { type ArrayLayout, type SpillFormats, layoutFormat } from './arrays.js';
 import { type AggregateFunction, type GroupRequest, computeGroups, numberList, pivotCell } from './group.js';
 import { renameSheetInFormula } from '../utils/references.js';
 import { calcConventionsFor } from './calc-locale.js';
@@ -603,6 +605,8 @@ export class FormulaEngine {
 
   private _pass: Pass | null = null;
   private _asts: Map<string, Node | Error> = new Map();
+  /** Number formats of pivot tables, by sheet and cell */
+  private _spillFormats = new Map<number, ReadonlyMap<string, SpillFormats>>();
   /** The calculation locale's conventions, current while this engine evaluates */
   private _conventions: CalcConventions;
   private _deadline: number | null;
@@ -808,6 +812,7 @@ export class FormulaEngine {
     this._sheets = this._sheets.filter((s) => s !== sheet);
     this._sheetsByName.delete(foldCase(name));
     this._tables.set(sheet.id, []);
+    this._spillFormats.delete(sheet.id);
     this._sheetsById.delete(sheet.id);
     if (this._active === sheet) this._active = this._sheets[0];
     this._reset();
@@ -1904,11 +1909,11 @@ export class FormulaEngine {
 
   /** Turn the value of a formula into the cell's result: its own value, plus the array to spill. */
   private _makeResult(raw: string, value: unknown): CellResult {
-    if (value instanceof LambdaValue) return { raw, error: '#CALC!' };
+    if (value instanceof LambdaValue) return { raw, error: functionError(value, '#CALC!') };
     if (value instanceof RangeValue) {
       if (value.rows * value.cols === 0) return { raw, error: '#CALC!' };
       if (value.values.some((v) => v instanceof LambdaValue)) {
-        const shown = value.values.map((v) => (v instanceof LambdaValue ? '#CALC!' : v));
+        const shown = value.values.map((v) => (v instanceof LambdaValue ? functionError(v, '#CALC!') : v));
         return this._makeResult(raw, new RangeValue(shown, value.rows, value.cols));
       }
       const first = value.values[0];
@@ -2673,7 +2678,7 @@ export class FormulaEngine {
   private _elementValue(node: Node, ctx: EvalCtx): unknown {
     try {
       const value = this._value(node, ctx);
-      if (value instanceof LambdaValue) return '#CALC!';
+      if (value instanceof LambdaValue) return functionError(value, '#CALC!');
       return value;
     } catch (e) {
       if (isControlError(e)) throw e;
@@ -2802,7 +2807,7 @@ export class FormulaEngine {
   }
 
   private _binary(op: string, left: unknown, right: unknown): unknown {
-    if (left instanceof LambdaValue || right instanceof LambdaValue) throw new Error('#VALUE!');
+    if (left instanceof LambdaValue || right instanceof LambdaValue) throw new Error(functionError(left instanceof LambdaValue ? left : right));
     if (left instanceof RangeValue || right instanceof RangeValue) {
       return broadcast([left, right], ([a, b]) => {
         // One operation per element, up to the array cap: within the deadline
@@ -2953,7 +2958,7 @@ export class FormulaEngine {
       } else {
         value = this._value(node, ctx);
       }
-      if (value instanceof LambdaValue && kind !== 'a') throw new Error('#VALUE!');
+      if (value instanceof LambdaValue && kind !== 'a') throw new Error(functionError(value));
       if (value === undefined) {
         // An empty cell reads as 0 (or "" for text)
         if (kind === 'n' || kind === 'a' || kind === 'x') value = 0;
@@ -3006,7 +3011,7 @@ export class FormulaEngine {
           if (v !== undefined && counts(v)) flat.push(v);
         }
       } else if (value instanceof LambdaValue) {
-        throw new Error('#VALUE!');
+        throw new Error(functionError(value));
       } else if (value !== undefined && (!(evaluated instanceof RefValue) || counts(value))) {
         flat.push(value);
       }
@@ -3509,7 +3514,7 @@ export class FormulaEngine {
         call: (values, total) => {
           try {
             const result = this._deref(fn.call(total ? [values, total] : [values]));
-            return result instanceof LambdaValue ? '#CALC!' : result;
+            return result instanceof LambdaValue ? functionError(result, '#CALC!') : result;
           } catch (e) {
             if (isControlError(e)) throw e;
             return toErrorCode(e);
@@ -3546,6 +3551,38 @@ export class FormulaEngine {
     const result = full.get(found.row, found.col);
     if (isErrorCode(result)) throw new Error(result);
     return result;
+  }
+
+  /**
+   * The array a formula gives, computed without writing anything (a preview,
+   * a chart's values); an error as its code. Formula cells are read as they
+   * were last computed.
+   */
+  evaluateArray(rawValue: string, sheet?: string, at = { row: 0, col: 0 }): RangeValue | string {
+    const s = this._sheet(sheet);
+    const result = this._inPass('pure', () => this._deferring(null, () => this._computeExpression(rawValue, s, at.row, at.col)), true);
+    return result.full ?? result.error ?? asArray(result.value);
+  }
+
+  /** The number formats of the pivot tables of a sheet, by the key of their formula's cell. Only `display.ts` reads them. */
+  setSpillFormats(formats: ReadonlyMap<string, SpillFormats>, sheet?: string): void {
+    const s = this._sheet(sheet);
+    if (formats.size > 0) this._spillFormats.set(s.id, formats);
+    else this._spillFormats.delete(s.id);
+  }
+
+  /** The number format a pivot table gives one of its cells. */
+  spillFormat(key: string, sheet?: string): NumberFormatOptions | undefined {
+    if (this._spillFormats.size === 0) return undefined;
+    const s = this._sheet(sheet);
+    const formats = this._spillFormats.get(s.id);
+    const anchor = formats && (s.data.get(key)?.spilledFrom ?? key);
+    const own = anchor === undefined ? undefined : formats!.get(anchor);
+    const found = own && this.arrayLayout(anchor!, sheet);
+    if (!found) return undefined;
+    const from = parseKey(anchor!);
+    const cell = parseKey(key);
+    return layoutFormat(found.layout, own, cell.row - from.row, cell.col - from.col) ?? undefined;
   }
 
   /**
@@ -3591,7 +3628,7 @@ export class FormulaEngine {
         let value = this._deref(lambda.call([vector]));
         // One value per row: a 1×1 array is that value
         if (value instanceof RangeValue && value.values.length === 1) value = value.values[0];
-        results.push(value instanceof LambdaValue ? '#CALC!' : value);
+        results.push(value instanceof LambdaValue ? functionError(value, '#CALC!') : value);
       } catch (e) {
         if (isControlError(e)) throw e;
         results.push(toErrorCode(e));
@@ -3734,7 +3771,7 @@ class Tolerant {
 
 /** Apply a function of one scalar to a value, element by element for arrays. */
 function mapValue(value: unknown, fn: (v: unknown) => unknown): unknown {
-  if (value instanceof LambdaValue) throw new Error('#VALUE!');
+  if (value instanceof LambdaValue) throw new Error(functionError(value));
   if (!(value instanceof RangeValue)) return fn(value);
   return broadcast([value], ([v]) => mapValue(v, fn));
 }
@@ -3788,7 +3825,7 @@ function broadcast(args: unknown[], fn: (elements: unknown[]) => unknown, propag
       }
       try {
         const result = fn(elements.slice());
-        values[r * cols + c] = result instanceof LambdaValue ? '#CALC!' : result;
+        values[r * cols + c] = result instanceof LambdaValue ? functionError(result, '#CALC!') : result;
         // A call per element may each return an array: bound what all of them hold together
         if (result instanceof RangeValue) nestedCells += result.rows * result.cols;
       } catch (e) {

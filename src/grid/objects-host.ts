@@ -6,6 +6,7 @@
  */
 import type { TemplateResult } from 'lit';
 import type { CellCoord, CellData, SelectionRange, SheetTable } from '../types.js';
+import type { FormulaEngine } from '../engine/formula-engine.js';
 import type { Localization } from '../i18n/messages.js';
 import type { Command, WorkbookView } from '../objects/command.js';
 import type { StructureChange } from '../utils/references.js';
@@ -61,6 +62,8 @@ export interface ObjectsHost {
   text(cell: CellCoord): string;
   /** The names of a table's columns */
   columns(table: SheetTable): readonly string[];
+  /** What formulas give: arrays computed without writing them, and what the results on the sheets are */
+  readonly computed: Pick<FormulaEngine, 'evaluateArray' | 'arrayLayout' | 'blockedSpill'>;
   /** The value of a formula entered in a cell of the sheet shown, as text to store */
   evaluate(formula: string, cell: CellCoord): string;
   /** Whether a row of the sheet shown is in view, frozen or not */
@@ -72,8 +75,10 @@ export interface ObjectsHost {
   allowed(event: string, detail: unknown): boolean;
   /** Whether objects can't be changed now (read-only, protected sheet), which has been said */
   refuse(): boolean;
-  /** Insert rows into the sheet shown as the user does; `done` once they are there */
-  insertRows(index: number, count: number, done: () => void): boolean;
+  /** Insert rows or columns into the sheet shown as the user does; `done` once they are there */
+  insertCells(axis: 'row' | 'col', index: number, count: number, done: () => void): boolean;
+  /** Add a sheet after the others and show it; `done` once it is there, with its id. `name` gets a number when it is taken */
+  addSheet(sheet: { name: string; rows: number; cols: number }, source: 'user' | 'programmatic', done: (id: string) => void): boolean;
   /** Set or remove the filter of the sheet shown, as the user does */
   setFilter(range: SelectionRange | null): boolean;
 

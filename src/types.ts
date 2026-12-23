@@ -466,6 +466,29 @@ export interface BeforeTableChangeDetail {
   table: string;
 }
 
+/** Where `insertPivotTable()` puts a pivot table, and what is beside its formula. */
+export interface PivotTarget {
+  /** Its first cell. Default: A1 of a new sheet */
+  cell?: CellCoord;
+  /** Name of the sheet of `cell`. Default: the sheet shown */
+  sheet?: string;
+  /** Default: the first free `PivotTable1`, ... */
+  name?: string;
+  /** Headings and totals stand out (`pivot`, the default) or not */
+  style?: 'pivot' | 'none';
+  /** Number format per value field. Default: the format of the column it is of */
+  valueFormats?: Array<NumberFormatOptions | null>;
+}
+
+/** Detail for the cancelable `before-pivot-change`: what the user is about to do. */
+export interface BeforePivotChangeDetail {
+  action: 'create' | 'change' | 'remove' | 'details';
+  /** Name of the sheet the pivot table is on or will be; empty for a new one */
+  sheet: string;
+  /** Name of the pivot table */
+  pivot: string;
+}
+
 /**
  * Detail for `table-change`, `pivot-change` and `chart-change` (charts and
  * sparklines): fired when a sheet's list of them changed, whoever changed
@@ -671,6 +694,8 @@ export interface SheetPivot {
   cell: CellCoord;
   /** Number format per value field, in order; null for none */
   valueFormats: Array<NumberFormatOptions | null>;
+  /** Number format per row field and then per column field, for labels such as dates; null for none */
+  labelFormats: Array<NumberFormatOptions | null>;
   style: 'pivot' | 'none';
 }
 

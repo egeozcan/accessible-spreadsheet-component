@@ -23,7 +23,7 @@ import {
 } from '../types.js';
 import { sheetSizeFor } from '../utils/cells.js';
 import { parseA1Range } from '../utils/conditional-format.js';
-import { applyDisplay, prepareCells } from './display.js';
+import { applyDisplay, prepareCells, setPivotFormats } from './display.js';
 import { filteredRows } from './filter.js';
 import { FormulaEngine } from './formula-engine.js';
 import { type SheetObjects, fitSheetObjects, objectsOf } from '../sheet-objects.js';
@@ -144,7 +144,10 @@ export class HeadlessWorkbook {
         sheet: (n.sheet !== null && nameOf.get(n.sheet)) || '',
       }))
     );
-    for (const s of sheets) engine.setTables(s.objects.tables, s.name);
+    for (const s of sheets) {
+      engine.setTables(s.objects.tables, s.name);
+      setPivotFormats(engine, s.objects.pivots, s.name, []);
+    }
     const book = new HeadlessWorkbook(
       engine,
       sheets.map(({ id, name, rows, cols, objects }) => ({ id, name, rows, cols, objects }))
@@ -184,6 +187,7 @@ export class HeadlessWorkbook {
     this._engine.setSheetSize(next.rows, next.cols, sheet.name);
     sheet.objects = fitSheetObjects(sheet.objects, next.rows, next.cols);
     this._engine.setTables(sheet.objects.tables, sheet.name);
+    setPivotFormats(this._engine, sheet.objects.pivots, sheet.name, []);
     this._engine.replaceSheet(data, sheet.name);
     this._applyChangedDisplay();
   }

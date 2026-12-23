@@ -1,6 +1,7 @@
 // Everything that works without a browser (`y11n-spreadsheet/engine`), plus the components
 export * from './engine.js';
 export { CSVOverflowError, Y11nSpreadsheet } from './y11n-spreadsheet.js';
+export type { PivotInfo } from './grid/extensions/pivots.js';
 export { Y11nFormulaBar } from './components/y11n-formula-bar.js';
 export {
   Y11nToolbar,
@@ -63,4 +64,6 @@ export type {
   FormulaBarStrings,
   SheetNamesStrings,
   CollabStrings,
+  TablesStrings,
+  PivotStrings,
 } from './i18n/strings.js';

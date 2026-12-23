@@ -66,6 +66,14 @@ export function validateSheetName(
   return problem === null ? null : sheetNameMessage(problem, name, messages);
 }
 
+/** `base`, or the first of `base 2`, `base 3`, ... that no sheet is named yet. */
+export function freeSheetName(base: string, existing: readonly string[]): string {
+  const taken = new Set(existing.map(foldCase));
+  let name = base;
+  for (let i = 2; taken.has(foldCase(name)); i++) name = `${base} ${i}`;
+  return name;
+}
+
 /** The first of `Sheet1`, `Sheet2`, ... that no sheet is named yet. */
 export function nextSheetName(existing: readonly string[]): string {
   const taken = new Set(existing.map(foldCase));

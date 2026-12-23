@@ -331,7 +331,11 @@ export function computeGroups(request: GroupRequest): RangeValue {
     if (entry.kind === 'item') totals.delete(entry.group);
   }
 
-  const describe = (entry: Entry, axis: Axis): Omit<LayoutGroup, 'value'> => ({ kind: entry.kind, labels: labelsOf(entry, axis) });
+  const describe = (entry: Entry, axis: Axis): Omit<LayoutGroup, 'value'> => ({
+    kind: entry.kind,
+    labels: labelsOf(entry, axis),
+    depth: entry.group.labels.length,
+  });
   const caption = (column: number, fn: AggregateFunction | null) => {
     const field = valueNames[column];
     if (!fn || (m === 1 && !request.labelled) || (paired && field !== '')) return field || (fn?.label ?? '');
@@ -340,13 +344,14 @@ export function computeGroups(request: GroupRequest): RangeValue {
   const layout: ArrayLayout = {
     headerRows: header.length,
     labelCols,
+    labelRow: colAxis && showFields ? 1 : 0,
     rowFields: rowNames,
     colFields: colNames,
     values: across.map(({ column, fn }) => caption(column, fn)),
     functions: stacked ? functions.map((f) => f.label) : [],
     rows: rowAxis.entries.flatMap((entry) => uses.map((_, i) => ({ ...describe(entry, rowAxis), value: i }))),
     cols: colEntries.flatMap((entry) =>
-      across.map((_, i) => ({ ...(colAxis ? describe(entry, colAxis) : { kind: 'item' as const, labels: [] }), value: i }))
+      across.map((_, i) => ({ ...(colAxis ? describe(entry, colAxis) : { kind: 'item' as const, labels: [], depth: 0 }), value: i }))
     ),
   };
   const result = new RangeValue(out, header.length + bodyRows, cols);
@@ -380,7 +385,7 @@ export function pivotCell(
       if (!accept(group)) return false;
       return fields.every((name, level) => {
         const asked = items.find((i) => same(i.field, name));
-        const open = group.kind === 'grand' || (group.kind === 'subtotal' && group.labels.slice(level).every((l) => l === ''));
+        const open = level >= group.depth;
         return asked ? !open && same(group.labels[level], asked.item) : open;
       });
     });

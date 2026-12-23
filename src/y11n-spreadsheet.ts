@@ -67,6 +67,7 @@ import {
   type AddTableOptions,
   type TableChanges,
   type TableInfo,
+  type PivotTarget,
   cellKey,
   colToLetter,
   coordToRef,
@@ -99,7 +100,7 @@ import { arrayToFormula, listItemsOf, listToFormula, listToText, looksLikeList, 
 import { formatSeriesNumber, seriesFor } from './utils/series.js';
 import { EvalTimeoutError, FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
 import { arrayScalars, filterCellMatches, filteredRows } from './engine/filter.js';
-import { applyDisplay, displayText, localArrayItemText, localArrayText, prepareCells } from './engine/display.js';
+import { applyDisplay, displayText, localArrayItemText, localArrayText, numberFormatOf, plainNumber, prepareCells, setPivotFormats } from './engine/display.js';
 import {
   type Workbook,
   type WorkbookCell,
@@ -114,7 +115,7 @@ import {
 import { hasOwn } from './utils/json.js';
 import { sheetPrefix } from './engine/parser.js';
 import { foldCase } from './engine/values.js';
-import { nextSheetName, validateSheetName } from './utils/sheet-names.js';
+import { freeSheetName, nextSheetName, validateSheetName } from './utils/sheet-names.js';
 import { randomUuid } from './utils/ids.js';
 import { cloneCell, hasContent, sheetSizeFor, storedCell } from './utils/cells.js';
 import { ClipboardManager, computedLiteral } from './controllers/clipboard-manager.js';
@@ -185,6 +186,9 @@ import {
   writtenCells,
 } from './grid/commands.js';
 import { type HostDialog, type MenuEntry, type ObjectsHost, type Step, type UserEdit, combineExtensions } from './grid/objects-host.js';
+import type { SheetView } from './objects/command.js';
+import type { PivotModel } from './pivot/model.js';
+import { PivotsExtension, type PivotInfo, pivotStyles } from './grid/extensions/pivots.js';
 import { TablesExtension, tableStyles } from './grid/extensions/tables.js';
 import { createWorkbookView } from './grid/workbook-view.js';
 import type { WorkbookView } from './objects/command.js';
@@ -382,7 +386,7 @@ type Intent = { stale?: boolean } & (
   | { kind: 'structure'; sheet: number; change: StructureChange; done?: () => void }
   | { kind: 'sort'; sheet: number; spec: Omit<SortDetail, 'source'>; targets: number[]; order: number[]; recompute?: boolean }
   | { kind: 'history'; step: 'undo' | 'redo'; batch: CommandBatch }
-  | { kind: 'sheet'; op: AddSheetOperation | RemoveSheetOperation | RenameSheetOperation | MoveSheetOperation }
+  | { kind: 'sheet'; op: AddSheetOperation | RemoveSheetOperation | RenameSheetOperation | MoveSheetOperation; done?(): void }
   | { kind: 'names'; ops: Operation[] }
   | { kind: 'command'; run: CommandRun }
 );
@@ -2105,7 +2109,10 @@ export class Y11nSpreadsheet extends LitElement {
       (wb.names ?? []).map((n) => ({ name: n.name, formula: n.refersTo, sheet: (n.sheet !== null && nameOf.get(n.sheet)) || '' }))
     );
 
-    for (const s of states) this._formulaEngine.setTables(s.objects.tables, s.name);
+    for (const s of states) {
+      this._formulaEngine.setTables(s.objects.tables, s.name);
+      setPivotFormats(this._formulaEngine, s.objects.pivots, s.name, []);
+    }
 
     const active = (options.preserveView && states.find((s) => s.uid === shownUid)) || states[0];
     this._sheets = states;
@@ -2724,6 +2731,7 @@ export class Y11nSpreadsheet extends LitElement {
           case 'addSheet':
             this._addSheet(op.name, { id: op.sheet, index: op.index, rows: op.rows, cols: op.cols, activate: true }, 'user');
             this._modeAnnouncement = this._t('sheetAdded', { name: op.name });
+            intent.done?.();
             return;
           case 'removeSheet':
             if (state && this._removeSheet(state, 'user')) this._modeAnnouncement = this._t('sheetDeleted', { name: state.name });
@@ -3206,6 +3214,58 @@ export class Y11nSpreadsheet extends LitElement {
   /** Add a row at the end of the table the active cell is in, above its totals, as a user action. */
   addTableRow(): boolean {
     return this._readyForCommand() && this._tables.addRow();
+  }
+
+  // ─── Pivot tables API ───────────────────────────────
+
+  /**
+   * Insert a pivot table: a `GROUPBY` or `PIVOTBY` formula written from its
+   * fields, on a new sheet or from `target.cell` on. One undo step (a new
+   * sheet stays).
+   *
+   * @returns The sheet's name and the cell of the formula
+   * @throws {RangeError} If the source or a field is not there, or the model lacks a row or value field
+   */
+  insertPivotTable(model: PivotModel, target: PivotTarget = {}): { sheet: string; cell: CellCoord } {
+    this._syncPendingData();
+    return this._pivots.insertFor(model, target);
+  }
+
+  /** The pivot tables of a sheet (default: the one shown) that were made with the dialog or `insertPivotTable()`. */
+  getPivotTables(sheet?: string): PivotInfo[] {
+    this._syncPendingData();
+    return this._pivots.list(this._viewOf(sheet, 'getPivotTables'));
+  }
+
+  /** The pivot table around a cell, also when its formula was typed; null when there is none. */
+  getPivotTable(cell: CellCoord, sheet?: string): PivotInfo | null {
+    this._syncPendingData();
+    return this._pivots.at(this._viewOf(sheet, 'getPivotTable'), cell);
+  }
+
+  /**
+   * Change the pivot table around a cell. One undo step.
+   *
+   * @returns Whether there is one
+   * @throws {RangeError} As `insertPivotTable()`
+   */
+  updatePivotTable(cell: CellCoord, model: PivotModel, options: Omit<PivotTarget, 'cell'> = {}): boolean {
+    this._syncPendingData();
+    return this._pivots.updateFor(this._viewOf(options.sheet, 'updatePivotTable'), cell, model, options);
+  }
+
+  /** Open the pivot table dialog: for the pivot table the active cell is in, or to create one from the data around it. */
+  async openPivotDialog(): Promise<boolean> {
+    return this._readyForCommand() && this._pivots.openDialog();
+  }
+
+  /** Show the rows behind the pivot table number in the active cell on a new sheet, as a user action. */
+  showPivotDetails(): boolean {
+    return this._readyForCommand() && this._pivots.showDetails();
+  }
+
+  private _viewOf(sheet: string | undefined, method: string): SheetView {
+    return this._view.sheet((sheet === undefined ? this._activeState : this._requireSheet(sheet, method)).uid)!;
   }
 
   /** Open the table dialog: for the table the active cell is in, or to create one from the selection. */
@@ -3924,7 +3984,7 @@ export class Y11nSpreadsheet extends LitElement {
         this._closeFilterMenu(false);
         this._closePasteSpecial(false);
         this.closeConditionalFormatManager(false);
-    this._closeObjectDialog(false);
+        this._closeObjectDialog(false);
         this.closeCellValues(false);
         this._switchSheetView(next, 'remote');
         this._announceRemote(this._tc('shownSheetDeleted', { who: this._who(author), sheet: state.name, next: next.name }));
@@ -4223,7 +4283,8 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** The features on the grid. Each reaches it only through `ObjectsHost`. */
   private readonly _tables = new TablesExtension(this._createHost());
-  private readonly _extensions = combineExtensions([this._tables]);
+  private readonly _pivots = new PivotsExtension(this._createHost());
+  private readonly _extensions = combineExtensions([this._tables, this._pivots]);
 
   /** The active cell and the one before it, for what is said on entering and leaving a table */
   private _spoken: { at: string; cell: CellCoord; from: CellCoord | null } = { at: '', cell: { row: 0, col: 0 }, from: null };
@@ -4252,6 +4313,9 @@ export class Y11nSpreadsheet extends LitElement {
       get autoExpand() {
         return grid.autoExpandTables;
       },
+      get computed() {
+        return grid._formulaEngine;
+      },
       get selection() {
         return { sheet: grid._activeState.uid, range: grid._selection.range, active: grid._selection.activeCell };
       },
@@ -4266,7 +4330,8 @@ export class Y11nSpreadsheet extends LitElement {
         if (grid.readOnly) grid._modeAnnouncement = grid._t('readOnly');
         return grid.readOnly || grid._refuseOnProtectedSheet('cannotChangeObjects');
       },
-      insertRows: (index, count, done) => grid._readyForCommand() && grid._changeStructure({ axis: 'row', kind: 'insert', index, count }, 'user', done),
+      insertCells: (axis, index, count, done) => grid._readyForCommand() && grid._changeStructure({ axis, kind: 'insert', index, count }, 'user', done),
+      addSheet: ({ name, rows, cols }, source, done) => grid._addSheetFor({ name: freeSheetName(name, grid.sheets), rows, cols }, source, done),
       setFilter(range) {
         if (grid._pasteInProgress || grid._refuseFilter()) return false;
         return grid._announceFilterCommit(
@@ -4391,6 +4456,9 @@ export class Y11nSpreadsheet extends LitElement {
     if (before === objects) return;
     state.objects = objects;
     if (before.tables !== objects.tables) this._formulaEngine.setTables(objects.tables, state.name);
+    if (before.pivots !== objects.pivots) {
+      setPivotFormats(this._formulaEngine, objects.pivots, state.name, [...before.pivots, ...objects.pivots]);
+    }
     this.requestUpdate();
     if (!source) return;
     for (const list of OBJECT_KEYS) {
@@ -4595,28 +4663,43 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _handleSheetAdd(): void {
-    if (this.readOnly || this._refuseStructureChange('cannotAddSheets')) return;
+    this._addSheetFor({ rows: this.rows, cols: this.cols }, 'user');
+  }
+
+  /** Add a sheet and show it: for a user with their checks, and in collaborative mode once the server confirms it. */
+  private _addSheetFor(
+    { name = nextSheetName(this.sheets), rows, cols }: { name?: string; rows: number; cols: number },
+    source: 'user' | 'programmatic',
+    done?: (id: string) => void
+  ): boolean {
+    const id = randomUuid();
+    if (source === 'programmatic') {
+      this.addSheet(name, { id, rows, cols, activate: true });
+      done?.(id);
+      return true;
+    }
+    if (this.readOnly || this._refuseStructureChange('cannotAddSheets')) return false;
     if (this._sheets.length >= DEFAULT_WORKBOOK_LIMITS.sheets) {
       // More would make a workbook that loadWorkbook() refuses
       this._modeAnnouncement = this._t('tooManySheets', { max: DEFAULT_WORKBOOK_LIMITS.sheets });
-      return;
+      return false;
     }
     this._syncPendingData();
     this._endEditForSheetChange();
-    const name = nextSheetName(this.sheets);
-    if (!this._confirmSheetsChange({ sheets: [...this.sheets, name], kind: 'add', sheet: name, source: 'user' })) return;
+    if (!this._confirmSheetsChange({ sheets: [...this.sheets, name], kind: 'add', sheet: name, source: 'user' })) return false;
     // A before-sheets-change listener may have added one meanwhile
     if (this._sheets.length >= DEFAULT_WORKBOOK_LIMITS.sheets) {
       this._modeAnnouncement = this._t('tooManySheets', { max: DEFAULT_WORKBOOK_LIMITS.sheets });
-      return;
+      return false;
     }
     if (this.collaborative) {
-      const op: AddSheetOperation = { type: 'addSheet', sheet: randomUuid(), name, index: this._sheets.length, rows: this.rows, cols: this.cols };
-      this._propose({ kind: 'sheet', op });
-      return;
+      const op: AddSheetOperation = { type: 'addSheet', sheet: id, name, index: this._sheets.length, rows, cols };
+      return this._propose({ kind: 'sheet', op, done: () => done?.(id) });
     }
-    this._addSheet(name, { activate: true }, 'user');
+    this._addSheet(name, { id, rows, cols, activate: true }, 'user');
     this._modeAnnouncement = this._t('sheetAdded', { name });
+    done?.(id);
+    return true;
   }
 
   private _handleSheetRename(e: CustomEvent<{ id: number; name: string }>): void {
@@ -5263,6 +5346,9 @@ export class Y11nSpreadsheet extends LitElement {
         const last = stack[stack.length - 1];
         return last !== undefined && this._protectedSheetOf(last) === null;
       }
+      case 'pivotTable':
+        // It can go on a sheet of its own
+        return protection === null || !this._structureProtected;
       case 'table':
       case 'conditionalFormat':
       case 'insert':
@@ -7494,8 +7580,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** The number behind a number cell, whose display may be formatted. */
   private _sortNumber(key: string, cell: CellData): number {
-    if (!cell.format?.numberFormat) return Number(cell.displayValue);
-    return Number(this._formulaEngine.resultFor(key, cell.rawValue).displayValue);
+    return numberFormatOf(this._formulaEngine, key, cell) ? plainNumber(this._formulaEngine, key, cell) : Number(cell.displayValue);
   }
 
   /** Before/after state of every cell in columns `c0..c1` that the sort changes. */
@@ -10557,7 +10642,7 @@ export class Y11nSpreadsheet extends LitElement {
       sum += n;
       if (firstNumberKey === null || compareKeys(key, firstNumberKey) < 0) {
         firstNumberKey = key;
-        format = cell.format?.numberFormat;
+        format = numberFormatOf(this._formulaEngine, key, cell);
       }
     };
     const area = (end.row - start.row + 1) * (end.col - start.col + 1);
@@ -12962,6 +13047,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
   `,
     tableStyles,
+    pivotStyles,
   ];
 
   protected render() {

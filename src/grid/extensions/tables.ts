@@ -14,6 +14,7 @@ import type { MessageParams } from '../../i18n/messages.js';
 import type { TablesStrings } from '../../i18n/ns/tables.js';
 import { formatStruct } from '../../engine/parser.js';
 import { findObject, inRange, rangesOverlap, sameRange } from '../../objects/collection.js';
+import { filledBlock } from '../../objects/region.js';
 import type { SheetView } from '../../objects/command.js';
 import { headerText, headerValue } from '../../tables/columns.js';
 import {
@@ -444,7 +445,7 @@ export class TablesExtension implements GridExtension {
       this._host.announce(this._t('cannotAddRow', { name: other.name }));
       return false;
     }
-    return this._host.insertRows(row, 1, done);
+    return this._host.insertCells('row', row, 1, done);
   }
 
   private _toggleTotals(id: string): boolean {
@@ -474,7 +475,7 @@ export class TablesExtension implements GridExtension {
     const id = this._at(selection.active)?.id;
     if (id === undefined && this._host.refuse()) return Promise.resolve(false);
     const single = sameRange(selection.range, { start: selection.active, end: selection.active });
-    const range = single ? this._suggestRange(selection.active) : selection.range;
+    const range = single ? filledBlock(this._sheet, selection.active) : selection.range;
     const name = this._nextName();
     let status = '';
     const save = (e: CustomEvent<TableDialogSaveDetail>) => {
@@ -511,28 +512,6 @@ export class TablesExtension implements GridExtension {
         ></y11n-table-dialog>`;
       },
     });
-  }
-
-  /** The block of filled cells around a cell. */
-  private _suggestRange(cell: CellCoord): SelectionRange {
-    const sheet = this._sheet;
-    const filled = (row: number, col: number) => (sheet.cell(`${row}:${col}`)?.rawValue ?? '') !== '';
-    let { row: top, col: left } = cell;
-    let { row: bottom, col: right } = cell;
-    const any = (r1: number, r2: number, c1: number, c2: number) => {
-      for (let r = Math.max(0, r1); r <= Math.min(sheet.rows - 1, r2); r++) {
-        for (let c = Math.max(0, c1); c <= Math.min(sheet.cols - 1, c2); c++) if (filled(r, c)) return true;
-      }
-      return false;
-    };
-    for (let grown = true; grown; ) {
-      grown = false;
-      if (top > 0 && any(top - 1, top - 1, left - 1, right + 1)) (top--, (grown = true));
-      if (left > 0 && any(top - 1, bottom + 1, left - 1, left - 1)) (left--, (grown = true));
-      if (bottom < sheet.rows - 1 && any(bottom + 1, bottom + 1, left - 1, right + 1)) (bottom++, (grown = true));
-      if (right < sheet.cols - 1 && any(top - 1, bottom + 1, right + 1, right + 1)) (right++, (grown = true));
-    }
-    return { start: { row: top, col: left }, end: { row: Math.max(bottom, Math.min(top + 1, sheet.rows - 1)), col: right } };
   }
 
   private _problem(key: keyof TablesStrings['problems']): string {

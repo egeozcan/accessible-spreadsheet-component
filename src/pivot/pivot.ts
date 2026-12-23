@@ -5,8 +5,8 @@ import { fieldReader } from '../objects/fields.js';
 import type { NormalizeContext, ObjectKind } from '../objects/kind.js';
 import { type StructureChange, shiftIndex } from '../utils/references.js';
 
-/** Value fields a pivot table may have a number format for. */
-const MAX_VALUE_FIELDS = 256;
+/** Fields a pivot table may have a number format for. */
+const MAX_FIELDS = 256;
 
 function normalize(input: unknown, ctx: NormalizeContext): SheetPivot | null {
   if (!isRecord(input)) return ctx.problem(ctx.path, 'must be an object'), null;
@@ -20,15 +20,17 @@ function normalize(input: unknown, ctx: NormalizeContext): SheetPivot | null {
   const row = at.row;
   const col = at.col;
   if (!inside(row, ctx.rows) || !inside(col, ctx.cols)) return ctx.problem(`${ctx.path}.cell`, 'must be a cell of the sheet'), null;
-  const formats = field(input, 'valueFormats') ?? [];
-  if (!Array.isArray(formats) || formats.length > MAX_VALUE_FIELDS) {
-    return ctx.problem(`${ctx.path}.valueFormats`, `must be a list of at most ${MAX_VALUE_FIELDS} entries`), null;
-  }
-  const valueFormats = formats.map((f, i): NumberFormatOptions | null =>
-    f === null ? null : (ctx.check.numberFormat(f, `${ctx.path}.valueFormats[${i}]`) ?? null)
-  );
-  if (id === undefined || style === undefined) return null;
-  return { id, name, cell: { row, col }, valueFormats, style };
+  const formats = (key: 'valueFormats' | 'labelFormats'): Array<NumberFormatOptions | null> | null => {
+    const list = field(input, key) ?? [];
+    if (!Array.isArray(list) || list.length > MAX_FIELDS) {
+      return ctx.problem(`${ctx.path}.${key}`, `must be a list of at most ${MAX_FIELDS} entries`), null;
+    }
+    return list.map((f, i) => (f === null ? null : (ctx.check.numberFormat(f, `${ctx.path}.${key}[${i}]`) ?? null)));
+  };
+  const valueFormats = formats('valueFormats');
+  const labelFormats = formats('labelFormats');
+  if (id === undefined || style === undefined || !valueFormats || !labelFormats) return null;
+  return { id, name, cell: { row, col }, valueFormats, labelFormats, style };
 }
 
 function adjust(pivot: SheetPivot, change: StructureChange): SheetPivot | null {

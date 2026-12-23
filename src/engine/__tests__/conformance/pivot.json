@@ -73,10 +73,10 @@
   {"f":"=BYCOL({1,2;3,4},MAX)","e":[[3,4]],"src":"docs"},
   {"f":"=REDUCE(1,{1,2,3},SUM)","e":7,"src":"expected"},
   {"f":"=MAP({1,4,9},SQRT)","e":[[1,2,3]],"src":"expected"},
-  {"f":"=SUM","e":"#CALC!","src":"expected"},
-  {"f":"=SUM+1","e":"#VALUE!","src":"expected"},
+  {"f":"=SUM","e":"#NAME?","src":"expected"},
+  {"f":"=SUM+1","e":"#NAME?","src":"expected"},
   {"f":"=LET(sum,3,sum+1)","e":4,"src":"expected"},
-  {"f":"=HSTACK(SUM,1)","e":[["#CALC!",1]],"src":"expected"},
+  {"f":"=HSTACK(SUM,1)","e":[["#NAME?",1]],"src":"expected"},
   {"f":"=nosuch","e":"#NAME?","src":"expected"},
   {"f":"=LET(f,SUM,f(1,2,3))","e":6,"src":"expected"}
 ]

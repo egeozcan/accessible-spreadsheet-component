@@ -235,10 +235,10 @@ describe('FormulaEngine – defined names', () => {
   it('an undefined name is #NAME?', () => {
     expect(value('=Missing+1')).toBe('#NAME?');
     expect(value('=Missing(1)')).toBe('#NAME?');
-    engine.defineName('Fee', '0.5');
-    expect(engine.removeName('FEE')).toBe(true);
-    expect(engine.removeName('FEE')).toBe(false);
-    expect(value('=Fee')).toBe('#NAME?');
+    engine.defineName('Rate', '0.5');
+    expect(engine.removeName('RATE')).toBe(true);
+    expect(engine.removeName('RATE')).toBe(false);
+    expect(value('=Rate')).toBe('#NAME?');
   });
 
   it('LET and LAMBDA names shadow defined names', () => {
@@ -310,16 +310,16 @@ describe('FormulaEngine – defined names', () => {
   });
 
   it('redefining a name takes effect on the next recalculate()', () => {
-    engine.defineName('Fee', '0.5');
-    write(sheet1, 'C1', '=SUM(A1:A3)*Fee');
+    engine.defineName('Rate', '0.5');
+    write(sheet1, 'C1', '=SUM(A1:A3)*Rate');
     engine.recalculate();
     expect(shown(sheet1, 'C1')).toBe('3');
 
-    engine.defineName('Fee', '2');
+    engine.defineName('Rate', '2');
     expect([...engine.recalculate()]).toEqual([key('C1')]);
     expect(shown(sheet1, 'C1')).toBe('12');
 
-    engine.removeName('Fee');
+    engine.removeName('Rate');
     engine.recalculate();
     expect(sheet1.get(key('C1'))).toMatchObject({ displayValue: '#NAME?', type: 'error' });
   });

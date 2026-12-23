@@ -13,6 +13,7 @@ import type { FormulaBarStrings } from './ns/formulaBar.js';
 import type { SheetNamesStrings } from './ns/sheetNames.js';
 import type { CollabStrings } from './ns/collab.js';
 import type { TablesStrings } from './ns/tables.js';
+import type { PivotStrings } from './ns/pivot.js';
 
 export type {
   GridStrings,
@@ -25,6 +26,7 @@ export type {
   SheetNamesStrings,
   CollabStrings,
   TablesStrings,
+  PivotStrings,
 };
 
 export interface SpreadsheetStrings {
@@ -48,6 +50,8 @@ export interface SpreadsheetStrings {
   collab: CollabStrings;
   /** Tables: announcements, commands and their dialog */
   tables: TablesStrings;
+  /** Pivot tables: announcements, commands and their dialog */
+  pivot: PivotStrings;
 }
 
 /** Messages to replace, by part: `{ grid: { editCommitted: 'Saved' } }`. */

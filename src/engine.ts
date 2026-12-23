@@ -27,6 +27,21 @@ export { literalCell } from './utils/literal.js';
 export type { LiteralCell, LiteralValue } from './utils/literal.js';
 export { parseFormula, tokenizeFormula, sheetPrefix } from './engine/parser.js';
 export { foldCase } from './engine/values.js';
+export { isPivotFormula } from './pivot/formula.js';
+export { PIVOT_SUMMARIES } from './pivot/model.js';
+export type {
+  PivotField,
+  PivotFilter,
+  PivotGrouping,
+  PivotItem,
+  PivotModel,
+  PivotShareOf,
+  PivotSummary,
+  PivotTotals,
+  PivotValue,
+  PivotValueSort,
+} from './pivot/model.js';
+export type { ArrayLayout, LayoutGroup } from './engine/arrays.js';
 export type { Node as FormulaNode, Token as FormulaToken, RefInfo, RefEnd, StructRef, StructItem } from './engine/parser.js';
 export type {
   CellCoord,
@@ -45,6 +60,8 @@ export type {
   AddSheetOptions,
   SheetSizeOptions,
   SheetInfo,
+  PivotTarget,
+  BeforePivotChangeDetail,
   WorkbookLoadDetail,
   ResolvedName,
   RecalculateDetail,

@@ -3,7 +3,7 @@
  * registered through, array conversion and size limits, and the layout a
  * pivot function attaches to its result. No function lives here.
  */
-import type { FormulaContext } from '../types.js';
+import type { FormulaContext, NumberFormatOptions } from '../types.js';
 import { RangeValue } from './values.js';
 
 /**
@@ -45,6 +45,8 @@ export interface LayoutGroup {
   kind: 'item' | 'subtotal' | 'grand';
   /** Its label on every level, `''` below a subtotal's own; for `grand` the word for the total */
   labels: unknown[];
+  /** How many levels it is a group of: all for an item, 0 for everything */
+  depth: number;
   /** Rows: which of the stacked functions (`functions`); columns: which of the value columns (`values`) */
   value: number;
 }
@@ -54,6 +56,8 @@ export interface ArrayLayout {
   /** Rows above the numbers, columns left of them */
   headerRows: number;
   labelCols: number;
+  /** First of the header rows with the column fields' labels */
+  labelRow: number;
   /** Names of the fields, `''` where none is known */
   rowFields: string[];
   colFields: string[];
@@ -63,6 +67,21 @@ export interface ArrayLayout {
   functions: string[];
   rows: LayoutGroup[];
   cols: LayoutGroup[];
+}
+
+/** Number formats for a pivot's values, and for the labels of its row and then column fields. */
+export interface SpillFormats {
+  valueFormats: ReadonlyArray<NumberFormatOptions | null>;
+  labelFormats: ReadonlyArray<NumberFormatOptions | null>;
+}
+
+/** The format of the cell at a place in a pivot, counted from its first cell. */
+export function layoutFormat(layout: ArrayLayout, formats: SpillFormats, row: number, col: number): NumberFormatOptions | null | undefined {
+  const { headerRows, labelCols, rowFields, colFields } = layout;
+  if (row >= headerRows && col >= labelCols) return formats.valueFormats[layout.cols[col - labelCols]?.value];
+  if (row >= headerRows) return formats.labelFormats[col];
+  const level = row - layout.labelRow;
+  return col >= labelCols && level >= 0 && level < colFields.length ? formats.labelFormats[rowFields.length + level] : undefined;
 }
 
 /** Any value as a `RangeValue` (a scalar becomes 1×1). */

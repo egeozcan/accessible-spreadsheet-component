@@ -71,6 +71,7 @@ export type ToolbarAction =
   | 'list'
   | 'autoSum'
   | 'table'
+  | 'pivotTable'
   | 'freeze'
   | 'freezeFirstRow'
   | 'freezeFirstColumn'
@@ -116,6 +117,7 @@ export type ToolbarItem =
   | 'list'
   | 'autoSum'
   | 'table'
+  | 'pivotTable'
   | 'freeze'
   | 'find'
   | 'names';
@@ -143,7 +145,7 @@ export const TOOLBAR_GROUPS: Readonly<Record<ToolbarGroup, readonly ToolbarItem[
   styles: ['conditionalFormat', 'clearFormat'],
   cells: ['insert', 'delete', 'autoFit'],
   data: ['sortAscending', 'sortDescending', 'filter', 'reapplyFilter', 'list', 'autoSum'],
-  objects: ['table'],
+  objects: ['table', 'pivotTable'],
   view: ['freeze', 'find', 'names'],
 };
 
@@ -242,6 +244,7 @@ const SYNC_EVENTS = [
   'sheet-change',
   'protection-change',
   'table-change',
+  'pivot-change',
   'workbook-load',
   'locale-change',
 ];
@@ -283,6 +286,7 @@ const ICONS = {
   freeze: svg`<path d="M2.75 2.75h10.5v2.5H2.75zM2.75 6.75h2.5v6.5h-2.5z" fill="currentColor" stroke="none" opacity="0.45"/><rect x="2" y="2" width="12" height="12" rx="1"/><path d="M2 6h12M6 2v12"/>`,
   find: svg`<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>`,
   table: svg`<rect x="2" y="2.5" width="12" height="11" rx="1"/><path d="M2.5 3h11v3h-11z" fill="currentColor" stroke="none"/><path d="M2 9.75h12M6 6v7.5M10 6v7.5" stroke-width="1.25"/>`,
+  pivotTable: svg`<rect x="2" y="2.5" width="12" height="11" rx="1"/><path d="M2.5 3h11v3h-7.5v7h-3.5z" fill="currentColor" stroke="none"/><path d="M8.5 11h3V8.25M10 9.5l1.5-1.5L13 9.5" stroke-width="1.25"/>`,
   names: svg`<path d="M2.5 2.5h5l6 6-5 5-6-6z"/><circle cx="5.5" cy="5.5" r="0.75" fill="currentColor"/>`,
 };
 
@@ -1018,6 +1022,9 @@ export class Y11nToolbar extends LitElement {
       case 'table':
         void grid.openTableDialog();
         break;
+      case 'pivotTable':
+        void grid.openPivotDialog();
+        break;
       case 'names':
         void grid.openNameManager();
         break;
@@ -1562,6 +1569,8 @@ export class Y11nToolbar extends LitElement {
         return this._button(item, 'find', icon('find'), () => this._act('find'), { shortcut: 'Ctrl+F' });
       case 'table':
         return this._button(item, 'table', icon('table'), () => this._act('table'), { disabled: d });
+      case 'pivotTable':
+        return this._button(item, 'pivotTable', icon('pivotTable'), () => this._act('pivotTable'), { disabled: d });
       case 'names':
         return this._button(item, 'nameManager', icon('names'), () => this._act('names'), { shortcut: 'Ctrl+F3' });
     }

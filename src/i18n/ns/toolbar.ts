@@ -29,6 +29,8 @@ export interface ToolbarStrings {
   groupObjects: Message;
   /** The table button: creates a table, or changes the one the active cell is in */
   table: Message;
+  /** Creates a pivot table, or changes the one the active cell is in */
+  pivotTable: Message;
   groupView: Message;
 
   undo: Message;
@@ -143,6 +145,7 @@ export const toolbarEn: ToolbarStrings = {
   groupData: 'Data',
   groupObjects: 'Tables and charts',
   table: 'Table',
+  pivotTable: 'Pivot table',
   groupView: 'View',
 
   undo: 'Undo',
@@ -239,6 +242,7 @@ export const toolbarTr: ToolbarStrings = {
   groupData: 'Veri',
   groupObjects: 'Tablolar ve grafikler',
   table: 'Tablo',
+  pivotTable: 'Pivot tablo',
   groupView: 'Görünüm',
 
   undo: 'Geri al',
