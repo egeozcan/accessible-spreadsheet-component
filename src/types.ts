@@ -1,5 +1,5 @@
 import type { LocaleDefinition } from './locale/locale.js';
-import type { Operation, Transaction } from './collab/operations.js';
+import type { Operation, Transaction } from './collab/operation-types.js';
 import { numberToText } from './engine/values.js';
 
 /**
@@ -143,6 +143,14 @@ export type CellValue = number | string | boolean | null | CellArray | { error: 
  * Only cells with content are stored; absent keys represent empty cells.
  */
 export type GridData = Map<string, CellData>;
+
+/** A stored cell: what was typed or set, never what it computes. */
+export interface WorkbookCell {
+  rawValue: string;
+  format?: CellFormat;
+  readOnly?: true;
+  unlocked?: true;
+}
 
 /**
  * A normalized rectangular selection range.
@@ -422,6 +430,55 @@ export interface FilterInfo {
   hiddenRows: number[];
 }
 
+/** A table as `getTables()` gives it. */
+export interface TableInfo extends SheetTable {
+  /** Column names, from the header cells */
+  columns: string[];
+}
+
+/** Options for `addTable()`. */
+export interface AddTableOptions {
+  /** Default: the first free `Table1`, `Table2`, ... */
+  name?: string;
+  /** Default: the sheet shown */
+  sheet?: string;
+  style?: Partial<TableStyle>;
+}
+
+/** Changes for `updateTable()`; what is left out stays as it is. */
+export interface TableChanges {
+  /** Formulas that use the table are rewritten */
+  name?: string;
+  /** With the same header row */
+  range?: SelectionRange;
+  totalsRow?: boolean;
+  /** Totals by column name: `{ Amount: 'sum' }`. Needs the totals row */
+  totals?: Record<string, 'none' | 'sum' | 'average' | 'count' | 'countNumbers' | 'max' | 'min' | 'stdDev' | 'var'>;
+  style?: Partial<TableStyle>;
+}
+
+/** Detail for the cancelable `before-table-change`: what the user (or their typing next to a table) is about to do. */
+export interface BeforeTableChangeDetail {
+  action: 'create' | 'grow' | 'resize' | 'fill' | 'totals' | 'rename' | 'rename-column' | 'style' | 'convert';
+  /** Name of the sheet */
+  sheet: string;
+  /** Name of the table */
+  table: string;
+}
+
+/**
+ * Detail for `table-change`, `pivot-change` and `chart-change` (charts and
+ * sparklines): fired when a sheet's list of them changed, whoever changed
+ * it. Read them with `getTables()`, `getPivotTables()`, `getCharts()` and
+ * `getSparklines()`.
+ */
+export interface ObjectsChangeDetail {
+  list: 'tables' | 'pivots' | 'charts' | 'sparklines';
+  /** Name of the sheet they are on */
+  sheet: string;
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
+}
+
 /**
  * Detail for `filter-change` (after a filter was added, changed, reapplied
  * or removed, also on undo/redo and when rows/columns move it) and the
@@ -570,6 +627,123 @@ export interface ConditionalFormatRule {
 
 /** A rule as passed to `addConditionalFormat()`: the id is optional. */
 export type ConditionalFormatRuleInput = Omit<ConditionalFormatRule, 'id'> & { id?: string };
+
+// ─── Sheet objects ──────────────────────────────────────
+
+export type TableStyleName = 'plain' | 'blue' | 'green' | 'orange' | 'purple' | 'grey';
+
+/** How a table looks. None of it is information the cells don't also carry in text. */
+export interface TableStyle {
+  name: TableStyleName;
+  bandedRows: boolean;
+  bandedColumns: boolean;
+  /** The first column stands out (row headings) */
+  firstColumn: boolean;
+  lastColumn: boolean;
+}
+
+/**
+ * A table: a named range whose first row is its header. Column names are the
+ * header cells' text, calculated columns and totals the formulas in the
+ * cells, so none of them is repeated here. Formulas refer to it by name
+ * (`Sales[Amount]`, `Sales[@Amount]`).
+ */
+export interface SheetTable {
+  /** Unique in the workbook: letters, digits, `_` and `-`, at most 64 */
+  id: string;
+  /** Unique among tables and defined names, ignoring case */
+  name: string;
+  /** Header row, data rows (at least one) and totals row */
+  range: SelectionRange;
+  /** The last row of `range` holds totals */
+  totalsRow: boolean;
+  style: TableStyle;
+}
+
+/**
+ * How a pivot table (a `GROUPBY` or `PIVOTBY` formula) is presented. The
+ * formula in `cell` is the pivot table; without this it works, unstyled.
+ */
+export interface SheetPivot {
+  id: string;
+  name: string;
+  /** The cell with the formula */
+  cell: CellCoord;
+  /** Number format per value field, in order; null for none */
+  valueFormats: Array<NumberFormatOptions | null>;
+  style: 'pivot' | 'none';
+}
+
+export type ChartType = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter' | 'combo';
+
+export interface ChartAxis {
+  title?: string;
+  /** Lowest and highest value shown; worked out from the values when left out */
+  min?: number;
+  max?: number;
+}
+
+/** What is set for one series; the rest comes from the source. */
+export interface ChartSeriesOptions {
+  /** In place of the name in the source */
+  name?: string;
+  /** In a combo chart: how this series is drawn */
+  type?: 'column' | 'line' | 'area';
+  axis?: 'primary' | 'secondary';
+  /** A CSS color */
+  color?: string;
+  /** Draw a straight trendline (least squares) */
+  trendline?: boolean;
+}
+
+/** Where a chart is: the cell its top left corner is in, how far into it, and its size, in px. */
+export interface ChartAnchor {
+  row: number;
+  col: number;
+  dx: number;
+  dy: number;
+  width: number;
+  height: number;
+}
+
+export interface SheetChart {
+  id: string;
+  type: ChartType;
+  /** Columns, bars and areas on top of each other, as they are or as shares of 100% */
+  stacking?: 'stacked' | 'percent';
+  /** Formula for the values: `=Data!$A$1:$C$9`, `=Sales`, `=Pivot!$A$1#` */
+  source: string;
+  /** Whether each series is a column or a row of the source */
+  seriesIn: 'auto' | 'columns' | 'rows';
+  /** Whether the source starts with a row of names and a column of names */
+  headers: 'auto' | { row: boolean; col: boolean };
+  title?: string;
+  /** Alternative text, read before the generated description */
+  alt?: string;
+  axes?: { category?: ChartAxis; value?: ChartAxis; secondary?: ChartAxis };
+  legend: 'auto' | 'none' | 'top' | 'right' | 'bottom';
+  dataLabels: boolean;
+  /** By position of the series in the source; null for one with nothing set */
+  series?: Array<ChartSeriesOptions | null>;
+  anchor: ChartAnchor;
+}
+
+/** Small charts in cells: one per cell of `range`. */
+export interface SheetSparkline {
+  id: string;
+  range: SelectionRange;
+  /** Formula for the values, relative to the first cell of `range`, as a conditional format's */
+  source: string;
+  type: 'line' | 'column' | 'winLoss';
+  /** Mark every point of a line */
+  markers: boolean;
+  color?: string;
+  /** Each cell its own scale, or one for the whole range */
+  axis: 'own' | 'group';
+}
+
+/** The sheet objects one writer replaces as a whole, last writer wins (`setObject`). */
+export type SharedObjectKind = 'pivots' | 'charts' | 'sparklines';
 
 /** What the conditional-format rules give one cell, from `getConditionalFormatResult()`. */
 export interface ConditionalFormatResult {

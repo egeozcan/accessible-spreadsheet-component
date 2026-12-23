@@ -1,0 +1,282 @@
+/**
+ * What the grid's dialogs have in common: they keep Tab inside, close on
+ * Escape, keep their keys from the grid and say outcomes in a status region.
+ */
+import { LitElement, css, html, nothing } from 'lit';
+import type { CSSResultGroup, TemplateResult } from 'lit';
+import { property } from 'lit/decorators.js';
+import { DEFAULT_LOCALIZATION, type Localization } from '../i18n/messages.js';
+
+const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]';
+
+/** Keep Tab and Shift+Tab inside a dialog, going round at its ends. */
+export function trapTab(e: KeyboardEvent, root: ShadowRoot | HTMLElement, selector = FOCUSABLE): void {
+  if (e.key !== 'Tab') return;
+  // Only one radio button of a group is a Tab stop
+  const stops = [...root.querySelectorAll<HTMLElement>(selector)].filter((el) => {
+    if (el instanceof HTMLInputElement && el.type === 'radio' && !el.checked) {
+      return !root.querySelector(`input[type="radio"][name="${el.name}"]:checked`);
+    }
+    return el.tabIndex >= 0 && el.closest('[hidden]') === null;
+  });
+  const first = stops[0];
+  const last = stops[stops.length - 1];
+  const current = (root.getRootNode() as ShadowRoot).activeElement;
+  if (e.shiftKey ? current === first || current === null : current === last || current === null) {
+    e.preventDefault();
+    (e.shiftKey ? last : first)?.focus();
+  }
+}
+
+/** A modal dialog over the grid. Holds no document state: it is given what to show and fires what was chosen. */
+export abstract class ModalDialog extends LitElement {
+  /** Language of the dialog */
+  @property({ attribute: false }) l10n: Localization = DEFAULT_LOCALIZATION;
+  /** It can be looked at, not used */
+  @property({ type: Boolean }) readOnly = false;
+  /** Outcome of the last change or what is wrong with it, set by the grid */
+  @property({ type: String }) status = '';
+
+  static styles: CSSResultGroup = css`
+    :host {
+      position: absolute;
+      top: 8px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      box-sizing: border-box;
+      width: min(var(--_dialog-width, 480px), calc(100% - 16px));
+      max-height: calc(100% - 16px);
+      overflow: hidden;
+      background: var(--ls-filter-menu-bg, #fff);
+      color: var(--ls-text-color, #333);
+      border: 1px solid var(--ls-border-color, #e0e0e0);
+      border-radius: 4px;
+      box-shadow: var(--ls-editor-shadow, 0 2px 6px rgba(0, 0, 0, 0.2));
+      font-family: var(--ls-font-family, system-ui, -apple-system, sans-serif);
+      font-size: 13px;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    .dialog {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 0;
+      padding: 12px;
+      overflow: auto;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: 15px;
+      overflow-wrap: anywhere;
+    }
+
+    h3 {
+      margin: 0;
+      font-size: 13px;
+    }
+
+    form {
+      display: contents;
+    }
+
+    fieldset {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+      margin: 0;
+      padding: 8px 10px;
+      border: 1px solid var(--ls-border-color, #e0e0e0);
+      border-radius: 4px;
+    }
+
+    legend {
+      padding: 0 4px;
+      font-weight: 600;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .field > label {
+      font-weight: 600;
+    }
+
+    .check,
+    .radio {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 24px;
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+      align-items: center;
+    }
+
+    input:not([type='checkbox']):not([type='radio']),
+    select,
+    textarea {
+      width: 100%;
+      min-height: 28px;
+      padding: 2px 6px;
+      border: 1px solid var(--ls-control-border, #767676);
+      border-radius: 3px;
+      background: var(--ls-editor-bg, #fff);
+      color: inherit;
+      font: inherit;
+    }
+
+    input[type='checkbox'],
+    input[type='radio'] {
+      flex: 0 0 auto;
+      width: 16px;
+      height: 16px;
+      margin: 0;
+    }
+
+    input[aria-invalid='true'] {
+      border-color: var(--ls-error-color, #b3261e);
+    }
+
+    .hint {
+      color: var(--ls-status-color, #555);
+      font-size: 12px;
+    }
+
+    .buttons {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .buttons .apart {
+      margin-left: auto;
+    }
+
+    button {
+      min-width: 24px;
+      min-height: 28px;
+      padding: 2px 10px;
+      border: 1px solid var(--ls-control-border, #767676);
+      border-radius: 3px;
+      background: var(--ls-editor-bg, #fff);
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+
+    button.primary {
+      background: var(--ls-primary-bg, #1a5fb4);
+      border-color: var(--ls-primary-bg, #1a5fb4);
+      color: var(--ls-primary-text, #fff);
+    }
+
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible,
+    [tabindex]:focus-visible {
+      outline: 2px solid var(--ls-focus-color, #1a73e8);
+      outline-offset: 1px;
+    }
+
+    .status:not(:empty) {
+      padding: 6px 8px;
+      border-left: 3px solid var(--ls-primary-bg, #1a5fb4);
+      background: var(--ls-status-bg, #f8fafc);
+      overflow-wrap: anywhere;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      border: 0;
+      white-space: nowrap;
+    }
+
+    @media (forced-colors: active) {
+      :host {
+        border-color: CanvasText;
+      }
+
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      textarea:focus-visible,
+      [tabindex]:focus-visible {
+        outline-color: Highlight;
+      }
+
+      button.primary,
+      input[aria-invalid='true'] {
+        border-width: 2px;
+      }
+    }
+  `;
+
+  /** Focus the control a keyboard user should start on. */
+  focusInitial(): void {
+    this.renderRoot.querySelector<HTMLElement>('[data-initial]:not(:disabled), input:not(:disabled), select:not(:disabled), button:not(:disabled)')?.focus();
+  }
+
+  protected _emit<T>(name: string, detail?: T): void {
+    this.dispatchEvent(new CustomEvent<T>(name, { detail, bubbles: true, composed: true }));
+  }
+
+  protected _close(): void {
+    this._emit('dialog-close');
+  }
+
+  protected _handleKeydown(e: KeyboardEvent): void {
+    // Keys typed in the dialog are not grid shortcuts
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      this._close();
+    } else trapTab(e, this.renderRoot as ShadowRoot);
+  }
+
+  /** The dialog around its content; `title` is its heading and its name. */
+  protected _dialog(title: string, content: unknown): TemplateResult {
+    return html`
+      <div
+        class="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dialog-title"
+        lang="${this.l10n.explicit ? this.l10n.tag : nothing}"
+        @keydown="${this._handleKeydown}"
+      >
+        <h2 id="dialog-title">${title}</h2>
+        ${content}
+      </div>
+    `;
+  }
+}

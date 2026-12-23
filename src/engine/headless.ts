@@ -16,6 +16,7 @@ import {
   type GridData,
   type SelectionRange,
   type SheetSizeOptions,
+  type TableInfo,
   coordToRef,
   parseKey,
   refToCoord,
@@ -25,6 +26,8 @@ import { parseA1Range } from '../utils/conditional-format.js';
 import { applyDisplay, prepareCells } from './display.js';
 import { filteredRows } from './filter.js';
 import { FormulaEngine } from './formula-engine.js';
+import { type SheetObjects, fitSheetObjects, objectsOf } from '../sheet-objects.js';
+import { jsonClone } from '../utils/json.js';
 import { type WorkbookCell, type WorkbookLimits, cellEntries, parseWorkbook } from './workbook.js';
 
 /** A sheet's cells as given to `load({ sheetCells })` or `setSheetCells()`: a `GridData` map or the JSON form. */
@@ -84,6 +87,7 @@ export interface RenderedSheet {
 }
 
 interface HeadlessSheet {
+  objects: SheetObjects;
   id: string;
   name: string;
   rows: number;
@@ -127,7 +131,8 @@ export class HeadlessWorkbook {
     }
     const sheets = workbook.sheets.map((s) => {
       const data = prepareCells(engine, cellEntries(sheetCells[s.id] ?? s.cells));
-      return { id: s.id, name: s.name, data, ...sheetSizeFor(data, s) };
+      const size = sheetSizeFor(data, s);
+      return { id: s.id, name: s.name, data, ...size, objects: objectsOf(s) };
     });
     const nameOf = new Map(workbook.sheets.map((s) => [s.id, s.name]));
     engine.replaceSheets(
@@ -139,9 +144,10 @@ export class HeadlessWorkbook {
         sheet: (n.sheet !== null && nameOf.get(n.sheet)) || '',
       }))
     );
+    for (const s of sheets) engine.setTables(s.objects.tables, s.name);
     const book = new HeadlessWorkbook(
       engine,
-      sheets.map(({ id, name, rows, cols }) => ({ id, name, rows, cols }))
+      sheets.map(({ id, name, rows, cols, objects }) => ({ id, name, rows, cols, objects }))
     );
     book._recalculate();
     // Like a grid load, apply the saved criteria once, after formulas and formats are ready.
@@ -158,7 +164,7 @@ export class HeadlessWorkbook {
 
   /** The sheets in tab order. */
   get sheets(): Array<{ id: string; name: string; rows: number; cols: number }> {
-    return this._sheets.map((s) => ({ ...s }));
+    return this._sheets.map(({ id, name, rows, cols }) => ({ id, name, rows, cols }));
   }
 
   /**
@@ -176,6 +182,8 @@ export class HeadlessWorkbook {
     sheet.rows = next.rows;
     sheet.cols = next.cols;
     this._engine.setSheetSize(next.rows, next.cols, sheet.name);
+    sheet.objects = fitSheetObjects(sheet.objects, next.rows, next.cols);
+    this._engine.setTables(sheet.objects.tables, sheet.name);
     this._engine.replaceSheet(data, sheet.name);
     this._applyChangedDisplay();
   }
@@ -226,7 +234,19 @@ export class HeadlessWorkbook {
 
   /** Every sheet with every cell, as the grid shows them. */
   render(): RenderedSheet[] {
-    return this._sheets.map((s) => ({ ...s, cells: this.cells(s.id) }));
+    return this.sheets.map((s) => ({ ...s, cells: this.cells(s.id) }));
+  }
+
+  /**
+   * The tables of a sheet with their column names.
+   *
+   * @throws {RangeError} If there is no sheet with that id
+   */
+  tables(sheetId: string): TableInfo[] {
+    return this._require(sheetId, 'tables').objects.tables.map((table) => ({
+      ...jsonClone(table),
+      columns: [...(this._engine.findTable(table.name)?.columns ?? [])],
+    }));
   }
 
   private _require(sheetId: string, method: string): HeadlessSheet {

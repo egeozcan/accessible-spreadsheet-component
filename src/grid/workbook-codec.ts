@@ -8,6 +8,7 @@ import type { WorkbookCell, WorkbookName, WorkbookSheet } from '../engine/workbo
 import { storedCell } from '../utils/cells.js';
 import { cloneConditionalRule } from '../utils/conditional-format.js';
 import { jsonClone } from '../utils/json.js';
+import { storeObjects } from '../sheet-objects.js';
 import type { FilterState, SheetState } from './state-types.js';
 
 /** Convert defined names to workbook JSON, referring to sheets by stable id. */
@@ -50,6 +51,7 @@ export function serializeWorkbookSheet(
     sheet.filter = { range, columns };
   }
   if (state.cfRules.length > 0) sheet.conditionalFormats = state.cfRules.map(cloneConditionalRule);
+  storeObjects(sheet, state.objects);
   if (state.protection) sheet.protection = { ...state.protection };
   if (state.meta) sheet.meta = jsonClone(state.meta);
   return sheet;

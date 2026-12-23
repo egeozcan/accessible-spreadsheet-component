@@ -14,7 +14,7 @@
  *   postfix    = range ("%")*
  *   range      = primary (":" primary)*                A1:INDEX(...)
  *   primary    = NUMBER | STRING | BOOLEAN | ERROR | REF ["#"] | NAME
- *              | FUNC "(" args ")" | "(" expression ")" | "{" array "}"
+ *              | [NAME] STRUCT | FUNC "(" args ")" | "(" expression ")" | "{" array "}"
  *              each optionally followed by "(" args ")" to call a LAMBDA
  */
 
@@ -43,6 +43,7 @@ export type TokenType =
   | 'COLON'
   | 'HASH'
   | 'ERROR'
+  | 'STRUCT'
   | 'EOF';
 
 /** One end of a reference. `row`/`col` are 0-based; -1 when the reference has no such part (`A:A`, `1:1`). */
@@ -64,6 +65,19 @@ export interface RefInfo {
   end: RefEnd;
 }
 
+/** The parts of a table a structured reference can name (`#This Row` and `@` are `row`). */
+export type StructItem = 'all' | 'data' | 'headers' | 'totals' | 'row';
+
+/** The part in brackets of a structured reference: `[Amount]`, `[[#Headers],[a]:[b]]`, `[@Amount]`. */
+export interface StructRef {
+  /** The rows named; none means the data rows */
+  items: StructItem[];
+  /** First column by name; undefined means every column */
+  from?: string;
+  /** Last column, same as `from` for one column */
+  to?: string;
+}
+
 export interface Token {
   type: TokenType;
   value: string;
@@ -74,6 +88,8 @@ export interface Token {
   ref?: RefInfo;
   /** For REF tokens: offset where the part after `Sheet!` starts */
   refStart?: number;
+  /** For STRUCT tokens */
+  struct?: StructRef;
 }
 
 export type Node =
@@ -83,6 +99,8 @@ export type Node =
   | { t: 'err'; v: string }
   | { t: 'ref'; ref: RefInfo }
   | { t: 'name'; name: string }
+  /** `Sales[Amount]`; `table` is null when written without the name, inside the table */
+  | { t: 'struct'; table: string | null; ref: StructRef }
   | { t: 'unary'; op: '-' | '+' | '%' | '@' | '#'; x: Node }
   | { t: 'bin'; op: string; l: Node; r: Node }
   | { t: 'call'; name: string; args: Array<Node | null> }
@@ -119,6 +137,127 @@ function parseCol(text: string): RefEnd | null {
 function matchAt(re: RegExp, input: string, at: number): RegExpExecArray | null {
   re.lastIndex = at;
   return re.exec(input);
+}
+
+const OPERAND_END: ReadonlySet<TokenType> = new Set(['NUMBER', 'STRING', 'BOOLEAN', 'REF', 'NAME', 'RPAREN', 'RBRACE', 'HASH', 'ERROR', 'STRUCT']);
+
+const STRUCT_ITEMS: ReadonlyArray<[string, StructItem]> = [
+  ['#all', 'all'],
+  ['#data', 'data'],
+  ['#headers', 'headers'],
+  ['#totals', 'totals'],
+  ['#this row', 'row'],
+];
+
+/** Offset after the `]` that closes the `[` at `at`, or -1. `'` escapes the character after it. */
+export function structEnd(input: string, at: number): number {
+  let depth = 0;
+  for (let i = at; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === "'") i++;
+    else if (ch === '[') depth++;
+    else if (ch === ']' && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+function structItem(text: string): StructItem | undefined {
+  const lower = text.trim().toLowerCase();
+  return STRUCT_ITEMS.find(([name]) => name === lower)?.[1];
+}
+
+/** The text between a structured reference's outer brackets. */
+function parseStruct(text: string): StructRef {
+  const bad = (): never => {
+    throw new Error(`Invalid table reference: [${text}]`);
+  };
+  /** A column name written without brackets of its own: special characters are escaped with `'` */
+  const plain = (s: string): string => {
+    let out = '';
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === "'" && i + 1 < s.length) i++;
+      else if (/[[\]#@]/.test(s[i])) bad();
+      out += s[i];
+    }
+    return out === '' ? bad() : out;
+  };
+  const ref: StructRef = { items: [] };
+  const columns = (from: string, to: string) => {
+    if (ref.from !== undefined) bad();
+    ref.from = from;
+    ref.to = to;
+  };
+  const item = (i: StructItem) => {
+    if (ref.from !== undefined || ref.items.includes(i)) bad();
+    ref.items.push(i);
+  };
+  let rest = text;
+  const trimmed = text.trim();
+  if (trimmed === '') return ref;
+  if (trimmed.startsWith('@')) {
+    ref.items.push('row');
+    rest = trimmed.slice(1);
+    if (rest.trim() === '') return ref;
+  } else if (trimmed.startsWith('#')) {
+    item(structItem(trimmed) ?? bad());
+    return ref;
+  }
+  if (!rest.trim().startsWith('[')) {
+    const name = plain(rest);
+    columns(name, name);
+    return ref;
+  }
+  // A list of bracketed items: [#Headers], [a], [a]:[b]
+  let i = 0;
+  const space = () => {
+    while (i < rest.length && /\s/.test(rest[i])) i++;
+  };
+  const bracket = (): string => {
+    space();
+    const end = rest[i] === '[' ? structEnd(rest, i) : -1;
+    if (end < 0) bad();
+    const inner = rest.slice(i + 1, end - 1);
+    i = end;
+    space();
+    return inner;
+  };
+  for (;;) {
+    const inner = bracket();
+    if (inner.trim().startsWith('#')) item(structItem(inner) ?? bad());
+    else {
+      const from = plain(inner);
+      if (rest[i] === ':') {
+        i++;
+        columns(from, plain(bracket()));
+      } else columns(from, from);
+    }
+    if (i >= rest.length) return ref;
+    if (rest[i] !== ',') bad();
+    i++;
+  }
+}
+
+/** A column name as written inside brackets. */
+function structColumn(name: string): string {
+  return name.replace(/['[\]#@]/g, "'$&");
+}
+
+/** A structured reference's brackets, as Excel writes them: `[Amount]`, `[@[Unit price]]`, `[[#Headers],[a]:[b]]`. */
+export function formatStruct(ref: StructRef): string {
+  const { items, from, to = from } = ref;
+  const range = from === undefined ? '' : from === to ? `[${structColumn(from)}]` : `[${structColumn(from)}]:[${structColumn(to!)}]`;
+  if (items.length === 1 && items[0] === 'row') {
+    if (from === undefined) return '[@]';
+    return from === to && /^[\p{L}\p{N}_.]+$/u.test(from) ? `[@${from}]` : `[@${range}]`;
+  }
+  const names: Record<StructItem, string> = { all: '#All', data: '#Data', headers: '#Headers', totals: '#Totals', row: '#This Row' };
+  if (items.length === 0) {
+    if (from === undefined) return '[]';
+    // A name that starts or ends with a space needs brackets of its own
+    return from === to && from.trim() === from ? range : `[${range}]`;
+  }
+  if (items.length === 1 && from === undefined) return `[${names[items[0]]}]`;
+  return `[${[...items.map((x) => `[${names[x]}]`), ...(range ? [range] : [])].join(',')}]`;
 }
 
 /**
@@ -171,6 +310,17 @@ export function tokenizeFormula(input: string): Token[] {
       }
       i++;
       push('STRING', str, start, i);
+      continue;
+    }
+
+    // What is in brackets after a table's name, or on its own inside a table
+    if (ch === '[') {
+      const end = structEnd(input, i);
+      const prev = tokens[tokens.length - 1];
+      const own = !prev || !OPERAND_END.has(prev.type) || (prev.type === 'NAME' && prev.end === i);
+      if (end < 0 || !own) throw new Error('Unexpected character: [');
+      push('STRUCT', input.slice(i, end), i, end).struct = parseStruct(input.slice(i + 1, end - 1));
+      i = end;
       continue;
     }
 
@@ -575,6 +725,11 @@ function parsePrimary(s: ParserState): Node {
     case 'NAME':
       s.pos++;
       node = { t: 'name', name: token.value };
+      if (peek(s).type === 'STRUCT') node = { t: 'struct', table: token.value, ref: s.tokens[s.pos++].struct! };
+      break;
+    case 'STRUCT':
+      s.pos++;
+      node = { t: 'struct', table: null, ref: token.struct! };
       break;
     case 'FUNC':
       s.pos++;
@@ -652,4 +807,14 @@ export function sheetNameNeedsQuotes(name: string): boolean {
 /** A sheet name as written in front of a reference, quoted when needed, including the `!`. */
 export function sheetPrefix(name: string): string {
   return (sheetNameNeedsQuotes(name) ? `'${name.replace(/'/g, "''")}'` : name) + '!';
+}
+
+/**
+ * Whether a name can be a defined name: an identifier (letters of any script, digits, `_`, `.`,
+ * not starting with a digit) that is not a cell reference or a boolean.
+ */
+export function isValidName(name: string): boolean {
+  if (!/^[\p{L}_\\][\p{L}\p{N}_.]*$/u.test(name)) return false;
+  if (/^[A-Za-z]{1,3}[0-9]+$/.test(name) || /^[Rr][0-9]*[Cc][0-9]*$/.test(name)) return false;
+  return !/^(true|false)$/i.test(name);
 }

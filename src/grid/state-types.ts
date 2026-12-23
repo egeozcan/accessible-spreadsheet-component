@@ -13,6 +13,8 @@ import type {
   SheetProtection,
   SortDetail,
 } from '../types.js';
+import type { OperationsBatch } from '../collab/batch.js';
+import { NO_OBJECTS, type SheetObjects } from '../sheet-objects.js';
 import type { StructureChange } from '../utils/references.js';
 
 export interface CellDelta {
@@ -54,6 +56,8 @@ export interface StructureBatch {
    * name that still has that formula and that sheet.
    */
   names?: Array<{ name: string; sheet: string; before: string; after: string }>;
+  /** Objects of this sheet that move, and of other sheets whose formulas refer to it */
+  objects?: Array<{ sheetId: number; before: SheetObjects; after: SheetObjects }>;
   rowsBefore: number;
   colsBefore: number;
   rowsAfter: number;
@@ -111,7 +115,7 @@ export interface FilterMenuState {
 
 /**
  * One sheet of the workbook. For the sheet being shown only `id`, `uid`,
- * `name` and `protection` are current: its data and view live in the
+ * `name`, `protection` and `objects` are current: its data and view live in the
  * component's own fields (`_internalData`, `rows`, `_filter`, ...) and are
  * stored here when another sheet is shown.
  */
@@ -130,6 +134,8 @@ export interface SheetState {
   colWidths: Map<number, number>;
   filter: FilterState | null;
   cfRules: readonly ConditionalFormatRule[];
+  /** Tables, pivots, charts and sparklines; immutable, replaced on every change (`_setSheetObjects()`) */
+  objects: SheetObjects;
   selection: SelectionSnapshot;
   scrollTop: number;
   scrollLeft: number;
@@ -154,6 +160,7 @@ export function newSheetState(id: number, uid: string, name: string, data: GridD
     colWidths: new Map(),
     filter: null,
     cfRules: [],
+    objects: NO_OBJECTS,
     selection: { anchor: origin, head: origin, active: null },
     scrollTop: 0,
     scrollLeft: 0,
@@ -172,6 +179,8 @@ export interface CommandBatch {
   operation: DataChangeOperation;
   /** Set for row/column insertions and deletions, which replace whole cells */
   structure?: StructureBatch;
+  /** Set for commands on tables, pivots, charts and sparklines; the batch then has no deltas */
+  commands?: OperationsBatch;
   /** Set for sorts, which move whole cells */
   sort?: SortBatch;
   /** Set for column width changes, which touch no cells */

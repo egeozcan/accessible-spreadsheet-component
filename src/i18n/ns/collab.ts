@@ -68,6 +68,7 @@ export interface CollabStrings {
   actionRedo: Message;
   actionSheet: Message;
   actionNames: Message;
+  actionObject: Message;
 }
 
 export const collabEn: CollabStrings = {
@@ -137,6 +138,7 @@ export const collabEn: CollabStrings = {
   actionRedo: 'Redo',
   actionSheet: 'Changing the sheets',
   actionNames: 'Changing the names',
+  actionObject: 'Changing the table',
 };
 
 export const collabTr: CollabStrings = {
@@ -212,4 +214,5 @@ export const collabTr: CollabStrings = {
   actionRedo: 'Yineleme',
   actionSheet: 'Sayfaları değiştirme',
   actionNames: 'Adları değiştirme',
+  actionObject: 'Tabloyu değiştirme',
 };

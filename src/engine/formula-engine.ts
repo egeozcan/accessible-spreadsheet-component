@@ -7,6 +7,7 @@ import {
   type FormulaFunction,
   type FormulaFunctionOptions,
   type GridData,
+  type SheetTable,
   cellKey,
   colToLetter,
   keepsEmptyCell,
@@ -18,8 +19,10 @@ import {
   MAX_ROWS,
   type Node,
   type RefInfo,
+  type StructRef,
   callsAny,
   functionKey,
+  isValidName,
   parseFormula,
   sheetPrefix,
 } from './parser.js';
@@ -52,9 +55,13 @@ import { sameValue } from './functions-logical-info.js';
 import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, checkArraySize, power, registerPureBuiltins, transpose } from './functions.js';
 import { renameSheetInFormula } from '../utils/references.js';
 import { calcConventionsFor } from './calc-locale.js';
+import { TableLookup } from '../tables/lookup.js';
+import { resolveStruct } from '../tables/structured-refs.js';
 
 // Moved to utils/references.ts; kept here so existing imports keep working
 export { renameSheetInFormula };
+// Moved to parser.ts
+export { isValidName };
 
 export { RangeValue, RefValue, LambdaValue } from './values.js';
 
@@ -503,16 +510,6 @@ const PUBLIC_KINDS: Record<FormulaArgumentKind, ArgKind> = {
   reference: 'r',
 };
 
-/**
- * Whether a name can be a defined name: an identifier (letters of any script, digits, `_`, `.`,
- * not starting with a digit) that is not a cell reference or a boolean.
- */
-export function isValidName(name: string): boolean {
-  if (!/^[\p{L}_\\][\p{L}\p{N}_.]*$/u.test(name)) return false;
-  if (/^[A-Za-z]{1,3}[0-9]+$/.test(name) || /^[Rr][0-9]*[Cc][0-9]*$/.test(name)) return false;
-  return !/^(true|false)$/i.test(name);
-}
-
 /** Options for `new FormulaEngine()`. */
 export interface FormulaEngineOptions {
   /** The current date and time as a date serial (days since 1899-12-30), for NOW() and TODAY() */
@@ -558,6 +555,10 @@ export class FormulaEngine {
   private _names: Map<string, DefinedName> = new Map();
   private _nameDepth = 0;
   private _lambdaDepth = 0;
+
+  private readonly _tables = new TableLookup((id) => this._sheetsById.get(id)?.data);
+  /** Formula cells that looked up a table: the folded names they used, `''` for brackets without a name */
+  private _tableReaders: Map<number, Set<string>> = new Map();
 
   private _evaluating: Set<number> = new Set(); // circular reference detection
   private _evalDepth = 0;
@@ -804,6 +805,7 @@ export class FormulaEngine {
     if (this._sheets.length === 1) throw new Error('A workbook needs at least one sheet');
     this._sheets = this._sheets.filter((s) => s !== sheet);
     this._sheetsByName.delete(foldCase(name));
+    this._tables.set(sheet.id, []);
     this._sheetsById.delete(sheet.id);
     if (this._active === sheet) this._active = this._sheets[0];
     this._reset();
@@ -872,6 +874,7 @@ export class FormulaEngine {
     this._sheetsByName.clear();
     this._sheetsById.clear();
     this._nextSheetId = 1;
+    this._tables.clear();
     for (const sheet of sheets) {
       this._createSheet(sheet.name, sheet.data);
       this.setSheetSize(sheet.rows ?? MAX_ROWS, sheet.cols ?? MAX_COLS, sheet.name);
@@ -926,6 +929,7 @@ export class FormulaEngine {
     for (const key of changedKeys) {
       const { row, col } = parseKey(key);
       const id = cellId(s, row, col);
+      this._tables.cellChanged(s.id, row, col);
       this._clearDeps(id);
       this._deleteResult(id);
     }
@@ -983,6 +987,8 @@ export class FormulaEngine {
 
     s.data = data;
     s.used = null;
+    this._tables.forgetColumns();
+    for (const id of this._tableReaders.keys()) roots.push(id);
     return this._inPass('commit', (pass) => {
       for (const [key, cell] of s.data) {
         if (cell.spilledFrom !== undefined || (cell.rawValue === '' && (cell.spill || cell.array))) {
@@ -1043,6 +1049,8 @@ export class FormulaEngine {
     this._volatileCells.clear();
     this._wholeReaders.clear();
     this._filterReaders.clear();
+    this._tableReaders.clear();
+    this._tables.forgetColumns();
     this._reach = null;
     this._ghosts.clear();
     this._spills.clear();
@@ -1072,6 +1080,10 @@ export class FormulaEngine {
   /** Remove a defined name. Returns whether it existed. */
   removeName(name: string): boolean {
     return this._names.delete(foldCase(name));
+  }
+
+  hasName(name: string): boolean {
+    return this._names.has(foldCase(name));
   }
 
   /** All defined names with their formulas and the sheet their unqualified references point to. */
@@ -1121,6 +1133,61 @@ export class FormulaEngine {
         sheetId: NO_SHEET.id,
       });
     }
+  }
+
+  // ─── Tables ─────────────────────────────────────────
+
+  /**
+   * Set the tables of a sheet, which structured references (`Sales[Amount]`)
+   * resolve to. Their column names are read from the header cells. The next
+   * `recalculateAffected()` (with or without changed cells) or
+   * `recalculate()` recomputes the formulas that use them.
+   */
+  setTables(tables: readonly SheetTable[], sheet?: string): void {
+    this._tables.set(this._sheet(sheet).id, tables);
+  }
+
+  /** The table with a name, ignoring case, with its sheet and column names. */
+  findTable(name: string): { table: SheetTable; sheet: string; columns: readonly string[] } | null {
+    const entry = this._tables.byName(foldCase(name));
+    const sheet = entry && this._sheetsById.get(entry.sheetId);
+    return sheet ? { table: entry.table, sheet: sheet.name, columns: this._tables.columns(entry) } : null;
+  }
+
+  /** The formulas that looked up a table that changed, and those whose spill is or was blocked by one. */
+  private _changedTableReaders(): number[] {
+    const changed = this._tables.takeChanges();
+    if (changed.size === 0) return [];
+    const roots: number[] = [];
+    for (const [id, names] of this._tableReaders) {
+      if (names.has('')) roots.push(id);
+      else for (const name of names) if (changed.has(name)) { roots.push(id); break; }
+    }
+    // Where a table now is, nothing may spill; where one was, it may again
+    for (const id of this._blocked.keys()) roots.push(id);
+    for (const id of this._spills.keys()) roots.push(id);
+    return roots;
+  }
+
+  /** Remember that the cell being computed depends on what `name` means as a table. */
+  private _trackTable(name: string): void {
+    if (this._tracking === null) return;
+    let names = this._tableReaders.get(this._tracking);
+    if (!names) this._tableReaders.set(this._tracking, (names = new Set()));
+    names.add(name);
+  }
+
+  private _structRef(name: string | null, ref: StructRef, ctx: EvalCtx): RefValue {
+    const key = name === null ? '' : foldCase(name);
+    this._trackTable(key);
+    const entry = name === null ? this._tables.at(ctx.sheet.id, ctx.row, ctx.col) : this._tables.byName(key);
+    const sheet = entry && this._sheetsById.get(entry.sheetId);
+    if (!sheet) throw new Error('#REF!');
+    const { range, totalsRow } = entry.table;
+    const cells = resolveStruct(ref, { range, totalsRow, columns: this._tables.columns(entry) }, ctx.sheet === sheet ? ctx.row : null);
+    if (typeof cells === 'string') throw new Error(cells);
+    const { start, end } = cells;
+    return this._makeRef(sheet, start.row, start.col, end.row, end.col, null, start.row !== end.row || start.col !== end.col);
   }
 
   // ─── Evaluation API ─────────────────────────────────
@@ -1369,6 +1436,7 @@ export class FormulaEngine {
         const { row, col } = parseKey(key);
         const id = cellId(s, row, col);
         roots.push(id);
+        this._tables.cellChanged(s.id, row, col);
         // A value written into a spill range blocks the spill; one removed from
         // a blocked range lets it through
         const anchor = this._ghosts.get(id);
@@ -1380,6 +1448,7 @@ export class FormulaEngine {
           if (row >= r0 && row < r0 + size.rows && col >= c0 && col < c0 + size.cols) roots.push(blockedId);
         }
       }
+      for (const id of this._changedTableReaders()) roots.push(id);
       for (const id of this._volatileCells) roots.push(id);
       // The change may have moved the end of the used part of the workbook
       for (const id of this._movedWholeReaders(pass)) roots.push(id);
@@ -1444,7 +1513,7 @@ export class FormulaEngine {
         const ast = this._parse(formula);
         // Only something that names cells: no arithmetic, no function calls
         const names = (node: Node): boolean =>
-          node.t === 'ref' || node.t === 'name' || (node.t === 'bin' && node.op === ':' && names(node.l) && names(node.r));
+          node.t === 'ref' || node.t === 'name' || node.t === 'struct' || (node.t === 'bin' && node.op === ':' && names(node.l) && names(node.r));
         if (!names(ast)) return null;
         const ref = this._eval(ast, { sheet: s, row: 0, col: 0, scope: null });
         if (!(ref instanceof RefValue)) return null;
@@ -2010,6 +2079,9 @@ export class FormulaEngine {
   private _spillBlocked(id: number, sheet: EngineSheet, row: number, col: number, full: RangeValue): boolean {
     if (row + full.rows > sheet.rows || col + full.cols > sheet.cols) return true;
     if (full.rows * full.cols > MAX_SPILL_CELLS) return true;
+    const end = { row: row + full.rows - 1, col: col + full.cols - 1 };
+    // As in Excel, nothing spills into, or inside, a table
+    if (this._tables.size > 0 && this._tables.overlaps(sheet.id, { start: { row, col }, end })) return true;
     for (let r = 0; r < full.rows; r++) {
       for (let c = 0; c < full.cols; c++) {
         if (r === 0 && c === 0) continue;
@@ -2042,6 +2114,7 @@ export class FormulaEngine {
   private _clearDeps(id: number): void {
     this._wholeReaders.delete(id);
     this._filterReaders.delete(id);
+    this._tableReaders.delete(id);
     const prec = this._precedents.get(id);
     if (!prec) return;
     for (const dep of prec.cells) {
@@ -2563,6 +2636,8 @@ export class FormulaEngine {
         return this._refFromInfo(node.ref, ctx);
       case 'name':
         return this._lookupName(node.name, ctx);
+      case 'struct':
+        return this._structRef(node.table, node.ref, ctx);
       case 'unary':
         return this._unary(node, ctx);
       case 'bin': {
@@ -2610,7 +2685,11 @@ export class FormulaEngine {
       }
     }
     const def = this._names.get(key);
-    if (!def) throw new Error('#NAME?');
+    if (!def) {
+      if (this._tables.byName(key)) return this._structRef(name, { items: [] }, ctx);
+      this._trackTable(key);
+      throw new Error('#NAME?');
+    }
     // The sheet only says where references without a sheet name point: a name
     // whose sheet is gone still works as long as it has no such reference
     const sheet = this._sheetsById.get(def.sheetId) ?? NO_SHEET;
@@ -3299,7 +3378,7 @@ export class FormulaEngine {
       } catch {
         throw new Error('#REF!');
       }
-      if (ast.t !== 'ref' && ast.t !== 'name' && !(ast.t === 'bin' && ast.op === ':')) throw new Error('#REF!');
+      if (ast.t !== 'ref' && ast.t !== 'name' && ast.t !== 'struct' && !(ast.t === 'bin' && ast.op === ':')) throw new Error('#REF!');
       let ref: unknown;
       try {
         ref = this._eval(ast, { sheet: ctx.sheet, row: ctx.row, col: ctx.col, scope: null });

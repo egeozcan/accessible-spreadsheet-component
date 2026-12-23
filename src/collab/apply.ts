@@ -10,7 +10,7 @@
  */
 import { type ConditionalFormatRule, keepsEmptyCell } from '../types.js';
 import { jsonClone } from '../utils/json.js';
-import type { Workbook, WorkbookCell, WorkbookName, WorkbookSheet } from '../engine/workbook.js';
+import { type Workbook, type WorkbookCell, type WorkbookName, type WorkbookSheet, requiredVersion } from '../engine/workbook.js';
 import { foldCase } from '../engine/values.js';
 import { validateSheetName } from '../utils/sheet-names.js';
 import {
@@ -25,6 +25,20 @@ import { adjustRulesForStructureChange, mapRuleFormulas } from '../utils/conditi
 import { filterAfterStructureChange, frozenAfterStructureChange, widthsAfterStructureChange } from '../utils/structure.js';
 import { functionTest, type Operation, type SortOperation, type StructureOperation, type Transaction } from './operations.js';
 import { CellGrid, splitKey } from './cell-grid.js';
+import type { TableOperation } from './operation-types.js';
+import { withObject, withoutObject } from '../objects/collection.js';
+import {
+  type SheetObject,
+  type SheetObjects,
+  adjustSheetObjects,
+  mapSheetObjectFormulas,
+  objectKind,
+  objectsOf,
+  storeObjects,
+  withList,
+} from '../sheet-objects.js';
+import { type FormulaRewrite, applyTableOperation } from '../tables/operations.js';
+import { sameTableName } from '../tables/table.js';
 
 export interface ApplyOptions {
   /** Custom function names the clients register: a renamed name is not rewritten where it is called as one of these */
@@ -109,12 +123,16 @@ export function applyOperations(
    * Rewrite the formulas of a sheet that `mentions` picks (a cheap test of
    * the text first), copying its cells only if one changes.
    */
-  const rewriteFormulas = (sheet: WorkbookSheet, mentions: (formula: string) => boolean, rewrite: (formula: string) => string): void => {
+  const rewriteFormulas = (
+    sheet: WorkbookSheet,
+    mentions: (formula: string) => boolean,
+    rewrite: (formula: string, row: number, col: number) => string
+  ): void => {
     const grid = drafts.get(sheet.id)?.cells;
     if (grid) {
       grid.forEach((row, col, cell) => {
         if (!cell.rawValue.startsWith('=') || !mentions(cell.rawValue)) return;
-        const next = rewrite(cell.rawValue);
+        const next = rewrite(cell.rawValue, row, col);
         if (next !== cell.rawValue) grid.set(row, col, { ...cell, rawValue: next });
       });
       return;
@@ -124,7 +142,7 @@ export function applyOperations(
     for (const key in cells) {
       const cell = cells[key];
       if (!cell.rawValue.startsWith('=') || !mentions(cell.rawValue) || !Object.prototype.hasOwnProperty.call(cells, key)) continue;
-      const next = rewrite(cell.rawValue);
+      const next = rewrite(cell.rawValue, ...splitKey(key));
       if (next !== cell.rawValue) (changed ??= []).push([key, { ...cell, rawValue: next }]);
     }
     if (!changed) return;
@@ -137,16 +155,78 @@ export function applyOperations(
     else delete d.conditionalFormats;
   };
 
-  /** Rewrite every formula of the workbook: cells of every sheet, names, conditional formats. */
+  const setObjects = (id: string, objects: SheetObjects): void => storeObjects(draft(id).sheet, objects);
+
+  /** Rewrite the formulas the objects of a sheet hold. */
+  const rewriteObjects = (sheet: WorkbookSheet, rewrite: (formula: string, at?: { row: number; col: number }) => string): void => {
+    const objects = objectsOf(sheet);
+    const after = mapSheetObjectFormulas(objects, rewrite);
+    if (after !== objects) setObjects(sheet.id, after);
+  };
+
+  /** Rewrite every formula of the workbook: cells of every sheet, names, conditional formats, objects. */
   const rewriteEverywhere = (rewrite: (formula: string) => string, mentions: (formula: string) => boolean): void => {
     for (const sheet of [...sheets]) {
       rewriteFormulas(sheet, mentions, rewrite);
       const rules = sheet.conditionalFormats ?? [];
       const after = mapRuleFormulas(rules, rewrite);
       if (after !== rules) setRules(sheet.id, after);
+      rewriteObjects(sheet, rewrite);
     }
     if (names.some((n) => n.refersTo !== rewrite(n.refersTo))) {
       for (const n of ownNames()) n.refersTo = rewrite(n.refersTo);
+    }
+  };
+
+  /** Whether a name is a table's, anywhere in the workbook. */
+  const isTable = (name: string): boolean => sheets.some((s) => s.tables?.some((t) => sameTableName(t.name, name)));
+
+  /** `rewriteEverywhere()` for a rewrite that depends on where the formula is. */
+  const rewriteTableUses = (by: FormulaRewrite): void => {
+    for (const sheet of [...sheets]) {
+      const { name } = sheet;
+      const at = (formula: string, cell?: { row: number; col: number }): string =>
+        by.mentions(formula) ? by.rewrite(formula, { sheet: name, ...cell }) : formula;
+      rewriteFormulas(sheet, by.mentions, (f, row, col) => by.rewrite(f, { sheet: name, row, col }));
+      const rules = sheet.conditionalFormats ?? [];
+      const after = rules.map((rule) => mapRuleFormulas([rule], (f) => at(f, rule.range.start))[0]);
+      if (after.some((rule, i) => rule !== rules[i])) setRules(sheet.id, after);
+      rewriteObjects(sheet, at);
+    }
+    if (names.some((n) => by.rewrite(n.refersTo, null) !== n.refersTo)) {
+      for (const n of ownNames()) n.refersTo = by.rewrite(n.refersTo, null);
+    }
+  };
+
+  const applyTable = (op: TableOperation): void => {
+    const sheet = sheetOf(op, true);
+    if (!sheet) return;
+    const cells = drafts.get(sheet.id)?.cells;
+    const change = applyTableOperation(
+      op,
+      {
+        name: sheet.name,
+        rows: sheet.rows,
+        cols: sheet.cols,
+        tables: sheet.tables ?? [],
+        filter: sheet.filter?.range ?? null,
+        cell: (row, col) => (cells ? cells.get(row, col) : sheet.cells[`${row}:${col}`]),
+      },
+      (name) => isTable(name) || names.some((n) => sameTableName(n.name, name))
+    );
+    if (typeof change === 'string') return skip(op, change);
+    // Formulas first: where they are in the table is where it was
+    if (change.formulas) rewriteTableUses(change.formulas);
+    const d = draft(sheet.id).sheet;
+    setObjects(sheet.id, withList(objectsOf(d), 'tables', change.tables));
+    if (change.header) {
+      const { row, col, rawValue } = change.header;
+      const grid = cellsOf(sheet.id);
+      grid.set(row, col, { ...grid.get(row, col), rawValue });
+    }
+    if (change.filter && d.filter) {
+      const { start, end } = change.filter;
+      d.filter = { range: change.filter, columns: d.filter.columns.filter((c) => c.col >= start.col && c.col <= end.col) };
     }
   };
 
@@ -220,6 +300,28 @@ export function applyOperations(
         else delete d.meta;
         return;
       }
+      case 'setObject':
+      case 'removeObject': {
+        const sheet = sheetOf(op, true);
+        if (!sheet) return;
+        const objects = objectsOf(sheet);
+        const list: readonly SheetObject[] = objects[op.list];
+        if (op.type === 'setObject' && objectKind(op.list).fit(op.object, sheet.rows, sheet.cols) !== op.object) {
+          return skip(op, `object "${op.object.id}" is outside the sheet`);
+        }
+        const next = op.type === 'setObject' ? withObject<SheetObject>(list, jsonClone(op.object)) : withoutObject(list, op.id);
+        if (next === list) {
+          if (op.type === 'removeObject') skip(op, `there is no object "${op.id}"`);
+          return;
+        }
+        setObjects(sheet.id, withList(objects, op.list, next));
+        return;
+      }
+      case 'setTable':
+      case 'removeTable':
+      case 'renameTable':
+      case 'renameTableColumn':
+        return applyTable(op);
       case 'structure':
         return applyStructure(op);
       case 'sort':
@@ -274,6 +376,7 @@ export function applyOperations(
         return;
       }
       case 'setName': {
+        if (isTable(op.name)) return skip(op, `there is a table "${op.name}"`);
         const refersTo = op.refersTo.startsWith('=') ? op.refersTo : '=' + op.refersTo;
         const sheet = op.sheet !== null && indexOf(op.sheet) >= 0 ? op.sheet : null;
         const list = ownNames();
@@ -295,6 +398,7 @@ export function applyOperations(
         if (renamed && names.some((n) => foldCase(n.name) === foldCase(op.newName))) {
           return skip(op, `there is already a name "${op.newName}"`);
         }
+        if (isTable(op.newName)) return skip(op, `there is a table "${op.newName}"`);
         const [old] = ownNames().splice(i, 1);
         if (renamed) {
           isFunction ??= functionTest(options.functions);
@@ -369,6 +473,9 @@ export function applyOperations(
     const rules = s.conditionalFormats ?? [];
     const rulesAfter = adjustRulesForStructureChange(rules, change, name);
     if (rulesAfter !== rules) setRules(s.id, rulesAfter);
+    const objects = objectsOf(s);
+    const objectsAfter = adjustSheetObjects(objects, change, name);
+    if (objectsAfter !== objects) setObjects(s.id, objectsAfter);
 
     // Formulas on other sheets, their rules and the defined names that refer to this sheet
     for (const other of [...sheets]) {
@@ -379,6 +486,7 @@ export function applyOperations(
       const otherRules = other.conditionalFormats ?? [];
       const after = mapRuleFormulas(otherRules, rewrite);
       if (after !== otherRules) setRules(other.id, after);
+      rewriteObjects(other, rewrite);
     }
     const nameOf = new Map(sheets.map((x) => [x.id, x.name]));
     const moveName = (n: WorkbookName) =>
@@ -422,6 +530,7 @@ export function applyOperations(
   for (const d of drafts.values()) {
     if (d.cells) d.sheet.cells = d.cells.toRecord();
   }
+  out.version = requiredVersion(sheets);
   if (names.length > 0) out.names = names;
   else delete out.names;
   return out;

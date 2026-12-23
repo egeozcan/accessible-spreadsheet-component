@@ -28,6 +28,10 @@ import {
   toNumber,
   toText,
 } from './values.js';
+import { type Registrar, MAX_ARRAY_CELLS, asArray, checkArraySize } from './arrays.js';
+
+// Moved to arrays.ts; kept here so existing imports keep working
+export { type Registrar, MAX_ARRAY_CELLS, asArray, checkArraySize };
 
 /**
  * Serial of the local wall-clock time: what NOW() gives unless the engine
@@ -46,39 +50,6 @@ function localNowSerial(): number {
 /** A captured argument error; the function rethrows it only if it uses the argument. */
 export class ArgumentError {
   constructor(readonly code: string) {}
-}
-
-/**
- * Registers built-ins. `kinds` has one letter per argument, the last one
- * repeating (or the group after `|` repeating):
- * `n` single value, blank as 0 · `t` single value, blank as "" ·
- * `v` single value, blank as undefined and errors as their code ·
- * `a` array or value as is (a blank cell as 0) · `b` like `a`, but a blank
- * cell stays undefined · `r` reference as is · `x` like `a`, but an
- * error in the argument is captured as an `ArgumentError` · `s` like `b`,
- * but reads references without filtered rows or nested SUBTOTAL cells.
- * Arrays given for `n`/`t`/`v` arguments call the function per element.
- */
-export interface Registrar {
-  def(
-    name: string,
-    kinds: string,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    fn: (ctx: FormulaContext, ...args: any[]) => unknown,
-    opts?: { arity?: [number, number]; volatile?: boolean }
-  ): void;
-  /**
-   * An aggregate: receives every value of its arguments in one list (arrays
-   * and nested arrays flattened, blanks dropped). `propagate` makes an error
-   * anywhere in the arguments the result.
-   *
-   * As in Excel, only direct arguments are coerced: of the values that come
-   * through a reference or an array, only numbers and errors reach `fn`
-   * (text such as `1.5`, or `1,5` in a tr workbook, and booleans in a range
-   * never count). `allValues` passes them all, for the functions that count
-   * text and booleans in ranges (the A-variants, COUNTA, CONCAT).
-   */
-  agg(name: string, fn: (values: unknown[]) => unknown, opts?: { propagate?: boolean; allValues?: boolean }): void;
 }
 
 /**
@@ -389,13 +360,6 @@ function toValueList(arg: unknown): unknown[] {
   return [arg];
 }
 
-/** Any value as a `RangeValue` (a scalar becomes 1×1). */
-export function asArray(arg: unknown): RangeValue {
-  if (arg instanceof RangeValue) return arg;
-  if (Array.isArray(arg)) return RangeValue.column(arg);
-  return new RangeValue([arg], 1, 1);
-}
-
 /**
  * Evaluate `(criteria_range, criteria)` pairs as used by SUMIFS/COUNTIFS/
  * AVERAGEIFS. Returns a mask of positions that satisfy every pair. Every
@@ -493,12 +457,6 @@ function parseLocalNumberText(text: string, locale: LocaleDefinition): number {
   }
   const num = Number(canonical.replace(/,/g, ''));
   return (negative !== (sign === '-') ? -1 : 1) * (percent ? num / 100 : num);
-}
-
-/** The most cells an array result may have; larger ones are #NUM!. Checked before allocating. */
-export const MAX_ARRAY_CELLS = 10_000_000;
-export function checkArraySize(rows: number, cols: number): void {
-  if (!(rows * cols <= MAX_ARRAY_CELLS)) throw new Error('#NUM!');
 }
 
 /** Numbers (or numeric strings) among flattened aggregate arguments; text and booleans are skipped. */

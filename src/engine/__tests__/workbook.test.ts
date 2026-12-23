@@ -152,7 +152,7 @@ describe('parseWorkbook', () => {
       ['meta that is a list', (wb) => (wb.meta = [1]), 'meta'],
       ['oversized meta', (wb) => (wb.sheets[0].meta = { blob: 'x'.repeat(70_000) }), 'sheets[0].meta'],
       ['meta with a cycle', (wb) => ((wb.meta = { a: {} }), (wb.meta.a.self = wb.meta)), 'meta'],
-      ['an unknown version', (wb) => (wb.version = 2), 'version'],
+      ['an unknown version', (wb) => (wb.version = 3), 'version'],
       ['version zero', (wb) => (wb.version = 0), 'version'],
       ['a version given as text', (wb) => (wb.version = '1'), 'version'],
     ])('refuses %s', (_label, edit, path) => {
@@ -199,6 +199,6 @@ describe('migrateWorkbook', () => {
   it('returns a version 1 workbook as it is and refuses newer ones', () => {
     const wb = minimal();
     expect(migrateWorkbook(wb)).toBe(wb);
-    expect(() => migrateWorkbook({ ...wb, version: 2 })).toThrow(/newer than this release reads/);
+    expect(() => migrateWorkbook({ ...wb, version: 3 })).toThrow(/newer than this release reads/);
   });
 });

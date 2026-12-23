@@ -8,7 +8,7 @@
  * The scanner is lenient and never throws, because half-typed and invalid
  * formulas are stored too.
  */
-import { ERROR_CODE_LIST, IDENT_RE } from '../engine/parser.js';
+import { ERROR_CODE_LIST, IDENT_RE, structEnd } from '../engine/parser.js';
 import { CANONICAL_FORMULA_SYNTAX, type FormulaSyntax, type LocaleDefinition } from '../locale/locale.js';
 
 /** Something in locale formula text that has no canonical meaning. */
@@ -56,6 +56,25 @@ function skipQuoted(text: string, start: number, quote: string): number {
   return i;
 }
 
+function convertStruct(text: string, from: FormulaSyntax, to: FormulaSyntax): string {
+  if (from.argSep === to.argSep) return text;
+  let out = '';
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "'") {
+      out += text.slice(i, i + 2);
+      i++;
+      continue;
+    }
+    if (ch === '[') depth++;
+    else if (ch === ']') depth--;
+    const between = ch === from.argSep && depth === 1 && /\]\s*$/.test(text.slice(0, i)) && /^\s*\[/.test(text.slice(i + 1));
+    out += between ? to.argSep : ch;
+  }
+  return out;
+}
+
 /**
  * Rewrite formula text from one syntax to the other. `problems`, when given,
  * collects the `from` decimal separators found outside numbers.
@@ -84,6 +103,16 @@ function convert(text: string, from: FormulaSyntax, to: FormulaSyntax, problems?
       i = end;
       // A quoted sheet name is followed by `!` and a reference; a string is a value
       afterOperand = ch === '"';
+      continue;
+    }
+
+    // The brackets of a structured reference: column names are never changed, only
+    // what separates one inner bracket from the next (`Sales[[#Headers],[Amount]]`)
+    const end = ch === '[' ? structEnd(text, i) : -1;
+    if (end > 0) {
+      out += convertStruct(text.slice(i, end), from, to);
+      i = end;
+      afterOperand = true;
       continue;
     }
 

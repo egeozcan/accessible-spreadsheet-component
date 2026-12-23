@@ -81,7 +81,7 @@ export function mapFormulaReferences(
 }
 
 /** The names a formula binds itself, with LET and LAMBDA (case folded). */
-function localNames(node: Node, out: Set<string> = new Set()): Set<string> {
+export function boundNames(node: Node, out: Set<string> = new Set()): Set<string> {
   switch (node.t) {
     case 'call': {
       const bound =
@@ -91,22 +91,22 @@ function localNames(node: Node, out: Set<string> = new Set()): Set<string> {
             ? node.args.slice(0, -1)
             : [];
       for (const arg of bound) if (arg?.t === 'name') out.add(foldCase(arg.name));
-      for (const arg of node.args) if (arg) localNames(arg, out);
+      for (const arg of node.args) if (arg) boundNames(arg, out);
       break;
     }
     case 'invoke':
-      localNames(node.callee, out);
-      for (const arg of node.args) if (arg) localNames(arg, out);
+      boundNames(node.callee, out);
+      for (const arg of node.args) if (arg) boundNames(arg, out);
       break;
     case 'unary':
-      localNames(node.x, out);
+      boundNames(node.x, out);
       break;
     case 'bin':
-      localNames(node.l, out);
-      localNames(node.r, out);
+      boundNames(node.l, out);
+      boundNames(node.r, out);
       break;
     case 'array':
-      for (const row of node.rows) for (const n of row) localNames(n, out);
+      for (const row of node.rows) for (const n of row) boundNames(n, out);
       break;
   }
   return out;
@@ -143,7 +143,7 @@ export function renameIsCaptured(
     if (!isFunction(functionKey(oldName)) && isFunction(functionKey(newName)) && uses.some((t) => t.type === 'FUNC')) {
       return true;
     }
-    const locals = localNames(parseFormula(body));
+    const locals = boundNames(parseFormula(body));
     return locals.has(foldCase(newName)) || locals.has(lower);
   } catch {
     return false;
@@ -177,7 +177,7 @@ export function renameNameInFormula(
   let locals: Set<string>;
   try {
     tokens = tokenizeFormula(body);
-    locals = localNames(parseFormula(body));
+    locals = boundNames(parseFormula(body));
   } catch {
     return formula;
   }

@@ -1,0 +1,71 @@
+/**
+ * Commands: what a user action on tables, pivot tables and charts is made
+ * of. A command doesn't hold what it writes; it works that out (`plan()`) on
+ * the workbook as it is when it is made, and again when it has to be made
+ * again (a co-editor changed something first). Names no feature.
+ */
+import type {
+  CellCoord,
+  CellFormat,
+  ConditionalFormatRule,
+  SelectionRange,
+  SheetChart,
+  SheetPivot,
+  SheetSparkline,
+  SheetTable,
+} from '../types.js';
+import type { Operation } from '../collab/operation-types.js';
+import type { StructureChange } from '../utils/references.js';
+
+/** A sheet's objects, each list in order of ids. Immutable: every change makes a new one. */
+export interface SheetObjects {
+  readonly tables: readonly SheetTable[];
+  readonly pivots: readonly SheetPivot[];
+  readonly charts: readonly SheetChart[];
+  readonly sparklines: readonly SheetSparkline[];
+}
+
+/** A sheet as commands and inverses read it: stored state, one thing at a time. */
+export interface SheetView {
+  readonly id: string;
+  readonly name: string;
+  readonly rows: number;
+  readonly cols: number;
+  /** A cell as stored; undefined when there is none (a spilled value is none) */
+  cell(key: string): { rawValue: string; format?: CellFormat } | undefined;
+  columnWidth(col: number): number | null;
+  frozen(): { rows: number; cols: number };
+  rules(): readonly ConditionalFormatRule[];
+  meta(): Record<string, unknown> | undefined;
+  objects(): SheetObjects;
+  /** The filter's range, or null without a filter */
+  filter(): SelectionRange | null;
+}
+
+/** The workbook as commands read it. */
+export interface WorkbookView {
+  sheet(id: string): SheetView | undefined;
+  sheets(): readonly SheetView[];
+  /** Whether a name is a defined name or a table's, ignoring case */
+  isNameTaken(name: string): boolean;
+  definedName(name: string): { name: string; refersTo: string; sheet: string | null } | undefined;
+  /** Whether a cell shows a value it doesn't store: it is in a formula's spill */
+  isSpill(sheet: string, cell: CellCoord): boolean;
+  /** What a cell shows: its value as text and its format */
+  shown(sheet: string, cell: CellCoord): { text: string; type: 'text' | 'number' | 'boolean' | 'error'; format?: CellFormat } | undefined;
+}
+
+export interface Command {
+  /** Id of the sheet it is about: undo shows it */
+  readonly sheet: string;
+  /**
+   * The cells it writes are extras (a calculated column's fill): those that
+   * are locked or refused by validation are left out. Otherwise one refused
+   * cell refuses the command.
+   */
+  readonly optionalCells?: boolean;
+  /** The operations it is made of on the workbook as it is now, or null when it no longer makes sense there */
+  plan(view: WorkbookView): Operation[] | null;
+  /** The command after rows or columns were inserted or deleted, when it holds cells of its own; null when they are gone */
+  follow?(sheet: string, change: StructureChange): Command | null;
+}

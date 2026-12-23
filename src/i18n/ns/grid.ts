@@ -151,6 +151,15 @@ export interface GridStrings {
   conflictStored: Message;
   nameAdded: Message;
   nameChanged: Message;
+  /** Refusal of a change of tables, pivot tables and charts */
+  cannotChangeObjects: Message;
+  /** A dialog takes a moment to load */
+  dialogLoading: Message;
+  /** A dialog could not be loaded */
+  dialogFailed: Message;
+  /** Name of the menu of things to insert (Alt+Shift+N) */
+  insertMenu: Message;
+  nameIsTable: Message;
   nameDeleted: Message;
   nameNotCells: Message;
   /** A reference or name typed in the Name Box points outside the sheet */
@@ -487,6 +496,11 @@ export const gridEn: GridStrings = {
   conflictStored: '{formula} (a conditional format, or a formula undo would bring back)',
   nameAdded: 'Name added: {name}',
   nameChanged: 'Name changed: {name}',
+  cannotChangeObjects: 'Cannot change tables, pivot tables or charts',
+  dialogLoading: 'Loading…',
+  dialogFailed: 'This could not be loaded. Try again',
+  insertMenu: 'Insert',
+  nameIsTable: '{name} is the name of a table',
   nameDeleted: 'Name deleted: {name}',
   nameNotCells: '{name} does not refer to cells',
   outsideSheet: '{name} is outside the sheet',
@@ -761,6 +775,11 @@ export const gridTr: GridStrings = {
   conflictStored: '{formula} (bir koşullu biçim ya da geri almanın geri getireceği bir formül)',
   nameAdded: 'Ad eklendi: {name}',
   nameChanged: 'Ad değiştirildi: {name}',
+  cannotChangeObjects: 'Tablolar, özet tablolar ve grafikler değiştirilemez',
+  dialogLoading: 'Yükleniyor…',
+  dialogFailed: 'Yüklenemedi. Yeniden deneyin',
+  insertMenu: 'Ekle',
+  nameIsTable: '{name} bir tablonun adı',
   nameDeleted: 'Ad silindi: {name}',
   nameNotCells: '{name} hücrelere başvurmuyor',
   outsideSheet: '{name} sayfanın dışında',

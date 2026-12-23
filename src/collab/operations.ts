@@ -17,12 +17,11 @@
  *
  * DOM-free: part of `y11n-spreadsheet/engine`.
  */
-import { type CellFormat, type ConditionalFormatRule, type SelectionRange, type SortDirection, parseKey } from '../types.js';
+import { type ConditionalFormatRule, type SheetTable, parseKey } from '../types.js';
 import { formatValidationProblems, hasOwn, jsonClone } from '../utils/json.js';
 import {
   DEFAULT_WORKBOOK_LIMITS,
   type Workbook,
-  type WorkbookCell,
   type WorkbookLimits,
   type WorkbookProblem,
   type WorkbookSheet,
@@ -34,8 +33,8 @@ import {
   own,
   workbookValidators,
 } from '../engine/workbook.js';
-import { FormulaEngine, isValidName } from '../engine/formula-engine.js';
-import { functionKey } from '../engine/parser.js';
+import { FormulaEngine } from '../engine/formula-engine.js';
+import { functionKey, isValidName } from '../engine/parser.js';
 import { foldCase } from '../engine/values.js';
 import { validateSheetName } from '../utils/sheet-names.js';
 import {
@@ -48,183 +47,29 @@ import {
 } from '../utils/references.js';
 import { adjustRulesForStructureChange, mapRuleFormulas } from '../utils/conditional-format.js';
 import { frozenAfterStructureChange } from '../utils/structure.js';
+import { findObject } from '../objects/collection.js';
+import type { SheetView } from '../objects/command.js';
+import { type NormalizeContext, isObjectId } from '../objects/kind.js';
+import { type SheetObject, isSharedKind, objectKind, objectsOf } from '../sheet-objects.js';
+import { type FormulaRewrite, formulaRewrite } from '../tables/operations.js';
+import type { FormulaCell } from '../tables/rewrite.js';
+import { isTableName } from '../tables/table.js';
+import {
+  type AddSheetOperation,
+  type CellWrite,
+  type LwwOperation,
+  type Operation,
+  type SetColumnWidthsOperation,
+  type RemovedTable,
+  type SetObjectOperation,
+  type SortOperation,
+  type StructureOperation,
+  type Transaction,
+  type TransactionSource,
+  isSequenced,
+} from './operation-types.js';
 
-// ─── Operations ─────────────────────────────────────────
-
-/**
- * One cell write. `value` (the canonical raw value; `''` empties the cell)
- * and `format` (the whole format; `null` removes it) are separate: a write
- * that leaves one out leaves that part of the cell as it is.
- */
-export interface CellWrite {
-  key: string;
-  value?: string;
-  format?: CellFormat | null;
-}
-
-/** Write cell values and/or formats. Last writer wins, per cell and field. */
-export interface SetCellsOperation {
-  type: 'setCells';
-  sheet: string;
-  cells: CellWrite[];
-}
-
-/** Set column widths in px; `null` puts a column back to the default width. */
-export interface SetColumnWidthsOperation {
-  type: 'setColumnWidths';
-  sheet: string;
-  columns: Array<{ col: number; width: number | null }>;
-}
-
-/** Set the frozen rows and columns. */
-export interface SetFrozenOperation {
-  type: 'setFrozen';
-  sheet: string;
-  rows: number;
-  cols: number;
-}
-
-/** Replace a sheet's conditional-format rules (in priority order). */
-export interface SetConditionalFormatsOperation {
-  type: 'setConditionalFormats';
-  sheet: string;
-  rules: ConditionalFormatRule[];
-}
-
-/** Replace a sheet's host data (`WorkbookSheet.meta`); `null` removes it. */
-export interface SetSheetMetaOperation {
-  type: 'setSheetMeta';
-  sheet: string;
-  meta: Record<string, unknown> | null;
-}
-
-/** Insert or delete rows or columns; formulas, names and rules everywhere follow the cells. */
-export interface StructureOperation extends StructureChange {
-  type: 'structure';
-  sheet: string;
-}
-
-/**
- * A sort, as the permutation it made (not the spec, whose outcome depends on
- * the locale's collator and the viewer's filter): the row `order[i]` moved to
- * `targets[i]`, columns `range.start.col` to `range.end.col`. `keys` and
- * `hasHeader` describe it.
- */
-export interface SortOperation {
-  type: 'sort';
-  sheet: string;
-  range: SelectionRange;
-  keys: Array<{ col: number; direction: SortDirection }>;
-  hasHeader: boolean;
-  /** The rows that were sorted, in ascending order (rows hidden by a filter stay out) */
-  targets: number[];
-  /** For each of `targets`, the row its content came from: a permutation of `targets` */
-  order: number[];
-}
-
-/** Add a sheet at `index` (clamped), with cells or none. */
-export interface AddSheetOperation {
-  type: 'addSheet';
-  sheet: string;
-  name: string;
-  index: number;
-  rows: number;
-  cols: number;
-  local?: true;
-  meta?: Record<string, unknown>;
-  cells?: Record<string, WorkbookCell>;
-}
-
-export interface RemoveSheetOperation {
-  type: 'removeSheet';
-  sheet: string;
-}
-
-/** Rename a sheet; formulas, names and rules that refer to it are rewritten. */
-export interface RenameSheetOperation {
-  type: 'renameSheet';
-  sheet: string;
-  name: string;
-}
-
-/** Move a sheet to `index` among the tabs (clamped). */
-export interface MoveSheetOperation {
-  type: 'moveSheet';
-  sheet: string;
-  index: number;
-}
-
-/** Define a name, or redefine one of the same name (ignoring case). */
-export interface SetNameOperation {
-  type: 'setName';
-  name: string;
-  refersTo: string;
-  /** Id of the sheet its unqualified references point to, or null */
-  sheet: string | null;
-}
-
-export interface RemoveNameOperation {
-  type: 'removeName';
-  name: string;
-}
-
-/** Rename a defined name; the formulas that use it are rewritten. */
-export interface RenameNameOperation {
-  type: 'renameName';
-  name: string;
-  newName: string;
-}
-
-export type LwwOperation =
-  | SetCellsOperation
-  | SetColumnWidthsOperation
-  | SetFrozenOperation
-  | SetConditionalFormatsOperation
-  | SetSheetMetaOperation;
-
-export type SequencedOperation =
-  | StructureOperation
-  | SortOperation
-  | AddSheetOperation
-  | RemoveSheetOperation
-  | RenameSheetOperation
-  | MoveSheetOperation
-  | SetNameOperation
-  | RemoveNameOperation
-  | RenameNameOperation;
-
-export type Operation = LwwOperation | SequencedOperation;
-
-export type TransactionSource = 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
-
-/** What one action did, as operations applied together. */
-export interface Transaction {
-  /** `clientId:n` */
-  id: string;
-  ops: Operation[];
-  /** Whether the server must order it at the head of its log: true when any op is sequenced */
-  sequenced: boolean;
-  source: TransactionSource;
-  /** False for a proposal not applied yet (sequenced actions in collaborative mode) */
-  applied: boolean;
-}
-
-const SEQUENCED_TYPES = new Set<string>([
-  'structure',
-  'sort',
-  'addSheet',
-  'removeSheet',
-  'renameSheet',
-  'moveSheet',
-  'setName',
-  'removeName',
-  'renameName',
-]);
-
-/** Whether an operation must be applied in sequence (it rewrites coordinates or formulas elsewhere). */
-export function isSequenced(op: Operation): op is SequencedOperation {
-  return SEQUENCED_TYPES.has(op.type);
-}
+export * from './operation-types.js';
 
 // ─── Parsing ────────────────────────────────────────────
 
@@ -322,10 +167,31 @@ export function parseOperations(json: unknown, limits: Partial<OperationLimits> 
     if (wrong) return problem(path, wrong), undefined;
     return value;
   };
-  const list = (value: unknown, path: string, max: number): unknown[] | undefined => {
+  const listOf = (value: unknown, path: string, max: number): unknown[] | undefined => {
     if (!Array.isArray(value) || value.length === 0) return problem(path, 'must be a list of at least one entry'), undefined;
     if (value.length > max) return problem(path, `must be at most ${max} entries`), undefined;
     return value;
+  };
+
+  const objectContext = (path: string): NormalizeContext => ({ path, rows: lim.rows, cols: lim.cols, formulaLength: lim.formulaLength, problem, check: v });
+  const objectId = (value: unknown, path: string): string | undefined =>
+    isObjectId(value) ? value : (problem(path, 'must be an id (1 to 64 letters, digits, _ or -)'), undefined);
+  const tableName = (value: unknown, path: string): string | undefined =>
+    isTableName(value) ? value : (problem(path, 'is not a valid name'), undefined);
+  const removed = (value: unknown, path: string): RemovedTable | undefined => {
+    if (!isObject(value)) return problem(path, 'must be an object'), undefined;
+    const name = tableName(own(value, 'name'), `${path}.name`);
+    const sheet = sheetName(own(value, 'sheetName'), `${path}.sheetName`);
+    const range = v.range(own(value, 'range'), `${path}.range`, lim.rows, lim.cols);
+    const totalsRow = own(value, 'totalsRow');
+    if (typeof totalsRow !== 'boolean') problem(`${path}.totalsRow`, 'must be true or false');
+    const columns = own(value, 'columns');
+    if (name === undefined || sheet === undefined || !range || typeof totalsRow !== 'boolean') return undefined;
+    if (range.end.row - range.start.row < (totalsRow ? 2 : 1)) return problem(`${path}.range`, 'must have a header row and at least one data row'), undefined;
+    if (!Array.isArray(columns) || columns.length !== range.end.col - range.start.col + 1) return problem(`${path}.columns`, 'must have a name per column'), undefined;
+    const names = columns.map((c, i) => v.text(c, `${path}.columns[${i}]`, lim.rawValueLength));
+    if (names.some((n) => n === undefined)) return undefined;
+    return { name, sheetName: sheet, range, totalsRow, columns: names as string[] };
   };
 
   const operation = (value: unknown, path: string): Operation | undefined => {
@@ -334,7 +200,7 @@ export function parseOperations(json: unknown, limits: Partial<OperationLimits> 
     switch (type) {
       case 'setCells': {
         const sheet = sheetId(value, path);
-        const cells = list(own(value, 'cells'), `${path}.cells`, lim.cellEntries);
+        const cells = listOf(own(value, 'cells'), `${path}.cells`, lim.cellEntries);
         if (!cells || !countCells(cells.length, `${path}.cells`)) return undefined;
         const seen = new Set<string>();
         const out: CellWrite[] = [];
@@ -367,7 +233,7 @@ export function parseOperations(json: unknown, limits: Partial<OperationLimits> 
       }
       case 'setColumnWidths': {
         const sheet = sheetId(value, path);
-        const columns = list(own(value, 'columns'), `${path}.columns`, lim.cols);
+        const columns = listOf(own(value, 'columns'), `${path}.columns`, lim.cols);
         if (!columns) return undefined;
         const seen = new Set<number>();
         const out: SetColumnWidthsOperation['columns'] = [];
@@ -435,9 +301,9 @@ export function parseOperations(json: unknown, limits: Partial<OperationLimits> 
         const range = v.range(own(value, 'range'), `${path}.range`, lim.rows, lim.cols);
         const hasHeader = own(value, 'hasHeader');
         if (typeof hasHeader !== 'boolean') problem(`${path}.hasHeader`, 'must be true or false');
-        const keys = list(own(value, 'keys'), `${path}.keys`, lim.cols);
-        const targets = list(own(value, 'targets'), `${path}.targets`, lim.rows);
-        const order = list(own(value, 'order'), `${path}.order`, lim.rows);
+        const keys = listOf(own(value, 'keys'), `${path}.keys`, lim.cols);
+        const targets = listOf(own(value, 'targets'), `${path}.targets`, lim.rows);
+        const order = listOf(own(value, 'order'), `${path}.order`, lim.rows);
         if (sheet === undefined || !range || typeof hasHeader !== 'boolean' || !keys || !targets || !order) return undefined;
         const outKeys: SortOperation['keys'] = [];
         let ok = true;
@@ -539,6 +405,51 @@ export function parseOperations(json: unknown, limits: Partial<OperationLimits> 
         const newName = definedName(own(value, 'newName'), `${path}.newName`);
         return name === undefined || newName === undefined ? undefined : { type, name, newName };
       }
+      case 'setTable': {
+        const sheet = sheetId(value, path);
+        const table = objectKind('tables').normalize(own(value, 'table'), objectContext(`${path}.table`));
+        return sheet === undefined || !table ? undefined : { type, sheet, table: table as SheetTable };
+      }
+      case 'removeTable': {
+        const sheet = sheetId(value, path);
+        const table = objectId(own(value, 'table'), `${path}.table`);
+        const was = removed(own(value, 'was'), `${path}.was`);
+        return sheet === undefined || table === undefined || !was ? undefined : { type, sheet, table, was };
+      }
+      case 'renameTable': {
+        const sheet = sheetId(value, path);
+        const table = objectId(own(value, 'table'), `${path}.table`);
+        const from = tableName(own(value, 'from'), `${path}.from`);
+        const to = tableName(own(value, 'to'), `${path}.to`);
+        if (sheet === undefined || table === undefined || from === undefined || to === undefined) return undefined;
+        return { type, sheet, table, from, to };
+      }
+      case 'renameTableColumn': {
+        const sheet = sheetId(value, path);
+        const table = objectId(own(value, 'table'), `${path}.table`);
+        const name = tableName(own(value, 'tableName'), `${path}.tableName`);
+        const column = integer(own(value, 'column'), `${path}.column`, 0, lim.cols - 1);
+        const from = v.text(own(value, 'from'), `${path}.from`, lim.rawValueLength);
+        const to = v.text(own(value, 'to'), `${path}.to`, lim.rawValueLength);
+        const range = v.range(own(value, 'range'), `${path}.range`, lim.rows, lim.cols);
+        if (to === '') return problem(`${path}.to`, 'must not be empty'), undefined;
+        if (sheet === undefined || table === undefined || name === undefined || !range || column === undefined || from === undefined || to === undefined) return undefined;
+        return { type, sheet, table, tableName: name, range, column, from, to };
+      }
+      case 'setObject': {
+        const sheet = sheetId(value, path);
+        const list = own(value, 'list');
+        if (!isSharedKind(list)) return problem(`${path}.list`, 'must be pivots, charts or sparklines'), undefined;
+        const object = objectKind(list).normalize(own(value, 'object'), objectContext(`${path}.object`));
+        return sheet === undefined || !object ? undefined : { type, sheet, list, object: object as SetObjectOperation['object'] };
+      }
+      case 'removeObject': {
+        const sheet = sheetId(value, path);
+        const list = own(value, 'list');
+        if (!isSharedKind(list)) return problem(`${path}.list`, 'must be pivots, charts or sparklines'), undefined;
+        const id = objectId(own(value, 'id'), `${path}.id`);
+        return sheet === undefined || id === undefined ? undefined : { type, sheet, list, id };
+      }
       default:
         return problem(`${path}.type`, 'is not a known operation'), undefined;
     }
@@ -584,13 +495,19 @@ export function functionTest(custom: Iterable<string> = []): (key: string) => bo
   return (key) => builtins.has(key) || extra.has(key);
 }
 
-/** Rewrite every formula an LWW operation holds (cell values, rule formulas). */
-function mapOperationFormulas(op: LwwOperation, rewrite: (formula: string) => string): LwwOperation {
+/**
+ * Rewrite every formula an LWW operation holds (cell values, rule and object
+ * formulas). `at` is the cell a formula is written for, when it has one.
+ */
+export function mapOperationFormulas(
+  op: LwwOperation,
+  rewrite: (formula: string, at?: { row: number; col: number }) => string
+): LwwOperation {
   if (op.type === 'setCells') {
     let changed = false;
     const cells = op.cells.map((write) => {
       if (write.value === undefined || !write.value.startsWith('=')) return write;
-      const value = rewrite(write.value);
+      const value = rewrite(write.value, parseKey(write.key));
       if (value === write.value) return write;
       changed = true;
       return { ...write, value };
@@ -598,8 +515,12 @@ function mapOperationFormulas(op: LwwOperation, rewrite: (formula: string) => st
     return changed ? { ...op, cells } : op;
   }
   if (op.type === 'setConditionalFormats') {
-    const rules = mapRuleFormulas(op.rules, rewrite);
-    return rules === op.rules ? op : { ...op, rules: [...rules] };
+    const rules = op.rules.map((rule) => mapRuleFormulas([rule], (f) => rewrite(f, rule.range.start))[0]);
+    return rules.every((rule, i) => rule === op.rules[i]) ? op : { ...op, rules };
+  }
+  if (op.type === 'setObject') {
+    const object = objectKind(op.list).mapFormulas(op.object, rewrite);
+    return object === op.object ? op : { ...op, object: object as SetObjectOperation['object'] };
   }
   return op;
 }
@@ -608,15 +529,15 @@ function mapOperationFormulas(op: LwwOperation, rewrite: (formula: string) => st
  * Move a last-writer-wins operation made before `over` so that it applies
  * after it, the way the grid moves what it already holds:
  *
- * - over `structure`: cells, columns and rules on that sheet move with their
+ * - over `structure`: cells, columns, rules and objects on that sheet move with their
  *   rows and columns, and formulas in written values (on any sheet) are
  *   rewritten like the stored ones; writes to deleted cells or columns are
  *   dropped, and the frozen counts follow the content;
  * - over `sort`: writes to sorted cells follow their row, formulas shifted by
  *   the rows they moved, as the sort shifts them;
  * - over `removeSheet`: an operation on that sheet is dropped;
- * - over `renameSheet` / `renameName`: formulas in written values and rules
- *   are rewritten;
+ * - over `renameSheet` / `renameName` and the table renames and removal:
+ *   formulas in written values, rules and objects are rewritten;
  * - over anything else: unchanged (sheets are named by id).
  *
  * @param context - Sheet names as they were before `over` (`transformContext(workbook)`)
@@ -638,6 +559,13 @@ export function transformOperation(op: LwwOperation, over: Operation, context: T
       const isFunction = functionTest(context.functions);
       return mapOperationFormulas(op, (f) => renameNameInFormula(f, over.name, over.newName, isFunction));
     }
+    case 'renameTable':
+    case 'renameTableColumn':
+    case 'removeTable': {
+      const sheetName = context.sheetName(op.sheet);
+      const rewrite = formulaRewrite(over, context.sheetName(over.sheet) ?? '');
+      return rewrite && sheetName !== undefined ? rewriteOperation(op, rewrite, sheetName) : op;
+    }
     case 'structure':
       return transformOverStructure(op, over, context);
     case 'sort':
@@ -645,6 +573,15 @@ export function transformOperation(op: LwwOperation, over: Operation, context: T
     default:
       return op;
   }
+}
+
+/** An operation with a workbook-wide rewrite applied to its formulas; `sheet` is the name of its sheet. */
+export function rewriteOperation(op: LwwOperation, by: FormulaRewrite, sheet: string): LwwOperation {
+  return mapOperationFormulas(op, (formula, at) => {
+    if (!by.mentions(formula)) return formula;
+    const cell: FormulaCell = { sheet, ...at };
+    return by.rewrite(formula, cell);
+  });
 }
 
 function transformOverStructure(op: LwwOperation, over: StructureOperation, context: TransformContext): LwwOperation | null {
@@ -689,7 +626,14 @@ function transformOverStructure(op: LwwOperation, over: StructureOperation, cont
       if (same) return { ...op, rules: [...adjustRulesForStructureChange(op.rules, change, formulaSheet)] };
       return mapOperationFormulas(op, rewrite);
     }
+    case 'setObject': {
+      if (!same) return mapOperationFormulas(op, rewrite);
+      const object = objectKind(op.list).adjust(op.object, change, formulaSheet ?? '');
+      if (!object) return { type: 'removeObject', sheet: op.sheet, list: op.list, id: op.object.id };
+      return object === op.object ? op : { ...op, object: object as SetObjectOperation['object'] };
+    }
     case 'setSheetMeta':
+    case 'removeObject':
       return op;
   }
 }
@@ -713,6 +657,22 @@ function transformOverSort(op: LwwOperation, over: SortOperation): LwwOperation 
 
 // ─── Inverting ──────────────────────────────────────────
 
+/** What the inverse of an operation is read from: a sheet's settings and cells, one at a time. */
+export type SheetReader = Pick<SheetView, 'id' | 'cell' | 'columnWidth' | 'frozen' | 'rules' | 'meta' | 'objects'>;
+
+/** A `SheetReader` over a stored sheet. */
+export function sheetReader(sheet: WorkbookSheet): SheetReader {
+  return {
+    id: sheet.id,
+    cell: (key) => (hasOwn(sheet.cells, key) ? sheet.cells[key] : undefined),
+    columnWidth: (col) => sheet.colWidths?.[String(col)] ?? null,
+    frozen: () => ({ rows: sheet.frozenRows ?? 0, cols: sheet.frozenCols ?? 0 }),
+    rules: () => sheet.conditionalFormats ?? [],
+    meta: () => sheet.meta,
+    objects: () => objectsOf(sheet),
+  };
+}
+
 /**
  * The operation that undoes a last-writer-wins operation: it writes back
  * what `op` overwrote, field by field (a write of only a value is undone by a
@@ -723,31 +683,40 @@ function transformOverSort(op: LwwOperation, over: SortOperation): LwwOperation 
  */
 export function invertOperation(op: LwwOperation, before: WorkbookSheet): LwwOperation {
   if (before.id !== op.sheet) throw new RangeError(`invertOperation: the operation is on sheet "${op.sheet}", not "${before.id}"`);
+  return readBack(op, sheetReader(before));
+}
+
+/** The operation that writes what the sheet holds now into every field `op` writes. */
+export function readBack(op: LwwOperation, sheet: SheetReader): LwwOperation {
   switch (op.type) {
     case 'setCells':
       return {
         type: 'setCells',
         sheet: op.sheet,
         cells: op.cells.map((write) => {
-          const old = hasOwn(before.cells, write.key) ? before.cells[write.key] : undefined;
+          const old = sheet.cell(write.key);
           const out: CellWrite = { key: write.key };
           if (write.value !== undefined) out.value = old?.rawValue ?? '';
-          if (write.format !== undefined) out.format = old?.format ? jsonClone(old.format) : null;
+          if (write.format !== undefined) out.format = old?.format && Object.keys(old.format).length > 0 ? jsonClone(old.format) : null;
           return out;
         }),
       };
     case 'setColumnWidths':
-      return {
-        type: 'setColumnWidths',
-        sheet: op.sheet,
-        columns: op.columns.map(({ col }) => ({ col, width: before.colWidths?.[String(col)] ?? null })),
-      };
+      return { type: 'setColumnWidths', sheet: op.sheet, columns: op.columns.map(({ col }) => ({ col, width: sheet.columnWidth(col) })) };
     case 'setFrozen':
-      return { type: 'setFrozen', sheet: op.sheet, rows: before.frozenRows ?? 0, cols: before.frozenCols ?? 0 };
+      return { type: 'setFrozen', sheet: op.sheet, ...sheet.frozen() };
     case 'setConditionalFormats':
-      return { type: 'setConditionalFormats', sheet: op.sheet, rules: jsonClone(before.conditionalFormats ?? []) };
-    case 'setSheetMeta':
-      return { type: 'setSheetMeta', sheet: op.sheet, meta: before.meta ? jsonClone(before.meta) : null };
+      return { type: 'setConditionalFormats', sheet: op.sheet, rules: jsonClone([...sheet.rules()]) };
+    case 'setSheetMeta': {
+      const meta = sheet.meta();
+      return { type: 'setSheetMeta', sheet: op.sheet, meta: meta ? jsonClone(meta) : null };
+    }
+    case 'setObject':
+    case 'removeObject': {
+      const id = op.type === 'setObject' ? op.object.id : op.id;
+      const old = findObject<SheetObject>(sheet.objects()[op.list], id);
+      if (!old) return { type: 'removeObject', sheet: op.sheet, list: op.list, id };
+      return { type: 'setObject', sheet: op.sheet, list: op.list, object: jsonClone(old) as SetObjectOperation['object'] };
+    }
   }
 }
-

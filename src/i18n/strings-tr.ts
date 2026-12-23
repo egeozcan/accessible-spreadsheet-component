@@ -9,6 +9,7 @@ import { sheetTabsTr } from './ns/sheetTabs.js';
 import { formulaBarTr } from './ns/formulaBar.js';
 import { sheetNamesTr } from './ns/sheetNames.js';
 import { collabTr } from './ns/collab.js';
+import { tablesTr } from './ns/tables.js';
 
 export const trStrings: SpreadsheetStrings = {
   grid: gridTr,
@@ -20,4 +21,5 @@ export const trStrings: SpreadsheetStrings = {
   formulaBar: formulaBarTr,
   sheetNames: sheetNamesTr,
   collab: collabTr,
+  tables: tablesTr,
 };

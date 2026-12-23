@@ -16,7 +16,7 @@ import {
   keepsEmptyCell,
   parseKey,
 } from '../types.js';
-import type { CellWrite } from '../collab/operations.js';
+import type { CellWrite } from '../collab/operation-types.js';
 import type { Localization } from '../i18n/messages.js';
 import { cloneCell, storedCell } from '../utils/cells.js';
 import { adjustRulesForStructureChange } from '../utils/conditional-format.js';

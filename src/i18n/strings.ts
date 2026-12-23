@@ -12,6 +12,7 @@ import type { SheetTabsStrings } from './ns/sheetTabs.js';
 import type { FormulaBarStrings } from './ns/formulaBar.js';
 import type { SheetNamesStrings } from './ns/sheetNames.js';
 import type { CollabStrings } from './ns/collab.js';
+import type { TablesStrings } from './ns/tables.js';
 
 export type {
   GridStrings,
@@ -23,6 +24,7 @@ export type {
   FormulaBarStrings,
   SheetNamesStrings,
   CollabStrings,
+  TablesStrings,
 };
 
 export interface SpreadsheetStrings {
@@ -44,6 +46,8 @@ export interface SpreadsheetStrings {
   sheetNames: SheetNamesStrings;
   /** Co-editors' changes, undo while others edit, the user's changes the server refused */
   collab: CollabStrings;
+  /** Tables: announcements, commands and their dialog */
+  tables: TablesStrings;
 }
 
 /** Messages to replace, by part: `{ grid: { editCommitted: 'Saved' } }`. */

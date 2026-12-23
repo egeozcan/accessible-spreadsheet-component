@@ -1,7 +1,7 @@
 /**
  * The operations that turn one workbook into another, as far as operations
  * can say it: cell values and formats, column widths, frozen panes,
- * conditional formats and meta of the sheets both have, and the defined
+ * conditional formats, tables and objects and meta of the sheets both have, and the defined
  * names. The grid uses it to make what it emits for a structure change or a
  * sort exact: it adds whatever `applyOperations()` would not get the same way
  * (an undone deletion brings back cells a replayed insertion cannot).
@@ -9,21 +9,14 @@
  * Not part of a workbook operations can change: sheets only one of them has,
  * sizes, read-only and unlocked flags, the filter, a local sheet's content.
  */
-import { type ConditionalFormatRule, parseKey } from '../types.js';
+import { type CellFormat, type ConditionalFormatRule, type SheetTable, parseKey } from '../types.js';
 import type { Workbook, WorkbookName } from '../engine/workbook.js';
 import { foldCase } from '../engine/values.js';
-import { hasOwn, jsonClone } from '../utils/json.js';
-import type { CellWrite, Operation } from './operations.js';
-
-function same(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  const ka = Object.keys(a).filter((k) => (a as Record<string, unknown>)[k] !== undefined);
-  const kb = Object.keys(b).filter((k) => (b as Record<string, unknown>)[k] !== undefined);
-  if (ka.length !== kb.length) return false;
-  return ka.every((k) => same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
-}
+import { hasOwn, jsonClone, jsonEqual as same } from '../utils/json.js';
+import { findObject } from '../objects/collection.js';
+import { OBJECT_KEYS, type SheetObject, type SheetObjects, isSharedKind, objectsOf } from '../sheet-objects.js';
+import { removedTable } from '../tables/operations.js';
+import type { CellWrite, Operation, SetObjectOperation } from './operation-types.js';
 
 /** Operations that make `from` like `to` (see the module comment); empty when nothing differs. */
 export function diffWorkbooks(from: Workbook, to: Workbook): Operation[] {
@@ -62,6 +55,7 @@ export function diffWorkbooks(from: Workbook, to: Workbook): Operation[] {
       if (!same(was.conditionalFormats ?? [], sheet.conditionalFormats ?? [])) {
         ops.push({ type: 'setConditionalFormats', sheet: sheet.id, rules: jsonClone(sheet.conditionalFormats ?? []) as ConditionalFormatRule[] });
       }
+      ops.push(...diffObjects(sheet.id, was.name, (key) => (hasOwn(was.cells, key) ? was.cells[key] : undefined), objectsOf(was), objectsOf(sheet)));
     }
     if (!same(was.meta, sheet.meta)) {
       ops.push({ type: 'setSheetMeta', sheet: sheet.id, meta: sheet.meta ? jsonClone(sheet.meta) : null });
@@ -69,6 +63,41 @@ export function diffWorkbooks(from: Workbook, to: Workbook): Operation[] {
   }
   ops.push(...diffNames(from.names ?? [], to.names ?? []));
   return ops;
+}
+
+/**
+ * The operations that make one sheet's tables and objects like others.
+ * Removals first: they free names and cells. `cell` reads the sheet as it is with `from`.
+ */
+export function diffObjects(
+  sheet: string,
+  sheetName: string,
+  cell: (key: string) => { rawValue: string; format?: CellFormat } | undefined,
+  from: SheetObjects,
+  to: SheetObjects
+): Operation[] {
+  const removals: Operation[] = [];
+  const sets: Operation[] = [];
+  for (const key of OBJECT_KEYS) {
+    const before: readonly SheetObject[] = from[key];
+    const after: readonly SheetObject[] = to[key];
+    if (before === after) continue;
+    for (const old of before) {
+      if (findObject(after, old.id)) continue;
+      if (isSharedKind(key)) removals.push({ type: 'removeObject', sheet, list: key, id: old.id });
+      else {
+        const was = removedTable(old as SheetTable, { name: sheetName, cell: (row, col) => cell(`${row}:${col}`) });
+        removals.push({ type: 'removeTable', sheet, table: old.id, was });
+      }
+    }
+    for (const object of after) {
+      if (same(findObject(before, object.id), object)) continue;
+      const copy = jsonClone(object);
+      if (isSharedKind(key)) sets.push({ type: 'setObject', sheet, list: key, object: copy as SetObjectOperation['object'] });
+      else sets.push({ type: 'setTable', sheet, table: copy as SheetTable });
+    }
+  }
+  return [...removals, ...sets];
 }
 
 /**
