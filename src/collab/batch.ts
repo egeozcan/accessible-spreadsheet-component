@@ -127,6 +127,8 @@ export function freshOperations(batch: OperationsBatch, view: WorkbookView): { o
   const first: Operation[] = [];
   const fields: LwwOperation[] = [];
   const stale: string[] = [];
+  // Rewrites formulas, so that one which reads as it should now may not afterwards
+  let rewrites = false;
   for (const op of batch.next) {
     if (op.type === 'setName' || op.type === 'removeName') {
       const now = view.definedName(op.name);
@@ -141,6 +143,7 @@ export function freshOperations(batch: OperationsBatch, view: WorkbookView): { o
     if (isTableOperation(op)) {
       const fresh = freshTableOperation(op, sheet, leftTables);
       if (fresh) first.push(fresh);
+      if (fresh && fresh.type !== 'setTable') rewrites = true;
       else stale.push(`t:${op.type === 'setTable' ? op.table.id : op.table}`);
       continue;
     }
@@ -148,8 +151,10 @@ export function freshOperations(batch: OperationsBatch, view: WorkbookView): { o
     for (const [f, single] of operationFields(op)) {
       const now = readBack(single, sheet);
       const left = leftFields.get(f);
-      if (left && !jsonEqual(now, left)) stale.push(f);
-      else if (!jsonEqual(now, single)) fields.push(single);
+      if (left && !jsonEqual(now, left)) {
+        // A field the step only keeps as it is loses nothing
+        if (!jsonEqual(left, single)) stale.push(f);
+      } else if (rewrites || !jsonEqual(now, single)) fields.push(single);
     }
   }
   return { ops: [...first, ...compactOperations(fields)], stale };

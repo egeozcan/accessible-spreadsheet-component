@@ -26,8 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The workbook format has a version 2, written only for a workbook with tables, pivot tables, charts or sparklines; others are stored as before. **2.2 and older refuse a version 2 workbook and the new operations** (they do not drop anything silently): when co-editing, upgrade the server first, then the clients.
 - Names of tables and defined names share one namespace.
-- The bundle is larger: `index.js` 144 kB (109 kB in 2.2) and `standalone.js` 313 kB (213 kB), gzipped. The dialogs and the drawing of charts are separate files that load when first used, except in `standalone.js`.
+- The bundle is larger: `index.js` 146 kB (109 kB in 2.2) and `standalone.js` 317 kB (213 kB), gzipped. The dialogs and the drawing of charts are separate files that load when first used, except in `standalone.js`.
+- `ERROR.TYPE` of an array gives the number for each of its values.
 - A right click, Shift+F10 or the Menu key on a cell of a table or pivot table opens their menu instead of the browser's (Shift with a right click still opens the browser's).
+
+### Fixed
+
+- Undoing the deletion of rows or columns gives back a deleted cell also when the cell that moved into its place had the same value. It was lost.
 
 ## [2.2.0] - 2026-12-04
 

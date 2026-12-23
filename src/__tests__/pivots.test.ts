@@ -142,6 +142,37 @@ describe('pivot tables in the grid', () => {
     expect(shown(el, '0:0')).toBe('#SPILL!');
   });
 
+  it('replaces one that is in the same cell', async () => {
+    const el = await orders();
+    const before = el.getWorkbook();
+    const cell = { row: 0, col: 5 };
+    el.insertPivotTable(MODEL, { cell });
+    el.insertPivotTable({ ...MODEL, columns: [] }, { cell, name: 'Second' });
+    expect(el.getWorkbook().sheets[0].pivots).toMatchObject([{ name: 'Second' }]);
+    while (el.canUndo && el.getWorkbook().sheets[0].pivots) el.undo();
+    expect(el.getWorkbook()).toEqual(before);
+  });
+
+  it('shows the rows behind a number when a label is an error', async () => {
+    const el = await orders();
+    await type(el, 3, 0, '=NA()');
+    const cell = { row: 0, col: 5 };
+    el.insertPivotTable({ source: 'Orders', rows: [{ field: 'Region' }], values: [{ field: 'Amount', summary: 'sum' }] }, { cell });
+    const main = el.activeSheet;
+    const labels = [1, 2, 3].map((r) => shown(el, `${r}:5`));
+    expect(labels).toEqual(['North', 'South', '#N/A']);
+    for (const [r, count] of [[1, 3], [3, 1]]) {
+      el.activeSheet = main;
+      await el.updateComplete;
+      await go(el, r, 6);
+      el.showPivotDetails();
+      await el.updateComplete;
+      expect(el.activeSheet).not.toBe(main);
+      expect(shown(el, `${count}:0`)).toBe(labels[r - 1]);
+      expect(shown(el, `${count + 1}:0`)).toBe('');
+    }
+  });
+
   it('says where one is in it', async () => {
     const el = await orders();
     el.insertPivotTable(MODEL);

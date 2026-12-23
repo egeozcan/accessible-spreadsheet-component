@@ -553,9 +553,9 @@ While the user works in a table:
 
 - Typing or pasting right below its last row, or right of its last column, makes the table grow. It takes on the formats, the formulas, and the conditional formats and sparklines of the last row. That is an undo step of its own, so undoing it keeps what was typed.
 - A formula entered in an otherwise empty column fills the column.
-- Changing a column's header renames the column in every formula that uses it. Names are always there and always different: an emptied header gets one (`Column3`), a repeated one a number (`Amount2`). (A header written by `setCell()` or another API call renames the column without rewriting formulas.)
+- Changing a column's header renames the column in every formula that uses it. Names are always there and always different: an emptied header gets one (`Column3`), a repeated one a number (`Amount2`). A column inserted into a table gets its header at once. (A header written by `setSheetData()` or another API call renames the column without rewriting formulas.)
 - Shift+F10, the Menu key or a right click on a cell of the table opens a menu with Add row, Totals row, Filter buttons, Table options and Convert to range. On other cells the browser's own menu opens; Shift with a right click always gives that one.
-- The totals row has a function per column (Sum, Average, Count, Count numbers, Max, Min, StdDev, Var), written as `SUBTOTAL`, so it counts only the rows a [filter](#filters) shows. Sorting never moves it.
+- The totals row has a function per column (Sum, Average, Count, Count numbers, Max, Min, StdDev, Var), written as `SUBTOTAL`, so it counts only the rows a [filter](#filters) shows. It is chosen in the table's dialog or in the menu of a cell of the totals row. Sorting never moves it.
 - A formula being written gets `Sales[Amount]` when the user points at all of a column's data, and `Sales[@Amount]` for a cell on the same row.
 - When the header row is scrolled out of view, the column letters show the column names.
 
@@ -1425,7 +1425,7 @@ In a chart:
 | Enter | Go to the cell behind the point |
 | T | Show the values as a table, and back |
 | Escape | Back to the grid |
-| Arrows after Move chart / Resize chart | Move by a cell / change the size; Enter keeps it, Escape puts it back |
+| Arrows after Move chart / Resize chart | Move by a cell / change the size; Enter or Space keeps it, Escape puts it back |
 
 During formula editing, arrow keys insert cell references instead of navigating. The mouse does the same where a reference fits, which is right after `=`, an operator, `(`, `,` or `:`: a click on a cell puts its reference into the formula, and a drag puts a range (`=SUM(` and a drag from A1 to B2 gives `=SUM(A1:B2`). Typing then goes on after the reference. Anywhere else in a formula, and in any other edit, a click on a cell commits the edit. To pick cells on another sheet, see [Multiple sheets](#multiple-sheets).
 
@@ -1494,8 +1494,8 @@ A **transaction** (`Transaction`) is what one action did: `{ id: 'clientId:n', o
 | `setColumnWidths { sheet, columns: [{ col, width \| null }] }` | `sort { sheet, range, keys, hasHeader, targets, order }`: the permutation the sort made (`order[i]` moved to `targets[i]`), not the spec, whose outcome depends on the locale and the viewer's filter |
 | `setFrozen { sheet, rows, cols }` | `addSheet { sheet, name, index, rows, cols, local?, meta?, cells? }`, `removeSheet { sheet }`, `renameSheet { sheet, name }`, `moveSheet { sheet, index }` |
 | `setConditionalFormats { sheet, rules }` | `setName { name, refersTo, sheet }` (sheet id or `null`), `removeName { name }`, `renameName { name, newName }` |
-| `setSheetMeta { sheet, meta \| null }` | `setTable { sheet, table }`, `removeTable { sheet, table, was }`, `renameTable { sheet, table, from, to }`, `renameTableColumn { sheet, table, tableName, col, from, to }` |
-| `setObject { sheet, kind, object }`, `removeObject { sheet, kind, id }`, with `kind` `pivots`, `charts` or `sparklines`: one object as a whole | |
+| `setSheetMeta { sheet, meta \| null }` | `setTable { sheet, table }`, `removeTable { sheet, table, was }`, `renameTable { sheet, table, from, to }`, `renameTableColumn { sheet, table, tableName, range, column, from, to }` (`column` counts from the table's first) |
+| `setObject { sheet, list, object }`, `removeObject { sheet, list, id }`, with `list` `pivots`, `charts` or `sparklines`: one object as a whole | |
 
 Release 2.3 added the operations for tables, pivot tables, charts and sparklines. 2.2 refuses a transaction that has one, so upgrade the server first and then the clients; `OPERATIONS_VERSION` (2) is there for a server to compare when a client connects.
 
@@ -1724,7 +1724,7 @@ mapFormulaReferences('=Data!A1+B2', (ref, text) => text.sheet + '$' + formatRefe
 
 ## Exports
 
-The package has four entries. `y11n-spreadsheet` registers the custom elements and exports everything. `y11n-spreadsheet/standalone` is the same as one file with Lit bundled into it, for a page that loads the grid lazily from a bundle with its own copy of Lit (a shared `lit` import there would make the bundler import the page's entry chunk a second time); it imports nothing, so it is about 200 KB gzipped. `y11n-spreadsheet/engine` exports only what works without a browser (no custom elements, no Lit, no DOM): the formula engine, `HeadlessWorkbook` and `renderWorkbook`, `parseWorkbook`, `migrateWorkbook`, `WorkbookError`, `DEFAULT_WORKBOOK_LIMITS`, `literalCell`, `displayText`, `plainNumber`, the [operations](#collaboration-operations) functions, the types and every helper below except `SelectionManager`, `ClipboardManager` and `findDataEdge`. See [Using the engine on a server](#using-the-engine-on-a-server). `y11n-spreadsheet/chart` is `<y11n-chart>` alone (see [Charts](#charts)). The main entry loads the dialogs for tables, pivot tables and charts, and the drawing of charts, when they are first used.
+The package has four entries. `y11n-spreadsheet` registers the custom elements and exports everything. `y11n-spreadsheet/standalone` is the same as one file with Lit bundled into it, for a page that loads the grid lazily from a bundle with its own copy of Lit (a shared `lit` import there would make the bundler import the page's entry chunk a second time); it imports nothing, so it is about 320 KB gzipped. `y11n-spreadsheet/engine` exports only what works without a browser (no custom elements, no Lit, no DOM): the formula engine, `HeadlessWorkbook` and `renderWorkbook`, `parseWorkbook`, `migrateWorkbook`, `WorkbookError`, `DEFAULT_WORKBOOK_LIMITS`, `literalCell`, `displayText`, `plainNumber`, the [operations](#collaboration-operations) functions, the types and every helper below except `SelectionManager`, `ClipboardManager` and `findDataEdge`. See [Using the engine on a server](#using-the-engine-on-a-server). `y11n-spreadsheet/chart` is `<y11n-chart>` alone (see [Charts](#charts)). The main entry loads the dialogs for tables, pivot tables and charts, and the drawing of charts, when they are first used.
 
 The package also exports internal modules if you need them standalone:
 

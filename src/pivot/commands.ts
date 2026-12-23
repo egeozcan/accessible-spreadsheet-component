@@ -17,10 +17,13 @@ export function putPivot(view: WorkbookView, sheetId: string, pivot: SheetPivot,
     plan(current) {
       const sheet = current.sheet(sheetId);
       if (!sheet || !PIVOTS.fit(pivot, sheet.rows, sheet.cols)) return null;
-      const known = findObject(sheet.objects().pivots, pivot.id);
-      if (!known && sheet.objects().pivots.length >= PIVOTS.limit) return null;
+      const { pivots } = sheet.objects();
+      // A cell has one pivot table: this one takes the place of another there
+      const replaced = pivots.filter((p) => p.id !== pivot.id && p.cell.row === pivot.cell.row && p.cell.col === pivot.cell.col);
+      if (!findObject(pivots, pivot.id) && pivots.length - replaced.length >= PIVOTS.limit) return null;
       const key = `${pivot.cell.row}:${pivot.cell.col}`;
-      const ops: Operation[] = [{ type: 'setObject', sheet: sheetId, list: 'pivots', object: pivot }];
+      const ops: Operation[] = replaced.map(({ id }) => ({ type: 'removeObject', sheet: sheetId, list: 'pivots', id }));
+      ops.push({ type: 'setObject', sheet: sheetId, list: 'pivots', object: pivot });
       if (sheet.cell(key)?.rawValue !== formula) ops.push({ type: 'setCells', sheet: sheetId, cells: [{ key, value: formula }] });
       return ops;
     },

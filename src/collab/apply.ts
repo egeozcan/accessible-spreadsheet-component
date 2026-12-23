@@ -26,7 +26,7 @@ import { filterAfterStructureChange, frozenAfterStructureChange, widthsAfterStru
 import { functionTest, type Operation, type SortOperation, type StructureOperation, type Transaction } from './operations.js';
 import { CellGrid, splitKey } from './cell-grid.js';
 import type { TableOperation } from './operation-types.js';
-import { withObject, withoutObject } from '../objects/collection.js';
+import { findObject, withObject, withoutObject } from '../objects/collection.js';
 import {
   type SheetObject,
   type SheetObjects,
@@ -37,7 +37,7 @@ import {
   storeObjects,
   withList,
 } from '../sheet-objects.js';
-import { type FormulaRewrite, applyTableOperation, filterOnTable } from '../tables/operations.js';
+import { type FormulaRewrite, applyTableOperation, filterOnTable, insertedHeaders } from '../tables/operations.js';
 import { sameTableName } from '../tables/table.js';
 
 export interface ApplyOptions {
@@ -201,6 +201,9 @@ export function applyOperations(
   const applyTable = (op: TableOperation): void => {
     const sheet = sheetOf(op, true);
     if (!sheet) return;
+    if (op.type === 'setTable' && sheets.some((s) => s.id !== sheet.id && findObject(s.tables ?? [], op.table.id))) {
+      return skip(op, `"${op.table.id}" is the id of a table on another sheet`);
+    }
     const cells = drafts.get(sheet.id)?.cells;
     const change = applyTableOperation(
       op,
@@ -476,6 +479,7 @@ export function applyOperations(
     const rulesAfter = adjustRulesForStructureChange(rules, change, name);
     if (rulesAfter !== rules) setRules(s.id, rulesAfter);
     if (objectsAfter !== objects) setObjects(s.id, objectsAfter);
+    for (const { row, col, rawValue } of insertedHeaders(objectsAfter.tables, change, (r, c) => grid.get(r, c))) grid.set(row, col, { rawValue });
 
     // Formulas on other sheets, their rules and the defined names that refer to this sheet
     for (const other of [...sheets]) {

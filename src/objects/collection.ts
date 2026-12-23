@@ -107,8 +107,3 @@ export function rangesOverlap(a: SelectionRange, b: SelectionRange): boolean {
 export function inRange(range: SelectionRange, row: number, col: number): boolean {
   return row >= range.start.row && row <= range.end.row && col >= range.start.col && col <= range.end.col;
 }
-
-/** Whether `inner` lies inside `outer`. */
-export function rangeContains(outer: SelectionRange, inner: SelectionRange): boolean {
-  return inRange(outer, inner.start.row, inner.start.col) && inRange(outer, inner.end.row, inner.end.col);
-}

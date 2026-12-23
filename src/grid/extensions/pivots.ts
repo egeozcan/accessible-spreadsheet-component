@@ -29,7 +29,7 @@ import { PIVOTS } from '../../pivot/pivot.js';
 import { type SourceLookup, rangeSource, sourceFinder, tableSource } from '../../pivot/source.js';
 import { headerAndData } from '../../tables/table.js';
 import { jsonEqual } from '../../utils/json.js';
-import type { CellDecoration, GridExtension, MenuEntry, ObjectsHost, Spoken, Step, UserEdit } from '../objects-host.js';
+import { type CellDecoration, type GridExtension, type MenuEntry, type ObjectsHost, type Spoken, type Step, type UserEdit, checkedObject } from '../objects-host.js';
 
 type Text = Exclude<keyof PivotStrings, 'areas' | 'groupings' | 'summaries' | 'summaryOf' | 'totals' | 'shares' | 'problems'>;
 
@@ -381,18 +381,24 @@ export class PivotsExtension implements GridExtension {
   insertFor(model: PivotModel, target: PivotTarget): { sheet: string; cell: CellCoord } {
     const { model: named, source, formula } = this._checked('insertPivotTable', model);
     const formats = this._formats(named, source);
+    const object = (cell: CellCoord, size: Pick<SheetView, 'rows' | 'cols'>): SheetPivot =>
+      checkedObject(
+        PIVOTS,
+        {
+          id: this._host.newId(),
+          name: target.name ?? this._nextName(),
+          cell,
+          valueFormats: target.valueFormats ?? formats.valueFormats,
+          labelFormats: formats.labelFormats,
+          style: target.style,
+        },
+        size,
+        'insertPivotTable'
+      );
     const put = (sheet: SheetView, cell: CellCoord) => {
-      const pivot: SheetPivot = {
-        id: this._host.newId(),
-        name: target.name ?? this._nextName(),
-        cell: { ...cell },
-        ...formats,
-        valueFormats: target.valueFormats ?? [...formats.valueFormats],
-        labelFormats: [...formats.labelFormats],
-        style: target.style ?? 'pivot',
-      };
+      const pivot = object(cell, sheet);
       if (!this._host.run(putPivot(this._host.view, sheet.id, pivot, formula), { source: 'programmatic' })) {
-        throw new RangeError(`insertPivotTable: ${coordToRef(cell)} is outside the sheet, or it has too many pivot tables`);
+        throw new RangeError(`insertPivotTable: the sheet "${sheet.name}" has as many pivot tables as it can have`);
       }
       return { sheet: sheet.name, cell: { ...cell } };
     };
@@ -401,6 +407,8 @@ export class PivotsExtension implements GridExtension {
       if (!sheet) throw new RangeError(`insertPivotTable: there is no sheet "${target.sheet}"`);
       return put(sheet, target.cell);
     }
+    // What is wrong is said before there is a sheet for it
+    object({ row: 0, col: 0 }, { rows: 1, cols: 1 });
     const size = this._sizeOf(formula);
     let placed: { sheet: string; cell: CellCoord } | null = null;
     this._host.addSheet({ name: this._t('sheetName'), ...withHeadroom(size) }, 'programmatic', (id) => {
@@ -413,7 +421,7 @@ export class PivotsExtension implements GridExtension {
     const info = this.at(sheet, cell);
     if (!info) return false;
     const { model: named, source, formula } = this._checked('updatePivotTable', model);
-    const pivot = this._changed(sheet, info, named, source, options);
+    const pivot = checkedObject(PIVOTS, this._changed(sheet, info, named, source, options), sheet, 'updatePivotTable');
     return this._host.run(putPivot(this._host.view, sheet.id, pivot, formula), { source: 'programmatic' });
   }
 

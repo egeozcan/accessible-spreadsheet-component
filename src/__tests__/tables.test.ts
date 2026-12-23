@@ -39,9 +39,9 @@ describe('tables in the grid', () => {
     expect(before.version).toBe(1);
     expect(el.getWorkbook().version).toBe(2);
     el.undo();
-    // Without the table its formulas have plain references, as after "Convert to range"
-    expect(raw(el, '8:0')).toBe('=SUM(Sheet1!$B$2:$B$4)');
-    expect(el.getWorkbook().version).toBe(1);
+    // The formula was there before the table: it is as it was typed, not converted as by "Convert to range"
+    expect(raw(el, '8:0')).toBe('=SUM(Sales[Amount])');
+    expect(el.getWorkbook()).toEqual(before);
   });
 
   it('can be made and unmade by undo and redo', async () => {

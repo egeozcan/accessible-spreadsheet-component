@@ -64,6 +64,8 @@ export interface Command {
    * cell refuses the command.
    */
   readonly optionalCells?: boolean;
+  /** It follows from something else the user did (a table grows): nothing is said when it turns out not to be needed */
+  readonly automatic?: boolean;
   /** The operations it is made of on the workbook as it is now, or null when it no longer makes sense there */
   plan(view: WorkbookView): Operation[] | null;
   /** The command after rows or columns were inserted or deleted, when it holds cells of its own; null when they are gone */

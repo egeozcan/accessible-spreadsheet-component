@@ -5,6 +5,7 @@
  * so a formula somebody changed is never taken for something it is not.
  */
 import { type Node, type RefInfo, parseFormula } from '../engine/parser.js';
+import { isErrorCode } from '../engine/values.js';
 import {
   type PivotField,
   type PivotFilter,
@@ -96,7 +97,12 @@ export function detailsFormula(model: PivotModel, source: PivotSource, groups: R
   const cells = (field: string) => source.reference(columnOf(source, field), false);
   const conditions = [
     ...(model.filters ?? []).map((f) => condition(f, cells(f.field))),
-    ...groups.map(({ field, label }) => `(${grouped(cells(field.field), field.by)}=${literal(label)})`),
+    // Rows whose label is an error are a group too, and equal to nothing
+    ...groups.map(({ field, label }) => {
+      const labels = grouped(cells(field.field), field.by);
+      const same = typeof label === 'string' && isErrorCode(label) ? `ERROR.TYPE(${labels})=ERROR.TYPE(${label})` : `${labels}=${literal(label)}`;
+      return `IFERROR(${same},FALSE)`;
+    }),
   ];
   const rows = conditions.length > 0 ? `FILTER(${source.whole('data')},${conditions.join('*')})` : source.whole('data');
   // A blank cell in an array would show as 0

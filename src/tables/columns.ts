@@ -37,9 +37,14 @@ export function columnNames(headers: ReadonlyArray<HeaderCell | undefined>): str
   const texts = headers.map(headerText);
   const taken = new Set<string>();
   const names = new Array<string>(texts.length);
+  // Where to go on numbering a name, so that a thousand equal headers don't each count from 2
+  const numbers = new Map<string, number>();
   const claim = (i: number, base: string) => {
+    const key = foldCase(base);
     let name = base;
-    for (let n = 2; taken.has(foldCase(name)); n++) name = `${base}${n}`;
+    let n = numbers.get(key) ?? 2;
+    while (taken.has(foldCase(name))) name = `${base}${n++}`;
+    numbers.set(key, n);
     taken.add(foldCase(name));
     names[i] = name;
   };

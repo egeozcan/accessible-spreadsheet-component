@@ -363,8 +363,11 @@ Each step ends green (typecheck, unit, build) and is its own commit.
 
 What came out different from the text above:
 
-- *Bundle*: over budget. gzip, before → after: `index.js` 109 → 144 kB with its shared chunk about unchanged (98 → 95 kB; messages, now in both languages for three more features, moved to a chunk of 42 kB), `standalone.js` 213 → 313 kB. The dialogs (1–6 kB each) and `<y11n-chart>` (7 kB) load when first used, as planned.
+- *Bundle*: over budget. gzip, before → after: `index.js` 109 → 146 kB with its shared chunk about unchanged (98 → 96 kB; messages, now in both languages for three more features, moved to a chunk of 42 kB), `standalone.js` 213 → 317 kB. The dialogs (1–6 kB each) and `<y11n-chart>` (7 kB) load when first used, as planned.
 - *Group headers* of `GROUPBY` and `PIVOTBY` could not be compared with Excel: the cases in `conformance/pivot.json` say `expected`.
+- *The grid* got about 1,050 lines more, not under 600. The features themselves are in extensions, but what every one of them needs (running, proposing and undoing commands, applying operations to the live sheets with the filter, the engine and the events, the dialog and menu host) uses so much of the grid's private state that it stayed there; `_applyTable()` and `_rewriteTableUses()` are the table logic left in it, around the pure `tables/operations.ts`. Taking that plumbing out behind an interface of its own is the next step for modularity.
+- *Inserted table columns* get their header text with the insertion, in the grid and in `applyOperations()`: a name worked out from a position would pass to another column with the next insertion.
+- *Undo of a new or renamed table* gives formulas that already used the name back as they were typed; only "Convert to range" turns them into plain references.
 - *A new header row, `field_headers` 3* is what the dialog writes, so a pivot table always shows its headings.
 
 ## 9. Not in this release

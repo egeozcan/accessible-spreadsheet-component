@@ -181,6 +181,28 @@ function grownRules(sheet: SheetView, table: SheetTable, last: number): Operatio
   return ops;
 }
 
+/**
+ * Make a table reach a cell below or beside it that was filled in. When it
+ * reaches it by the time this is made (a co-editor filled the same row),
+ * nothing is left to do.
+ */
+export function growTableTo(sheetId: string, tableId: string, to: CellCoord): Command {
+  return {
+    ...onTable(sheetId, tableId, (sheet, table, view) => {
+      const { start, end } = table.range;
+      if (to.row > end.row && table.totalsRow) return null;
+      return resizeOperations(view, sheet, table, { start, end: { row: Math.max(end.row, to.row), col: Math.max(end.col, to.col) } });
+    }),
+    automatic: true,
+    follow(sheet, change) {
+      if (sheet !== sheetId) return this;
+      const row = change.axis === 'row' ? shiftIndex(to.row, change) : to.row;
+      const col = change.axis === 'col' ? shiftIndex(to.col, change) : to.col;
+      return row === null || col === null ? null : growTableTo(sheetId, tableId, { row, col });
+    },
+  };
+}
+
 /** Give a table without a totals row more rows, or more columns on its right. */
 export function growTable(sheetId: string, tableId: string, by: { rows?: number; cols?: number }): Command {
   return onTable(sheetId, tableId, (sheet, table, view) => {
@@ -355,12 +377,16 @@ export function renameColumns(sheetId: string, tableId: string, names: ReadonlyA
     const changed = wanted.map((name, i) => name !== current[i]);
     // Columns that keep their name have the first right to it
     const target = [...current];
-    const taken = (name: string, i: number) => target.some((other, j) => j !== i && (!changed[j] || j < i) && same(other, name));
+    const claimed = new Set(current.filter((_, i) => !changed[i]).map(foldCase));
+    const numbers = new Map<string, number>();
     wanted.forEach((text, i) => {
       if (!changed[i]) return;
       const base = headerText({ rawValue: headerValue(text) }) || `Column${i + 1}`;
       let name = base;
-      for (let n = 2; taken(name, i); n++) name = `${base}${n}`;
+      let n = numbers.get(foldCase(base)) ?? 2;
+      while (claimed.has(foldCase(name))) name = `${base}${n++}`;
+      numbers.set(foldCase(base), n);
+      claimed.add(foldCase(name));
       target[i] = name;
     });
     const ops: RenameTableColumnOperation[] = [];

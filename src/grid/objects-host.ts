@@ -6,6 +6,9 @@
  */
 import type { TemplateResult } from 'lit';
 import type { CellCoord, CellData, SelectionRange, SheetTable } from '../types.js';
+import { MAX_FORMULA_LENGTH } from '../engine/parser.js';
+import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../engine/workbook.js';
+import type { ObjectKind } from '../objects/kind.js';
 import type { FormulaEngine } from '../engine/formula-engine.js';
 import type { Localization } from '../i18n/messages.js';
 import type { ChartCells } from '../charts/source.js';
@@ -103,6 +106,8 @@ export interface ObjectsHost {
   run(command: Command, options?: RunOptions): boolean;
   /** Fires a cancelable event; false when a listener refused */
   allowed(event: string, detail: unknown): boolean;
+  /** What would no longer mean the same if a table or name were renamed (a formula with a variable of that name), or undefined */
+  renameConflict(from: string, to: string): string | undefined;
   /** Whether objects can't be changed now (read-only, protected sheet), which has been said */
   refuse(): boolean;
   /** Insert rows or columns into the sheet shown as the user does; `done` once they are there */
@@ -245,4 +250,19 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
     layers: () => all.flatMap((e) => e.layer?.() ?? []),
     key: (e) => all.some((extension) => extension.key?.(e) === true),
   };
+}
+
+/** An object given through the API as it would be stored. Throws a `RangeError` that says what is wrong with it. */
+export function checkedObject<T extends { id: string }>(
+  kind: ObjectKind<T>,
+  input: unknown,
+  sheet: Pick<SheetView, 'rows' | 'cols'>,
+  method: string
+): T {
+  const problems: string[] = [];
+  const problem = (path: string, message: string) => void problems.push(`${path} ${message}`);
+  const check = workbookValidators(DEFAULT_WORKBOOK_LIMITS, problem);
+  const object = kind.normalize(input, { path: method, rows: sheet.rows, cols: sheet.cols, formulaLength: MAX_FORMULA_LENGTH, problem, check });
+  if (!object || problems.length > 0) throw new RangeError(problems[0] ?? `${method}: not valid`);
+  return object;
 }

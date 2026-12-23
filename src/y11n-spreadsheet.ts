@@ -208,7 +208,7 @@ import {
   writtenFields,
 } from './collab/batch.js';
 import type { RemoveObjectOperation, SetObjectOperation, TableOperation } from './collab/operation-types.js';
-import { withObject, withoutObject } from './objects/collection.js';
+import { findObject, withObject, withoutObject } from './objects/collection.js';
 import {
   NO_OBJECTS,
   type ObjectKey,
@@ -222,7 +222,7 @@ import {
   objectsOf,
   withList,
 } from './sheet-objects.js';
-import { type FormulaRewrite, applyTableOperation, filterOnTable, formulaRewrite, tableSheet } from './tables/operations.js';
+import { type FormulaRewrite, applyTableOperation, filterOnTable, formulaRewrite, insertedHeaders, tableSheet, usesNewNames } from './tables/operations.js';
 import type { FormulaCell } from './tables/rewrite.js';
 import {
   type StaleSummary,
@@ -2584,6 +2584,7 @@ export class Y11nSpreadsheet extends LitElement {
   private _emitProposal(intent: Intent): boolean {
     const ops = this._proposalOps(intent);
     if (!ops) {
+      if (intent.kind === 'command' && intent.run.command.automatic) return false;
       this._modeAnnouncement = this._tc('proposalDiscarded', { action: this._tc(intentAction(intent)) });
       return false;
     }
@@ -3682,7 +3683,7 @@ export class Y11nSpreadsheet extends LitElement {
    * rewrite: cells of all sheets, other names, conditional formats, and what
    * undo would write back. Undefined when the rename is safe.
    */
-  private _renameConflict(oldName: string, newName: string): string | undefined {
+  private _renameConflict(oldName: string, newName: string, history = true): string | undefined {
     const functions = new Set(this._formulaEngine.functionNames());
     const captured = (formula: string) => renameIsCaptured(formula, oldName, newName, (fn) => functions.has(fn));
     for (const sheet of this._sheets) {
@@ -3698,7 +3699,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._rewriteStoredFormulas((formula) => {
       if (stored === undefined && captured(formula)) stored = formula;
       return formula;
-    });
+    }, { history });
     return stored === undefined ? undefined : this._t('conflictStored', { formula: stored });
   }
 
@@ -4412,6 +4413,8 @@ export class Y11nSpreadsheet extends LitElement {
         return { sheet: grid._activeState.uid, range: grid._selection.range, active: grid._selection.activeCell };
       },
       newId: randomUuid,
+      // Renaming a table leaves the undo history as it is
+      renameConflict: (from, to) => grid._renameConflict(from, to, false),
       text: ({ row, col }) => grid._getCellDisplay(row, col),
       columns: (table) => grid._formulaEngine.findTable(table.name)?.columns ?? [],
       get viewport() {
@@ -4654,6 +4657,9 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _applyTable(state: SheetState, op: TableOperation, ctx: RemoteContext): void {
+    if (op.type === 'setTable' && this._sheets.some((s) => s !== state && findObject(s.objects.tables, op.table.id))) {
+      return ctx.skip(op, `"${op.table.id}" is the id of a table on another sheet`);
+    }
     const change = applyTableOperation(op, tableSheet(this._view.sheet(state.uid)!), (name) => this._view.isNameTaken(name));
     if (typeof change === 'string') return ctx.skip(op, change);
     // Formulas first: where they are in the table is where it was
@@ -4688,8 +4694,9 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Rewrite the formulas that use a table, everywhere. */
   private _rewriteTableUses(by: FormulaRewrite, op: TableOperation, source: ChangeSource): void {
-    // The history before a removal made here is reached only once the removal is undone
-    const history = source === 'remote' || op.type !== 'removeTable';
+    // What was recorded before a change made here is reached again only once that is undone, and what was undone
+    // only once it is redone: both are right as they are, also when another table has had the name
+    const history = source === 'remote';
     const rewrite = (formula: string, at: FormulaCell | null) => (by.mentions(formula) ? by.rewrite(formula, at) : formula);
     for (const sheet of this._sheets) {
       for (const [key, cell] of this._sheetCells(sheet)) {
@@ -4711,8 +4718,10 @@ export class Y11nSpreadsheet extends LitElement {
     const isLocal = (op: Operation) => 'sheet' in op && this._sheets.some((s) => s.uid === op.sheet && s.local);
     const removes = ops.some((op) => op.type === 'removeTable');
     // A table's removal rewrites formulas beyond it, and a local table's operations don't go out: both by comparison
-    const before = removes || ops.some((op) => isTableOperation(op) && isLocal(op)) ? this._comparableSnapshot() : null;
-    const undo = removes ? [] : invertOperations(ops, this._view);
+    // Formulas that had a name before a table or column got it: its undo would rewrite them with the others
+    const named = !removes && this._namedAlready(ops);
+    const before = removes || named || ops.some((op) => isTableOperation(op) && isLocal(op)) ? this._comparableSnapshot() : null;
+    let undo = removes ? [] : invertOperations(ops, this._view);
     const held: Event[] = [];
     this._heldEvents = held;
     try {
@@ -4723,13 +4732,31 @@ export class Y11nSpreadsheet extends LitElement {
     }
     const after = before && this._comparableSnapshot();
     const effects = after ? diffWorkbooks(before, after) : [];
-    record({ next: removes ? diffWorkbooks(after!, before!) : undo, left: [...ops, ...effects] });
+    let kept: Operation[] = [];
+    if (named) {
+      const undone = applyOperations(after!, { id: 'local:0', ops: undo, sequenced: true, source: 'undo', applied: true });
+      kept = diffWorkbooks(undone, before!).filter((op) => !isTableOperation(op));
+      undo = [...undo, ...kept];
+    }
+    record({ next: removes ? diffWorkbooks(after!, before!) : undo, left: [...ops, ...effects, ...kept] });
     if (emit) {
       const shared = ops.filter((op) => !isLocal(op));
       this._emit(shared.length === ops.length ? shared : [...shared, ...effects.filter((op) => !isLocal(op))], source, undo.filter((op) => !isLocal(op)));
     }
     for (const event of held) this.dispatchEvent(event);
     this.requestUpdate();
+  }
+
+  /** Whether formulas already use a name that operations give to a table or a column. */
+  private _namedAlready(ops: readonly Operation[]): boolean {
+    const uses = usesNewNames(ops, (id) => this._sheets.some((s) => findObject(s.objects.tables, id)));
+    if (!uses) return false;
+    for (const sheet of this._sheets) for (const cell of this._sheetCells(sheet).values()) if (uses(cell.rawValue)) return true;
+    if (this._formulaEngine.getNames().some((n) => uses(n.formula))) return true;
+    let found = false;
+    // Visits rules and objects without changing anything
+    this._rewriteStoredFormulas((formula) => ((found ||= uses(formula)), formula), { history: false });
+    return found;
   }
 
   /** The workbook with local sheets' cells, to compare two states of it. */
@@ -4791,6 +4818,8 @@ export class Y11nSpreadsheet extends LitElement {
       else this._pushHistory(recorded, this._generationOf(sheetId ?? this._activeSheetId));
       while (this._undoStack.length > this._maxHistory) this._undoStack.shift();
     });
+    // Nothing went out (a local sheet's): the number is the next transaction's
+    if (recorded && this._transactionCount === count) delete (recorded as CommandBatch).txId;
     if (batch) {
       this._restoreSelection(source === 'undo' ? batch.selectionBefore : batch.selectionAfter, undefined, !this._extensions.holdsFocus());
       const what = this._extensions.names(ops);
@@ -7347,6 +7376,18 @@ export class Y11nSpreadsheet extends LitElement {
       const range = filterOnTable(filter.range, objects.before.tables, objects.after.tables);
       if (range) batch.filter.after = { ...batch.filter.after, range };
     }
+    if (objects) {
+      const { cells } = batch.structure!;
+      const now = this._sheetCells(state);
+      const after = (row: number, col: number) => storedCell(now.get(cellKey(row, col - (col >= change.index ? change.count : 0))));
+      for (const { row, col, rawValue } of insertedHeaders(objects.after.tables, change, after)) {
+        const id = cellKey(row, col);
+        const cell: CellData = { rawValue, displayValue: '', type: 'text' };
+        const known = cells.find((c) => c.id === id);
+        if (known) known.after = cell;
+        else cells.push({ id, before: undefined, after: cell });
+      }
+    }
     return batch;
   }
 
@@ -7396,7 +7437,11 @@ export class Y11nSpreadsheet extends LitElement {
       const before = storedCell(data.get(id));
       const after = next.get(id);
       if (!before && !after) continue;
+      // What a deletion destroys is recorded also where what moves there is equal: undo has to put it back
+      const { row, col } = parseKey(id);
+      const destroyed = kind === 'delete' && shiftIndex(axis === 'row' ? row : col, change) === null;
       if (
+        !destroyed &&
         before &&
         after &&
         before.rawValue === after.rawValue &&
@@ -9543,14 +9588,14 @@ export class Y11nSpreadsheet extends LitElement {
     // Rules of other sheets and of this one
     for (const rules of structure.otherRules ?? []) {
       const sheet = this._sheets.find((s) => s.id === rules.sheetId);
-      if (!sheet || this._sheetRules(sheet) !== rules.after) continue;
+      if (!sheet || !conditionalRulesEqual(this._sheetRules(sheet), rules.after)) continue;
       const list = (freshStructure.otherRules ??= []);
       const entry = list.find((r) => r.sheetId === rules.sheetId);
       if (entry) entry.after = rules.before;
       else list.push({ sheetId: rules.sheetId, before: rules.after, after: rules.before });
       ops.push({ type: 'setConditionalFormats', sheet: sheet.uid, rules: rules.before.map(cloneConditionalRule) });
     }
-    if (batch.conditional && this._sheetRules(state) === batch.conditional.after) {
+    if (batch.conditional && conditionalRulesEqual(this._sheetRules(state), batch.conditional.after)) {
       fresh.conditional = { before: batch.conditional.after, after: batch.conditional.before };
       ops.push({ type: 'setConditionalFormats', sheet: state.uid, rules: batch.conditional.before.map(cloneConditionalRule) });
     }

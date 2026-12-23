@@ -28,20 +28,18 @@ import { type SourcedChart, sourceChart } from '../../charts/source.js';
 import { SPARKLINES } from '../../charts/sparkline.js';
 import { SPARK_BOX, sparkRange, sparkline } from '../../charts/spark-geometry.js';
 import { inlineStyle } from '../../directives/inline-style.js';
-import { MAX_FORMULA_LENGTH, parseFormula, sheetPrefix } from '../../engine/parser.js';
-import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../../engine/workbook.js';
+import { parseFormula, sheetPrefix } from '../../engine/parser.js';
 import type { MessageParams } from '../../i18n/messages.js';
 import type { ChartsStrings } from '../../i18n/ns/charts.js';
 import { findObject, inRange, rangesOverlap } from '../../objects/collection.js';
 import type { SheetView } from '../../objects/command.js';
-import type { ObjectKind } from '../../objects/kind.js';
 import type { Operation } from '../../collab/operation-types.js';
 import { filledBlock } from '../../objects/region.js';
 import { parseA1Range, rangeToA1 } from '../../utils/conditional-format.js';
 import { canonicalizeFormula, localizeFormula } from '../../utils/formula-locale.js';
 import { jsonClone, jsonEqual } from '../../utils/json.js';
 import { shiftFormulaReferences } from '../../utils/references.js';
-import type { CellDecoration, GridExtension, MenuEntry, ObjectsHost } from '../objects-host.js';
+import { type CellDecoration, type GridExtension, type MenuEntry, type ObjectsHost, checkedObject } from '../objects-host.js';
 
 type Text = Exclude<keyof ChartsStrings, 'types' | 'typesShort' | 'stackedTypes' | 'legends'>;
 type Action = BeforeChartChangeDetail['action'];
@@ -625,16 +623,6 @@ export class ChartsExtension implements GridExtension {
     return this._host.allowed('before-chart-change', { action, list, sheet: sheet.name, id } satisfies BeforeChartChangeDetail);
   }
 
-  /** A stored object from what an API call gave, checked as a loaded one is. */
-  private _checked<T extends { id: string }>(kind: ObjectKind<T>, input: unknown, sheet: SheetView, method: string): T {
-    const problems: string[] = [];
-    const problem = (path: string, message: string) => void problems.push(`${path} ${message}`);
-    const check = workbookValidators(DEFAULT_WORKBOOK_LIMITS, problem);
-    const object = kind.normalize(input, { path: method, rows: sheet.rows, cols: sheet.cols, formulaLength: MAX_FORMULA_LENGTH, problem, check });
-    if (!object || problems.length > 0) throw new RangeError(problems[0] ?? `${method}: not valid`);
-    return object;
-  }
-
   /** A source as typed, as it is stored: a formula in canonical syntax. Null when it can't be read. */
   private _sourceFrom(text: string): string | null {
     const typed = text.trim();
@@ -711,7 +699,7 @@ export class ChartsExtension implements GridExtension {
     const source = given === undefined ? this._around(sheet).source : `=${given.replace(/^=/, '')}`;
     const place = { ...(cell ? { ...DEFAULT_CHART_SIZE, dx: 0, dy: 0, ...cell } : this._placeFor(sheet, this._dataRange(sheet, source))) };
     const anchor = { ...place, width: width ?? place.width, height: height ?? place.height };
-    const chart = this._checked(CHARTS, { type: 'column', ...rest, id: this._host.newId(), source, anchor }, sheet, 'addChart');
+    const chart = checkedObject(CHARTS, { type: 'column', ...rest, id: this._host.newId(), source, anchor }, sheet, 'addChart');
     if (!this._host.run(addChart(this._host.view, sheet.id, chart), { source: 'programmatic' })) {
       throw new RangeError(`addChart: the sheet "${sheet.name}" has as many charts as it can have`);
     }
@@ -736,7 +724,7 @@ export class ChartsExtension implements GridExtension {
     const { sheet, chart } = found;
     const { source, cell, width, height, ...rest } = changes;
     const anchor = { ...chart.anchor, ...(cell ? { ...cell, dx: 0, dy: 0 } : {}), ...(width !== undefined ? { width } : {}), ...(height !== undefined ? { height } : {}) };
-    const next = this._checked(CHARTS, { ...chart, ...rest, ...(source !== undefined ? { source: `=${source.replace(/^=/, '')}` } : {}), anchor }, sheet, 'updateChart');
+    const next = checkedObject(CHARTS, { ...chart, ...rest, ...(source !== undefined ? { source: `=${source.replace(/^=/, '')}` } : {}), anchor }, sheet, 'updateChart');
     if (!jsonEqual(next, chart)) this._host.run(changeChart(sheet.id, id, () => next), { source: 'programmatic' });
     return true;
   }
@@ -833,7 +821,7 @@ export class ChartsExtension implements GridExtension {
     const kept = was && was.anchor.row === row && was.anchor.col === col ? { dx: was.anchor.dx, dy: was.anchor.dy } : { dx: 0, dy: 0 };
     let chart: SheetChart;
     try {
-      chart = this._checked(CHARTS, { ...rest, id: id ?? this._host.newId(), source: this._sourceFrom(source), anchor: { row, col, ...kept, width, height } }, sheet, 'chart');
+      chart = checkedObject(CHARTS, { ...rest, id: id ?? this._host.newId(), source: this._sourceFrom(source), anchor: { row, col, ...kept, width, height } }, sheet, 'chart');
     } catch {
       return this._t('notChanged');
     }
@@ -903,7 +891,7 @@ export class ChartsExtension implements GridExtension {
 
   addSparklines(sheet: SheetView, options: AddSparklinesOptions): string {
     const { sheet: _sheet, source, ...rest } = options;
-    const group = this._checked(SPARKLINES, { ...rest, id: this._host.newId(), source: `=${source.replace(/^=/, '')}` }, sheet, 'addSparklines');
+    const group = checkedObject(SPARKLINES, { ...rest, id: this._host.newId(), source: `=${source.replace(/^=/, '')}` }, sheet, 'addSparklines');
     if (!this._host.run(putSparklines(this._host.view, sheet.id, group, () => this._host.newId()), { source: 'programmatic' })) {
       throw new RangeError(`addSparklines: the sheet "${sheet.name}" has as many sparklines as it can have`);
     }
@@ -993,7 +981,7 @@ export class ChartsExtension implements GridExtension {
     if (!source) return { field: 'sparkline-source', text: this._t('sourceProblem') };
     let group: SheetSparkline;
     try {
-      group = this._checked(SPARKLINES, { ...draft, range, source, id: existing?.id ?? this._host.newId() }, sheet, 'sparklines');
+      group = checkedObject(SPARKLINES, { ...draft, range, source, id: existing?.id ?? this._host.newId() }, sheet, 'sparklines');
     } catch {
       return failed;
     }

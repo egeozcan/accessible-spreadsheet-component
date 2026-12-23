@@ -19,11 +19,13 @@ import { filledBlock } from '../../objects/region.js';
 import type { SheetView } from '../../objects/command.js';
 import { headerText, headerValue } from '../../tables/columns.js';
 import {
+  columnsOf,
   convertToRange,
   createTable,
   fillColumn,
   fillNewRows,
   growTable,
+  growTableTo,
   renameColumns,
   renameTable,
   resizeProblem,
@@ -36,14 +38,15 @@ import {
   totalsRowIsFree,
 } from '../../tables/commands.js';
 import { qualifyStructs } from '../../tables/rewrite.js';
-import { DEFAULT_TABLE_STYLE, dataRows, headerAndData, isTableName, nextTableName, rowPart } from '../../tables/table.js';
+import { columnIndex } from '../../tables/structured-refs.js';
+import { DEFAULT_TABLE_STYLE, TABLES, dataRows, headerAndData, isTableName, nextTableName, rowPart } from '../../tables/table.js';
 import { TABLE_TOTALS, type TableTotal, totalOf } from '../../tables/totals.js';
 import { rangeToA1 } from '../../utils/conditional-format.js';
 import { jsonClone } from '../../utils/json.js';
 import { listItemsOf } from '../../utils/list.js';
 import type { Operation } from '../../collab/operation-types.js';
 import type { StructureChange } from '../../utils/references.js';
-import type { CellDecoration, GridExtension, MenuEntry, ObjectsHost, Step, UserEdit } from '../objects-host.js';
+import { type CellDecoration, type GridExtension, type MenuEntry, type ObjectsHost, type Step, type UserEdit, checkedObject } from '../objects-host.js';
 
 type Text = Exclude<keyof TablesStrings, 'styles' | 'totalNames' | 'problems'>;
 
@@ -230,7 +233,7 @@ export class TablesExtension implements GridExtension {
       if (rows + cols === 0 || !this._allowed('grow', table)) continue;
       const announce =
         rows > 0 ? this._t('grewRows', { name: table.name, count: rows }) : this._t('grewColumns', { name: table.name, count: cols });
-      steps.push({ command: growTable(sheet.id, table.id, { rows, cols }), announce });
+      steps.push({ command: growTableTo(sheet.id, table.id, { row: end.row + rows, col: end.col + cols }), announce });
       this._addFill(steps, edit, sheet, { ...table, range: { start, end: { row: end.row + rows, col: end.col + cols } } });
     }
     if (steps.length === 0) for (const table of tables) this._addFill(steps, edit, sheet, table);
@@ -363,36 +366,48 @@ export class TablesExtension implements GridExtension {
   }
 
   /** Make a table for the host. Returns its id. */
-  add(sheet: SheetView, range: SelectionRange, options: AddTableOptions): string {
+  add(sheet: SheetView, given: SelectionRange, options: AddTableOptions): string {
+    const table = checkedObject(
+      TABLES,
+      { id: this._host.newId(), name: options.name ?? this._nextName(), range: given, totalsRow: false, style: { ...DEFAULT_TABLE_STYLE, ...options.style } },
+      sheet,
+      'addTable'
+    );
+    const { range } = table;
     const problem = tableRangeProblem(this._host.view, sheet.id, range);
     if (problem) throw new RangeError(`addTable: ${rangeToA1(range)} can't be a table (${problem})`);
-    if (options.name !== undefined && !isTableName(options.name)) throw new RangeError(`addTable: "${options.name}" is not a valid name`);
     if (options.name !== undefined && this._host.view.isNameTaken(options.name)) throw new RangeError(`addTable: the name "${options.name}" is taken`);
-    const table: SheetTable = {
-      id: this._host.newId(),
-      name: options.name ?? this._nextName(),
-      range,
-      totalsRow: false,
-      style: { ...DEFAULT_TABLE_STYLE, ...options.style },
-    };
     this._host.run(createTable(sheet.id, table), { source: 'programmatic' });
     return table.id;
   }
 
   /** Change a table for the host. */
-  update(id: string, changes: TableChanges): boolean {
+  update(id: string, given: TableChanges): boolean {
     const found = this._find(id);
     if (!found) return false;
     const { sheet, table } = found;
+    const checked = checkedObject(
+      TABLES,
+      { ...table, name: given.name ?? table.name, range: given.range ?? table.range, style: { ...table.style, ...given.style } },
+      sheet,
+      'updateTable'
+    );
+    const changes: TableChanges = { ...given, style: checked.style, range: given.range && checked.range };
     if (changes.name !== undefined && changes.name !== table.name) {
-      if (!isTableName(changes.name)) throw new RangeError(`updateTable: "${changes.name}" is not a valid name`);
       if (changes.name.toLowerCase() !== table.name.toLowerCase() && this._host.view.isNameTaken(changes.name)) {
         throw new RangeError(`updateTable: the name "${changes.name}" is taken`);
+      }
+      if (this._host.renameConflict(table.name, changes.name)) {
+        throw new RangeError(`updateTable: a formula that uses "${table.name}" has a variable "${changes.name}"`);
       }
     }
     if (changes.range) {
       const problem = resizeProblem(this._host.view, sheet.id, table, changes.range);
       if (problem) throw new RangeError(`updateTable: ${rangeToA1(changes.range)} can't be the table's range (${problem})`);
+    }
+    for (const [column, total] of Object.entries(changes.totals ?? {})) {
+      if (!TABLE_TOTALS.includes(total)) throw new RangeError(`updateTable: "${String(total)}" is not one of ${TABLE_TOTALS.join(', ')}`);
+      if (columnIndex(columnsOf(sheet, checked), column) < 0) throw new RangeError(`updateTable: the table has no column "${column}"`);
     }
     for (const { command } of this._changes(sheet.id, table, changes)) this._host.run(command, { source: 'programmatic' });
     return true;
@@ -545,7 +560,9 @@ export class TablesExtension implements GridExtension {
   private _nameProblem(name: string, previous: string | null): string | null {
     if (!isTableName(name)) return this._t('badName');
     const own = previous !== null && previous.toLowerCase() === name.toLowerCase();
-    return !own && this._host.view.isNameTaken(name) ? this._t('nameTaken', { name }) : null;
+    if (!own && this._host.view.isNameTaken(name)) return this._t('nameTaken', { name });
+    const conflict = previous !== null && previous !== name && this._host.renameConflict(previous, name);
+    return conflict ? this._t('nameConflict', { conflict }) : null;
   }
 
   private _wrong(name: string | null, range: keyof TablesStrings['problems'] | null): FormProblem | null {

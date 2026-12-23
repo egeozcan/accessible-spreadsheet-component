@@ -85,6 +85,8 @@ export interface TablesStrings {
   /** Problems with what was typed */
   badName: Message;
   nameTaken: Message;
+  /** `{conflict}` is what `conflictFormula` and the like of the grid's strings say */
+  nameConflict: Message;
   badRange: Message;
   problems: Record<'outside' | 'tooSmall' | 'overlap' | 'spill' | 'tooMany' | 'headerRow' | 'totalsRow', Message>;
 }
@@ -166,6 +168,7 @@ export const tablesEn: TablesStrings = {
   close: 'Close',
   badName: 'Start with a letter or _, then letters, digits, _ and . only; not a cell reference such as A1',
   nameTaken: '{name} is already used',
+  nameConflict: 'With this name, {conflict} would no longer mean the same',
   badRange: 'Type a range of cells, like A1:D20',
   problems: {
     outside: 'These cells are not on the sheet',
@@ -255,6 +258,7 @@ export const tablesTr: TablesStrings = {
   close: 'Kapat',
   badName: 'Bir harf ya da _ ile başlayın, ardından yalnızca harf, rakam, _ ve . kullanın; A1 gibi bir hücre başvurusu olamaz',
   nameTaken: '{name} zaten kullanılıyor',
+  nameConflict: 'Bu adla {conflict} artık aynı anlama gelmezdi',
   badRange: 'A1:D20 gibi bir hücre aralığı yazın',
   problems: {
     outside: 'Bu hücreler sayfada değil',

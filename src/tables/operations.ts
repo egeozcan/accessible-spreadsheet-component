@@ -5,7 +5,7 @@
  * and the formula rewrite, and carries them out on its own data.
  */
 import type { SelectionRange, SheetTable } from '../types.js';
-import type { RemovedTable, TableOperation } from '../collab/operation-types.js';
+import type { Operation, RemovedTable, TableOperation } from '../collab/operation-types.js';
 import { foldCase } from '../engine/values.js';
 import { findObject, inRange, moveRange, rangesOverlap, sameRange, withObject, withoutObject } from '../objects/collection.js';
 import type { SheetView } from '../objects/command.js';
@@ -64,6 +64,28 @@ export function tableColumns(table: Pick<SheetTable, 'range'>, cell: TableSheet[
   return columnNames(headers);
 }
 
+/**
+ * The headers of columns that were inserted into tables, to be written with
+ * the insertion: a name worked out from where the column is would pass to
+ * another column with the next insertion. `cell` reads the sheet as it is
+ * after the change.
+ */
+export function insertedHeaders(
+  tables: readonly SheetTable[],
+  change: StructureChange,
+  cell: TableSheet['cell']
+): Array<{ row: number; col: number; rawValue: string }> {
+  if (change.axis !== 'col' || change.kind !== 'insert') return [];
+  const [first, last] = [change.index, change.index + change.count - 1];
+  return tables.flatMap(({ range }) => {
+    const { start, end } = range;
+    if (first <= start.col || last >= end.col) return [];
+    const inserted = (col: number) => col >= first && col <= last;
+    const names = tableColumns({ range }, (row, col) => (inserted(col) ? undefined : cell(row, col)));
+    return names.flatMap((name, i) => (inserted(start.col + i) ? [{ row: start.row, col: start.col + i, rawValue: headerValue(name) }] : []));
+  });
+}
+
 /** What `removeTable` has to say about a table. */
 export function removedTable(table: SheetTable, sheet: Pick<TableSheet, 'name' | 'cell'>): RemovedTable {
   const { name, range, totalsRow } = table;
@@ -100,6 +122,31 @@ export function formulaRewrite(op: TableOperation, sheetName: string): FormulaRe
     case 'removeTable':
       return { mentions: using(op.was.name), rewrite: (formula, at) => structsToReferences(formula, op.was, at) };
   }
+}
+
+/**
+ * Finds the formulas that may use a name operations are about to give to a
+ * table or a column; null when they give none. `known` tells the tables
+ * there are.
+ */
+export function usesNewNames(ops: readonly Operation[], known: (id: string) => boolean): ((formula: string) => boolean) | null {
+  const tables: string[] = [];
+  const columns: string[] = [];
+  let creates = false;
+  for (const op of ops) {
+    if (op.type === 'setTable' && !known(op.table.id)) {
+      creates = true;
+      tables.push(foldCase(op.table.name));
+    } else if (op.type === 'renameTable') tables.push(foldCase(op.to));
+    else if (op.type === 'renameTableColumn') columns.push(foldCase(op.to));
+  }
+  if (tables.length + columns.length === 0) return null;
+  return (formula) => {
+    if (!formula.startsWith('=')) return false;
+    const text = foldCase(formula);
+    // In a new table also what names a column of whatever table it is in: `=[@Amount]`
+    return tables.some((name) => text.includes(name)) || (text.includes('[') && (creates || columns.some((name) => text.includes(name))));
+  };
 }
 
 /**

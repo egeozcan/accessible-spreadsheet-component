@@ -472,9 +472,7 @@ describe('the round trip with tables', () => {
     expect(a.getTables('Towns')).toEqual([]);
     for (let i = 0; i < steps; i++) expect(internals(a)._redo()).toBe(true);
     await roundTrip(a, b, log, false);
-    // Undoing the table's creation gave the formula written before it plain references
-    const plain = (w: Workbook) => JSON.stringify(withoutFilters(w)).replace(/"8:0":\{"rawValue":"[^"]*"\}/, '');
-    expect(plain(a.getWorkbook())).toEqual(plain(after));
+    expect(withoutFilters(a.getWorkbook())).toEqual(withoutFilters(after));
     expect(b.canUndo).toBe(false);
   });
 });
