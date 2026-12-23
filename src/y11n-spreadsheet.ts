@@ -222,7 +222,7 @@ import {
   objectsOf,
   withList,
 } from './sheet-objects.js';
-import { type FormulaRewrite, applyTableOperation, filterOnTable, formulaRewrite, insertedHeaders, tableSheet, usesNewNames } from './tables/operations.js';
+import { type FormulaRewrite, applyTableOperation, filterOnTable, formulaRewrite, insertedHeaders, tableSheet, usesNamesOf } from './tables/operations.js';
 import type { FormulaCell } from './tables/rewrite.js';
 import {
   type StaleSummary,
@@ -4138,7 +4138,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _rewriteStoredFormulas(
     rewrite: (formula: string, at: FormulaCell | null) => string,
-    { history = true, by }: { history?: boolean; by?: TableOperation } = {}
+    { history = true, by }: { history?: boolean | readonly CommandBatch[]; by?: TableOperation } = {}
   ): void {
     const cellAt = (sheet: string, id: string): FormulaCell => ({ sheet, ...parseKey(id) });
     const rewriteCell = (cell: CellData | undefined, at: FormulaCell) => {
@@ -4158,7 +4158,8 @@ export class Y11nSpreadsheet extends LitElement {
     };
     const rewriteObjects = (objects: SheetObjects, sheet: string) => mapSheetObjectFormulas(objects, (f, at) => rewrite(f, { sheet, ...at }));
     const nameOf = (id: number | undefined) => this._sheets.find((s) => s.id === id)?.name ?? '';
-    for (const batch of history ? this._recordedBatches() : []) {
+    const only = typeof history === 'object';
+    for (const batch of only ? history : history ? this._recordedBatches() : []) {
       const own = nameOf(batch.sheetId);
       for (const delta of batch.deltas) {
         const at = cellAt(own, delta.id);
@@ -4194,6 +4195,7 @@ export class Y11nSpreadsheet extends LitElement {
       }
       if (batch.commands) batch.commands = rewriteBatch(batch.commands, rewrite, this._sheetNames, by);
     }
+    if (only) return;
     for (const sheet of this._sheets) {
       const rules = rewriteRules(this._sheetRules(sheet), sheet.name);
       if (rules !== this._sheetRules(sheet)) this._setSheetRules(sheet, rules);
@@ -4717,9 +4719,9 @@ export class Y11nSpreadsheet extends LitElement {
   private _runOperations(ops: Operation[], source: CommandSource, emit: boolean, record: (step: OperationsBatch) => void): void {
     const isLocal = (op: Operation) => 'sheet' in op && this._sheets.some((s) => s.uid === op.sheet && s.local);
     const removes = ops.some((op) => op.type === 'removeTable');
-    // A table's removal rewrites formulas beyond it, and a local table's operations don't go out: both by comparison
-    // Formulas that had a name before a table or column got it: its undo would rewrite them with the others
-    const named = !removes && this._namedAlready(ops);
+    // By comparison: a removal, which rewrites formulas beyond the table; names, whose undo by renaming back would
+    // change formulas that were typed otherwise; and what is on a local sheet, since its operations don't go out
+    const named = !removes && this._renamesFormulas(ops);
     const before = removes || named || ops.some((op) => isTableOperation(op) && isLocal(op)) ? this._comparableSnapshot() : null;
     let undo = removes ? [] : invertOperations(ops, this._view);
     const held: Event[] = [];
@@ -4738,7 +4740,9 @@ export class Y11nSpreadsheet extends LitElement {
       kept = diffWorkbooks(undone, before!).filter((op) => !isTableOperation(op));
       undo = [...undo, ...kept];
     }
-    record({ next: removes ? diffWorkbooks(after!, before!) : undo, left: [...ops, ...effects, ...kept] });
+    // Of a field in several the last one counts: what the step leaves there. `kept` also has fields the step does
+    // not change but its undo would, which are left as they were
+    record({ next: removes ? diffWorkbooks(after!, before!) : undo, left: [...kept, ...ops, ...effects] });
     if (emit) {
       const shared = ops.filter((op) => !isLocal(op));
       this._emit(shared.length === ops.length ? shared : [...shared, ...effects.filter((op) => !isLocal(op))], source, undo.filter((op) => !isLocal(op)));
@@ -4747,9 +4751,9 @@ export class Y11nSpreadsheet extends LitElement {
     this.requestUpdate();
   }
 
-  /** Whether formulas already use a name that operations give to a table or a column. */
-  private _namedAlready(ops: readonly Operation[]): boolean {
-    const uses = usesNewNames(ops, (id) => this._sheets.some((s) => findObject(s.objects.tables, id)));
+  /** Whether formulas use a name that operations give to a table or a column, or take from it. */
+  private _renamesFormulas(ops: readonly Operation[]): boolean {
+    const uses = usesNamesOf(ops, (id) => this._sheets.some((s) => findObject(s.objects.tables, id)));
     if (!uses) return false;
     for (const sheet of this._sheets) for (const cell of this._sheetCells(sheet).values()) if (uses(cell.rawValue)) return true;
     if (this._formulaEngine.getNames().some((n) => uses(n.formula))) return true;
@@ -4842,7 +4846,32 @@ export class Y11nSpreadsheet extends LitElement {
     };
     const made = this._runCommand(run);
     if (stale.cells > 0 || !made) this._modeAnnouncement = this._staleMessage(step, stale, !made);
+    if (!made) this._passOver(batch, step);
     return made;
+  }
+
+  /**
+   * A rename that can't be undone (redone), since a co-editor gave the table
+   * or column yet another name: what was recorded beyond it has the name
+   * this step would have brought back, and gets the one there is.
+   */
+  private _passOver(batch: CommandBatch, step: 'undo' | 'redo'): void {
+    for (const op of batch.commands?.next ?? []) {
+      if (op.type !== 'renameTable' && op.type !== 'renameTableColumn') continue;
+      const sheet = this._view.sheet(op.sheet);
+      const table = sheet && findObject(sheet.objects().tables, op.table);
+      if (!table) continue;
+      const by: TableOperation =
+        op.type === 'renameTable'
+          ? { ...op, from: op.to, to: table.name }
+          : { ...op, tableName: table.name, range: table.range, from: op.to, to: this._formulaEngine.findTable(table.name)?.columns[op.column] ?? op.to };
+      const rewrite = by.from === by.to ? undefined : formulaRewrite(by, sheet.name);
+      if (!rewrite) continue;
+      this._rewriteStoredFormulas((formula, at) => (rewrite.mentions(formula) ? rewrite.rewrite(formula, at) : formula), {
+        history: step === 'undo' ? this._undoStack : this._redoStack,
+        by,
+      });
+    }
   }
 
   // ─── Sheet tab events ───────────────────────────────

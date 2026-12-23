@@ -125,27 +125,29 @@ export function formulaRewrite(op: TableOperation, sheetName: string): FormulaRe
 }
 
 /**
- * Finds the formulas that may use a name operations are about to give to a
- * table or a column; null when they give none. `known` tells the tables
- * there are.
+ * Finds the formulas that operations which give tables or columns a name
+ * concern: those that use the old one (they are rewritten, and undoing that
+ * would not give back how they were typed, `=SUM(sales[amount])`) or have
+ * the new one already. Null when the operations name nothing. `known` tells
+ * the tables there are.
  */
-export function usesNewNames(ops: readonly Operation[], known: (id: string) => boolean): ((formula: string) => boolean) | null {
-  const tables: string[] = [];
-  const columns: string[] = [];
-  let creates = false;
+export function usesNamesOf(ops: readonly Operation[], known: (id: string) => boolean): ((formula: string) => boolean) | null {
+  const names: string[] = [];
+  // A column is only ever named in brackets, perhaps with escapes, or without its table: `=[@Amount]`
+  let brackets = false;
   for (const op of ops) {
     if (op.type === 'setTable' && !known(op.table.id)) {
-      creates = true;
-      tables.push(foldCase(op.table.name));
-    } else if (op.type === 'renameTable') tables.push(foldCase(op.to));
-    else if (op.type === 'renameTableColumn') columns.push(foldCase(op.to));
+      brackets = true;
+      names.push(foldCase(op.table.name));
+    } else if (op.type === 'renameTable') names.push(foldCase(op.from), foldCase(op.to));
+    else if (op.type === 'renameTableColumn') brackets = true;
   }
-  if (tables.length + columns.length === 0) return null;
+  if (names.length === 0 && !brackets) return null;
   return (formula) => {
     if (!formula.startsWith('=')) return false;
+    if (brackets && formula.includes('[')) return true;
     const text = foldCase(formula);
-    // In a new table also what names a column of whatever table it is in: `=[@Amount]`
-    return tables.some((name) => text.includes(name)) || (text.includes('[') && (creates || columns.some((name) => text.includes(name))));
+    return names.some((name) => text.includes(name));
   };
 }
 

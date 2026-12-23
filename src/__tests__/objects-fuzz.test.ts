@@ -17,7 +17,7 @@ const CELLS = {
   '0:0': 'Region', '0:1': 'Amount', '1:0': 'North', '1:1': '10', '2:0': 'South', '2:1': '20', '3:0': 'North', '3:1': '30',
   '7:0': '=SUM(Sales[Amount])', '7:1': '=ROWS(Costs)',
 };
-const TEXTS = ['5', 'x', '', 'Amount', '=SUM(Sales[Amount])', '=ROWS(Costs)', '=B2*2', '=[@Amount]*2', '=LET(Costs,2,Costs+ROWS(Sales))'];
+const TEXTS = ['5', 'x', '', 'Amount', '=SUM(Sales[Amount])', '=sum(sales[amount])', '=SUM(Sales[[Amount]])+ROWS(Costs)', '=ROWS(Costs)', '=B2*2', '=[@Amount]*2', '=LET(Costs,2,Costs+ROWS(Sales))'];
 
 const row = fc.integer({ min: 0, max: 6 });
 const col = fc.integer({ min: 0, max: 3 });
@@ -80,7 +80,7 @@ describe('a random history', () => {
         while (el.canRedo) el.redo();
         expect(el.getWorkbook()).toEqual(end);
       }),
-      { numRuns: Number(env.FC_RUNS ?? 25), ...(env.FC_SEED ? { seed: Number(env.FC_SEED) } : {}) }
+      { numRuns: Number(env.FC_RUNS ?? 25), seed: Number(env.FC_SEED ?? 20261223) }
     );
   });
 });

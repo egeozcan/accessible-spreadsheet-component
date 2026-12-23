@@ -70,6 +70,49 @@ describe('history of tables', () => {
     expect(el.getWorkbook()).toEqual(start);
   });
 
+  it.each([
+    ['=SUM(sales[amount])'],
+    ['=rows(SALES)'],
+    ['=SUM(Sales[[Amount]])'],
+    ['=IFERROR(SUM(Costs[Amount]),0)+SUM(Sales[Amount])+SUM(Sales[Amount])'],
+  ])('gives %s back as it was typed when a rename is undone', async (formula) => {
+    for (const rename of ['table', 'column']) {
+      const { el, id, start } = await sales();
+      await type(el, 8, 0, formula);
+      if (rename === 'table') el.updateTable(id, { name: 'Costs' });
+      else await type(el, 0, 1, 'Net');
+      el.undo();
+      expect(raw(el, '8:0')).toBe(formula);
+      el.redo();
+      await thereAndBack(el, start);
+    }
+  });
+
+  it('says what was undone and redone, and nothing of changes nobody made', async () => {
+    const { el, id } = await sales();
+    const steps = [
+      () => type(el, 4, 0, 'West'),
+      () => el.updateTable(id, { style: { name: 'green' } }),
+      () => el.updateTable(id, { totalsRow: true }),
+      () => el.updateTable(id, { name: 'Costs' }),
+    ];
+    for (const step of steps) {
+      await step();
+      const name = el.getTables()[0].name;
+      el.undo();
+      await el.updateComplete;
+      expect(said(el)).toBe('Undone: Sales table');
+      el.redo();
+      await el.updateComplete;
+      expect(said(el)).toBe(`Redone: ${name} table`);
+    }
+    el.addChart({ source: 'Costs[#All]', type: 'column' });
+    el.undo();
+    el.redo();
+    await el.updateComplete;
+    expect(said(el)).not.toMatch(/chart chart/);
+  });
+
   it('gives back a deleted cell that equals the one that moved into its place', async () => {
     const el = await mount({ '0:0': 'a', '1:0': 'a', '2:0': 'b', '2:1': '=B1*2', '1:1': '=B1*2' });
     const start = el.getWorkbook();
@@ -182,6 +225,28 @@ describe('two people at one table', () => {
     const { a } = await together([[4, 0, 'West'], [15, 0, 'x']], (b) => b.insertRows(0, 2));
     expect(a.getTables()[0].range).toEqual(range(2, 0, 6, 1));
     expect(raw(a, '6:0')).toBe('West');
+  });
+});
+
+describe('a rename somebody else made since', () => {
+  it.each(['table', 'column'])('stops only the undo of the %s’s own rename', async (what) => {
+    const { el, id, start } = await sales();
+    await type(el, 8, 0, '=SUM(Sales[Amount])');
+    if (what === 'table') el.updateTable(id, { name: 'Costs' });
+    else await type(el, 0, 1, 'Net');
+    const [table] = el.getTables();
+    const sheet = start.sheets[0].id;
+    const op =
+      what === 'table'
+        ? { type: 'renameTable', sheet, table: id, from: 'Costs', to: 'Zed' }
+        : { type: 'renameTableColumn', sheet, table: id, tableName: 'Sales', range: table.range, column: 1, from: 'Net', to: 'Zed' };
+    el.applyRemote({ id: 'x:1', ops: [op], sequenced: true, source: 'remote', applied: true } as unknown as Transaction);
+    expect(raw(el, '8:0')).toBe(what === 'table' ? '=SUM(Zed[Amount])' : '=SUM(Sales[Zed])');
+    expect(el.undo()).toBe(false);
+    expect(el.undo()).toBe(true);
+    expect(raw(el, '8:0')).toBe('');
+    expect(el.undo()).toBe(true);
+    expect(el.getTables()).toEqual([]);
   });
 });
 

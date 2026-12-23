@@ -208,7 +208,11 @@ export class ChartsExtension implements GridExtension {
       if (op.list === 'sparklines') return this._t('sparklines');
       if (op.list !== 'charts') return [];
       const chart = op.type === 'setObject' ? (op.object as SheetChart) : null;
-      return chart ? this._t('named', { title: this._title(chart, this._host.view.sheet(op.sheet) ?? undefined) }) : this._t('menuLabel');
+      if (!chart) return this._t('menuLabel');
+      const title = this._title(chart, this._host.view.sheet(op.sheet) ?? undefined);
+      // Named by its type ("Column chart"), it says already that it is a chart
+      const { l10n } = this._host;
+      return title === l10n.t(l10n.strings.charts.types[chart.type]) ? title : this._t('named', { title });
     });
     return [...new Set(names)].join(', ') || null;
   }

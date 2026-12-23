@@ -142,9 +142,10 @@ export function freshOperations(batch: OperationsBatch, view: WorkbookView): { o
     if (!sheet) continue;
     if (isTableOperation(op)) {
       const fresh = freshTableOperation(op, sheet, leftTables);
-      if (fresh) first.push(fresh);
-      if (fresh && fresh.type !== 'setTable') rewrites = true;
-      else stale.push(`t:${op.type === 'setTable' ? op.table.id : op.table}`);
+      if (fresh) {
+        first.push(fresh);
+        if (fresh.type !== 'setTable') rewrites = true;
+      } else stale.push(`t:${op.type === 'setTable' ? op.table.id : op.table}`);
       continue;
     }
     if (isSequenced(op)) continue;
