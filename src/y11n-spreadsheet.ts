@@ -211,7 +211,7 @@ import {
   objectsOf,
   withList,
 } from './sheet-objects.js';
-import { type FormulaRewrite, applyTableOperation, formulaRewrite, tableSheet } from './tables/operations.js';
+import { type FormulaRewrite, applyTableOperation, filterOnTable, formulaRewrite, tableSheet } from './tables/operations.js';
 import type { FormulaCell } from './tables/rewrite.js';
 import {
   type StaleSummary,
@@ -4246,6 +4246,9 @@ export class Y11nSpreadsheet extends LitElement {
       get readOnly() {
         return grid.readOnly;
       },
+      get locked() {
+        return grid.readOnly || grid._activeState.protection !== null;
+      },
       get autoExpand() {
         return grid.autoExpandTables;
       },
@@ -5260,6 +5263,7 @@ export class Y11nSpreadsheet extends LitElement {
         const last = stack[stack.length - 1];
         return last !== undefined && this._protectedSheetOf(last) === null;
       }
+      case 'table':
       case 'conditionalFormat':
       case 'insert':
       case 'delete':
@@ -7079,6 +7083,11 @@ export class Y11nSpreadsheet extends LitElement {
     const rulesAfter = adjustRulesForStructureChange(rules, change, state.name);
     if (rulesAfter !== rules) batch.conditional = { before: rules, after: rulesAfter };
     this._addCrossSheetStructure(batch.structure!, state);
+    const objects = batch.structure!.objects?.find((o) => o.sheetId === state.id);
+    if (filter && batch.filter?.after && objects) {
+      const range = filterOnTable(filter.range, objects.before.tables, objects.after.tables);
+      if (range) batch.filter.after = { ...batch.filter.after, range };
+    }
     return batch;
   }
 

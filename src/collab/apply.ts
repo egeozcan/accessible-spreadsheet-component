@@ -37,7 +37,7 @@ import {
   storeObjects,
   withList,
 } from '../sheet-objects.js';
-import { type FormulaRewrite, applyTableOperation } from '../tables/operations.js';
+import { type FormulaRewrite, applyTableOperation, filterOnTable } from '../tables/operations.js';
 import { sameTableName } from '../tables/table.js';
 
 export interface ApplyOptions {
@@ -458,6 +458,8 @@ export function applyOperations(
       if (widths.size > 0) s.colWidths = Object.fromEntries([...widths].sort((a, b) => a[0] - b[0]).map(([c, w]) => [String(c), w]));
       else delete s.colWidths;
     }
+    const objects = objectsOf(s);
+    const objectsAfter = adjustSheetObjects(objects, change, name);
     if (s.filter) {
       const moved = filterAfterStructureChange(
         { range: s.filter.range, criteria: new Map(s.filter.columns.map((c) => [c.col, c.values])), hidden: new Set<number>() },
@@ -465,7 +467,7 @@ export function applyOperations(
       );
       if (moved) {
         s.filter = {
-          range: moved.range,
+          range: filterOnTable(s.filter.range, objects.tables, objectsAfter.tables) ?? moved.range,
           columns: [...moved.criteria].sort((a, b) => a[0] - b[0]).map(([col, values]) => ({ col, values })),
         };
       } else delete s.filter;
@@ -473,8 +475,6 @@ export function applyOperations(
     const rules = s.conditionalFormats ?? [];
     const rulesAfter = adjustRulesForStructureChange(rules, change, name);
     if (rulesAfter !== rules) setRules(s.id, rulesAfter);
-    const objects = objectsOf(s);
-    const objectsAfter = adjustSheetObjects(objects, change, name);
     if (objectsAfter !== objects) setObjects(s.id, objectsAfter);
 
     // Formulas on other sheets, their rules and the defined names that refer to this sheet

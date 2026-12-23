@@ -328,8 +328,8 @@ describe('Y11nToolbar', () => {
     const separators = () => toolbar.shadowRoot!.querySelectorAll('.toolbar > [role="separator"]').length;
 
     it('shows every item in group order by default', () => {
-      expect(TOOLBAR_ITEMS.length).toBe(33);
-      expect(new Set(TOOLBAR_ITEMS).size).toBe(33);
+      expect(TOOLBAR_ITEMS.length).toBe(34);
+      expect(new Set(TOOLBAR_ITEMS).size).toBe(34);
       expect(labels().slice(0, 3)).toEqual(['Undo', 'Redo', 'Cut']);
       expect(labels().pop()).toBe('Name manager');
       expect(separators()).toBe(Object.keys(TOOLBAR_GROUPS).length - 1);

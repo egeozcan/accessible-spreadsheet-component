@@ -26,6 +26,9 @@ export interface ToolbarStrings {
   /** Sorting, filter, lists and AutoSum */
   groupData: Message;
   /** Freeze panes, Find and Name manager */
+  groupObjects: Message;
+  /** The table button: creates a table, or changes the one the active cell is in */
+  table: Message;
   groupView: Message;
 
   undo: Message;
@@ -138,6 +141,8 @@ export const toolbarEn: ToolbarStrings = {
   groupStyles: 'Styles',
   groupCells: 'Rows and columns',
   groupData: 'Data',
+  groupObjects: 'Tables and charts',
+  table: 'Table',
   groupView: 'View',
 
   undo: 'Undo',
@@ -232,6 +237,8 @@ export const toolbarTr: ToolbarStrings = {
   groupStyles: 'Stiller',
   groupCells: 'Satırlar ve sütunlar',
   groupData: 'Veri',
+  groupObjects: 'Tablolar ve grafikler',
+  table: 'Tablo',
   groupView: 'Görünüm',
 
   undo: 'Geri al',

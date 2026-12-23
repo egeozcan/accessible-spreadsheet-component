@@ -49,6 +49,8 @@ export interface ObjectsHost {
   readonly view: WorkbookView;
   readonly l10n: Localization;
   readonly readOnly: boolean;
+  /** Whether the user can't change objects here: read-only, or the sheet is protected. `refuse()` says why */
+  readonly locked: boolean;
   /** Whether typing next to a table makes it grow (`autoExpandTables`) */
   readonly autoExpand: boolean;
   /** The sheet shown and what is selected on it */

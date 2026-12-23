@@ -16,10 +16,13 @@ import { type Operation, isSequenced } from '../collab/operations.js';
 
 const BOLD = { bold: true };
 
+const TOWNS = { start: { row: 13, col: 0 }, end: { row: 16, col: 2 } };
+const TABLE_STYLE = { name: 'blue' as const, bandedRows: true, bandedColumns: false, firstColumn: false, lastColumn: false };
+
 /** A workbook where every structural change has something to rewrite. */
 const INITIAL: Workbook = {
   format: 'y11n-workbook',
-  version: 1,
+  version: 2,
   sheets: [
     {
       id: 'a',
@@ -47,7 +50,22 @@ const INITIAL: Workbook = {
         '8:0': { rawValue: '=Total+Rate' },
         '9:3': { rawValue: '=D1:D3' },
         '10:4': { rawValue: '', format: { backgroundColor: '#ffeeaa' } },
+        '13:0': { rawValue: 'City' },
+        '13:1': { rawValue: 'Sold' },
+        '13:2': { rawValue: 'Sold twice' },
+        '14:0': { rawValue: 'Ankara' },
+        '14:1': { rawValue: '4' },
+        '14:2': { rawValue: '=Towns[@Sold]*2' },
+        '15:0': { rawValue: 'Bursa' },
+        '15:1': { rawValue: '6' },
+        '15:2': { rawValue: '=Towns[@Sold]*2' },
+        '16:0': { rawValue: 'Total' },
+        '16:1': { rawValue: '=SUBTOTAL(109,Towns[Sold])' },
+        '18:0': { rawValue: '=SUM(Towns[Sold])' },
       },
+      tables: [
+        { id: 't', name: 'Towns', range: TOWNS, totalsRow: true, style: TABLE_STYLE },
+      ],
       frozenRows: 1,
       frozenCols: 1,
       colWidths: { '1': 120, '3': 80 },
@@ -84,6 +102,7 @@ const INITIAL: Workbook = {
         '3:0': { rawValue: '=Main!A2:C3' },
         '4:0': { rawValue: '=A1+1' },
         '5:1': { rawValue: 'text', format: { textAlign: 'right' } },
+        '6:0': { rawValue: '=MAX(Towns[[Sold]:[Sold twice]])' },
       },
       conditionalFormats: [
         {
@@ -99,6 +118,7 @@ const INITIAL: Workbook = {
     { name: 'Total', refersTo: '=Main!$B$2:$B$5', sheet: 'a' },
     { name: 'Rate', refersTo: '=0.19', sheet: 'b' },
     { name: 'Here', refersTo: '=A1:A3', sheet: 'b' },
+    { name: 'AllSold', refersTo: '=Towns[Sold]', sheet: 'a' },
   ],
 };
 
@@ -352,6 +372,51 @@ const CASES: Case[] = [
         ],
       },
     ],
+  },
+  {
+    name: 'rename a table (formulas, names, everywhere)',
+    act: (el) => el.updateTable('t', { name: 'Cities' }),
+    ops: [{ type: 'renameTable', sheet: 'a', table: 't', from: 'Towns', to: 'Cities' }],
+  },
+  {
+    name: 'rename a table column (its header cell, formulas, names)',
+    act: (el) => enter(el, 13, 1, 'Net'),
+    ops: [{ type: 'renameTableColumn', sheet: 'a', table: 't', tableName: 'Towns', range: TOWNS, column: 1, from: 'Sold', to: 'Net' }],
+  },
+  {
+    name: 'convert a table to a range (plain references)',
+    act: (el) => el.removeTable('t'),
+    ops: [{
+        type: 'removeTable',
+        sheet: 'a',
+        table: 't',
+        was: { name: 'Towns', sheetName: 'Main', range: TOWNS, totalsRow: true, columns: ['City', 'Sold', 'Sold twice'] },
+      }],
+  },
+  {
+    name: 'insert a row above a table’s totals',
+    act: (el) => el.insertRows(16, 1),
+    ops: [{ type: 'structure', sheet: 'a', axis: 'row', kind: 'insert', index: 16, count: 1 }],
+  },
+  {
+    name: 'delete a table’s totals row',
+    act: (el) => el.deleteRows(16, 1),
+    ops: [{ type: 'structure', sheet: 'a', axis: 'row', kind: 'delete', index: 16, count: 1 }],
+  },
+  {
+    name: 'delete a table’s header (the table goes)',
+    act: (el) => el.deleteRows(13, 1),
+    ops: [{ type: 'structure', sheet: 'a', axis: 'row', kind: 'delete', index: 13, count: 1 }],
+  },
+  {
+    name: 'delete a table column',
+    act: (el) => el.deleteColumns(1, 1),
+    ops: [{ type: 'structure', sheet: 'a', axis: 'col', kind: 'delete', index: 1, count: 1 }],
+  },
+  {
+    name: 'insert a column into a table (it gets a name)',
+    act: (el) => el.insertColumns(1, 1),
+    ops: [{ type: 'structure', sheet: 'a', axis: 'col', kind: 'insert', index: 1, count: 1 }],
   },
 ];
 

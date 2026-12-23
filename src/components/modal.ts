@@ -136,7 +136,7 @@ export abstract class ModalDialog extends LitElement {
       width: 100%;
       min-height: 28px;
       padding: 2px 6px;
-      border: 1px solid var(--ls-control-border, #767676);
+      border: 1px solid var(--ls-dialog-control-border, currentColor);
       border-radius: 3px;
       background: var(--ls-editor-bg, #fff);
       color: inherit;
@@ -152,11 +152,11 @@ export abstract class ModalDialog extends LitElement {
     }
 
     input[aria-invalid='true'] {
-      border-color: var(--ls-error-color, #b3261e);
+      border-color: var(--ls-validation-border, #d93025);
     }
 
     .hint {
-      color: var(--ls-status-color, #555);
+      color: var(--ls-find-status-color, #555);
       font-size: 12px;
     }
 
@@ -174,7 +174,7 @@ export abstract class ModalDialog extends LitElement {
       min-width: 24px;
       min-height: 28px;
       padding: 2px 10px;
-      border: 1px solid var(--ls-control-border, #767676);
+      border: 1px solid var(--ls-dialog-control-border, currentColor);
       border-radius: 3px;
       background: var(--ls-editor-bg, #fff);
       color: inherit;
@@ -188,9 +188,8 @@ export abstract class ModalDialog extends LitElement {
     }
 
     button.primary {
-      background: var(--ls-primary-bg, #1a5fb4);
-      border-color: var(--ls-primary-bg, #1a5fb4);
-      color: var(--ls-primary-text, #fff);
+      border-width: 2px;
+      font-weight: 600;
     }
 
     button:focus-visible,
@@ -198,14 +197,14 @@ export abstract class ModalDialog extends LitElement {
     select:focus-visible,
     textarea:focus-visible,
     [tabindex]:focus-visible {
-      outline: 2px solid var(--ls-focus-color, #1a73e8);
+      outline: var(--ls-focus-ring, 2px solid #1a73e8);
       outline-offset: 1px;
     }
 
     .status:not(:empty) {
       padding: 6px 8px;
-      border-left: 3px solid var(--ls-primary-bg, #1a5fb4);
-      background: var(--ls-status-bg, #f8fafc);
+      border-left: 3px solid currentColor;
+      background: var(--ls-header-bg, #f3f3f3);
       overflow-wrap: anywhere;
     }
 
@@ -234,7 +233,6 @@ export abstract class ModalDialog extends LitElement {
         outline-color: Highlight;
       }
 
-      button.primary,
       input[aria-invalid='true'] {
         border-width: 2px;
       }

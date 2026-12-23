@@ -36,7 +36,7 @@ export class Y11nMenu extends LitElement {
       padding: 4px 0;
       background: var(--ls-filter-menu-bg, #fff);
       color: var(--ls-text-color, #333);
-      border: 1px solid var(--ls-control-border, #767676);
+      border: 1px solid var(--ls-dialog-control-border, currentColor);
       border-radius: 4px;
       box-shadow: var(--ls-editor-shadow, 0 2px 6px rgba(0, 0, 0, 0.2));
       font-family: var(--ls-font-family, system-ui, -apple-system, sans-serif);
@@ -59,8 +59,8 @@ export class Y11nMenu extends LitElement {
     }
 
     .item:focus {
-      background: var(--ls-header-selected-bg, #dbe7fb);
-      outline: 2px solid var(--ls-focus-color, #1a73e8);
+      background: var(--ls-header-bg, #f3f3f3);
+      outline: var(--ls-focus-ring, 2px solid #1a73e8);
       outline-offset: -2px;
     }
 

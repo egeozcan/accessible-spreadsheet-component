@@ -405,6 +405,80 @@ const CASES: Case[] = [
   },
 ];
 
+/** A table on its own cells, so the cases above stay as they are. */
+async function withTable(el: Y11nSpreadsheet): Promise<string> {
+  el.addSheet('Towns', {
+    id: 'towns',
+    rows: 12,
+    cols: 6,
+    data: gridData({ '0:0': 'City', '0:1': 'Sold', '0:2': 'Twice', '1:0': 'Bursa', '1:1': '4', '1:2': '=B2*2', '2:0': 'Ankara', '2:1': '6', '2:2': '=B3*2', '8:0': '=SUM(Towns[Sold])' }),
+  });
+  el.activateSheet('Towns');
+  return el.addTable({ start: { row: 0, col: 0 }, end: { row: 2, col: 2 } }, { name: 'Towns' });
+}
+
+const TABLE_CASES: Case[] = [
+  { name: 'create a table', act: () => undefined },
+  { name: 'grow by typing below (cells and table)', act: (el) => enter(el, 3, 1, '9') },
+  { name: 'grow by typing beside, a formula fills the column', act: (el) => enter(el, 1, 3, '=[@Sold]+1') },
+  { name: 'rename a column by its header', act: (el) => enter(el, 0, 1, 'Net') },
+  { name: 'rename a table', act: (el) => el.updateTable(el.getTables()[0].id, { name: 'Cities' }) },
+  { name: 'totals', act: (el) => el.updateTable(el.getTables()[0].id, { totalsRow: true, totals: { Sold: 'max' } }) },
+  { name: 'restyle', act: (el) => el.updateTable(el.getTables()[0].id, { style: { name: 'green', bandedColumns: true } }) },
+  { name: 'convert to a range', act: (el) => el.removeTable(el.getTables()[0].id) },
+  {
+    name: 'add a row above the totals',
+    act: async (el) => {
+      el.updateTable(el.getTables()[0].id, { totalsRow: true });
+      await select(el, 1, 0);
+      el.addTableRow();
+    },
+  },
+  {
+    name: 'insert a row and a column in it, sort it, delete a column',
+    act: async (el) => {
+      await select(el, 2, 1);
+      el.insertRowsAtSelection('above');
+      el.insertColumnsAtSelection('left');
+      await enter(el, 2, 2, '5');
+      await select(el, 1, 2);
+      el.sortSelection('descending');
+      await select(el, 0, 0);
+      el.deleteSelectedColumns();
+    },
+  },
+  { name: 'delete it with its rows', act: (el) => el.deleteRows(0, 4) },
+];
+
+describe('the round trip with tables', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it.each(TABLE_CASES)('$name, and its undo and redo', async ({ act }) => {
+    const a = await mount();
+    const b = await mount();
+    const log: Transaction[] = [];
+    await withTable(a);
+    await roundTrip(a, b, log);
+    await act(a);
+    await roundTrip(a, b, log);
+    const after = a.getWorkbook();
+    let steps = 0;
+    while (internals(a)._undo()) {
+      await roundTrip(a, b, log, false);
+      steps++;
+    }
+    expect(a.getTables('Towns')).toEqual([]);
+    for (let i = 0; i < steps; i++) expect(internals(a)._redo()).toBe(true);
+    await roundTrip(a, b, log, false);
+    // Undoing the table's creation gave the formula written before it plain references
+    const plain = (w: Workbook) => JSON.stringify(withoutFilters(w)).replace(/"8:0":\{"rawValue":"[^"]*"\}/, '');
+    expect(plain(a.getWorkbook())).toEqual(plain(after));
+    expect(b.canUndo).toBe(false);
+  });
+});
+
 describe('the round trip: A emits, B applies, both store the same', () => {
   afterEach(() => {
     document.body.innerHTML = '';

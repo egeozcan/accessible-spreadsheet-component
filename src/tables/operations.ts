@@ -213,3 +213,14 @@ export function renameInTableOperation(op: TableOperation, by: TableOperation): 
   }
   return op;
 }
+
+/**
+ * A filter on exactly a table's header and data, after rows or columns
+ * changed: the table's new header and data, also where a row went in between
+ * its last data row and its totals. Null when the filter is on no table.
+ */
+export function filterOnTable(filter: SelectionRange, before: readonly SheetTable[], after: readonly SheetTable[]): SelectionRange | null {
+  const id = before.find((t) => sameRange(headerAndData(t), filter))?.id;
+  const table = after.find((t) => t.id === id);
+  return table ? headerAndData(table) : null;
+}

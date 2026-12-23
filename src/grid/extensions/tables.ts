@@ -47,8 +47,8 @@ type Text = Exclude<keyof TablesStrings, 'styles' | 'totalNames' | 'problems'>;
 type Action = BeforeTableChangeDetail['action'];
 
 export class TablesExtension implements GridExtension {
-  /** Whether the way to a table's commands has been said since the grid was made */
-  private _hinted: string | null = null;
+  /** The cell where the way to a table's commands was said: once, in full as long as that cell is active */
+  private _hintedAt: string | null = null;
 
   constructor(private readonly _host: ObjectsHost) {}
 
@@ -117,6 +117,8 @@ export class TablesExtension implements GridExtension {
   announce(cell: CellCoord, previous: CellCoord | null): { before?: string; after?: string } | null {
     const table = this._at(cell);
     const from = this._at(previous);
+    const key = `${cell.row}:${cell.col}`;
+    if (this._hintedAt !== null && this._hintedAt !== key) this._hintedAt = '';
     if (!table) return from ? { before: this._t('left', { name: from.name }) } : null;
     const before: string[] = [];
     if (table !== from) {
@@ -126,10 +128,8 @@ export class TablesExtension implements GridExtension {
         rows: this._t('rowCount', { count: last - first + 1 }),
         columns: this._t('columnCount', { count: table.range.end.col - table.range.start.col + 1 }),
       });
-      // Said for one stay in one table; asked for again while that stay lasts, it is the same text
-      const stay = `${table.id}:${cell.row}:${cell.col}`;
-      this._hinted ??= stay;
-      if (this._hinted === stay) entered += `, ${this._t('commandsHint')}`;
+      this._hintedAt ??= key;
+      if (this._hintedAt === key) entered += `, ${this._t('commandsHint')}`;
       before.push(entered);
     }
     const part = rowPart(table, cell.row);
@@ -168,13 +168,14 @@ export class TablesExtension implements GridExtension {
       const table = delta.after === delta.before ? undefined : sheet.objects().tables.find((t) => row === t.range.start.row && inRange(t.range, row, col));
       if (!table) return [delta];
       const from = this._column(table, col);
-      let to = headerText({ rawValue: delta.after });
+      let to = headerText({ rawValue: delta.after, format: delta.formatAfter });
       if (to === '' && delta.after !== '') to = this._host.evaluate(delta.after, { row, col });
       to ||= `Column${col - table.range.start.col + 1}`;
       // The name it has already, written out
       if (to === from) return [{ ...delta, after: headerValue(from) }];
       renames.set(table, [...(renames.get(table) ?? []), { from, to }]);
-      return 'formatAfter' in delta ? [{ ...delta, after: delta.before }] : [];
+      // A pasted format stays; one that typing gave (15%) has become the name's text
+      return edit.operation !== 'edit' && 'formatAfter' in delta ? [{ ...delta, after: delta.before }] : [];
     });
     return [...renames].flatMap(([table, names]) => {
       if (!this._allowed('rename-column', table)) return [];
@@ -187,7 +188,7 @@ export class TablesExtension implements GridExtension {
   }
 
   committed(edit: UserEdit): Step[] {
-    if (!this._host.autoExpand || (edit.operation !== 'edit' && edit.operation !== 'paste' && edit.operation !== 'fill')) return [];
+    if (!this._host.autoExpand || this._host.locked || (edit.operation !== 'edit' && edit.operation !== 'paste' && edit.operation !== 'fill')) return [];
     const sheet = this._sheet;
     const { tables } = sheet.objects();
     if (tables.length === 0) return [];
@@ -266,7 +267,10 @@ export class TablesExtension implements GridExtension {
   }
 
   interpret(formula: string, cell: CellCoord): string {
-    const table = formula.includes('[') ? this._at(cell) : undefined;
+    if (!formula.includes('[')) return formula;
+    let table = this._at(cell);
+    // Right of a table: the cell joins it once it is written
+    if (!table && cell.col > 0 && this._host.autoExpand) table = this._at({ row: cell.row, col: cell.col - 1 });
     return table ? qualifyStructs(formula, table.name) : formula;
   }
 
@@ -290,22 +294,22 @@ export class TablesExtension implements GridExtension {
   menu(cell: CellCoord): { label: string; entries: MenuEntry[] } | null {
     const table = this._at(cell);
     if (!table) return null;
-    const { readOnly } = this._host;
+    const { locked } = this._host;
     const { id } = table;
     return {
       label: this._t('menuLabel', { name: table.name }),
       entries: [
-        { id: 'table-add-row', label: this._t('addRow'), disabled: readOnly, run: () => void this.addRow(id) },
-        { id: 'table-totals', label: this._t('totalsRow'), checked: table.totalsRow, disabled: readOnly, run: () => void this._toggleTotals(id) },
+        { id: 'table-add-row', label: this._t('addRow'), disabled: locked, run: () => void this.addRow(id) },
+        { id: 'table-totals', label: this._t('totalsRow'), checked: table.totalsRow, disabled: locked, run: () => void this._toggleTotals(id) },
         { id: 'table-filter', label: this._t('filterButtons'), checked: this._isFiltered(table), run: () => void this._setFilterButtons(id, !this._isFiltered(table)) },
         { id: 'table-options', label: this._t('options'), separate: true, run: () => void this.openDialog() },
-        { id: 'table-convert', label: this._t('convert'), disabled: readOnly, run: () => void this.remove(id, 'user') },
+        { id: 'table-convert', label: this._t('convert'), disabled: locked, run: () => void this.remove(id, 'user') },
       ],
     };
   }
 
   insert(): MenuEntry[] {
-    return [{ id: 'table', label: this._t('insert'), disabled: this._host.readOnly, run: () => void this.openDialog() }];
+    return [{ id: 'table', label: this._t('insert'), disabled: this._host.locked, run: () => void this.openDialog() }];
   }
 
   private _allowed(action: Action, table: Pick<SheetTable, 'name'>): boolean {
@@ -497,7 +501,7 @@ export class TablesExtension implements GridExtension {
           .suggestion=${{ name, range, filter: sheet.filter() === null }}
           .columns=${totals}
           .filtered=${table ? this._isFiltered(table) : false}
-          .readOnly=${this._host.readOnly}
+          .readOnly=${this._host.locked}
           .status=${status}
           @table-save=${save}
           @table-convert=${() => {
@@ -589,24 +593,25 @@ export class TablesExtension implements GridExtension {
 }
 
 /**
- * The look of tables. Colours are custom properties, checked in a unit test
- * for contrast. With forced colours the banding goes (it says nothing) and
- * lines tell header, totals and edges apart.
+ * The look of tables: one accent per style. Bands mix a little of it into
+ * the cell background, so they fit any theme; a unit test checks the
+ * contrast. With forced colours the bands go (they say nothing) and lines
+ * tell header, totals and edges apart.
  */
 export const tableStyles = css`
-  .ls-table-blue { --_t: var(--ls-table-blue, #1f5fa8); --_t-band: var(--ls-table-blue-band, #e8f0fa); }
-  .ls-table-green { --_t: var(--ls-table-green, #2b6e3f); --_t-band: var(--ls-table-green-band, #e7f3ea); }
-  .ls-table-orange { --_t: var(--ls-table-orange, #a04a08); --_t-band: var(--ls-table-orange-band, #fcefe3); }
-  .ls-table-purple { --_t: var(--ls-table-purple, #6a3fa0); --_t-band: var(--ls-table-purple-band, #f1eafa); }
-  .ls-table-grey { --_t: var(--ls-table-grey, #505a66); --_t-band: var(--ls-table-grey-band, #eef0f3); }
-  .ls-table-plain { --_t: currentColor; --_t-band: transparent; }
+  .ls-table-blue { --_t: var(--ls-table-blue, #1f5fa8); }
+  .ls-table-green { --_t: var(--ls-table-green, #2b6e3f); }
+  .ls-table-orange { --_t: var(--ls-table-orange, #a04a08); }
+  .ls-table-purple { --_t: var(--ls-table-purple, #6a3fa0); }
+  .ls-table-grey { --_t: var(--ls-table-grey, #505a66); }
+  .ls-table-plain { --_t: currentColor; }
 
-  .ls-cell.ls-table-band { background-color: var(--_t-band); }
+  .ls-cell.ls-table-band { background-color: color-mix(in srgb, var(--_t) 12%, var(--_cell-bg)); }
   .ls-cell.ls-table-strong,
   .ls-cell.ls-table-header,
   .ls-cell.ls-table-totals { font-weight: 700; }
-  .ls-cell.ls-table-header { background-color: var(--_t); color: var(--ls-table-header-text, #fff); }
-  .ls-cell.ls-table-plain.ls-table-header { background-color: transparent; color: inherit; border-bottom: 2px solid var(--_t); }
+  .ls-cell.ls-table-header { background-color: var(--_t); color: var(--ls-table-header-color, #fff); }
+  .ls-cell.ls-table-plain.ls-table-header { background-color: var(--_cell-bg); color: inherit; border-bottom: 2px solid var(--_t); }
   .ls-cell.ls-table-totals { border-top: 3px double var(--_t); }
   .ls-cell.ls-table-bottom { border-bottom: 1px solid var(--_t); }
   .ls-cell.ls-table-right { border-right: 1px solid var(--_t); }
@@ -614,7 +619,7 @@ export const tableStyles = css`
   .ls-cell.ls-table-header[aria-selected='true'],
   .ls-cell.ls-table-band[aria-selected='true'] { box-shadow: inset 0 0 0 100vmax var(--_selection-bg); }
 
-  .ls-col-header .ls-col-name {
+  .ls-col-name {
     margin-left: 4px;
     overflow: hidden;
     text-overflow: ellipsis;
