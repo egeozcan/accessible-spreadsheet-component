@@ -9,6 +9,7 @@ import {
   type TableChanges,
   type TableInfo,
 } from '../../types.js';
+import type { FormProblem } from '../../components/modal.js';
 import type { TableDialogSaveDetail } from '../../components/y11n-table-dialog.js';
 import type { MessageParams } from '../../i18n/messages.js';
 import type { TablesStrings } from '../../i18n/ns/tables.js';
@@ -36,10 +37,11 @@ import {
 } from '../../tables/commands.js';
 import { qualifyStructs } from '../../tables/rewrite.js';
 import { DEFAULT_TABLE_STYLE, dataRows, headerAndData, isTableName, nextTableName, rowPart } from '../../tables/table.js';
-import { type TableTotal, totalOf } from '../../tables/totals.js';
+import { TABLE_TOTALS, type TableTotal, totalOf } from '../../tables/totals.js';
 import { rangeToA1 } from '../../utils/conditional-format.js';
 import { jsonClone } from '../../utils/json.js';
 import { listItemsOf } from '../../utils/list.js';
+import type { Operation } from '../../collab/operation-types.js';
 import type { StructureChange } from '../../utils/references.js';
 import type { CellDecoration, GridExtension, MenuEntry, ObjectsHost, Step, UserEdit } from '../objects-host.js';
 
@@ -138,6 +140,15 @@ export class TablesExtension implements GridExtension {
     if (part === 'totals') before.push(this._describeTotal(table, cell));
     else if (table !== from || previous!.col !== cell.col) before.push(this._column(table, cell.col));
     return { before: before.join('. ') };
+  }
+
+  names(ops: readonly Operation[]): string | null {
+    const names = new Set(
+      ops.flatMap((op) =>
+        op.type === 'setTable' ? op.table.name : op.type === 'removeTable' ? op.was.name : op.type === 'renameTable' ? op.to : op.type === 'renameTableColumn' ? op.tableName : []
+      )
+    );
+    return [...names].map((name) => this._t('menuLabel', { name })).join(', ') || null;
   }
 
   headings(cell: CellCoord): string[] | null {
@@ -297,12 +308,24 @@ export class TablesExtension implements GridExtension {
     if (!table) return null;
     const { locked } = this._host;
     const { id } = table;
+    const column = this._column(table, cell.col);
+    const total = rowPart(table, cell.row) === 'totals' ? totalOf(table, column, this._sheet.cell(`${cell.row}:${cell.col}`)?.rawValue ?? '') : null;
     return {
       label: this._t('menuLabel', { name: table.name }),
       entries: [
         { id: 'table-add-row', label: this._t('addRow'), disabled: locked, run: () => void this.addRow(id) },
         { id: 'table-totals', label: this._t('totalsRow'), checked: table.totalsRow, disabled: locked, run: () => void this._toggleTotals(id) },
         { id: 'table-filter', label: this._t('filterButtons'), checked: this._isFiltered(table), run: () => void this._setFilterButtons(id, !this._isFiltered(table)) },
+        ...(total === null
+          ? []
+          : TABLE_TOTALS.map((t, i) => ({
+              id: `table-total-${t}`,
+              label: this._t('totalIs', { total: this._total(t) }),
+              checked: t === total,
+              separate: i === 0,
+              disabled: locked,
+              run: () => void this._runSteps(table, this._changes(this._sheet.id, table, { totals: { [column]: t } })),
+            }))),
         { id: 'table-options', label: this._t('options'), separate: true, run: () => void this.openDialog() },
         { id: 'table-convert', label: this._t('convert'), disabled: locked, run: () => void this.remove(id, 'user') },
       ],
@@ -477,12 +500,12 @@ export class TablesExtension implements GridExtension {
     const single = sameRange(selection.range, { start: selection.active, end: selection.active });
     const range = single ? filledBlock(this._sheet, selection.active) : selection.range;
     const name = this._nextName();
-    let status = '';
+    let problem: FormProblem | null = null;
     const save = (e: CustomEvent<TableDialogSaveDetail>) => {
       const outcome = id === undefined ? this._create(e.detail) : this._edit(id, e.detail);
       if (outcome === null) this._host.closeDialog();
       else {
-        status = outcome;
+        problem = outcome;
         this._host.requestUpdate();
       }
     };
@@ -503,7 +526,7 @@ export class TablesExtension implements GridExtension {
           .columns=${totals}
           .filtered=${table ? this._isFiltered(table) : false}
           .readOnly=${this._host.locked}
-          .status=${status}
+          .problem=${problem}
           @table-save=${save}
           @table-convert=${() => {
             if (id !== undefined && this.remove(id, 'user')) this._host.closeDialog();
@@ -525,48 +548,60 @@ export class TablesExtension implements GridExtension {
     return !own && this._host.view.isNameTaken(name) ? this._t('nameTaken', { name }) : null;
   }
 
+  private _wrong(name: string | null, range: keyof TablesStrings['problems'] | null): FormProblem | null {
+    if (name) return { field: 'table-name', text: name };
+    return range && { field: 'table-range', text: this._problem(range) };
+  }
+
   /** Create a table as asked for in the dialog; what is wrong with it, or null. */
-  private _create(detail: TableDialogSaveDetail): string | null {
+  private _create(detail: TableDialogSaveDetail): FormProblem | null {
     const sheet = this._sheet;
     const { name, range, style, filter, totalsRow, hasHeaders } = detail;
     // Without a header row the range is all data, and one row is inserted above it
     const problem = tableRangeProblem(this._host.view, sheet.id, hasHeaders ? range : { start: range.start, end: { row: Math.max(range.end.row, range.start.row + 1), col: range.end.col } });
-    const wrong = this._nameProblem(name, null) ?? (problem && this._problem(problem));
+    const wrong = this._wrong(this._nameProblem(name, null), problem);
     if (wrong) return wrong;
-    if (this._host.refuse() || !this._allowed('create', { name })) return this._t('notChanged');
+    const failed = { text: this._t('notChanged') };
+    if (this._host.refuse() || !this._allowed('create', { name })) return failed;
     const id = this._host.newId();
     const make = (cells: SelectionRange) => {
       const table: SheetTable = { id, name, range: cells, totalsRow: false, style };
       return this._host.run(createTable(sheet.id, table), {
-        announce: this._t('created', { name, ref: rangeToA1(cells) }),
         done: () => {
-          if (filter) this._setFilterButtons(id, true);
-          if (totalsRow) this._toggleTotals(id);
+          // One sentence for all of it: each part would replace the one before
+          const parts = [this._t('created', { name, ref: rangeToA1(cells) })];
+          if (filter) {
+            const moved = this._sheet.filter() !== null;
+            if (this._setFilterButtons(id, true) && moved) parts.push(this._t('filterMoved', { name }));
+          }
+          if (totalsRow && this._toggleTotals(id)) parts.push(this._t('totalsOn', { name }));
+          this._host.announce(parts.join('. '));
           this._host.select(sheet.id, { start: cells.start, end: cells.start });
         },
       });
     };
-    if (hasHeaders) return make(range) ? null : this._t('notChanged');
+    if (hasHeaders) return make(range) ? null : failed;
     const withHeader = { start: range.start, end: { row: range.end.row + 1, col: range.end.col } };
-    return this._insertRow(sheet, null, range.start.row, () => void make(withHeader)) ? null : this._t('notChanged');
+    return this._insertRow(sheet, null, range.start.row, () => void make(withHeader)) ? null : failed;
   }
 
   /** Change a table as asked for in the dialog; what is wrong with it, or null. */
-  private _edit(id: string, detail: TableDialogSaveDetail): string | null {
+  private _edit(id: string, detail: TableDialogSaveDetail): FormProblem | null {
     const sheet = this._sheet;
     const table = findObject(sheet.objects().tables, id);
-    if (!table) return this._t('notChanged');
+    if (!table) return { text: this._t('notChanged') };
     const { name, range, style, filter, totals } = detail;
     const problem = sameRange(range, table.range) ? null : resizeProblem(this._host.view, sheet.id, table, range);
-    const wrong = this._nameProblem(name, table.name) ?? (problem && this._problem(problem));
+    const wrong = this._wrong(this._nameProblem(name, table.name), problem);
     if (wrong) return wrong;
-    if (this._host.refuse()) return this._t('notChanged');
+    const failed = { text: this._t('notChanged') };
+    if (this._host.refuse()) return failed;
     this._setFilterButtons(id, filter);
     const steps = this._changes(sheet.id, table, { name, range, style, totals: table.totalsRow ? totals : undefined });
-    if (detail.totalsRow === table.totalsRow) return this._runSteps(table, steps) ? null : this._t('notChanged');
+    if (detail.totalsRow === table.totalsRow) return this._runSteps(table, steps) ? null : failed;
     if (table.totalsRow) steps.push(...this._changes(sheet.id, table, { totalsRow: false }));
-    if (steps.length > 0 && !this._runSteps(table, steps)) return this._t('notChanged');
-    return table.totalsRow || this._toggleTotals(id) ? null : this._t('notChanged');
+    if (steps.length > 0 && !this._runSteps(table, steps)) return failed;
+    return table.totalsRow || this._toggleTotals(id) ? null : failed;
   }
 
 }

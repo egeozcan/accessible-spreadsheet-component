@@ -68,7 +68,7 @@ describe('pivot tables in the grid', () => {
     expect(at).toEqual({ sheet: 'Pivot', cell: { row: 0, col: 0 } });
     expect(el.activeSheet).toBe('Pivot');
     expect(raw(el, '0:0')).toBe(
-      '=PIVOTBY(HSTACK(Orders[[#Headers],[#Data],[Region]],Orders[[#Headers],[#Data],[Item]]),VSTACK("Year",YEAR(Orders[Date])),VSTACK("Sum of Amount",Orders[Amount]),SUM,3,2,,1)'
+      '=PIVOTBY(HSTACK(Orders[[#Headers],[#Data],[Region]],Orders[[#Headers],[#Data],[Item]]),VSTACK("Year",IF(ISBLANK(Orders[Date]),"",YEAR(Orders[Date]))),VSTACK("Sum of Amount",Orders[Amount]),SUM,3,2,,1)'
     );
     expect(row(el, 0, 0, 4)).toEqual(['', '', 'Year', '', '']);
     expect(row(el, 1, 0, 4)).toEqual(['', '', '2023', '2024', 'Total']);
@@ -115,13 +115,40 @@ describe('pivot tables in the grid', () => {
     expect(el.getWorkbook()).toEqual(changed);
   });
 
+  it('keeps rows without a date in a group of their own, not in 1899', async () => {
+    const el = await orders();
+    await type(el, 1, 2, '');
+    el.insertPivotTable({ ...MODEL, rows: MODEL.columns!, columns: [] });
+    await el.updateComplete;
+    const labels = Array.from({ length: 5 }, (_, r) => shown(el, `${r}:0`));
+    expect(labels).not.toContain('1899');
+    expect(labels).toContain('2024');
+  });
+
+  it('GETPIVOTDATA finds the pivot table from any of its cells, also right after loading', async () => {
+    const el = await mount({ '0:0': '=GROUPBY(D1:D3,E1:E3,SUM)', '0:3': 'a', '0:4': '1', '1:3': 'b', '1:4': '2', '2:3': 'a', '2:4': '4', '0:6': '=GETPIVOTDATA("SUM",A3)', '1:6': '=GETPIVOTDATA("SUM",A1)' });
+    expect(shown(el, '1:6')).toBe('7');
+    expect(shown(el, '0:6')).toBe('7');
+    await type(el, 0, 4, '10');
+    expect(shown(el, '0:6')).toBe('16');
+  });
+
+  it('says what is in the way when something is typed over its numbers', async () => {
+    const el = await orders();
+    el.insertPivotTable(MODEL);
+    await el.updateComplete;
+    await type(el, 3, 3, '5');
+    expect(said(el)).toBe('Pivot table PivotTable1 can’t be shown: D4 is in its way. Undo, or clear that cell');
+    expect(shown(el, '0:0')).toBe('#SPILL!');
+  });
+
   it('says where one is in it', async () => {
     const el = await orders();
     el.insertPivotTable(MODEL);
     await el.updateComplete;
     await go(el, 12, 0);
     await go(el, 3, 2);
-    expect(status(el)).toBe('PivotTable1 pivot table, 9 rows, 5 columns, North, Ink, 2023, Sum of Amount, C4: €7, spilled from A1');
+    expect(status(el)).toBe('PivotTable1 pivot table, 9 rows, 5 columns, North, Ink, 2023, Sum of Amount, C4: €7');
     await go(el, 3, 3);
     expect(status(el)).toMatch(/^2024, Sum of Amount, D4: €20/);
     await go(el, 4, 3);
@@ -264,7 +291,7 @@ describe('the pivot table dialog', () => {
     expect(el.activeSheet).toBe('Pivot');
     expect(said(el)).toBe('Pivot table PivotTable1 created on Pivot!A1');
     expect(raw(el, '0:0')).toBe(
-      '=PIVOTBY(HSTACK(Orders[[#Headers],[#Data],[Item]],Orders[[#Headers],[#Data],[Region]]),VSTACK("Year",YEAR(Orders[Date])),HSTACK(VSTACK("Average of Amount",Orders[Amount]),VSTACK("Sum of Amount",Orders[Amount])),HSTACK(AVERAGE,SUM),3,0,{-1,2},1)'
+      '=PIVOTBY(HSTACK(Orders[[#Headers],[#Data],[Item]],Orders[[#Headers],[#Data],[Region]]),VSTACK("Year",IF(ISBLANK(Orders[Date]),"",YEAR(Orders[Date]))),HSTACK(VSTACK("Average of Amount",Orders[Amount]),VSTACK("Sum of Amount",Orders[Amount])),HSTACK(AVERAGE,SUM),3,0,{-1,2},1)'
     );
   });
 

@@ -197,8 +197,8 @@ so functions, `:`, dependency tracking and filtered `SUBTOTAL` work unchanged. A
 | Column fields | none: `GROUPBY`; else `PIVOTBY` with `col_fields` likewise |
 | Field as it is | `Sales[[#Headers],[#Data],[Region]]`, i.e. `H(f)` |
 | With a caption | `VSTACK("Area",D(f))` |
-| Date by year / quarter / month / day | `VSTACK("Year",YEAR(D(f)))`, `VSTACK("Quarter","Q"&ROUNDUP(MONTH(D(f))/3,0))`, `MONTH`, `DAY`; the header text never goes through `YEAR` |
-| Number in bins of 100 | `VSTACK("Price",FLOOR(D(f),100))` |
+| Date by year / quarter / month / day | `VSTACK("Year",IF(ISBLANK(D(f)),"",YEAR(D(f))))`, the same around `"Q"&ROUNDUP(MONTH(D(f))/3,0)`, `MONTH`, `DAY`; without the test an empty cell is in 1899; the header text never goes through `YEAR` |
+| Number in bins of 100 | `VSTACK("Price",IF(ISBLANK(D(f)),"",FLOOR(D(f),100)))` |
 | Values: field, function, caption | `VSTACK("Sum of Amount",D(f))`, several in `HSTACK`; functions paired with them in `HSTACK` |
 | Sum, Average, Count, Count numbers, Max, Min, Product, Median, StdDev(p), Var(p) | `SUM`, `AVERAGE`, `COUNTA`, `COUNT`, … |
 | Distinct count | `LAMBDA(x,ROWS(UNIQUE(x)))` |
@@ -244,7 +244,7 @@ Number formats: `display.ts` asks one function, `numberFormatOf(engine, key, cel
 - *Keys*: Left / Right points; Up / Down series; Home / End first and last; Page Up / Page Down a tenth of the points; `H` / `L` the series' highest and lowest; `Enter` selects the point's cell in the grid; `T` the table; Escape to the plot, then to the grid's active cell, scrolled into view. Single letters act only while the plot has the focus (2.1.4).
 - *Browse mode* finds the figure, its heading, description and button; the values are in the table, one button away. Reading them all needs no application mode.
 - *Show as table* swaps the drawing for a real `<table>` (caption, column and row headers), for everyone. Over 1,000 rows it is paged.
-- *Not colour alone*: patterns on bars, areas and slices; dashes and marker shapes on lines; direct labels up to four lines, else a legend. Default colours are 3:1 against the background in light and dark, adjacent ones distinguishable with colour-vision deficiency (unit test computes both).
+- *Not colour alone*: patterns on bars, areas and slices; dashes and marker shapes on lines; direct labels at the ends of up to four lines when those are far enough apart, else a legend. Default colours are 3:1 against the background in light and dark, adjacent ones distinguishable with colour-vision deficiency (unit test computes both).
 - *Focus ring*: two rings, light and dark, visible on any mark. Forced colours: system colours, patterns kept. No motion. At 400% zoom a chart is as wide as the viewport and the table scrolls in its own region, focusable and labelled.
 
 **In the grid.** The scroller *is* `role="grid"`, which may only hold rows, so charts live in a sibling layer after it in the tab order, moved with the scroll position and clipped below headers and frozen panes.

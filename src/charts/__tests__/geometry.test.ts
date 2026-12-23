@@ -27,7 +27,8 @@ describe('value axes', () => {
       fc.property(finite, finite, fc.boolean(), (a, b, zero) => {
         const [low, high] = [Math.min(a, b), Math.max(a, b)];
         const scale = valueScale(low, high, { zero });
-        const slack = (scale.max - scale.min) * 1e-6;
+        // At 1e12 the values themselves are 1e-4 apart
+        const slack = Math.max((scale.max - scale.min) * 1e-6, Math.max(Math.abs(low), Math.abs(high)) * Number.EPSILON * 2);
         expect(scale.min).toBeLessThanOrEqual(low + slack);
         expect(scale.max).toBeGreaterThanOrEqual(high - slack);
         expect(scale.max).toBeGreaterThan(scale.min);

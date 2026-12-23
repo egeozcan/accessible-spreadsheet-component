@@ -136,6 +136,9 @@ export interface GridStrings {
   sheetRenamed: Message;
   sheetDeleted: Message;
   /** Another sheet is shown */
+  /** `what`: a table, chart, ... by name */
+  undone: Message;
+  redone: Message;
   sheetShown: Message;
   sheetShownProtected: Message;
   /** Another sheet is shown while a formula is edited */
@@ -485,6 +488,8 @@ export const gridEn: GridStrings = {
   tooManySheets: 'A workbook holds at most {max} sheets. Delete one to add another.',
   sheetRenamed: 'Renamed {previous} to {name}',
   sheetDeleted: 'Deleted {name}',
+  undone: 'Undone: {what}',
+  redone: 'Redone: {what}',
   sheetShown: '{name}, sheet {position} of {total}',
   sheetShownProtected: '{name}, sheet {position} of {total}, protected',
   sheetStillEditing: '{name}, still editing {ref}',
@@ -764,6 +769,8 @@ export const gridTr: GridStrings = {
   tooManySheets: 'Bir çalışma kitabında en çok {max} sayfa olabilir. Yeni bir sayfa eklemek için birini silin.',
   sheetRenamed: '{previous} sayfasının adı {name} olarak değiştirildi',
   sheetDeleted: '{name} silindi',
+  undone: 'Geri alındı: {what}',
+  redone: 'Yinelendi: {what}',
   sheetShown: '{name}, {total} sayfanın {position}. sayfası',
   sheetShownProtected: '{name}, {total} sayfanın {position}. sayfası, korumalı',
   sheetStillEditing: '{name}, {ref} hâlâ düzenleniyor',

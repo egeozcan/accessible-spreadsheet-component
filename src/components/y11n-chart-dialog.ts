@@ -285,7 +285,7 @@ export class Y11nChartDialog extends ModalDialog {
     this._tried = true;
     const wrong = this._axisKeys().find((key) => this._axisProblem(key));
     const { problem, field } = this._result;
-    const at = problem && field !== 'place' ? '#chart-source' : wrong ? `#chart-${wrong}-min` : problem ? '#chart-cell' : null;
+    const at = problem && field !== 'place' ? 'chart-source' : wrong ? `chart-${wrong}-min` : problem ? 'chart-cell' : null;
     if (!at) {
       const { stacking, axes, ...rest } = this._filled();
       this._emit<ChartDraft>('chart-save', {
@@ -295,9 +295,9 @@ export class Y11nChartDialog extends ModalDialog {
       });
       return;
     }
-    if (at === '#chart-cell') this._open = new Set([...this._open, 'place']);
-    else if (at !== '#chart-source') this._open = new Set([...this._open, 'axes']);
-    void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLElement>(at)?.focus());
+    if (at === 'chart-cell') this._open = new Set([...this._open, 'place']);
+    else if (at !== 'chart-source') this._open = new Set([...this._open, 'axes']);
+    this.problem = { field: at, text: problem && !at.endsWith('-min') ? problem : this._t('axisProblem') };
   }
 
   private _section(id: Section, label: string, content: () => unknown): TemplateResult {
@@ -490,7 +490,7 @@ export class Y11nChartDialog extends ModalDialog {
             <p class="hint" role="status">${this._described}</p>
           </div>
         </div>
-        <div class="status" role="status">${this.status}</div>
+        ${this._statusLine()}
         <div class="buttons">
           ${this.readOnly ? nothing : html`<button id="chart-save" type="submit" class="primary">${this._t(this.existing ? 'save' : 'create')}</button>`}
           <button id="chart-close" type="button" @click="${this._close}">${this._t(this.readOnly ? 'close' : 'cancel')}</button>

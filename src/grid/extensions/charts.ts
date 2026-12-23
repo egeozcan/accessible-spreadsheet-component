@@ -1,6 +1,7 @@
 /** Charts and sparklines in the grid: the layer over the cells, moving and sizing, commands, dialogs and what is said. */
 import { css, html, nothing, svg } from 'lit';
 import type { TemplateResult } from 'lit';
+import { ref } from 'lit/directives/ref.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
   type AddChartOptions,
@@ -16,6 +17,7 @@ import {
   coordToRef,
 } from '../../types.js';
 import type { ChartAction, ChartPointDetail } from '../../components/y11n-chart.js';
+import type { FormProblem } from '../../components/modal.js';
 import type { ChartDraft, ChartDraftCheck } from '../../components/y11n-chart-dialog.js';
 import type { SparklineDraft } from '../../components/y11n-sparkline-dialog.js';
 import { CHARTS, DEFAULT_CHART_SIZE, MAX_CHART_SIZE, MIN_CHART_SIZE } from '../../charts/chart.js';
@@ -33,6 +35,7 @@ import type { ChartsStrings } from '../../i18n/ns/charts.js';
 import { findObject, inRange, rangesOverlap } from '../../objects/collection.js';
 import type { SheetView } from '../../objects/command.js';
 import type { ObjectKind } from '../../objects/kind.js';
+import type { Operation } from '../../collab/operation-types.js';
 import { filledBlock } from '../../objects/region.js';
 import { parseA1Range, rangeToA1 } from '../../utils/conditional-format.js';
 import { canonicalizeFormula, localizeFormula } from '../../utils/formula-locale.js';
@@ -201,6 +204,21 @@ export class ChartsExtension implements GridExtension {
     return after ? { after } : null;
   }
 
+  names(ops: readonly Operation[]): string | null {
+    const names = ops.flatMap((op) => {
+      if (op.type !== 'setObject' && op.type !== 'removeObject') return [];
+      if (op.list === 'sparklines') return this._t('sparklines');
+      if (op.list !== 'charts') return [];
+      const chart = op.type === 'setObject' ? (op.object as SheetChart) : null;
+      return chart ? this._t('named', { title: this._title(chart, this._host.view.sheet(op.sheet) ?? undefined) }) : this._t('menuLabel');
+    });
+    return [...new Set(names)].join(', ') || null;
+  }
+
+  holdsFocus(): boolean {
+    return this._inside !== null;
+  }
+
   sheetShown(): string | null {
     const count = this._sheet.objects().charts.length;
     return count > 0 ? this._t('onSheet', { count }) : null;
@@ -342,6 +360,9 @@ export class ChartsExtension implements GridExtension {
             @chart-leave=${() => this._host.focusCells()}
           ></y11n-chart>`
         : nothing}
+      ${dragged && !this._drag!.pointer
+        ? html`<div class="ls-chart-mode" role="application" tabindex="-1" aria-label=${this._modeText(chart)} ${ref(this._focusMode)}>${this._modeText(chart)}</div>`
+        : nothing}
       ${locked ? nothing : html`<div class="ls-chart-corner" aria-hidden="true" title=${this._t('size')}></div>`}
     </div>`;
   }
@@ -405,7 +426,7 @@ export class ChartsExtension implements GridExtension {
     if ((e.currentTarget as Element).contains(e.relatedTarget as Node | null)) return;
     this._inside = null;
     // Leaving with the arrow keys still in use keeps where it is
-    if (this._drag && !this._drag.pointer) this._keep();
+    if (this._drag && !this._drag.pointer) this._keep(false);
     this._host.requestUpdate();
   }
 
@@ -503,11 +524,24 @@ export class ChartsExtension implements GridExtension {
     };
   }
 
+  private _modeText(chart: SheetChart): string {
+    return this._t(this._drag?.kind === 'size' ? 'sizing' : 'moving', { title: this._title(chart) });
+  }
+
+  /** What takes the arrow keys while a chart is moved or sized: a screen reader passes them on to an `application` only */
+  private readonly _focusMode = (el?: Element): void => {
+    if (el) queueMicrotask(() => (el as HTMLElement).focus({ preventScroll: true }));
+  };
+
+  /** Moving or sizing with the keys ends: the focus goes back to the button it began with. */
+  private _leaveMode(drag: Drag): void {
+    if (!drag.pointer) this._elementOf(drag.id)?.querySelector('y11n-chart')?.focusAction(drag.kind);
+  }
+
   private _startKeys(chart: SheetChart, kind: Drag['kind']): void {
     if (this._host.refuse()) return;
     const from = this._box(chart.anchor);
     this._drag = { id: chart.id, kind, from, now: from, pointer: null, begun: true };
-    this._host.announce(this._t(kind === 'move' ? 'moving' : 'sizing', { title: this._title(chart) }));
     this._host.requestUpdate();
   }
 
@@ -520,7 +554,7 @@ export class ChartsExtension implements GridExtension {
       else if (e.key === 'Escape' && (e.composedPath()[0] as Element).tagName === 'BUTTON') this._host.focusCells();
       else if (!this.key(e)) return;
     } else if (e.key === 'Escape') this._cancelDrag(true);
-    else if (e.key === 'Enter') this._keep();
+    else if (e.key === 'Enter' || (e.key === ' ' && !drag.pointer)) this._keep();
     else if (drag.pointer || !e.key.startsWith('Arrow') || e.ctrlKey || e.metaKey || e.altKey) return;
     else this._step(drag, e.key);
     e.preventDefault();
@@ -551,17 +585,18 @@ export class ChartsExtension implements GridExtension {
     });
   }
 
-  private _keep(): void {
+  private _keep(focus = true): void {
     const drag = this._drag;
     this._drag = null;
+    if (drag && focus) this._leaveMode(drag);
     const chart = drag && findObject(this._sheet.objects().charts, drag.id);
     if (!drag || !chart) return;
     const next = this._anchor(drag.now);
     const anchor = drag.kind === 'move' ? { ...chart.anchor, row: next.row, col: next.col, dx: next.dx, dy: next.dy } : { ...chart.anchor, width: next.width, height: next.height };
     this._host.requestUpdate();
-    if (jsonEqual(anchor, chart.anchor)) return;
+    if (jsonEqual(anchor, chart.anchor)) return void this._host.announce(this._t('notChanged'));
     if (this._host.refuse() || !this._allowed('move', 'charts', chart.id)) return;
-    const said = drag.kind === 'move' ? this._t('movedTo', { ref: coordToRef(anchor) }) : this._t('sizedTo', { width: anchor.width, height: anchor.height });
+    const said = drag.kind === 'move' ? this._t('movedKept', { ref: coordToRef(anchor) }) : this._t('sizedKept', { width: anchor.width, height: anchor.height });
     this._host.run(
       changeChart(this._sheet.id, chart.id, (c) => ({
         ...c,
@@ -575,8 +610,12 @@ export class ChartsExtension implements GridExtension {
   private _cancelDrag(say: boolean): void {
     if (this._pan) this._pan = null;
     if (!this._drag) return;
+    const drag = this._drag;
     this._drag = null;
-    if (say) this._host.announce(this._t('cancelled'));
+    if (say) {
+      this._leaveMode(drag);
+      this._host.announce(this._t('cancelled'));
+    }
     this._host.requestUpdate();
   }
 
@@ -754,7 +793,7 @@ export class ChartsExtension implements GridExtension {
       const place = this._placeFor(this._sheet, range);
       start = { type: 'column', seriesIn: 'auto', headers: 'auto', legend: 'auto', dataLabels: false, source: this._sourceText(source), cell: coordToRef(place), width: place.width, height: place.height };
     }
-    let status = '';
+    let problem: FormProblem | null = null;
     return this._host.openDialog({
       selector: 'y11n-chart-dialog',
       load: () => import('../../components/y11n-chart-dialog.js'),
@@ -764,10 +803,11 @@ export class ChartsExtension implements GridExtension {
         .check=${(draft: ChartDraft) => this._check(draft)}
         .existing=${existing !== null}
         .readOnly=${this._host.locked}
-        .status=${status}
+        .problem=${problem}
         @chart-save=${(e: CustomEvent<ChartDraft>) => {
-          status = this._save(existing?.id ?? null, e.detail) ?? '';
-          if (status) this._host.requestUpdate();
+          const text = this._save(existing?.id ?? null, e.detail);
+          problem = text === null ? null : { text };
+          if (problem) this._host.requestUpdate();
         }}
         @chart-remove=${() => {
           this._host.closeDialog(false);
@@ -920,7 +960,7 @@ export class ChartsExtension implements GridExtension {
     const start: SparklineDraft = existing
       ? { type: existing.type, markers: existing.markers, color: existing.color, axis: existing.axis, range: rangeToA1(existing.range), source: this._sourceText(existing.source) }
       : this._sparklineStart();
-    let status = '';
+    let problem: FormProblem | null = null;
     return this._host.openDialog({
       selector: 'y11n-sparkline-dialog',
       load: () => import('../../components/y11n-sparkline-dialog.js'),
@@ -929,10 +969,10 @@ export class ChartsExtension implements GridExtension {
         .start=${start}
         .existing=${existing !== null}
         .readOnly=${this._host.locked}
-        .status=${status}
+        .problem=${problem}
         @sparkline-save=${(e: CustomEvent<SparklineDraft>) => {
-          status = this._saveSparklines(existing, e.detail) ?? '';
-          if (status) this._host.requestUpdate();
+          problem = this._saveSparklines(existing, e.detail);
+          if (problem) this._host.requestUpdate();
           else this._host.closeDialog();
         }}
         @sparkline-remove=${() => {
@@ -944,22 +984,23 @@ export class ChartsExtension implements GridExtension {
     });
   }
 
-  private _saveSparklines(existing: SheetSparkline | null, draft: SparklineDraft): string | null {
+  private _saveSparklines(existing: SheetSparkline | null, draft: SparklineDraft): FormProblem | null {
     const sheet = this._sheet;
+    const failed = { text: this._t('sparklinesNotChanged') };
     const range = parseA1Range(draft.range.trim());
-    if (!range || range.end.row >= sheet.rows || range.end.col >= sheet.cols) return this._t('sparklineRangeProblem');
+    if (!range || range.end.row >= sheet.rows || range.end.col >= sheet.cols) return { field: 'sparkline-range', text: this._t('sparklineRangeProblem') };
     const source = this._sourceFrom(draft.source);
-    if (!source) return this._t('sourceProblem');
+    if (!source) return { field: 'sparkline-source', text: this._t('sourceProblem') };
     let group: SheetSparkline;
     try {
       group = this._checked(SPARKLINES, { ...draft, range, source, id: existing?.id ?? this._host.newId() }, sheet, 'sparklines');
     } catch {
-      return this._t('sparklinesNotChanged');
+      return failed;
     }
     if (existing && jsonEqual(existing, group)) return null;
-    if (this._host.refuse() || !this._allowed(existing ? 'change' : 'create', 'sparklines', group.id)) return this._t('sparklinesNotChanged');
+    if (this._host.refuse() || !this._allowed(existing ? 'change' : 'create', 'sparklines', group.id)) return failed;
     const announce = this._t(existing ? 'sparklinesChanged' : 'sparklinesAdded', { ref: rangeToA1(range) });
-    return this._host.run(putSparklines(this._host.view, sheet.id, group, () => this._host.newId()), { announce }) ? null : this._t('sparklinesNotChanged');
+    return this._host.run(putSparklines(this._host.view, sheet.id, group, () => this._host.newId()), { announce }) ? null : failed;
   }
 }
 
@@ -990,7 +1031,17 @@ export const chartStyles = css`
     box-shadow: 0 0 0 1px var(--ls-chart-accent, #1a73e8);
   }
 
-  .ls-chart-dragged { opacity: 0.85; }
+  .ls-chart-dragged y11n-chart { opacity: 0.85; }
+
+  .ls-chart-mode {
+    position: absolute;
+    inset: auto 0 0 0;
+    padding: 4px 8px;
+    border-top: 1px solid var(--ls-chart-accent, #1a73e8);
+    background: var(--ls-cell-bg, #fff);
+    color: var(--ls-text-color, #333);
+    outline: none;
+  }
 
   .ls-chart y11n-chart {
     height: 100%;
@@ -1046,6 +1097,14 @@ export const chartStyles = css`
     height: calc(100% - 4px);
     overflow: visible;
     pointer-events: none;
+  }
+
+  /* A number over its sparkline stays readable */
+  .ls-has-sparkline .cell-text:not(:empty) {
+    position: relative;
+    padding: 0 3px;
+    border-radius: 2px;
+    background: var(--_cell-bg);
   }
 
   @media (hover: none) {

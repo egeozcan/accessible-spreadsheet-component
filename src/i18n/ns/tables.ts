@@ -76,6 +76,7 @@ export interface TablesStrings {
   totals: Message;
   /** Name of a column's totals choice */
   totalFor: Message;
+  totalIs: Message;
   totalNames: Record<'none' | 'sum' | 'average' | 'count' | 'countNumbers' | 'max' | 'min' | 'stdDev' | 'var' | 'custom', Message>;
   create: Message;
   save: Message;
@@ -146,6 +147,7 @@ export const tablesEn: TablesStrings = {
   lastColumn: 'Bold last column',
   totals: 'Totals',
   totalFor: 'Total of {column}',
+  totalIs: 'Total: {total}',
   totalNames: {
     none: 'None',
     sum: 'Sum',
@@ -234,6 +236,7 @@ export const tablesTr: TablesStrings = {
   lastColumn: 'Son sütun kalın',
   totals: 'Toplamlar',
   totalFor: '{column} toplamı',
+  totalIs: 'Toplam: {total}',
   totalNames: {
     none: 'Yok',
     sum: 'Toplam',

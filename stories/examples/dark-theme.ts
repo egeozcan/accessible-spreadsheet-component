@@ -21,6 +21,7 @@ export default function darkTheme() {
     background: #1e1e1e;
     --ls-font-family: ui-monospace, 'JetBrains Mono', 'Fira Code', monospace;
     --ls-text-color: #e0e0e0;
+    --ls-find-status-color: #b0b0b0;
     --ls-cell-bg: #1e1e1e;
     --ls-cell-width: 160px;
     --ls-cell-height: 32px;

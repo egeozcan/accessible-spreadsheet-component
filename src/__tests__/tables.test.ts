@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** Tables in the grid: what typing does, their commands, undo, what is said. */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BeforeTableChangeDetail, CellData } from '../types.js';
 import { cellEl, go, mount as mountCells, openDialog, press, range, raw, said, shown, status, thereAndBack, type, type Internals } from './object-helpers.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
@@ -371,7 +371,16 @@ describe('tables in the grid', () => {
       field('#table-save').click();
       await el.updateComplete;
       await d.updateComplete;
-      expect(d.shadowRoot!.querySelector('[role="status"]')!.textContent).toMatch(/Start with a letter/);
+      const name = field('#table-name');
+      expect(d.shadowRoot!.querySelector('#table-name-error')!.textContent).toMatch(/[Ss]tart with a letter/);
+      expect(name.getAttribute('aria-invalid')).toBe('true');
+      expect(name.getAttribute('aria-describedby')).toContain('table-name-error');
+      expect(d.shadowRoot!.activeElement).toBe(name);
+      // Said again when it is tried again with the focus still there
+      const again = () => [...d.shadowRoot!.querySelectorAll('[role="status"]')].map((r) => r.textContent).join('');
+      expect(again()).toBe('');
+      field('#table-save').click();
+      await vi.waitFor(() => expect(again()).toMatch(/[Ss]tart with a letter/));
       field('#table-name').value = 'Sales';
       field('#table-name').dispatchEvent(new Event('input'));
       await d.updateComplete;

@@ -45,8 +45,9 @@ const stack = (parts: string[]) => (parts.length === 1 ? parts[0] : `HSTACK(${pa
 
 function grouped(cells: string, by: PivotGrouping | undefined): string {
   if (by === undefined) return cells;
-  if (typeof by === 'object') return `FLOOR(${cells},${by.size})`;
-  return by === 'quarter' ? `"Q"&ROUNDUP(MONTH(${cells})/3,0)` : `${by.toUpperCase()}(${cells})`;
+  const group = typeof by === 'object' ? `FLOOR(${cells},${by.size})` : by === 'quarter' ? `"Q"&ROUNDUP(MONTH(${cells})/3,0)` : `${by.toUpperCase()}(${cells})`;
+  // An empty cell has no year: without this it would be a date in 1899
+  return `IF(ISBLANK(${cells}),"",${group})`;
 }
 
 function totalDepth(totals: PivotTotals, levels: number): number {
@@ -165,7 +166,9 @@ interface ReadField {
 
 function readField(node: Node | null): ReadField {
   if (!isCall(node, 'VSTACK')) return { reference: reference(node, true) };
-  const [title, values] = node.args;
+  const [title, all] = node.args;
+  // The formula is written again and compared, so the test of the IF needs no look here
+  const values = isCall(all, 'IF') ? all.args[2] : all;
   if (title?.t !== 'str' || !values) return no();
   const field = (cells: Node | null, by?: PivotGrouping): ReadField => ({
     reference: reference(cells, false),
@@ -177,8 +180,8 @@ function readField(node: Node | null): ReadField {
     return quotient?.t === 'bin' ? field(call(quotient.l, 'MONTH', 1)[0], 'quarter') : no();
   }
   if (isCall(values, 'FLOOR')) return field(values.args[0], { size: integer(values.args[1]) });
-  const period = (['year', 'month', 'day'] as const).find((by) => isCall(node.args[1], by.toUpperCase()));
-  return period ? field(call(node.args[1], period.toUpperCase(), 1)[0], period) : field(values);
+  const period = (['year', 'month', 'day'] as const).find((by) => isCall(values, by.toUpperCase()));
+  return period ? field(call(values, period.toUpperCase(), 1)[0], period) : field(values);
 }
 
 function readSummary(node: Node | null): PivotSummary {

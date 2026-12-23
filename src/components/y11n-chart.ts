@@ -290,6 +290,21 @@ export class Y11nChart extends LitElement {
       max-height: 100%;
     }
 
+    /* Beside a round chart where there is room for it: asked of the chart, since the legend changes the size of the plot */
+    @container (min-width: 270px) {
+      .body.side {
+        flex-direction: row;
+        align-items: center;
+      }
+
+      .side > .legend {
+        flex-direction: column;
+        flex-wrap: nowrap;
+        max-width: 35%;
+        max-height: 100%;
+      }
+    }
+
     .legend li {
       display: flex;
       align-items: center;
@@ -443,7 +458,10 @@ export class Y11nChart extends LitElement {
         --_ink: Canvas;
       }
 
-      svg {
+      /* What is drawn says its colors itself; the icons of buttons follow their button */
+      .plot svg,
+      .legend svg,
+      .tip svg {
         forced-color-adjust: none;
       }
 
@@ -481,6 +499,11 @@ export class Y11nChart extends LitElement {
   focus(options?: FocusOptions): void {
     const target = this.renderRoot.querySelector<HTMLElement>('.plot') ?? this.renderRoot.querySelector<HTMLElement>('.table, button');
     target?.focus(options);
+  }
+
+  /** Put the focus on one of the buttons of `actions`. */
+  focusAction(id: string): void {
+    this.renderRoot.querySelector<HTMLElement>(`[data-action="${id}"]`)?.focus();
   }
 
   connectedCallback(): void {
@@ -792,7 +815,7 @@ export class Y11nChart extends LitElement {
   private _legendPlace(drawn: ChartGeometry): string {
     const wanted = this.options.legend ?? 'auto';
     if (wanted !== 'auto') return wanted;
-    return drawn.marks[0]?.kind === 'slice' && this._size.width > 260 ? 'right' : 'bottom';
+    return drawn.marks[0]?.kind === 'slice' ? 'side' : 'bottom';
   }
 
   private _renderTable(title: string): TemplateResult {

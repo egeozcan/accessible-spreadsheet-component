@@ -40,6 +40,8 @@ export interface PivotSourceColumn {
 export interface PivotDraftCheck {
   formula?: string;
   problem?: string;
+  /** Id of the control to correct it with */
+  field?: string;
   /** Rows and columns the sheet shown would need for it */
   space?: { rows: number; cols: number };
   /** The first rows and columns of the result, as text */
@@ -105,7 +107,7 @@ export class Y11nPivotDialog extends ModalDialog {
       :host { --_dialog-width: 720px; }
 
       .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px 12px; }
-      .areas { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+      .areas { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 10px; }
       .use { display: flex; align-items: center; gap: 6px; }
       .use label { flex: 1 1 50%; min-width: 0; overflow-wrap: anywhere; }
       .use select { flex: 1 1 50%; }
@@ -149,6 +151,8 @@ export class Y11nPivotDialog extends ModalDialog {
     const known = changed as Map<PropertyKey, unknown>;
     if (known.has('status')) this._statusOld = false;
     else if (known.has('_draft')) this._statusOld = true;
+    // Changed since
+    if (known.has('_draft') && !known.has('problem')) this.problem = null;
     if (known.has('_draft') || known.has('status') || known.has('_startedAgain')) {
       const empty = this._model.rows.length === 0 && this._model.values.length === 0;
       // Nothing chosen yet: no reason to complain
@@ -156,7 +160,8 @@ export class Y11nPivotDialog extends ModalDialog {
     }
   }
 
-  protected updated(): void {
+  protected updated(changed: PropertyValues): void {
+    super.updated(changed);
     if (!this._focusNext) return;
     const target = this.renderRoot.querySelector<HTMLElement>(this._focusNext);
     this._focusNext = null;
@@ -509,8 +514,9 @@ export class Y11nPivotDialog extends ModalDialog {
   private _save = (e: Event): void => {
     e.preventDefault();
     if (this.readOnly || (this.handmade !== null && !this._startedAgain)) return;
-    if (this._sourceProblem) {
-      this.renderRoot.querySelector<HTMLElement>('#pivot-source')?.focus();
+    const wrong = this._sourceProblem ? { problem: this._sourceProblem, field: 'pivot-source' } : this.tools?.check(this._draft);
+    if (wrong?.problem) {
+      this.problem = { text: wrong.problem, field: wrong.field };
       return;
     }
     this._emit<PivotDraft>('pivot-save', this._draft);
@@ -548,7 +554,7 @@ export class Y11nPivotDialog extends ModalDialog {
                 : html`${this._renderFields()}
                     <div class="areas">${AREAS.map((area) => this._renderArea(area))}</div>
                     ${this._model.values.length > 0 ? this._renderLayout() : nothing} ${this._renderPreview()}`}`}
-        <div class="status" role="status">${this._statusText()}</div>
+        ${this._statusLine(this._statusText())}
         <div class="buttons">
           ${space && !this.readOnly ? html`<button type="button" id="pivot-space" @click=${() => this._emit('pivot-space', space)}>${this._t('addSpaceNow')}</button>` : nothing}
           ${this.readOnly || handmade ? nothing : html`<button id="pivot-save" type="submit" class="primary">${save}</button>`}

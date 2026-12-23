@@ -2075,7 +2075,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._closeFilterMenu(false);
     this._closePasteSpecial(false);
     this.closeConditionalFormatManager(false);
-    this._closeObjectDialog(false);
+    this._closeObjectDialog('held');
     this.closeCellValues(false);
     this.closeNameManager(false);
     this._fillPreview = null;
@@ -3851,7 +3851,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._closeFilterMenu(false);
     this._closePasteSpecial(false);
     this.closeConditionalFormatManager(false);
-    this._closeObjectDialog(false);
+    this._closeObjectDialog('held');
     this.closeCellValues(false);
     this._switchSheetView(state, source);
     if (source !== 'programmatic') {
@@ -4075,7 +4075,7 @@ export class Y11nSpreadsheet extends LitElement {
         this._closeFilterMenu(false);
         this._closePasteSpecial(false);
         this.closeConditionalFormatManager(false);
-        this._closeObjectDialog(false);
+        this._closeObjectDialog('held');
         this.closeCellValues(false);
         this._switchSheetView(next, 'remote');
         this._announceRemote(this._tc('shownSheetDeleted', { who: this._who(author), sheet: state.name, next: next.name }));
@@ -4565,12 +4565,14 @@ export class Y11nSpreadsheet extends LitElement {
     return true;
   }
 
-  private _closeObjectDialog(focus: boolean): void {
+  /** Close it. The focus goes back to where it came from: always, never, or only when it is in the dialog, so it is not lost. */
+  private _closeObjectDialog(focus: boolean | 'held'): void {
     this._objectDialogCleanup?.();
     this._objectDialogCleanup = null;
     if (!this._objectDialog) return;
+    const held = this.shadowRoot?.activeElement?.matches(this._objectDialog.selector) ?? false;
     this._objectDialog = null;
-    if (focus) this._returnFocus();
+    if (focus === true || (focus === 'held' && held)) this._returnFocus();
   }
 
   private _openMenu(label: string, entries: MenuEntry[]): boolean {
@@ -4789,7 +4791,11 @@ export class Y11nSpreadsheet extends LitElement {
       else this._pushHistory(recorded, this._generationOf(sheetId ?? this._activeSheetId));
       while (this._undoStack.length > this._maxHistory) this._undoStack.shift();
     });
-    if (batch) this._restoreSelection(source === 'undo' ? batch.selectionBefore : batch.selectionAfter);
+    if (batch) {
+      this._restoreSelection(source === 'undo' ? batch.selectionBefore : batch.selectionAfter, undefined, !this._extensions.holdsFocus());
+      const what = this._extensions.names(ops);
+      if (what) this._modeAnnouncement = this._t(source === 'undo' ? 'undone' : 'redone', { what });
+    }
     if (run.announce) this._modeAnnouncement = typeof run.announce === 'string' ? run.announce : run.announce();
     run.done?.();
   }
@@ -6522,7 +6528,7 @@ export class Y11nSpreadsheet extends LitElement {
     };
   }
 
-  private _restoreSelection(snapshot: SelectionSnapshot, beforeNotify?: () => void): void {
+  private _restoreSelection(snapshot: SelectionSnapshot, beforeNotify?: () => void, focus = true): void {
     this._selection.setSelection(snapshot.anchor, snapshot.head, snapshot.active);
     const active = this._selection.activeCell;
     if (this._isRowHidden(active.row)) {
@@ -6533,7 +6539,7 @@ export class Y11nSpreadsheet extends LitElement {
     beforeNotify?.();
     this._dispatchSelectionChange();
     // A change made from outside (a toolbar, the page's own buttons) leaves the focus there
-    this._focusCellUnlessOutside();
+    if (focus) this._focusCellUnlessOutside();
   }
 
   /**
@@ -13769,7 +13775,7 @@ export class Y11nSpreadsheet extends LitElement {
     const ref = `${colToLetter(activeCell.col)}${activeCell.row + 1}`;
     const display = this._getCellDisplay(activeCell.row, activeCell.col);
     let base = display ? this._t('cellValue', { ref, value: display }) : ref;
-    const { before, after } = this._extensions.announce(activeCell, this._spoken.from) ?? {};
+    const { before, after, placed } = this._extensions.announce(activeCell, this._spoken.from) ?? {};
     if (before) base = `${before}, ${base}`;
     if (after) base += `, ${after}`;
     const cell = this._getCell(activeCell.row, activeCell.col);
@@ -13778,7 +13784,9 @@ export class Y11nSpreadsheet extends LitElement {
       const keys = this._isFilterHeader(activeCell.row, activeCell.col) ? 'Alt+Shift+V' : 'Alt+Down';
       base += `, ${this._t('arrayHint', { description: describeArray(cell.array, this._l10n), keys })}`;
     }
-    if (cell?.spilledFrom !== undefined) {
+    if (placed) {
+      // Where it is in the pivot table says more than which cell has the formula
+    } else if (cell?.spilledFrom !== undefined) {
       base += `, ${this._t('spilledFrom', { ref: coordToRef(parseKey(cell.spilledFrom)) })}`;
     } else if (cell?.spill) {
       const end = { row: activeCell.row + cell.spill.rows - 1, col: activeCell.col + cell.spill.cols - 1 };

@@ -76,7 +76,7 @@ export class Y11nSparklineDialog extends ModalDialog {
               /></label>`
             : nothing}
         </div>
-        <div class="status" role="status">${this.status}</div>
+        ${this._statusLine()}
         <div class="buttons">
           ${this.readOnly ? nothing : html`<button id="sparkline-save" type="submit" class="primary">${this._t(this.existing ? 'save' : 'create')}</button>`}
           <button id="sparkline-close" type="button" @click="${this._close}">${this._t(this.readOnly ? 'close' : 'cancel')}</button>

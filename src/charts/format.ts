@@ -28,7 +28,8 @@ export function tickTexts(scale: Scale, format: NumberFormatOptions | null | und
   if (format?.type === 'scientific' || largest >= 1e15 || (largest > 0 && largest < 1e-4)) {
     return ticks.map((t) => (t === 0 ? '0' : valueText(t, { type: 'scientific', decimals: 1 }, locale)));
   }
-  const like: NumberFormatOptions = format?.type === 'currency' ? format : { type: 'number' };
+  // Without a format the cells show no separators either: years stay 2021
+  const like: NumberFormatOptions = format?.type === 'currency' ? format : { type: 'number', ...(format ? {} : { thousandsSep: false }) };
   const unit = largest >= 100_000 ? COMPACT.find(([size]) => largest >= size && smallest >= size / 10) : undefined;
   if (!unit || !locale || locale.tag.startsWith('en')) {
     const [size, suffix] = unit ?? [1, ''];

@@ -11,6 +11,7 @@ import {
   formatNumber,
   parseKey,
 } from '../../types.js';
+import type { FormProblem } from '../../components/modal.js';
 import type { PivotDraft, PivotDraftCheck, PivotSourceColumn, PivotTools } from '../../components/y11n-pivot-dialog.js';
 import type { MessageParams } from '../../i18n/messages.js';
 import type { PivotStrings } from '../../i18n/ns/pivot.js';
@@ -28,7 +29,7 @@ import { PIVOTS } from '../../pivot/pivot.js';
 import { type SourceLookup, rangeSource, sourceFinder, tableSource } from '../../pivot/source.js';
 import { headerAndData } from '../../tables/table.js';
 import { jsonEqual } from '../../utils/json.js';
-import type { CellDecoration, GridExtension, MenuEntry, ObjectsHost, Step, UserEdit } from '../objects-host.js';
+import type { CellDecoration, GridExtension, MenuEntry, ObjectsHost, Spoken, Step, UserEdit } from '../objects-host.js';
 
 type Text = Exclude<keyof PivotStrings, 'areas' | 'groupings' | 'summaries' | 'summaryOf' | 'totals' | 'shares' | 'problems'>;
 
@@ -63,6 +64,14 @@ const MAX_FORMATTED = 20_000;
 
 /** The summaries whose results are in the unit of the values. */
 const IN_UNIT: ReadonlySet<PivotSummary> = new Set(['sum', 'average', 'max', 'min', 'median', 'stdev', 'stdevp']);
+
+/** The control of the dialog to correct a problem of a model with. */
+const CORRECT_AT: Partial<Record<PivotProblem['problem'], string>> = {
+  noRows: 'area-rows',
+  noValues: 'area-values',
+  badSort: 'row-sort',
+  nothingKept: 'area-filters',
+};
 
 export class PivotsExtension implements GridExtension {
   /** The pivot table whose commands were pointed out: once */
@@ -147,7 +156,7 @@ export class PivotsExtension implements GridExtension {
     return group.kind === 'subtotal' ? this._t('subtotalOf', { label: text }) : text;
   }
 
-  announce(cell: CellCoord, previous: CellCoord | null): { before?: string; after?: string } | null {
+  announce(cell: CellCoord, previous: CellCoord | null): Spoken | null {
     const place = this._place(cell);
     const before = this._place(previous);
     const same = place !== null && before !== null && before.anchor.row === place.anchor.row && before.anchor.col === place.anchor.col;
@@ -186,12 +195,12 @@ export class PivotsExtension implements GridExtension {
       }
     } else if (line) {
       if (!from || from.col !== col || !wasLine) parts.push(layout.rowFields[col] ?? '');
-      if (line.kind === 'subtotal' && col === line.depth - 1) return { before: join(parts), after: this._t('subtotal') };
+      if (line.kind === 'subtotal' && col === line.depth - 1) return { before: join(parts), after: this._t('subtotal'), placed: true };
     } else if (column) {
       const level = row - layout.labelRow;
       if (level >= 0 && (!from || from.row !== row || !wasColumn)) parts.push(layout.colFields[level] ?? '');
     }
-    return { before: join(parts) };
+    return { before: join(parts), placed: true };
   }
 
   headings(cell: CellCoord): string[] | null {
@@ -216,9 +225,22 @@ export class PivotsExtension implements GridExtension {
     const { pivots } = sheet.objects();
     if (pivots.length === 0) return [];
     const written = new Set(edit.deltas.map((d) => d.id));
+    this._sayBlocked(edit, pivots);
     return pivots
       .filter(({ cell }) => written.has(`${cell.row}:${cell.col}`) && !isPivotFormula(sheet.cell(`${cell.row}:${cell.col}`)?.rawValue ?? ''))
       .map((pivot) => ({ command: removePivot(sheet.id, pivot.id, false) }));
+  }
+
+  /** Values typed over a pivot table leave no room for it: only its first cell shows that. */
+  private _sayBlocked(edit: UserEdit, pivots: readonly SheetPivot[]): void {
+    for (const { cell, name } of pivots) {
+      const needs = this._host.computed.blockedSpill(`${cell.row}:${cell.col}`, this._sheet.name);
+      const at = needs && edit.deltas.map((d) => ({ ...d, ...parseKey(d.id) })).find((d) => {
+        const [row, col] = [d.row - cell.row, d.col - cell.col];
+        return d.after !== '' && row >= 0 && col >= 0 && row + col > 0 && row < needs.rows && col < needs.cols;
+      });
+      if (at) this._host.announce(this._t('blocked', { name, ref: coordToRef(at) }));
+    }
   }
 
   // ─── Sources ──────────────────────────────────────────
@@ -527,20 +549,24 @@ export class PivotsExtension implements GridExtension {
   /** What is wrong with a draft, and what it gives. */
   private _check(draft: PivotDraft, existing: CellCoord | null): PivotDraftCheck {
     const source = this._source(draft.model.source);
-    if (typeof source === 'string') return { problem: this._problem({ problem: source }) };
+    if (typeof source === 'string') return { problem: this._problem({ problem: source }), field: 'pivot-source' };
     const wrong = pivotProblem(draft.model, source);
-    if (wrong) return { problem: this._problem(wrong) };
+    if (wrong) return { problem: this._problem(wrong), field: CORRECT_AT[wrong.problem] };
     const model = this._withCaptions(draft.model);
     const formula = writePivot(model, source);
     const result = this._host.computed.evaluateArray(formula, this._sheet.name);
-    if (typeof result === 'string') return { formula, problem: result };
+    if (typeof result === 'string') {
+      const empty = result === '#CALC!' && model.filters !== undefined && model.filters.length > 0;
+      return { formula, problem: empty ? this._problem({ problem: 'nothingLeft' }) : this._problem({ problem: 'failed' }, { error: result }), field: empty ? 'area-filters' : undefined };
+    }
     const preview = this._preview(result, this._formats(model, source));
     if (draft.newSheet && !existing) return { formula, preview };
     const target = existing ? { sheet: this._sheet, cell: existing } : this._target(draft.cell);
-    if (!target) return { formula, preview, problem: this._problem({ problem: 'badCell' }) };
+    const field = existing ? undefined : 'pivot-cell';
+    if (!target) return { formula, preview, problem: this._problem({ problem: 'badCell' }), field };
     const { sheet, cell } = target;
-    if (!existing && sheet.objects().pivots.length >= PIVOTS.limit) return { formula, preview, problem: this._problem({ problem: 'tooMany' }) };
-    if (this._covers(source, sheet, cell, result)) return { formula, preview, problem: this._problem({ problem: 'inSource' }) };
+    if (!existing && sheet.objects().pivots.length >= PIVOTS.limit) return { formula, preview, problem: this._problem({ problem: 'tooMany' }), field };
+    if (this._covers(source, sheet, cell, result)) return { formula, preview, problem: this._problem({ problem: 'inSource' }), field };
     const own = (c: CellCoord) => {
       if (!existing) return false;
       if (c.row === cell.row && c.col === cell.col) return true;
@@ -549,9 +575,9 @@ export class PivotsExtension implements GridExtension {
     };
     const room = roomProblem(this._host.view, sheet, cell, result, own);
     if (!room) return { formula, preview };
-    if ('cell' in room) return { formula, preview, problem: this._problem({ problem: 'inTheWay' }, { ref: coordToRef(room.cell) }) };
+    if ('cell' in room) return { formula, preview, problem: this._problem({ problem: 'inTheWay' }, { ref: coordToRef(room.cell) }), field };
     const needed = { rows: this._t('rowCount', { count: room.rows }), columns: this._t('columnCount', { count: room.cols }) };
-    return { formula, preview, problem: this._problem({ problem: 'noFit' }, needed), space: sheet.id === this._sheet.id ? room : undefined };
+    return { formula, preview, problem: this._problem({ problem: 'noFit' }, needed), field, space: sheet.id === this._sheet.id ? room : undefined };
   }
 
   /** Whether a pivot table would be over its own data. */
@@ -633,6 +659,7 @@ export class PivotsExtension implements GridExtension {
     }
     const tools = this._tools(existing);
     let status = '';
+    let problem: FormProblem | null = null;
     return this._host.openDialog({
       selector: 'y11n-pivot-dialog',
       load: () => import('../../components/y11n-pivot-dialog.js'),
@@ -644,11 +671,12 @@ export class PivotsExtension implements GridExtension {
         .handmade=${info && !info.model ? info.formula : null}
         .readOnly=${info ? this._host.locked : this._host.readOnly}
         .status=${status}
+        .problem=${problem}
         @pivot-save=${(e: CustomEvent<PivotDraft>) => {
           const outcome = info ? this._change(info, e.detail) : this._create(e.detail);
           if (outcome === null) this._host.closeDialog();
           else {
-            status = outcome;
+            problem = { text: outcome };
             this._host.requestUpdate();
           }
         }}

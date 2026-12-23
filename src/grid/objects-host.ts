@@ -10,6 +10,7 @@ import type { FormulaEngine } from '../engine/formula-engine.js';
 import type { Localization } from '../i18n/messages.js';
 import type { ChartCells } from '../charts/source.js';
 import type { Command, SheetView, WorkbookView } from '../objects/command.js';
+import type { Operation } from '../collab/operation-types.js';
 import type { StructureChange } from '../utils/references.js';
 import type { CommandBatch } from './state-types.js';
 
@@ -138,6 +139,14 @@ export interface CellDecoration {
   label?: string;
 }
 
+/** What is said with a cell. */
+export interface Spoken {
+  before?: string;
+  after?: string;
+  /** What the cell is part of is known from it: which formula it spilled from is left out */
+  placed?: boolean;
+}
+
 /** A user's change of cells of the sheet shown, after its checks. */
 export type UserEdit = Pick<CommandBatch, 'deltas' | 'operation'> & { sheet: string };
 
@@ -148,7 +157,7 @@ export type UserEdit = Pick<CommandBatch, 'deltas' | 'operation'> & { sheet: str
 export interface GridExtension {
   cell?(cell: CellCoord, data: CellData | undefined): CellDecoration | null;
   /** Said with the active cell: before its reference and value, and after them */
-  announce?(cell: CellCoord, previous: CellCoord | null): { before?: string; after?: string } | null;
+  announce?(cell: CellCoord, previous: CellCoord | null): Spoken | null;
   /** The headings of a cell, read by Alt+Shift+H */
   headings?(cell: CellCoord): string[] | null;
   /** What to show with a column's letter */
@@ -173,6 +182,10 @@ export interface GridExtension {
   insert?(): MenuEntry[];
   /** Said after a sheet's name when the user shows it */
   sheetShown?(): string | null;
+  /** What undone or redone operations were about ("table Sales"), or null when it is not this feature's */
+  names?(ops: readonly Operation[]): string | null;
+  /** Whether something of it has the focus, which then stays there when a command is undone or redone */
+  holdsFocus?(): boolean;
   /** The focus came to the cells or left them, or the view got another size */
   viewChanged?(): void;
   /** Drawn over the cells */
@@ -209,7 +222,7 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
     },
     announce(cell, previous) {
       const found = all.flatMap((e) => e.announce?.(cell, previous) ?? []);
-      return { before: join(found.map((a) => a.before), '. '), after: join(found.map((a) => a.after), ', ') };
+      return { before: join(found.map((a) => a.before), '. '), after: join(found.map((a) => a.after), ', '), placed: found.some((a) => a.placed) };
     },
     headings: (cell) => first('headings', cell),
     columnHeading: (col) => first('columnHeading', col),
@@ -226,6 +239,8 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
     },
     insert: () => collect(all.map((e) => e.insert?.())),
     sheetShown: () => all.map((e) => e.sheetShown?.()).filter(Boolean).join('. ') || null,
+    names: (ops) => all.map((e) => e.names?.(ops)).filter(Boolean).join(', ') || null,
+    holdsFocus: () => all.some((e) => e.holdsFocus?.() === true),
     viewChanged: () => all.forEach((e) => e.viewChanged?.()),
     layers: () => all.flatMap((e) => e.layer?.() ?? []),
     key: (e) => all.some((extension) => extension.key?.(e) === true),

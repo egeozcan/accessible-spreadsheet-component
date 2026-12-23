@@ -91,6 +91,11 @@ export interface ChartsStrings {
   sizing: Message;
   movedTo: Message;
   sizedTo: Message;
+  movedKept: Message;
+  sizedKept: Message;
+  /** After "Undone: " */
+  named: Message;
+  sparklines: Message;
   cancelled: Message;
   notChanged: Message;
   tooMany: Message;
@@ -267,6 +272,10 @@ export const chartsEn: ChartsStrings = {
   sizing: 'Resizing {title}. Arrow keys change its size, Enter keeps, Escape cancels',
   movedTo: 'At {ref}',
   sizedTo: '{width} by {height} pixels',
+  movedKept: 'Kept at {ref}',
+  sizedKept: 'Kept at {width} by {height} pixels',
+  named: '{title} chart',
+  sparklines: 'sparklines',
   cancelled: 'Cancelled',
   notChanged: 'The chart was not changed',
   tooMany: 'This sheet can have no more charts',
@@ -438,6 +447,10 @@ export const chartsTr: ChartsStrings = {
   sizing: '{title} boyutlandırılıyor. Ok tuşları boyutunu değiştirir, Enter onaylar, Escape vazgeçer',
   movedTo: '{ref} konumunda',
   sizedTo: '{width} × {height} piksel',
+  movedKept: '{ref} konumunda bırakıldı',
+  sizedKept: '{width} × {height} piksel olarak bırakıldı',
+  named: '{title} grafiği',
+  sparklines: 'mini grafikler',
   cancelled: 'Vazgeçildi',
   notChanged: 'Grafik değiştirilmedi',
   tooMany: 'Bu sayfaya daha fazla grafik eklenemez',

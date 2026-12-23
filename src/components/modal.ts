@@ -3,8 +3,8 @@
  * Escape, keep their keys from the grid and say outcomes in a status region.
  */
 import { LitElement, css, html, nothing } from 'lit';
-import type { CSSResultGroup, TemplateResult } from 'lit';
-import { property } from 'lit/decorators.js';
+import type { CSSResultGroup, PropertyValues, TemplateResult } from 'lit';
+import { property, state } from 'lit/decorators.js';
 import { DEFAULT_LOCALIZATION, type Localization } from '../i18n/messages.js';
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]';
@@ -28,6 +28,12 @@ export function trapTab(e: KeyboardEvent, root: ShadowRoot | HTMLElement, select
   }
 }
 
+/** Why a dialog's changes were not made, with the id of the field to correct when there is one. A new object for each attempt. */
+export interface FormProblem {
+  text: string;
+  field?: string;
+}
+
 /** A modal dialog over the grid. Holds no document state: it is given what to show and fires what was chosen. */
 export abstract class ModalDialog extends LitElement {
   /** Language of the dialog */
@@ -36,6 +42,10 @@ export abstract class ModalDialog extends LitElement {
   @property({ type: Boolean }) readOnly = false;
   /** Outcome of the last change or what is wrong with it, set by the grid */
   @property({ type: String }) status = '';
+  /** What is wrong with what was saved last: shown at its field, which gets the focus */
+  @property({ attribute: false }) problem: FormProblem | null = null;
+  /** The problem again, for a screen reader that has said it already */
+  @state() private _repeated = '';
 
   static styles: CSSResultGroup = css`
     :host {
@@ -156,7 +166,7 @@ export abstract class ModalDialog extends LitElement {
     }
 
     .hint {
-      color: var(--ls-find-status-color, #555);
+      color: color-mix(in srgb, currentColor 80%, var(--ls-filter-menu-bg, #fff));
       font-size: 12px;
     }
 
@@ -182,7 +192,8 @@ export abstract class ModalDialog extends LitElement {
       cursor: pointer;
     }
 
-    button:disabled {
+    button:disabled,
+    button[aria-disabled='true'] {
       opacity: 0.5;
       cursor: default;
     }
@@ -247,16 +258,45 @@ export abstract class ModalDialog extends LitElement {
     (on || first)?.focus();
   }
 
+  protected updated(changed: PropertyValues): void {
+    if (!changed.has('problem')) return;
+    this._repeated = '';
+    const { problem } = this;
+    if (!problem) return;
+    const field = problem.field ? this.renderRoot.querySelector<HTMLElement>(`#${problem.field}`) : null;
+    const focused = this.shadowRoot?.activeElement === field;
+    field?.focus();
+    // Going to a field reads its error; nothing is read when the focus is there already, or for a text that didn't change
+    const before = changed.get('problem') as FormProblem | null | undefined;
+    if (field ? focused || !field.matches('input, select, textarea') : before?.text === problem.text) {
+      setTimeout(() => {
+        if (this.problem === problem) this._repeated = problem.text;
+      }, 100);
+    }
+  }
+
+  /** What is wrong with a field. */
+  protected _fault(id: string): string | undefined {
+    return this.problem?.field === id ? this.problem.text : undefined;
+  }
+
+  /** The outcome of the last change, or a problem no field has. */
+  protected _statusLine(text = this.status): TemplateResult {
+    return html`<div class="status" role="status">${this.problem && !this.problem.field ? this.problem.text : text}</div>
+      <div class="sr-only" role="status">${this._repeated}</div>`;
+  }
+
   /** A text field with its label, a hint, and what is wrong with what is in it. */
   protected _textField(
     id: string,
     label: string,
     value: string,
     set: (value: string) => void,
-    { hint, error, number, lines, when = 'input' }: { hint?: string; error?: string; number?: boolean; lines?: number; when?: 'input' | 'change' } = {}
+    { hint, error = this._fault(id), number, lines, when = 'input' }: { hint?: string; error?: string; number?: boolean; lines?: number; when?: 'input' | 'change' } = {}
   ): TemplateResult {
     const described = [error && `${id}-error`, hint && `${id}-hint`].filter(Boolean).join(' ') || nothing;
     const read = (on: string) => (e: Event) => {
+      if (this.problem?.field === id) this.problem = null;
       if (on === when) set((e.target as HTMLInputElement).value);
     };
     return html`<div class="field">
@@ -292,10 +332,11 @@ export abstract class ModalDialog extends LitElement {
     </div>`;
   }
 
-  protected _checkField(id: string, label: string, checked: boolean, change: (on: boolean) => void): TemplateResult {
-    return html`<label class="check"
-      ><input type="checkbox" id="${id}" .checked=${checked} ?disabled=${this.readOnly} @change="${(e: Event) => change((e.target as HTMLInputElement).checked)}" />${label}</label
+  protected _checkField(id: string, label: string, checked: boolean, change: (on: boolean) => void, hint?: string): TemplateResult {
+    const field = html`<label class="check"
+      ><input type="checkbox" id="${id}" aria-describedby="${hint ? `${id}-hint` : nothing}" .checked=${checked} ?disabled=${this.readOnly} @change="${(e: Event) => change((e.target as HTMLInputElement).checked)}" />${label}</label
     >`;
+    return hint ? html`<div>${field}<span class="hint" id="${id}-hint">${hint}</span></div>` : field;
   }
 
   protected _emit<T>(name: string, detail?: T): void {

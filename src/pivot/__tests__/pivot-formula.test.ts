@@ -72,7 +72,7 @@ describe('a pivot table as a formula', () => {
         RANGE
       )
     ).toBe(
-      "=PIVOTBY('My data'!$B$2:$B$10,VSTACK(\"Year\",YEAR('My data'!$C$3:$C$10)),HSTACK(VSTACK(\"Sum of Amount\",'My data'!$F$3:$F$10)," +
+      "=PIVOTBY('My data'!$B$2:$B$10,VSTACK(\"Year\",IF(ISBLANK('My data'!$C$3:$C$10),\"\",YEAR('My data'!$C$3:$C$10))),HSTACK(VSTACK(\"Sum of Amount\",'My data'!$F$3:$F$10)," +
         "VSTACK(\"Share\",'My data'!$F$3:$F$10)),HSTACK(SUM,PERCENTOF),3,0,-2,1,-1," +
         "VSTACK(TRUE,NOT(ISNUMBER(XMATCH('My data'!$B$3:$B$10,{\"North\";\"South\"}))+ISBLANK('My data'!$B$3:$B$10))),1)"
     );

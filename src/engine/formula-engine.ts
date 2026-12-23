@@ -2322,6 +2322,14 @@ export class FormulaEngine {
     return value;
   }
 
+  /** The cell whose formula spills over a cell now, or the cell itself. */
+  private _spillAnchor(id: number): number {
+    const spill = this._pass?.pureSpills.find(
+      ({ anchor, rows, cols }) => idSheet(anchor) === idSheet(id) && idRow(id) >= idRow(anchor) && idRow(id) < idRow(anchor) + rows && idCol(id) >= idCol(anchor) && idCol(id) < idCol(anchor) + cols
+    );
+    return spill?.anchor ?? this._ghosts.get(id) ?? id;
+  }
+
   /** The value an empty cell shows because another cell's formula spills into it. */
   private _readGhost(id: number, row: number, col: number, subtotal = false): unknown {
     const pass = this._pass;
@@ -3533,13 +3541,14 @@ export class FormulaEngine {
     const field = toText(this._value(args[0], ctx));
     const ref = this._eval(args[1], ctx);
     if (!(ref instanceof RefValue)) throw new Error('#REF!');
-    // Any cell of the pivot table will do: the formula is where the cell spilled from
-    const anchorKey = ref.sheet.data.get(cellKey(ref.top, ref.left))?.spilledFrom ?? cellKey(ref.top, ref.left);
-    const { row, col } = parseKey(anchorKey);
-    const id = cellId(ref.sheet, row, col);
-    this._trackCell(cellId(ref.sheet, ref.top, ref.left));
+    // Any cell of the pivot table will do: the formula is where the cell spilled from. It may not have
+    // been computed yet; this cell is then computed again once it has spilled, as a reader of the cell.
+    const at = cellId(ref.sheet, ref.top, ref.left);
+    const id = this._spillAnchor(at);
+    const [row, col] = [idRow(id), idCol(id)];
+    this._trackCell(at);
     this._trackCell(id);
-    const raw = ref.sheet.data.get(anchorKey)?.rawValue ?? '';
+    const raw = ref.sheet.data.get(cellKey(row, col))?.rawValue ?? '';
     if (!raw.startsWith('=')) throw new Error('#REF!');
     const { full } = this._pull(id, ref.sheet, row, col, raw);
     if (!full?.layout) throw new Error('#REF!');

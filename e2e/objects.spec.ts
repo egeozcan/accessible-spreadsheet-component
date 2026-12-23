@@ -80,6 +80,36 @@ test.describe('Pivot tables', () => {
     await expect(spreadsheet.cell(1, 1)).toBeFocused();
   });
 
+  test('is created on a new sheet with the focus in its first cell, and says what is missing', async ({ spreadsheet, page }) => {
+    await fill(spreadsheet, { table: true });
+    await spreadsheet.clickCell(1, 1);
+    await onHost(spreadsheet, (el) => void el.openPivotDialog());
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Revenue').selectOption('values');
+    await dialog.getByRole('button', { name: 'Create' }).click();
+    await expect(dialog.getByRole('group', { name: 'Rows' })).toBeFocused();
+    await expect(dialog.getByText('Put at least one field in Rows').first()).toBeAttached();
+    await dialog.getByLabel('Region').selectOption('rows');
+    await dialog.getByRole('button', { name: 'Create' }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(await onHost(spreadsheet, (el) => el.activeSheet)).not.toBe('Sheet1');
+    await expect(spreadsheet.cell(0, 0)).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(spreadsheet.cell(1, 0)).toBeFocused();
+  });
+
+  test('fits a window 320 px wide', async ({ spreadsheet, page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await fill(spreadsheet, { table: true });
+    await onHost(spreadsheet, (el) => void el.openPivotDialog());
+    await page.getByRole('dialog').getByLabel('Revenue').selectOption('values');
+    const over = await onHost(spreadsheet, (el) => {
+      const box = el.shadowRoot.querySelector('y11n-pivot-dialog').shadowRoot.querySelector('.dialog');
+      return box.scrollWidth - box.clientWidth;
+    });
+    expect(over).toBeLessThanOrEqual(0);
+  });
+
   test('shows totals and is read with what its cells are', async ({ spreadsheet, page }) => {
     await fill(spreadsheet, { table: true });
     await onHost(spreadsheet, (el) =>
@@ -195,6 +225,16 @@ test.describe('Charts', () => {
       await add(spreadsheet, { type, source: 'C1:D5', title: `A ${type}`, cell: { row: 6 + Math.floor(i / 2) * 7, col: 1 + (i % 2) * 3 }, width: 280, height: 190, dataLabels: true });
     }
     await expect(plot(spreadsheet)).toBeVisible();
+    // Each has settled on a size: a legend that depends on the room it leaves would draw for ever
+    await page.waitForTimeout(300);
+    const redrawn = await onHost(spreadsheet, async (el) => {
+      let count = 0;
+      const seen = new MutationObserver((changes) => (count += changes.length));
+      for (const chart of el.shadowRoot.querySelectorAll('y11n-chart')) seen.observe(chart.shadowRoot, { subtree: true, childList: true, attributes: true });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return count;
+    });
+    expect(redrawn).toBe(0);
     expect(await violations(spreadsheet)).toEqual([]);
     await page.emulateMedia({ forcedColors: 'active' });
     // Second series: another pattern, dash or marker, not only another colour

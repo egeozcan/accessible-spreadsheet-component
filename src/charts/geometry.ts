@@ -284,6 +284,9 @@ function cartesian(data: ChartData, options: ChartOptions, width: number, height
     let high = -Infinity;
     for (const v of xs) if (v !== null) [low, high] = [Math.min(low, v), Math.max(high, v)];
     xScale = valueScale(low, high, { ...options.axes?.category, count: Math.max(2, Math.min(10, Math.floor((plot.right - plot.left) / 80))) });
+    // Half of the last number is beyond the end of the axis
+    const over = textWidth(tickTexts(xScale, data.xFormat, locale).pop() ?? '') / 2 + 2 - (width - plot.right);
+    if (over > 0) plot.right = Math.max(plot.left + 10, plot.right - over);
   }
 
   const build = (labelsAtEnds: boolean) => {

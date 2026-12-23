@@ -28,6 +28,11 @@ async function chartEl(el: Y11nSpreadsheet, id: string): Promise<Y11nChart> {
 const inner = (chart: Y11nChart, selector: string) => chart.shadowRoot!.querySelector<HTMLElement>(selector)!;
 const focused = (chart: Y11nChart) => chart.shadowRoot!.activeElement as HTMLElement | null;
 
+async function pressIn(target: HTMLElement, el: Y11nSpreadsheet, name: string): Promise<void> {
+  target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, composed: true, cancelable: true }));
+  await el.updateComplete;
+}
+
 async function key(chart: Y11nChart, name: string, init: KeyboardEventInit = {}): Promise<void> {
   (focused(chart) ?? inner(chart, '.plot')).dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, composed: true, cancelable: true, ...init }));
   await chart.updateComplete;
@@ -158,24 +163,38 @@ describe('charts on a sheet', () => {
     inner(chart, '[data-action="move"]').focus();
     inner(chart, '[data-action="move"]').click();
     await el.updateComplete;
-    expect(said(el)).toBe('Moving Sales. Arrow keys move it by a cell, Enter keeps, Escape cancels');
-    await key(chart, 'ArrowRight');
-    await key(chart, 'ArrowDown');
+    // Arrow keys reach the page only from an element of role application; what it says is on screen too
+    const mode = () => el.shadowRoot!.querySelector<HTMLElement>('.ls-chart-mode');
+    await vi.waitFor(() => expect(el.shadowRoot!.activeElement).toBe(mode()));
+    expect(mode()!.getAttribute('role')).toBe('application');
+    expect(mode()!.textContent).toBe('Moving Sales. Arrow keys move it by a cell, Enter keeps, Escape cancels');
+    expect(mode()!.getAttribute('aria-label')).toBe(mode()!.textContent);
+    await pressIn(mode()!, el, 'ArrowRight');
+    await pressIn(mode()!, el, 'ArrowDown');
     await el.updateComplete;
     expect(said(el)).toBe('At C7');
     expect(el.getCharts()[0].anchor).toMatchObject({ row: 5, col: 1 });
-    await key(chart, 'Enter');
+    // Space keeps it as Enter does
+    await pressIn(mode()!, el, ' ');
     expect(el.getCharts()[0].anchor).toMatchObject({ row: 6, col: 2, dx: 0, dy: 0 });
+    await el.updateComplete;
+    expect(mode()).toBeNull();
+    expect(said(el)).toBe('Kept at C7');
+    expect(chart.shadowRoot!.activeElement).toBe(inner(chart, '[data-action="move"]'));
 
     inner(chart, '[data-action="size"]').click();
-    await key(chart, 'ArrowRight');
-    await key(chart, 'Escape');
+    await vi.waitFor(() => expect(el.shadowRoot!.activeElement).toBe(mode()));
+    await pressIn(mode()!, el, 'ArrowRight');
+    await pressIn(mode()!, el, 'Escape');
     await el.updateComplete;
     expect(said(el)).toBe('Cancelled');
     expect(el.getCharts()[0].anchor.width).toBe(480);
     // One step of undo for the whole move
     expect(el.undo()).toBe(true);
     expect(el.getCharts()[0].anchor).toMatchObject({ row: 5, col: 1 });
+    await el.updateComplete;
+    expect(said(el)).toBe('Undone: Sales chart');
+    expect(el.shadowRoot!.activeElement).toBe(chart);
   });
 
   it('moves with the pointer once it went far enough', async () => {

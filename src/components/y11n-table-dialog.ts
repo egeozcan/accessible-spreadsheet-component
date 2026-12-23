@@ -51,7 +51,6 @@ export class Y11nTableDialog extends ModalDialog {
   @state() private _totalsRow = false;
   @state() private _totals: Record<string, TableTotal> = {};
   @state() private _style: TableStyle = { ...DEFAULT_TABLE_STYLE };
-  @state() private _error: { field: 'name' | 'range'; text: string } | null = null;
 
   static styles = [
     ModalDialog.styles,
@@ -92,11 +91,9 @@ export class Y11nTableDialog extends ModalDialog {
     if (this.readOnly) return;
     const range = parseA1Range(this._range);
     if (!range) {
-      this._error = { field: 'range', text: this._t('badRange') };
-      void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLElement>('#table-range')?.focus());
+      this.problem = { field: 'table-range', text: this._t('badRange') };
       return;
     }
-    this._error = null;
     this._emit<TableDialogSaveDetail>('table-save', {
       name: this._name.trim(),
       range,
@@ -108,69 +105,24 @@ export class Y11nTableDialog extends ModalDialog {
     });
   }
 
-  private _checkbox(id: string, label: string, checked: boolean, change: (on: boolean) => void, hint?: string) {
-    return html`<div>
-      <label class="check"
-        ><input
-          type="checkbox"
-          id="${id}"
-          .checked=${checked}
-          ?disabled=${this.readOnly}
-          aria-describedby="${hint ? `${id}-hint` : nothing}"
-          @change="${(e: Event) => change((e.target as HTMLInputElement).checked)}"
-        />${label}</label
-      >
-      ${hint ? html`<span class="hint" id="${id}-hint">${hint}</span>` : nothing}
-    </div>`;
-  }
-
   protected render() {
     const { table } = this;
     const { strings } = this.l10n;
-    const error = this._error;
     const example = this.columns[0]?.column ?? 'Amount';
     return this._dialog(
       table ? this._t('editTitle', { name: table.name }) : this._t('createTitle'),
       html`
         <form novalidate @submit="${this._save}">
-          <div class="field">
-            <label for="table-name">${this._t('name')}</label>
-            <input
-              id="table-name"
-              type="text"
-              autocomplete="off"
-              autocapitalize="off"
-              spellcheck="false"
-              aria-describedby="table-name-hint"
-              ?readonly=${this.readOnly}
-              .value="${this._name}"
-              @input="${(e: Event) => (this._name = (e.target as HTMLInputElement).value)}"
-            />
-            <span class="hint" id="table-name-hint">${this._t('nameHint', { name: this._name || 'Table1', column: example })}</span>
-          </div>
-          <div class="field">
-            <label for="table-range">${this._t('range')}</label>
-            <input
-              id="table-range"
-              type="text"
-              autocomplete="off"
-              autocapitalize="characters"
-              spellcheck="false"
-              aria-invalid="${error?.field === 'range' ? 'true' : 'false'}"
-              aria-describedby="${error?.field === 'range' ? 'table-range-error table-range-hint' : 'table-range-hint'}"
-              ?readonly=${this.readOnly}
-              .value="${this._range}"
-              @input="${(e: Event) => (this._range = (e.target as HTMLInputElement).value)}"
-            />
-            ${error?.field === 'range' ? html`<span id="table-range-error" class="status">${error.text}</span>` : nothing}
-            <span class="hint" id="table-range-hint">${this._t('rangeHint')}</span>
-          </div>
+          ${this._textField('table-name', this._t('name'), this._name, (name) => (this._name = name), {
+            hint: this._t('nameHint', { name: this._name || 'Table1', column: example }),
+          })}
+          ${this._textField('table-range', this._t('range'), this._range, (range) => (this._range = range), { hint: this._t('rangeHint') })}
           ${table
             ? nothing
-            : this._checkbox('table-headers', this._t('hasHeaders'), this._hasHeaders, (on) => (this._hasHeaders = on), this._t('hasHeadersHint'))}
+            : this._checkField('table-headers', this._t('hasHeaders'), this._hasHeaders, (on) => (this._hasHeaders = on), this._t('hasHeadersHint'))}
           <div class="row">
-            ${this._checkbox('table-filter', this._t('filterButtons'), this._filter, (on) => (this._filter = on))}
-            ${this._checkbox('table-totals-row', this._t('totalsRow'), this._totalsRow, (on) => (this._totalsRow = on))}
+            ${this._checkField('table-filter', this._t('filterButtons'), this._filter, (on) => (this._filter = on))}
+            ${this._checkField('table-totals-row', this._t('totalsRow'), this._totalsRow, (on) => (this._totalsRow = on))}
           </div>
           ${table?.totalsRow && this._totalsRow
             ? html`<fieldset>
@@ -212,11 +164,11 @@ export class Y11nTableDialog extends ModalDialog {
             <legend>${this._t('styleOptions')}</legend>
             <div class="row">
               ${STYLE_FLAGS.map((flag) =>
-                this._checkbox(`table-${flag}`, this._t(flag), this._style[flag], (on) => (this._style = { ...this._style, [flag]: on }))
+                this._checkField(`table-${flag}`, this._t(flag), this._style[flag], (on) => (this._style = { ...this._style, [flag]: on }))
               )}
             </div>
           </fieldset>
-          <div class="status" role="status">${this.status}</div>
+          ${this._statusLine()}
           <div class="buttons">
             ${this.readOnly
               ? nothing

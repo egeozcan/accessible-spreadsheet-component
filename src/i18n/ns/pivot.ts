@@ -31,6 +31,7 @@ export interface PivotStrings {
   subtotal: Message;
   /** For a blank label */
   blank: Message;
+  blocked: Message;
 
   // ─── Menu ───
   insert: Message;
@@ -119,7 +120,7 @@ export interface PivotStrings {
   close: Message;
   /** Problems with what was chosen */
   problems: Record<
-    'noRows' | 'noValues' | 'badSize' | 'badSort' | 'nothingKept' | 'unknownField' | 'badSource' | 'emptySource' | 'badCell' | 'noFit' | 'inTheWay' | 'inSource' | 'tooMany' | 'noSheets',
+    'noRows' | 'noValues' | 'badSize' | 'badSort' | 'nothingKept' | 'unknownField' | 'badSource' | 'emptySource' | 'badCell' | 'noFit' | 'inTheWay' | 'inSource' | 'tooMany' | 'noSheets' | 'nothingLeft' | 'failed',
     Message
   >;
   addSpaceNow: Message;
@@ -140,6 +141,7 @@ export const pivotEn: PivotStrings = {
   subtotalOf: '{label} total',
   subtotal: 'subtotal',
   blank: 'blank',
+  blocked: 'Pivot table {name} can’t be shown: {ref} is in its way. Undo, or clear that cell',
 
   insert: 'Pivot table…',
   menuLabel: 'Pivot table',
@@ -276,6 +278,8 @@ export const pivotEn: PivotStrings = {
     inSource: 'It can’t be placed on its own data',
     tooMany: 'This sheet has as many pivot tables as it can hold',
     noSheets: 'No sheet can be added to this workbook',
+    nothingLeft: 'No rows are left after the filters',
+    failed: 'These fields can’t be summarized: the formula gives {error}',
   },
   addSpaceNow: 'Add them',
 };
@@ -295,6 +299,7 @@ export const pivotTr: PivotStrings = {
   subtotalOf: '{label} toplamı',
   subtotal: 'ara toplam',
   blank: 'boş',
+  blocked: '{name} pivot tablosu gösterilemiyor: {ref} engel oluyor. Geri alın ya da o hücreyi temizleyin',
 
   insert: 'Pivot tablo…',
   menuLabel: 'Pivot tablo',
@@ -431,6 +436,8 @@ export const pivotTr: PivotStrings = {
     inSource: 'Kendi verisinin üzerine yerleştirilemez',
     tooMany: 'Bu sayfada olabilecek en çok sayıda pivot tablo var',
     noSheets: 'Bu çalışma kitabına sayfa eklenemiyor',
+    nothingLeft: 'Filtrelerden sonra hiç satır kalmıyor',
+    failed: 'Bu alanlar özetlenemiyor: formül {error} veriyor',
   },
   addSpaceNow: 'Ekle',
 };
