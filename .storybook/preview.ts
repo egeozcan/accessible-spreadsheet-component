@@ -25,7 +25,7 @@ const preview: Preview = {
           'Getting Started',
           ['Introduction', 'Installation', 'Your First Spreadsheet'],
           'Examples',
-          ['Playground', 'Basics', 'Formulas', 'Editing and Tables', 'Layout', 'Formatting', 'Toolbar', 'Theming', 'Recipes'],
+          ['Playground', 'Basics', 'Formulas', 'Editing and Tables', 'Tables, Pivots and Charts', 'Layout', 'Formatting', 'Toolbar', 'Theming', 'Recipes'],
           'Reference',
           [
             'Properties and Methods',

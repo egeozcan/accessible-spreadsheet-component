@@ -4419,7 +4419,8 @@ export class Y11nSpreadsheet extends LitElement {
       },
       chartCells: ({ name }) => engineChartCells(grid._formulaEngine, name, (on) => grid._hiddenRowsOf(on), grid._loc),
       evaluate: (formula, { row, col }) => grid._formulaEngine.evaluate(formula, cellKey(row, col)).displayValue,
-      isRowInView: (row) => grid._isCellInView(row, grid._selection.activeCell.col),
+      // Before the first layout nothing is scrolled away yet
+      isRowInView: (row) => !grid._grid?.clientHeight || grid._isCellInView(row, grid._selection.activeCell.col),
       run: (command, { source = 'user', announce, vetted, done } = {}) => grid._runCommand({ command, source, announce, vetted, done }),
       allowed: (name, detail) => grid.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true, cancelable: true })),
       refuse() {

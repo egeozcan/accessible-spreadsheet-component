@@ -59,6 +59,42 @@ editEngine.setData(editData);
 editEngine.recalculate();
 let toggle = 0;
 
+// A table of 100,000 rows: a column's total, a grouping, and a cell of it edited
+const tableEngine = new FormulaEngine();
+const tableData: GridData = new Map();
+['Region', 'Amount'].forEach((name, col) => tableData.set(`0:${col}`, { rawValue: name, displayValue: name, type: 'text' }));
+for (let r = 1; r <= 100_000; r++) {
+  const region = `Region ${r % 50}`;
+  tableData.set(`${r}:0`, { rawValue: region, displayValue: region, type: 'text' });
+  tableData.set(`${r}:1`, { rawValue: String(r), displayValue: String(r), type: 'number' });
+}
+tableData.set('0:4', { rawValue: '=SUM(Sales[Amount])', displayValue: '', type: 'text' });
+tableEngine.setSheetSize(100_001, 20);
+tableEngine.setData(tableData);
+tableEngine.setTables([
+  {
+    id: 't',
+    name: 'Sales',
+    range: { start: { row: 0, col: 0 }, end: { row: 100_000, col: 1 } },
+    totalsRow: false,
+    style: { name: 'plain', bandedRows: false, bandedColumns: false, firstColumn: false, lastColumn: false },
+  },
+]);
+tableEngine.recalculate();
+
+test('Tables and GROUPBY (100,000 rows)', async ({ bench }) => {
+  await bench.compare(
+    bench('edit one cell under SUM(Sales[Amount])', () => {
+      toggle++;
+      tableData.set('500:1', { rawValue: String(toggle), displayValue: String(toggle), type: 'number' });
+      tableEngine.recalculateAffected(['500:1']);
+    }),
+    bench('GROUPBY into 50 groups', () => {
+      tableEngine.evaluateValue('=GROUPBY(Sales[Region],Sales[Amount],SUM)');
+    })
+  );
+}, 300_000);
+
 test('HeadlessWorkbook & FormulaEngine (W1.5)', async ({ bench }) => {
   await bench.compare(
     bench('load + recalculate (4 x 5k x 10 data sheets + 1200 formulas)', () => {

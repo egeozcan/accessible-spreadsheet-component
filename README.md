@@ -16,6 +16,9 @@ An accessible spreadsheet web component built with [Lit 3.0](https://lit.dev). I
 - Resizable columns: drag a header border, double-click it to fit the content, or use Alt+Shift+Left / Right and Alt+Shift+0
 - Sort a range or the table around the active cell (Alt+Shift+Up / Down), by one or more columns, with header detection
 - Filter a table by the values in its columns, from an accessible header menu (Alt+Down) or the API; edits, fills and pastes skip the hidden rows
+- Tables as in Excel: they have a name, grow while you type below them, fill a column's formula down, and have a totals row. Formulas use them by name (`=SUM(Sales[Amount])`, `=[@Units]*[@Price]`)
+- Pivot tables that are always up to date: a dialog with labelled fields (nothing to drag) writes a `GROUPBY` or `PIVOTBY` formula. Subtotals, grouping of dates and numbers, filters, shares, and the rows behind a number on a new sheet
+- Charts (column, bar, line, area, pie, doughnut, scatter, combo) and sparklines. Every chart has a description in words, a table of its values and points the keyboard moves through; series differ by pattern, dash and marker, not only by color
 - Conditional formatting: highlight rules (values, text, dates, duplicates, top/bottom, averages, formulas), color scales, data bars and icon sets, with a rule manager dialog (Alt+Shift+C). Every rule has a label that is announced with its cells, so color never carries the meaning alone
 - Find (Ctrl+F) with match count and next/previous navigation
 - An optional toolbar element with buttons for all of the above, which wires itself to a grid and shows only the controls you choose
@@ -95,6 +98,7 @@ sheet.setData(data);
 | `functions` | - | `Record<string, FormulaFunction>` | `{}` | Custom formula functions |
 | `frozenRows` | `frozen-rows` | `number` | `0` | Rows at the top that stay in view while scrolling (see [Frozen panes](#frozen-panes)) |
 | `frozenCols` | `frozen-cols` | `number` | `0` | Columns at the left that stay in view while scrolling |
+| `autoExpandTables` | - | `boolean` | `true` | A [table](#tables) grows when the user types or pastes right below or beside it, and a formula entered in an empty column of a table fills the column |
 | `validateCell` | - | `(cellId, value) => string \| null \| undefined` | - | Validates user-entered values; return a message to reject one (see [Validation and edit control](#validation-and-edit-control)) |
 | `validationRules` | - | `readonly ValidationRule[]` | `[]` | [Single-choice dropdowns and numeric limits](#validation-and-edit-control) on sheet ranges |
 | `rawInput` | `raw-input` | `boolean` | `false` | Store typed values exactly as entered, without recognising percentages, currency, dates and times (see [Typed input](#typed-input)) |
@@ -297,6 +301,39 @@ sheet.focusNameBox()                          // move the focus to the Name Box 
 sheet.openNameManager()                       // the name manager dialog (Ctrl+F3)
 sheet.closeNameManager()
 
+// Tables (see Tables; each call is one undo step)
+const id = sheet.addTable({ start: { row: 0, col: 0 }, end: { row: 9, col: 3 } }, { name: 'Sales' }) // no range: the selection
+sheet.getTables()                             // [{ id, name, range, totalsRow, style, columns }]; getTables('Orders') for another sheet
+sheet.updateTable(id, { totalsRow: true, totals: { Amount: 'sum' }, style: { name: 'green', bandedRows: false } })
+sheet.updateTable(id, { name: 'Orders' })     // formulas that use it are rewritten
+sheet.removeTable(id)                         // back to plain cells ("Convert to range"); formulas get plain references
+sheet.addTableRow()                           // as the user: a row at the end of the table the active cell is in
+sheet.openTableDialog()                       // create a table from the selection, or change the one the active cell is in
+
+// Pivot tables (see Pivot tables)
+const model = { source: 'Sales', rows: [{ field: 'Region' }], values: [{ field: 'Amount', summary: 'sum' }] }
+sheet.insertPivotTable(model)                 // on a new sheet; returns { sheet, cell }
+sheet.insertPivotTable(model, { cell: { row: 0, col: 5 }, name: 'ByRegion' })
+sheet.getPivotTables()                        // [{ sheet, cell, formula, model, options }]
+sheet.getPivotTable({ row: 2, col: 5 })       // the one around a cell, also when its formula was typed; or null
+sheet.updatePivotTable({ row: 0, col: 5 }, { ...model, columns: [{ field: 'Quarter' }] })
+sheet.openPivotDialog()
+sheet.showPivotDetails()                      // as the user: the rows behind the active cell's number, on a new sheet
+
+// Charts and sparklines (see Charts)
+const chart = sheet.addChart({ type: 'line', source: 'Sales', title: 'Sales' }) // no options: columns of the data around the active cell
+sheet.getCharts()                             // [{ id, type, source, title, anchor, … }]
+sheet.updateChart(chart, { type: 'bar', stacking: 'stacked', cell: { row: 2, col: 6 }, width: 480 })
+sheet.removeChart(chart)
+sheet.openChartDialog(chart)                  // no id: a new chart
+sheet.focusChart(chart)                       // the keyboard focus to a chart (Alt+Shift+J goes to the next one)
+const trend = { start: { row: 1, col: 7 }, end: { row: 9, col: 7 } }
+sheet.addSparklines({ range: trend, source: 'B2:G2', type: 'line' }) // one per cell; the source moves along as in a filled formula
+sheet.getSparklines()
+sheet.removeSparklines(trend)                 // no argument: the selection
+sheet.openSparklineDialog()
+sheet.openInsertMenu()                        // the menu of all four (Alt+Shift+N)
+
 // Lists and arrays in cells
 const owners = { start: { row: 1, col: 1 }, end: { row: 9, col: 1 } };
 sheet.convertToList(owners)                   // "Ann, Bob" becomes a list of two values; returns the number of cells converted (undoable)
@@ -497,6 +534,135 @@ Rules move with their cells when rows or columns are inserted or deleted: ranges
 
 Each rule covers one rectangle. Clearing rules from a range removes the rules inside it and trims those it cuts across a whole edge; a rule that would no longer be one rectangle is left as it is.
 
+### Tables
+
+A table is a range with a name whose first row holds the names of its columns. Select some cells and choose Table in the [toolbar](#toolbar) or in the Insert menu (Alt+Shift+N), or call `addTable()`. Formulas then say what they mean, and follow as the table grows:
+
+| Formula | Refers to |
+|---------|-----------|
+| `=SUM(Sales[Amount])` | The data of a column |
+| `=[@Units]*[@Price]` | The cells of two columns on the formula's own row. Stored as `Sales[@Units]`, so it keeps its meaning when it is copied out |
+| `Sales` or `Sales[#Data]` | All data rows, without header and totals |
+| `Sales[#All]`, `Sales[#Headers]`, `Sales[#Totals]` | The whole table, its header row, its totals row |
+| `Sales[[Region]:[Amount]]` | Several columns side by side |
+| `Sales[[#Headers],[#Data],[Amount]]` | Parts of a column together |
+
+They can be used wherever a reference can: in functions, `INDIRECT`, defined names, conditional formats, chart sources and the Name Box. A column name with one of `[ ] # @ '` in it has a `'` before that character. A table, column or totals row that is not there is `#REF!`. In a locale whose argument separator is `;`, that is the separator between the parts too (`Sales[[#Headers];[Amount]]`); `#Headers` and the others stay English.
+
+While the user works in a table:
+
+- Typing or pasting right below its last row, or right of its last column, makes the table grow. It takes on the formats, the formulas, and the conditional formats and sparklines of the last row. That is an undo step of its own, so undoing it keeps what was typed.
+- A formula entered in an otherwise empty column fills the column.
+- Changing a column's header renames the column in every formula that uses it. Names are always there and always different: an emptied header gets one (`Column3`), a repeated one a number (`Amount2`). (A header written by `setCell()` or another API call renames the column without rewriting formulas.)
+- Shift+F10, the Menu key or a right click on a cell of the table opens a menu with Add row, Totals row, Filter buttons, Table options and Convert to range. On other cells the browser's own menu opens; Shift with a right click always gives that one.
+- The totals row has a function per column (Sum, Average, Count, Count numbers, Max, Min, StdDev, Var), written as `SUBTOTAL`, so it counts only the rows a [filter](#filters) shows. Sorting never moves it.
+- A formula being written gets `Sales[Amount]` when the user points at all of a column's data, and `Sales[@Amount]` for a cell on the same row.
+- When the header row is scrolled out of view, the column letters show the column names.
+
+`autoExpandTables = false` turns the first two off. Calls from your code never trigger any of this.
+
+The styles are `plain`, `blue`, `green`, `orange`, `purple` and `grey`, with banded rows or columns and a bold first or last column (`style: { name, bandedRows, bandedColumns, firstColumn, lastColumn }`).
+
+Limits and differences from Excel: a sheet has one filter, so turning on the filter buttons of a second table moves it there (and says so); a table cannot hold the results of a formula that spills; adding a row inserts a whole sheet row when something is below the table; filling a structured reference sideways does not move it to the next column. Deleting the header row or all data rows, but not the whole table, is refused for the user; from code, the table goes.
+
+**Accessibility.** Entering a table is announced with its name and size ("Sales table, 12 rows, 5 columns"), and so is leaving it. Moving across, the name of the column comes first when it changes ("Amount, C5, 120"), and header and totals cells say that they are ("Amount, column header, Sales table"). Alt+Shift+H reads the table's own headings. Everything the table does on its own (growing, filling, renaming) is announced. In forced-colors mode lines, not fills, mark the header, the totals and the edge.
+
+`before-table-change` (cancelable; `{ action, sheet, table }`) fires before a user's change, with `action` one of `create`, `grow`, `resize`, `fill`, `totals`, `rename`, `rename-column`, `style` and `convert`. `table-change` (`{ list: 'tables', sheet, source }`) fires after every change.
+
+### Pivot tables
+
+A pivot table summarises a table, or a range with a header row: which fields make the rows and columns, and which values are summed, counted or averaged. It is a formula (`GROUPBY`, or `PIVOTBY` when it has column fields) that [spills](#dynamic-arrays), so it is always up to date and there is nothing to refresh.
+
+The dialog (Pivot table in the toolbar or the Insert menu, or `openPivotDialog()`) writes the formula from a form and reads it back when a pivot table is changed. Each field of the data has a select that says what it is used for; the fields of each area can be moved up and down, and the first rows of the result are shown as a preview. From code:
+
+```js
+sheet.insertPivotTable({
+  source: 'Sales',                                      // a table's name, or 'Data!A1:D20'
+  rows: [{ field: 'Region' }, { field: 'Product' }],
+  columns: [{ field: 'Date', by: 'quarter' }],          // 'year', 'quarter', 'month', 'day' or { size: 100 } for numbers
+  values: [{ field: 'Amount', summary: 'sum' }, { field: 'Amount', summary: 'average', caption: 'Mean' }],
+  filters: [{ field: 'Status', items: ['Draft'], exclude: true }],
+  rowTotals: 'all',                                     // 'none', 'grand', 'all' (with subtotals), 'grandFirst', 'allFirst'
+  rowSort: { value: 0, descending: true },              // by the first value instead of by the labels
+}, { cell: { row: 0, col: 5 }, name: 'ByRegion' });     // no cell: a new sheet
+```
+
+The summaries are `sum`, `average`, `count`, `countNumbers`, `max`, `min`, `product`, `median`, `stdev`, `stdevp`, `var`, `varp`, `distinct`, `shareOfSum` and `shareOfCount`; a share is of its column's total, or what `shareOf` says (`row`, `all`, `parentColumn`, `parentRow`). `valueFormats` gives each value a number format (default: that of its column).
+
+- **Show details** (in the menu of Shift+F10 or a right click, or `showPivotDetails()`) lists the rows behind a number on a new sheet. That list is a formula too, so it stays current.
+- **No room.** A pivot table that would cover filled cells shows `#SPILL!`. Its menu, and the dialog, offer to add the rows and columns it needs.
+- **`GETPIVOTDATA`**`("Sum of Amount", F1, "Region", "North")` reads a number out of a pivot table, wherever it stands in it. The first argument is the value's heading as the pivot table shows it.
+- **By hand.** A `GROUPBY` or `PIVOTBY` formula that was typed is a pivot table too, without the styling. When a formula says something the dialog has no field for, the dialog shows the formula and does not change it unless you start again.
+
+A new sheet made for a pivot table or its details is not undoable, like any added sheet. Not supported: slicers, collapsing groups, calculated fields (add a column to the table instead), and column fields without row fields.
+
+**Accessibility.** Entering a pivot table is announced with its name and size. Inside, only what changed is said: "South, Q2, Sum of Amount, 390", "Grand Total". Header and total cells carry the same words for browse mode. Totals stand out by weight and lines, not only by fill.
+
+`before-pivot-change` (cancelable; `{ action, sheet, pivot }`) fires before a user's change, with `action` `create`, `change`, `remove` or `details`; `pivot-change` (`{ list: 'pivots', sheet, source }`) after what is stored beside the formula changed. The formula itself is reported like any cell.
+
+### Charts
+
+```js
+sheet.addChart({
+  type: 'combo',                      // column, bar, line, area, pie, doughnut, scatter or combo
+  source: 'A1:D7',                    // a range, a table's name, 'Pivot!A1#' for a pivot table, or any formula
+  title: 'Income, costs and margin',
+  alt: 'The margin grows from a fifth to a third in half a year.',
+  series: [{ type: 'column' }, { type: 'column' }, { type: 'line', axis: 'secondary' }],
+  cell: { row: 0, col: 5 }, width: 560, height: 320,
+});
+```
+
+| Option | Values |
+|--------|--------|
+| `type` | `column` (default), `bar`, `line`, `area`, `pie`, `doughnut`, `scatter`, `combo` |
+| `stacking` | `stacked`, or `percent` for shares of 100% (columns, bars, areas) |
+| `source` | Default: the data around the active cell |
+| `seriesIn`, `headers` | `'columns'` / `'rows'`, and `{ row, col }`: whether the first row and column hold names. Both `'auto'`: worked out from the data |
+| `title`, `alt` | The title, and what the chart is there to show, read before the generated description |
+| `axes` | `{ category, value, secondary }`, each `{ title?, min?, max? }` |
+| `legend` | `auto` (names beside up to four lines, else a legend), `none`, `top`, `right`, `bottom` |
+| `dataLabels` | Write the values beside the points |
+| `series` | Per series, by position (null for none): `{ name?, type?, axis?, color?, trendline? }` |
+| `cell`, `width`, `height` | Where its top left corner is, and its size in px (default: beside its data) |
+
+A chart follows its data as a formula would: through inserted and deleted rows, renamed sheets and tables, and a table that grows. Rows a filter hides are left out, empty cells are gaps, and so are errors (which the description mentions). The totals of a pivot table are not drawn. Users make and change charts in a dialog with a preview; in a read-only grid charts can still be explored. Up to 64 series and 100,000 points per series are used, and a chart that leaves some out says so.
+
+**Accessibility.** A chart is a figure with a heading and a description in words: its type, series, range, highest and lowest value and direction. **Show as table** puts its values in a real table, for everyone. The drawing is one Tab stop, and its points are reached with the keys listed under [Keyboard shortcuts](#keyboard-shortcuts); each is read with its category, series, value and position ("March, Costs: 4,700, 3 of 6"). Series differ by pattern (bars, areas, slices) or by dash and marker (lines) as well as by color. The default colors have a contrast of at least 3:1 with a light and a dark background and stay apart with a color vision deficiency. When a sheet with charts is shown, their number is announced. Charts are moved and resized with the pointer, with the arrow keys after Move chart or Resize chart, or by typing the cell and size in the dialog. While the active cell is under a chart, that chart turns into an outline.
+
+**Sparklines** are small charts in cells, one per cell of a range:
+
+```js
+sheet.addSparklines({
+  range: { start: { row: 1, col: 7 }, end: { row: 3, col: 7 } },
+  source: 'B2:G2',                    // the data of the first cell; the next one draws B3:G3
+  type: 'line',                       // or 'column', 'winLoss' (up or down)
+  markers: true,                      // mark each point of a line
+  axis: 'group',                      // one scale for the whole range; default 'own'
+});
+```
+
+The cell keeps its own value. A sparkline is described in the cell and in its announcement: "Sparkline, 6 points, from 12 to 31, highest 31, lowest 9".
+
+`before-chart-change` (cancelable; `{ action, list, sheet, id }`, `action` `create`, `change`, `move` or `remove`) and `chart-change` (`{ list, sheet, source }`) cover both, with `list` `'charts'` or `'sparklines'`.
+
+**On a page without a grid.** `y11n-spreadsheet/chart` has only `<y11n-chart>`:
+
+```js
+import 'y11n-spreadsheet/chart';
+
+const chart = document.createElement('y11n-chart');
+chart.data = {
+  categoryName: 'Month',
+  categories: ['January', 'February', 'March'],
+  series: [{ name: 'Visitors', values: [1200, 1350, null] }],   // null is a gap; format is a NumberFormatOptions
+};
+chart.options = { type: 'line', title: 'Visitors' };            // the options above, except source and place
+chart.style.height = '320px';
+```
+
+It also has `locale` and `strings` (see [Localisation](#localisation)), `heading-level` (default 3), `show-description` (show the description, which is otherwise only for screen readers), `view` (`'chart'` or `'table'`), `actions` (more buttons: `[{ id, label, icon }]`, reported by `chart-action`) and `point-select`: Enter on a point then fires `chart-point-select` with `{ series, point }`. `chart-leave` is fired by Escape in the plot.
+
 ### Dynamic arrays
 
 A formula whose result is an array spills: its values fill the cells below and to the right of the formula's cell. Operators and single-value functions work element by element on ranges and arrays, so `=A1:A3*2`, `=UPPER(A1:A3)` and `=IF(A1:A3>1, "yes", "no")` each give three values. The array functions (`FILTER`, `SORT`, `UNIQUE`, `SEQUENCE` and the others listed under [Formula engine](#formula-engine)) return arrays of any size.
@@ -683,7 +849,9 @@ const saved = JSON.stringify(sheet.getWorkbook());
 sheet.loadWorkbook(JSON.parse(saved));
 ```
 
-A workbook (`Workbook`) is `{ format: 'y11n-workbook', version: 1, sheets, names?, protection?, calcLocale?, meta? }` (`calcLocale`: the [calculation locale](#localisation-primitives), absent for en-US). Each sheet (`WorkbookSheet`) has its `id` (the stable sheet id), `name`, `rows`, `cols`, `cells` and, when set, `frozenRows`, `frozenCols`, `colWidths` (px by column index), `filter` (`{ range, columns }`), `conditionalFormats`, `protection`, `local` and `meta`. `cells` holds what was typed or set, by `"row:col"` key: `{ rawValue, format?, readOnly?, unlocked? }`. Names refer to sheets by id (`{ name, refersTo, sheet }`, `sheet: null` for a name based on no sheet), so they survive renames. Computed values are never stored: no `displayValue`, no spilled values, no `spill` or `array`. Neither are the selection, scroll positions, which sheet is shown, or which rows a filter hides (worked out again on load). `meta`, on the workbook and on each sheet, is yours: any JSON object up to 64 KB, saved and loaded as it is.
+A workbook (`Workbook`) is `{ format: 'y11n-workbook', version, sheets, names?, protection?, calcLocale?, meta? }` (`calcLocale`: the [calculation locale](#localisation-primitives), absent for en-US). Each sheet (`WorkbookSheet`) has its `id` (the stable sheet id), `name`, `rows`, `cols`, `cells` and, when set, `frozenRows`, `frozenCols`, `colWidths` (px by column index), `filter` (`{ range, columns }`), `conditionalFormats`, `protection`, `local` and `meta`. `cells` holds what was typed or set, by `"row:col"` key: `{ rawValue, format?, readOnly?, unlocked? }`. Names refer to sheets by id (`{ name, refersTo, sheet }`, `sheet: null` for a name based on no sheet), so they survive renames. Computed values are never stored: no `displayValue`, no spilled values, no `spill` or `array`. Neither are the selection, scroll positions, which sheet is shown, or which rows a filter hides (worked out again on load). `meta`, on the workbook and on each sheet, is yours: any JSON object up to 64 KB, saved and loaded as it is.
+
+A sheet can also have `tables`, `pivots`, `charts` and `sparklines`: lists of what `getTables()` (without the column names, which are the header cells), `getCharts()` and `getSparklines()` give, and per pivot table its cell, name, formats and style (its formula is in `cells`). `version` is 2 for a workbook that has any of them and 1 for all others, which are stored exactly as release 2.2 did. Release 2.2 and older refuse a version 2 workbook instead of losing its tables.
 
 **Loading** checks the workbook first (`parseWorkbook()`, below) and throws a `WorkbookError` without changing anything when it isn't valid. Then an edit in progress is discarded, open dialogs close, every sheet is replaced, formulas are computed once, filters hide their rows again, the first sheet is shown and the undo history starts afresh. It fires `workbook-load` (`{ sheets, activeSheet }`). It returns `false`, and does nothing, while a paste is in progress. Options:
 
@@ -761,6 +929,7 @@ toolbar.items = TOOLBAR_ITEMS.filter((item) => item !== 'paste'); // everything 
 | `styles` | `conditionalFormat` (a menu), `clearFormat` |
 | `cells` | `insert` (a menu: row above / below, column left / right), `delete` (a menu: row, column), `autoFit` |
 | `data` | `sortAscending`, `sortDescending`, `filter`, `reapplyFilter`, `list`, `autoSum` |
+| `objects` | `table`, `pivotTable`, `chart`, `sparklines` (each opens its dialog: to insert one, or to change the one the active cell is in) |
 | `view` | `freeze` (a menu: up to the active cell, first row, first column, unfreeze), `find`, `names` |
 
 A group name is a group of its own, with a separator on each side. An unknown name is skipped with a console warning. `TOOLBAR_GROUPS` and `TOOLBAR_ITEMS` hold these names.
@@ -781,7 +950,7 @@ With a target, the toolbar sets the properties below itself. Without one it show
 |-------|--------|----------|
 | `format-action` | `{ action, value }` | The formatting controls (the color controls when a color is chosen, not while the picker is dragged). `action` is `bold`, `italic`, `underline`, `strikethrough` (`value`: the new state), `textColor`, `backgroundColor`, `textAlign`, `verticalAlign`, `wrap`, `fontSize`, `numberFormat` (`value`: the new value, so `{ [action]: value }` is a cell format; no `numberFormat` value means General) or `clearFormat` |
 | `conditional-format-action` | `{ action }` | The Conditional formatting menu: `duplicates`, `unique`, `aboveAverage`, `belowAverage`, `top10`, `bottom10`, `colorScale`, `dataBar`, `iconSet`, `clear` or `manage` |
-| `toolbar-action` | `{ action }` | Everything else: `undo`, `redo`, `cut`, `copy`, `paste`, `pasteSpecial`, `decreaseDecimals`, `increaseDecimals`, `insertRowAbove`, `insertRowBelow`, `insertColumnLeft`, `insertColumnRight`, `deleteRow`, `deleteColumn`, `autoFit`, `sortAscending`, `sortDescending`, `filter`, `reapplyFilter`, `list`, `autoSum`, `freeze`, `freezeFirstRow`, `freezeFirstColumn`, `unfreeze`, `find` or `names` |
+| `toolbar-action` | `{ action }` | Everything else: `undo`, `redo`, `cut`, `copy`, `paste`, `pasteSpecial`, `decreaseDecimals`, `increaseDecimals`, `insertRowAbove`, `insertRowBelow`, `insertColumnLeft`, `insertColumnRight`, `deleteRow`, `deleteColumn`, `autoFit`, `sortAscending`, `sortDescending`, `filter`, `reapplyFilter`, `list`, `autoSum`, `table`, `pivotTable`, `chart`, `sparklines`, `freeze`, `freezeFirstRow`, `freezeFirstColumn`, `unfreeze`, `find` or `names` |
 
 ```js
 // Paste values only, whatever was copied
@@ -852,6 +1021,13 @@ sheet.addEventListener('conditional-format-change', (e) => {
   const { rules, source } = e.detail; // all rules, in priority order
   localStorage.setItem('rules', JSON.stringify(rules));
 });
+
+// Tables, pivot tables, charts or sparklines changed (also on undo/redo, and when rows/columns move them)
+for (const type of ['table-change', 'pivot-change', 'chart-change']) {
+  sheet.addEventListener(type, (e) => {
+    const { list, sheet: name, source } = e.detail; // list: 'tables' | 'pivots' | 'charts' | 'sparklines'
+  });
+}
 
 // Cells were turned into lists, or lists into text (Ctrl+J, convertToList(), convertListToText())
 sheet.addEventListener('list-change', (e) => {
@@ -999,7 +1175,7 @@ Formulas start with `=`. A formula is parsed once into a syntax tree and evaluat
 
 **Values**: numbers (`1.5`, `1e3`), text in double quotes, `TRUE` / `FALSE`, and array literals (`{1,2;3,4}`: commas between columns, semicolons between rows; the elements can be expressions).
 
-**References**: cells (`A1`, `$A$1`), ranges (`B2:D10`), whole columns and rows (`A:A`, `$A:$C`, `1:1`), references to other sheets (`Sheet2!A1`, `'My sheet'!A1:B2`, `Data!A:A`; a sheet name of letters of any script, digits, `_` and `.` needs no quotes: `Satış!A1`), and [defined names](#defined-names). A whole-column reference is as tall as the grid (`=ROWS(A:A)` is the number of rows) and is read up to the last row that holds anything on any sheet, values and spilled results alike, so `A:A` and `Other!A:A` pair up in `SUMIFS` or `XLOOKUP`. A formula's own spilled results don't count for what it reads: `=A:A*2` gives one result per row of data, wherever it is entered. Two such formulas that each read the other's results can't settle and one of them shows `#SPILL!`.
+**References**: cells (`A1`, `$A$1`), ranges (`B2:D10`), whole columns and rows (`A:A`, `$A:$C`, `1:1`), references to other sheets (`Sheet2!A1`, `'My sheet'!A1:B2`, `Data!A:A`; a sheet name of letters of any script, digits, `_` and `.` needs no quotes: `Satış!A1`), columns of [tables](#tables) (`Sales[Amount]`, `[@Price]`) and [defined names](#defined-names). A whole-column reference is as tall as the grid (`=ROWS(A:A)` is the number of rows) and is read up to the last row that holds anything on any sheet, values and spilled results alike, so `A:A` and `Other!A:A` pair up in `SUMIFS` or `XLOOKUP`. A formula's own spilled results don't count for what it reads: `=A:A*2` gives one result per row of data, wherever it is entered. Two such formulas that each read the other's results can't settle and one of them shows `#SPILL!`.
 
 **Built-in functions**:
 
@@ -1011,6 +1187,7 @@ Formulas start with `=`. A formula is parsed once into a syntax tree and evaluat
 | Logic | `IF`, `IFS`, `IFERROR`, `IFNA`, `AND`, `OR`, `NOT`, `TRUE`, `FALSE` |
 | Lookup | `VLOOKUP`, `HLOOKUP`, `XLOOKUP`, `INDEX`, `MATCH`, `XMATCH` |
 | References | `ROW`, `COLUMN`, `ROWS`, `COLUMNS`, `OFFSET`, `INDIRECT`, `ADDRESS` |
+| Pivots | `GROUPBY`, `PIVOTBY`, `PERCENTOF`, `GETPIVOTDATA` |
 | Dynamic arrays | `FILTER`, `SORT`, `SORTBY`, `UNIQUE`, `SEQUENCE`, `TRANSPOSE`, `VSTACK`, `HSTACK`, `TAKE`, `DROP`, `CHOOSECOLS`, `CHOOSEROWS`, `TOCOL`, `TOROW` |
 | Several values in a cell | `HAS`, `HASANY`, `HASALL`, `FLATTEN` |
 | Variables and functions | `LET`, `LAMBDA`, `MAP`, `REDUCE`, `BYROW`, `BYCOL` |
@@ -1038,6 +1215,16 @@ Each co-editor sees totals for their own filter. Changing, reapplying, undoing o
 =MAP(A1:A3, LAMBDA(v, v*2))
 =REDUCE(0, A1:A3, LAMBDA(total, v, total+v))
 =BYROW(A1:C3, LAMBDA(row, SUM(row)))
+```
+
+A function that takes a `LAMBDA` also takes the name of a built-in or custom function: `=BYROW(A1:C3, SUM)`.
+
+**GROUPBY and PIVOTBY.** `GROUPBY(row_fields, values, function, [field_headers], [total_depth], [sort_order], [filter_array], [field_relationship])` groups rows and aggregates each group; `PIVOTBY(row_fields, col_fields, values, function, [field_headers], [row_total_depth], [row_sort_order], [col_total_depth], [col_sort_order], [filter_array], [relative_to])` spreads the groups over columns too. The function is a name (`SUM`), a `LAMBDA`, or several side by side (`HSTACK(SUM, AVERAGE)`). [Pivot tables](#pivot-tables) are such formulas. They follow Microsoft's description of the functions; the exact arrangement of header rows has not been compared with Excel in every case.
+
+```
+=GROUPBY(Sales[Region], Sales[Amount], SUM)
+=PIVOTBY(Sales[Region], Sales[Quarter], Sales[Amount], SUM)
+=GROUPBY(Sales[Region], Sales[Amount], HSTACK(SUM, PERCENTOF))
 ```
 
 **Errors and blanks.** A name or function that is not defined is `#NAME?`. A formula that can't be parsed is `#ERROR!`. `#SPILL!` and `#CALC!` (for example a `FILTER` that keeps nothing) come with arrays. A blank cell is `""` to `&` and equal to both `0` and `""`. Aggregates skip a blank cell, whether it is in a range or given on its own: `=COUNT(A1)` and `=COUNTA(A1)` are 0 for an empty `A1`. `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `PRODUCT` and the other numeric aggregates count only the numbers in a reference, range or array, skipping text (even `1.5` as text) and `TRUE`/`FALSE`; given directly, `"1.5"` and `TRUE` count (`=SUM("1.5",TRUE)` is 2.5). The A-variants (`AVERAGEA`, `MAXA`, …) count text in a range as 0 and `TRUE` as 1. Error text typed into a cell (`#N/A`) is an error to the formulas that read it, `AND` and `OR` over a range that holds an error give that error, and a result too large for a number is `#NUM!` (`=2^1024`).
@@ -1135,6 +1322,13 @@ y11n-spreadsheet {
 | `--ls-filtered-row-header-color` | `#1a73e8` | Row numbers of a filtered table |
 | `--ls-filter-menu-bg` | `#fff` | Filter menu background |
 | `--ls-data-bar-color` / `--ls-data-bar-negative-color` | `#8fb8ea` / `#f0a1a1` | Conditional-format data bars without a color of their own, for positive / negative numbers |
+| `--ls-table-blue` / `-green` / `-orange` / `-purple` / `-grey` | `#1f5fa8` / `#2b6e3f` / `#a04a08` / `#6a3fa0` / `#505a66` | Header, lines and (mixed into the cell background) bands of tables in that style |
+| `--ls-table-header-color` | `#fff` | Text of table headers |
+| `--ls-pivot-header-bg` / `--ls-pivot-rule` | `--ls-header-bg` / text color | Header cells of pivot tables, and the lines of their totals |
+| `--ls-chart-1` … `--ls-chart-8` | see `SERIES_COLORS` in `src/charts/palette.ts` | Colors of chart series and slices, in order (also on `<y11n-chart>`) |
+| `--ls-chart-pattern` | `#fff` | Lines of the patterns on bars, areas and slices |
+| `--ls-chart-border` / `--ls-chart-accent` | `#767676` / `#1a73e8` | Border of a chart in the grid, and of the one in use |
+| `--ls-dialog-control-border` | text color | Borders of the fields and buttons in the dialogs for tables, pivot tables, charts and names |
 | `--ls-spill-border` | `#1a73e8` | Outline of the spill range the active cell is in |
 | `--ls-array-icon-color` / `--ls-array-icon-hover-bg` | `#5f6368` / `rgba(0, 0, 0, 0.08)` | Icon of a cell that holds several values, and its background when hovered |
 | `--ls-sheet-bar-bg` / `--ls-sheet-bar-height` | `--ls-header-bg` / `30px` | Sheet tab bar |
@@ -1215,6 +1409,23 @@ y11n-spreadsheet::part(editor) {
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z / Ctrl+Y | Redo |
 | Any printable character | Start editing with that character |
+| Alt + Shift + N | Open the Insert menu: table, pivot table, chart, sparklines, and the charts of the sheet |
+| Shift + F10, Menu key | On a cell of a table or pivot table: open its commands |
+| Alt + Shift + J | Go to the next chart of the sheet |
+
+In a chart:
+
+| Key | Action |
+|-----|--------|
+| Left / Right | Previous / next point |
+| Up / Down | Same point of the previous / next series |
+| Home / End | First / last point |
+| Page Up / Page Down | A tenth of the points back / on |
+| H / L | Highest / lowest point of the series |
+| Enter | Go to the cell behind the point |
+| T | Show the values as a table, and back |
+| Escape | Back to the grid |
+| Arrows after Move chart / Resize chart | Move by a cell / change the size; Enter keeps it, Escape puts it back |
 
 During formula editing, arrow keys insert cell references instead of navigating. The mouse does the same where a reference fits, which is right after `=`, an operator, `(`, `,` or `:`: a click on a cell puts its reference into the formula, and a drag puts a range (`=SUM(` and a drag from A1 to B2 gives `=SUM(A1:B2`). Typing then goes on after the reference. Anywhere else in a formula, and in any other edit, a click on a cell commits the edit. To pick cells on another sheet, see [Multiple sheets](#multiple-sheets).
 
@@ -1257,6 +1468,8 @@ renderWorkbook(workbook, options); // the same in one call
 
 Checking a workbook does not bound the work of computing it: `=SEQUENCE(1000000, 10)` is a valid formula. Compute workbooks you don't trust in a `worker_threads` Worker with a timeout and `resourceLimits`, and terminate it when it runs out. The entry resolves with `import.meta.resolve('y11n-spreadsheet/engine')`, for a Worker started from source.
 
+`book.tables(sheetId)` gives the tables of a sheet with their column names, and `book.charts(sheetId, { locale? })` its charts with their values (`data`, what `<y11n-chart>` takes) and a `description` in words, for a report or an alternative text.
+
 To write values from your own data into cells so they read back exactly, use `literalCell(value, format?)`: text stays text (`00123`, `TRUE` and `=A1` included, written as a text formula), numbers keep every digit, booleans become `TRUE` / `FALSE`, a `Date` becomes a date serial with a date format, and `null` an empty cell.
 
 ```js
@@ -1281,7 +1494,10 @@ A **transaction** (`Transaction`) is what one action did: `{ id: 'clientId:n', o
 | `setColumnWidths { sheet, columns: [{ col, width \| null }] }` | `sort { sheet, range, keys, hasHeader, targets, order }`: the permutation the sort made (`order[i]` moved to `targets[i]`), not the spec, whose outcome depends on the locale and the viewer's filter |
 | `setFrozen { sheet, rows, cols }` | `addSheet { sheet, name, index, rows, cols, local?, meta?, cells? }`, `removeSheet { sheet }`, `renameSheet { sheet, name }`, `moveSheet { sheet, index }` |
 | `setConditionalFormats { sheet, rules }` | `setName { name, refersTo, sheet }` (sheet id or `null`), `removeName { name }`, `renameName { name, newName }` |
-| `setSheetMeta { sheet, meta \| null }` | |
+| `setSheetMeta { sheet, meta \| null }` | `setTable { sheet, table }`, `removeTable { sheet, table, was }`, `renameTable { sheet, table, from, to }`, `renameTableColumn { sheet, table, tableName, col, from, to }` |
+| `setObject { sheet, kind, object }`, `removeObject { sheet, kind, id }`, with `kind` `pivots`, `charts` or `sparklines`: one object as a whole | |
+
+Release 2.3 added the operations for tables, pivot tables, charts and sparklines. 2.2 refuses a transaction that has one, so upgrade the server first and then the clients; `OPERATIONS_VERSION` (2) is there for a server to compare when a client connects.
 
 Every operation has a `type` field with its name. `isSequenced(op)` tells the kinds apart; a transaction with any sequenced operation has `sequenced: true`.
 
@@ -1508,7 +1724,7 @@ mapFormulaReferences('=Data!A1+B2', (ref, text) => text.sheet + '$' + formatRefe
 
 ## Exports
 
-The package has three entries. `y11n-spreadsheet` registers the custom elements and exports everything. `y11n-spreadsheet/standalone` is the same as one file with Lit bundled into it, for a page that loads the grid lazily from a bundle with its own copy of Lit (a shared `lit` import there would make the bundler import the page's entry chunk a second time); it imports nothing, so it is about 200 KB gzipped. `y11n-spreadsheet/engine` exports only what works without a browser (no custom elements, no Lit, no DOM): the formula engine, `HeadlessWorkbook` and `renderWorkbook`, `parseWorkbook`, `migrateWorkbook`, `WorkbookError`, `DEFAULT_WORKBOOK_LIMITS`, `literalCell`, `displayText`, `plainNumber`, the [operations](#collaboration-operations) functions, the types and every helper below except `SelectionManager`, `ClipboardManager` and `findDataEdge`. See [Using the engine on a server](#using-the-engine-on-a-server).
+The package has four entries. `y11n-spreadsheet` registers the custom elements and exports everything. `y11n-spreadsheet/standalone` is the same as one file with Lit bundled into it, for a page that loads the grid lazily from a bundle with its own copy of Lit (a shared `lit` import there would make the bundler import the page's entry chunk a second time); it imports nothing, so it is about 200 KB gzipped. `y11n-spreadsheet/engine` exports only what works without a browser (no custom elements, no Lit, no DOM): the formula engine, `HeadlessWorkbook` and `renderWorkbook`, `parseWorkbook`, `migrateWorkbook`, `WorkbookError`, `DEFAULT_WORKBOOK_LIMITS`, `literalCell`, `displayText`, `plainNumber`, the [operations](#collaboration-operations) functions, the types and every helper below except `SelectionManager`, `ClipboardManager` and `findDataEdge`. See [Using the engine on a server](#using-the-engine-on-a-server). `y11n-spreadsheet/chart` is `<y11n-chart>` alone (see [Charts](#charts)). The main entry loads the dialogs for tables, pivot tables and charts, and the drawing of charts, when they are first used.
 
 The package also exports internal modules if you need them standalone:
 
@@ -1599,6 +1815,8 @@ To add an example, write `stories/examples/<name>.ts`: a default-exported functi
 
 ### Testing
 
+Automated tests cannot run a screen reader. Before a release that touches them, check by hand with NVDA and JAWS (Windows) and VoiceOver (macOS): entering and leaving a table and a pivot table; a table growing while you type below it; reading a chart in browse mode, moving through its points (each should be read once, with its position) and leaving with Escape; and the four insert dialogs.
+
 ```bash
 npm test                 # Unit tests (Vitest)
 npm run test:watch       # Unit tests in watch mode
@@ -1622,7 +1840,15 @@ src/
     y11n-conditional-format-dialog.ts # Rule manager dialog
     conditional-icons.ts            # Icon-set icons (SVG)
     y11n-sheet-tabs.ts              # Sheet tab bar (switch, add, rename, delete, reorder)
+    y11n-chart.ts                   # <y11n-chart>: a chart, its description and its table; works without a grid
+    y11n-{table,pivot,chart,sparkline}-dialog.ts # Dialogs, loaded when first opened; hold no workbook state
+    y11n-menu.ts                    # Menu of commands (Insert menu, menu of a table's cell)
+    modal.ts                        # What the dialogs share: focus trap, Escape, form styles
     y11n-name-manager.ts            # Name manager dialog; holds no names, fires name-save/name-remove/name-go/name-close
+  objects/                          # What every kind of sheet object needs: storage, order, commands
+  tables/  pivot/  charts/          # The three features without a DOM; none imports another
+  sheet-objects.ts                  # The list of object kinds
+  grid/extensions/                  # What each feature adds to the grid, through ObjectsHost
   directives/
     inline-style.ts                 # inlineStyle: styleMap that never writes a style attribute (strict CSP)
   controllers/
@@ -1667,7 +1893,7 @@ stories/
 npm run build  # Outputs ES module to dist/
 ```
 
-The build externalizes `lit` as a peer dependency and produces `dist/index.js` and `dist/engine.js` (code they share is in `dist/chunks/`) with TypeScript declarations, then `dist/standalone.js` in a separate single-entry build with Lit bundled (`vite.standalone.config.ts`, which refuses a chunk that imports anything; `node scripts/check-standalone-dist.mjs` checks the result). `node scripts/check-engine-dist.mjs` then loads `y11n-spreadsheet/engine` from `dist/` in plain Node and fails if it reaches Lit or defines elements; `npm run typecheck` also compiles `src/engine.ts` without the DOM library (`tsconfig.engine.json`).
+The build externalizes `lit` as a peer dependency and produces `dist/index.js`, `dist/engine.js` and `dist/chart.js` (code they share is in `dist/chunks/`) with TypeScript declarations, then `dist/standalone.js` in a separate single-entry build with Lit bundled (`vite.standalone.config.ts`, which refuses a chunk that imports anything; `node scripts/check-standalone-dist.mjs` checks the result). `node scripts/check-engine-dist.mjs` then loads `y11n-spreadsheet/engine` from `dist/` in plain Node and fails if it reaches Lit or defines elements; `npm run typecheck` also compiles `src/engine.ts` without the DOM library (`tsconfig.engine.json`).
 
 ## License
 

@@ -334,7 +334,7 @@ clear message instead of losing the tables; a workbook without new objects is by
 doesn't pull in the grid; the component module itself registers `y11n-chart` only if nobody has, so it can share a page with `standalone.js` in either order). A host that uses none pays only the pure modules and extensions (budget +25 kB gzip on `index.js` with its shared chunk; +20 kB for `engine.js`). `standalone.js` must stay one file, so it includes them: budget +50 kB gzip on 213 kB, stated in the changelog; `check-standalone-dist.mjs` and
 `check-engine-dist.mjs` run in the gate. While a dialog loads, the focus stays in the grid and "Loading" is announced after half a second; if the file fails to load, the command says so and can be tried again.
 
-**Existing APIs** keep their signatures. For existing workbooks the only changes: a function's bare name (`=SUM`) gives `#CALC!`, not `#NAME?`; `[` in a formula is no longer always an error.
+**Existing APIs** keep their signatures. For existing workbooks the only change: `[` in a formula is no longer always an error. (A function's bare name, `=SUM`, still gives `#NAME?`.)
 
 ## 6. Order of work
 
@@ -359,11 +359,19 @@ Each step ends green (typecheck, unit, build) and is its own commit.
 - *Accessibility*: axe on every dialog, menu, chart state and story, light, dark and forced colours; focus order, traps and return; announcements; a table, a pivot and a chart each made and edited with the keyboard only; point focus under frozen panes; 400% zoom; target sizes; computed contrast.
 - *E2E*: the above in Chromium (the configured browser), the strict CSP page, Storybook axe. Screen readers can't be run here: the README lists the NVDA / JAWS / VoiceOver checks to do by hand, and the PR says they were not done.
 
-## 8. Not in this release
+## 8. As built
+
+What came out different from the text above:
+
+- *Bundle*: over budget. gzip, before → after: `index.js` 109 → 144 kB with its shared chunk about unchanged (98 → 95 kB; messages, now in both languages for three more features, moved to a chunk of 42 kB), `standalone.js` 213 → 313 kB. The dialogs (1–6 kB each) and `<y11n-chart>` (7 kB) load when first used, as planned.
+- *Group headers* of `GROUPBY` and `PIVOTBY` could not be compared with Excel: the cases in `conformance/pivot.json` say `expected`.
+- *A new header row, `field_headers` 3* is what the dialog writes, so a pivot table always shows its headings.
+
+## 9. Not in this release
 
 Slicers and timelines; collapsing pivot groups; calculated fields (add a table column instead); pivots with only column fields; shifting only a table's cells when inserting rows; a filter per table; radar, surface, stock, map, treemap and 3-D charts; error bars; `.xlsx` import and export.
 
-## 9. Review of this plan
+## 10. Review of this plan
 
 An independent reviewer (a fresh agent that read the plan against the code) scored it four times; every must-fix was worked into the text above.
 
