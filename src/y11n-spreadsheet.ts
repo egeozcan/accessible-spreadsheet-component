@@ -64,7 +64,12 @@ import {
   type Collaborator,
   type PresenceChangeDetail,
   type ObjectsChangeDetail,
+  type AddChartOptions,
+  type AddSparklinesOptions,
   type AddTableOptions,
+  type ChartChanges,
+  type SheetChart,
+  type SheetSparkline,
   type TableChanges,
   type TableInfo,
   type PivotTarget,
@@ -114,6 +119,7 @@ import {
 } from './engine/workbook.js';
 import { hasOwn } from './utils/json.js';
 import { sheetPrefix } from './engine/parser.js';
+import { engineChartCells } from './engine/chart-cells.js';
 import { foldCase } from './engine/values.js';
 import { freeSheetName, nextSheetName, validateSheetName } from './utils/sheet-names.js';
 import { randomUuid } from './utils/ids.js';
@@ -185,9 +191,10 @@ import {
   withoutNewer,
   writtenCells,
 } from './grid/commands.js';
-import { type HostDialog, type MenuEntry, type ObjectsHost, type Step, type UserEdit, combineExtensions } from './grid/objects-host.js';
+import { type HostDialog, type HostViewport, type MenuEntry, type ObjectsHost, type Step, type UserEdit, combineExtensions } from './grid/objects-host.js';
 import type { SheetView } from './objects/command.js';
 import type { PivotModel } from './pivot/model.js';
+import { ChartsExtension, chartStyles } from './grid/extensions/charts.js';
 import { PivotsExtension, type PivotInfo, pivotStyles } from './grid/extensions/pivots.js';
 import { TablesExtension, tableStyles } from './grid/extensions/tables.js';
 import { createWorkbookView } from './grid/workbook-view.js';
@@ -785,10 +792,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _selection = new SelectionManager(this, this.rows, this.cols, (row) => this._isRowHidden(row));
   private _formulaEngine = new FormulaEngine({
-    filteredRows: (name) => {
-      const state = this._findSheet(name);
-      return state && this._sheetFilter(state)?.hidden;
-    },
+    filteredRows: (name) => this._hiddenRowsOf(name),
   });
   private _clipboardManager = new ClipboardManager();
   /** Only formulas actually cleared by the last cut can move on the next paste. */
@@ -917,6 +921,8 @@ export class Y11nSpreadsheet extends LitElement {
   private _filter: FilterState | null = null;
   /** Bumped whenever the filter changes, to invalidate `_rowLayout` and stale async work */
   private _filterRevision = 0;
+  /** Bumped when any sheet's values or formats may have changed */
+  private _contentRevision = 0;
   /** Cached ascending list of the rows not hidden by the filter, see `_visibleRowList()` */
   private _rowLayout: { key: string; visible: Int32Array | null } | null = null;
   /** Removes the filter menu's outside-click listener */
@@ -1016,6 +1022,7 @@ export class Y11nSpreadsheet extends LitElement {
   /** The `_cellSize` object the last render used */
   private _renderedCellSize = this._cellSize;
   private _cellSizeObserver: ResizeObserver | null = null;
+  private _viewObserver: ResizeObserver | null = null;
 
   // ─── Lifecycle ──────────────────────────────────────
 
@@ -1028,6 +1035,7 @@ export class Y11nSpreadsheet extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this._cellSizeObserver?.disconnect();
+    this._viewObserver?.disconnect();
     this._closeChoicePicker(false);
     this._closeFilterMenu(false);
     this._closePasteSpecial(false);
@@ -3264,6 +3272,87 @@ export class Y11nSpreadsheet extends LitElement {
     return this._readyForCommand() && this._pivots.showDetails();
   }
 
+  // ─── Charts API ─────────────────────────────────────
+
+  /**
+   * Add a chart. Without options, a column chart of the data around the
+   * active cell, beside it. One undo step.
+   *
+   * @returns The chart's id
+   * @throws {RangeError} If an option is not valid, or the sheet has as many charts as it can have
+   */
+  addChart(options: AddChartOptions = {}): string {
+    this._syncPendingData();
+    return this._charts.add(this._viewOf(options.sheet, 'addChart'), options);
+  }
+
+  /** The charts of a sheet (default: the one shown). */
+  getCharts(sheet?: string): SheetChart[] {
+    this._syncPendingData();
+    return this._charts.list(this._viewOf(sheet, 'getCharts'));
+  }
+
+  /**
+   * Change a chart: what is given replaces what it has. One undo step.
+   *
+   * @returns Whether there is such a chart
+   * @throws {RangeError} If a change is not valid
+   */
+  updateChart(id: string, changes: ChartChanges): boolean {
+    this._syncPendingData();
+    return this._charts.update(id, changes);
+  }
+
+  /** Remove a chart. Its data stays. */
+  removeChart(id: string): boolean {
+    this._syncPendingData();
+    return this._charts.remove(id);
+  }
+
+  /** Open the chart dialog: for a chart of the sheet shown, or to create one from the data around the active cell. */
+  async openChartDialog(id?: string): Promise<boolean> {
+    return this._readyForCommand() && this._charts.openDialog(id ?? null);
+  }
+
+  /** Put the keyboard focus on a chart of the sheet shown, as Alt+Shift+J does. */
+  focusChart(id: string): boolean {
+    return this._readyForCommand() && this._charts.focusChart(id);
+  }
+
+  /**
+   * Draw a small chart in each cell of a range. `source` is the data of the
+   * first cell, relative as in a formula that is filled over the range. They
+   * take the place of any others there. One undo step.
+   *
+   * @returns The id of these sparklines
+   * @throws {RangeError} If an option is not valid
+   */
+  addSparklines(options: AddSparklinesOptions): string {
+    this._syncPendingData();
+    return this._charts.addSparklines(this._viewOf(options.sheet, 'addSparklines'), options);
+  }
+
+  /** The sparklines of a sheet (default: the one shown). */
+  getSparklines(sheet?: string): SheetSparkline[] {
+    this._syncPendingData();
+    return this._charts.listSparklines(this._viewOf(sheet, 'getSparklines'));
+  }
+
+  /**
+   * Remove the sparklines in a range (default: the selection) of the sheet shown.
+   *
+   * @returns Whether there were any
+   */
+  removeSparklines(range: SelectionRange = this._selection.range): boolean {
+    this._syncPendingData();
+    return this._charts.removeSparklines(this._viewOf(undefined, 'removeSparklines'), range);
+  }
+
+  /** Open the sparkline dialog: for those the active cell is in, or to add some beside the selected numbers. */
+  async openSparklineDialog(): Promise<boolean> {
+    return this._readyForCommand() && this._charts.openSparklineDialog();
+  }
+
   private _viewOf(sheet: string | undefined, method: string): SheetView {
     return this._view.sheet((sheet === undefined ? this._activeState : this._requireSheet(sheet, method)).uid)!;
   }
@@ -3725,7 +3814,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._formulaEngine.setActiveSheet(state.name);
     this._syncEngineSize();
     this._setConditionalRules(state.cfRules);
-    this._cf.invalidate();
+    this._contentChanged();
     this._selection.setBounds(this.rows, this.cols);
     this._selection.setSelection(state.selection.anchor, state.selection.head, state.selection.active);
     this._fillPreview = null;
@@ -3771,6 +3860,8 @@ export class Y11nSpreadsheet extends LitElement {
         position: this._sheets.indexOf(state) + 1,
         total: this._sheets.length,
       });
+      const more = this._extensions.sheetShown();
+      if (more) this._modeAnnouncement += `. ${more}`;
     }
     return true;
   }
@@ -4284,7 +4375,8 @@ export class Y11nSpreadsheet extends LitElement {
   /** The features on the grid. Each reaches it only through `ObjectsHost`. */
   private readonly _tables = new TablesExtension(this._createHost());
   private readonly _pivots = new PivotsExtension(this._createHost());
-  private readonly _extensions = combineExtensions([this._tables, this._pivots]);
+  private readonly _charts = new ChartsExtension(this._createHost(), () => this.renderRoot);
+  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts]);
 
   /** The active cell and the one before it, for what is said on entering and leaving a table */
   private _spoken: { at: string; cell: CellCoord; from: CellCoord | null } = { at: '', cell: { row: 0, col: 0 }, from: null };
@@ -4322,6 +4414,10 @@ export class Y11nSpreadsheet extends LitElement {
       newId: randomUuid,
       text: ({ row, col }) => grid._getCellDisplay(row, col),
       columns: (table) => grid._formulaEngine.findTable(table.name)?.columns ?? [],
+      get viewport() {
+        return grid._viewport;
+      },
+      chartCells: ({ name }) => engineChartCells(grid._formulaEngine, name, (on) => grid._hiddenRowsOf(on), grid._loc),
       evaluate: (formula, { row, col }) => grid._formulaEngine.evaluate(formula, cellKey(row, col)).displayValue,
       isRowInView: (row) => grid._isCellInView(row, grid._selection.activeCell.col),
       run: (command, { source = 'user', announce, vetted, done } = {}) => grid._runCommand({ command, source, announce, vetted, done }),
@@ -4347,12 +4443,80 @@ export class Y11nSpreadsheet extends LitElement {
         grid._ensureCellVisible(range.start.row, range.start.col);
         grid.requestUpdate();
       },
+      focusCells: () => grid._focusCellUnlessOutside(),
+      history: (step) => void grid[step](),
       announce(text) {
         grid._modeAnnouncement = text;
       },
       openDialog: (dialog) => grid._openObjectDialog(dialog),
       closeDialog: (focus = true) => grid._closeObjectDialog(focus),
       requestUpdate: () => grid.requestUpdate(),
+    };
+  }
+
+  private _hiddenRowsOf(sheet: string): ReadonlySet<number> | undefined {
+    const state = this._findSheet(sheet);
+    return state && this._sheetFilter(state)?.hidden;
+  }
+
+  /** Where cells are and what of them is in view, for what is drawn over them. */
+  private readonly _viewport: HostViewport = this._createViewport();
+
+  private _createViewport(): HostViewport {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
+    /** What small steps of the wheel add up to before they are a row */
+    let rest = 0;
+    return {
+      get revision() {
+        return grid._contentRevision + grid._filterRevision;
+      },
+      get width() {
+        return grid._grid?.clientWidth ?? 0;
+      },
+      get height() {
+        return grid._grid?.clientHeight ?? 0;
+      },
+      get scrollLeft() {
+        return grid._scrollLeft;
+      },
+      get scrollTop() {
+        return grid._scrollTop;
+      },
+      get headers() {
+        return { width: Y11nSpreadsheet.ROW_HEADER_WIDTH, height: grid._cellSize.height };
+      },
+      get frozen() {
+        return { width: grid._frozenWidth, height: grid._frozenHeight, rows: grid._frozenRowCount, cols: grid._frozenColCount };
+      },
+      get rowHeight() {
+        return grid._cellSize.height;
+      },
+      left: (col) => grid._colLeft(col),
+      top: (row) => grid._rowTop(row),
+      colAt: (x) => grid._colAt(x),
+      rowAt(y) {
+        const visible = grid._visibleRowList();
+        const count = visible ? visible.length : grid.rows;
+        const index = Math.max(0, Math.min(count - 1, Math.floor(y / grid._cellSize.height)));
+        return visible ? (visible[index] ?? 0) : index;
+      },
+      get focused() {
+        return grid._isEditing || grid._gridHasFocus();
+      },
+      scrollBy(x, y) {
+        const el = grid._grid;
+        if (!el) return false;
+        const { scrollTop, scrollLeft } = el;
+        const { height } = grid._cellSize;
+        rest = Math.sign(y) === -Math.sign(rest) ? y : rest + y;
+        const rows = Math.trunc(rest / height);
+        rest -= rows * height;
+        const end = scrollTop + el.clientHeight >= el.scrollHeight - 1;
+        if (x) el.scrollLeft += x;
+        if (rows) el.scrollTop += rows * height;
+        return el.scrollTop !== scrollTop || el.scrollLeft !== scrollLeft || (y > 0 && !end) || (y < 0 && scrollTop > 0);
+      },
     };
   }
 
@@ -5350,6 +5514,8 @@ export class Y11nSpreadsheet extends LitElement {
         // It can go on a sheet of its own
         return protection === null || !this._structureProtected;
       case 'table':
+      case 'chart':
+      case 'sparklines':
       case 'conditionalFormat':
       case 'insert':
       case 'delete':
@@ -6107,7 +6273,7 @@ export class Y11nSpreadsheet extends LitElement {
       }
       return initial;
     });
-    this._cf.invalidate();
+    this._contentChanged();
     this._nameRanges = null;
     this._emitRecalculate(changes);
   }
@@ -6159,7 +6325,7 @@ export class Y11nSpreadsheet extends LitElement {
     const shown = this._formulaEngine.changes.get(this._activeState.name);
     if (shown) {
       this._applyNumberFormatsToKeys(shown);
-      this._cf.invalidate(shown);
+      this._contentChanged(shown);
     }
     this._formatOtherSheets();
   }
@@ -6175,8 +6341,8 @@ export class Y11nSpreadsheet extends LitElement {
     this._applyNumberFormatsToKeys(changed);
     this._formatOtherSheets();
     // Conditional formats follow the values: the written cells and every formula that changed with them
-    this._cf.invalidate(changedKeys);
-    this._cf.invalidate(changed);
+    this._contentChanged(changedKeys);
+    this._contentChanged(changed);
     this._emitRecalculate();
   }
 
@@ -7923,7 +8089,7 @@ export class Y11nSpreadsheet extends LitElement {
     let changes: Map<string, Set<string>> | undefined;
     if (previous?.hidden.size || this._filter?.hidden.size || this._formulaEngine.hasBusyCells) {
       // Conditional rules and defined names can call SUBTOTAL even when no stored formula does.
-      this._cf.invalidate([]);
+      this._contentChanged([]);
       this._nameRanges = null;
       if (this._budgeted(() => this._formulaEngine.recalculateFilters([this._activeState.name]))) {
         this._formatChangedCells();
@@ -8587,6 +8753,12 @@ export class Y11nSpreadsheet extends LitElement {
   private _isFilterHeader(row: number, col: number): boolean {
     const range = this._filter?.range;
     return !!range && row === range.start.row && col >= range.start.col && col <= range.end.col;
+  }
+
+  /** What cells show changed: those given, or any. Charts and conditional formats are worked out again. */
+  private _contentChanged(keys?: Iterable<string>): void {
+    this._cf.invalidate(keys);
+    this._contentRevision++;
   }
 
   // ─── Row Geometry (hidden rows) ─────────────────────
@@ -10443,6 +10615,7 @@ export class Y11nSpreadsheet extends LitElement {
    * - Alt+Shift+S: announce the selection's Sum, Average and Count
    * - Ctrl+Alt+V: open Paste Special
    * - Alt+Shift+C: open the conditional-format rule manager
+   * - Alt+Shift+J: go to the next chart of the sheet
    * - Alt+Shift+N: the Insert menu (table, pivot table, chart, sparklines)
    * - Shift+F10 or the Menu key: the commands of the table or pivot table the active cell is in
    * - Alt+Shift+P: announce where the co-editors are
@@ -11378,7 +11551,7 @@ export class Y11nSpreadsheet extends LitElement {
           if (!staged) written.push(delta.id);
         }
         // Frames drawn before the batch is finalized must not show stale conditional formats
-        if (!staged) this._cf.invalidate(written);
+        if (!staged) this._contentChanged(written);
 
         offset = end;
 
@@ -12148,6 +12321,8 @@ export class Y11nSpreadsheet extends LitElement {
       if (this._cellSize !== this._renderedCellSize) this.requestUpdate();
     });
     this._cellSizeObserver.observe(probe);
+    this._viewObserver ??= new ResizeObserver(() => this._extensions.viewChanged());
+    if (this._grid) this._viewObserver.observe(this._grid);
     return true;
   }
 
@@ -13048,6 +13223,7 @@ export class Y11nSpreadsheet extends LitElement {
   `,
     tableStyles,
     pivotStyles,
+    chartStyles,
   ];
 
   protected render() {
@@ -13163,6 +13339,8 @@ export class Y11nSpreadsheet extends LitElement {
             @keydown="${this._handleGridKeydown}"
             @contextmenu="${this._handleContextMenu}"
             @scroll="${this._handleScroll}"
+            @focusin="${this._extensions.viewChanged}"
+            @focusout="${this._extensions.viewChanged}"
           >
             ${this._renderHeaderRow(cols)}
             ${this._renderRows(rows, cols)}
@@ -13655,7 +13833,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._cfDeadline = null;
     if (this._cfTimedOut) {
       this._cfTimedOut = false;
-      this._cf.invalidate();
+      this._contentChanged();
     }
     this._reportHistory();
     this._reportPresence();

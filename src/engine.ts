@@ -11,7 +11,7 @@
 export { FormulaEngine, EvalTimeoutError, RangeValue, RefValue, LambdaValue, isValidName } from './engine/formula-engine.js';
 export type { FormulaEngineOptions, EngineSheetInput } from './engine/formula-engine.js';
 export { HeadlessWorkbook, renderWorkbook } from './engine/headless.js';
-export type { HeadlessLoadOptions, HeadlessFunction, RenderedCell, RenderedSheet, SheetCellsInput } from './engine/headless.js';
+export type { HeadlessLoadOptions, HeadlessFunction, RenderedCell, RenderedChart, RenderedSheet, SheetCellsInput } from './engine/headless.js';
 export { displayText, plainNumber } from './engine/display.js';
 export type { DisplayOptions } from './engine/display.js';
 export { parseWorkbook, migrateWorkbook, WorkbookError, WORKBOOK_VERSION, DEFAULT_WORKBOOK_LIMITS } from './engine/workbook.js';
@@ -28,6 +28,7 @@ export type { LiteralCell, LiteralValue } from './utils/literal.js';
 export { parseFormula, tokenizeFormula, sheetPrefix } from './engine/parser.js';
 export { foldCase } from './engine/values.js';
 export { isPivotFormula } from './pivot/formula.js';
+export type { ChartData, ChartSeriesData } from './charts/data.js';
 export { PIVOT_SUMMARIES } from './pivot/model.js';
 export type {
   PivotField,
@@ -131,6 +132,10 @@ export type {
   ChartAnchor,
   ChartSeriesOptions,
   SheetSparkline,
+  AddChartOptions,
+  ChartChanges,
+  AddSparklinesOptions,
+  BeforeChartChangeDetail,
   SharedObjectKind,
 } from './types.js';
 export { cellKey, parseKey, colToLetter, letterToCol, refToCoord, coordToRef, formatsEqual, formatNumber, formatGeneral, dateToSerial, dateSerialToDate } from './types.js';

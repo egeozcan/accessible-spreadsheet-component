@@ -14,6 +14,7 @@ import type { SheetNamesStrings } from './ns/sheetNames.js';
 import type { CollabStrings } from './ns/collab.js';
 import type { TablesStrings } from './ns/tables.js';
 import type { PivotStrings } from './ns/pivot.js';
+import type { ChartsStrings } from './ns/charts.js';
 
 export type {
   GridStrings,
@@ -27,6 +28,7 @@ export type {
   CollabStrings,
   TablesStrings,
   PivotStrings,
+  ChartsStrings,
 };
 
 export interface SpreadsheetStrings {
@@ -52,6 +54,8 @@ export interface SpreadsheetStrings {
   tables: TablesStrings;
   /** Pivot tables: announcements, commands and their dialog */
   pivot: PivotStrings;
+  /** Charts and sparklines: `<y11n-chart>`, announcements, commands and dialogs */
+  charts: ChartsStrings;
 }
 
 /** Messages to replace, by part: `{ grid: { editCommitted: 'Saved' } }`. */

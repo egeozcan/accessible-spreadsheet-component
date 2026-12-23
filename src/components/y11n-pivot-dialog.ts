@@ -119,7 +119,7 @@ export class Y11nPivotDialog extends ModalDialog {
 
       .values { max-height: 180px; overflow: auto; border: 1px solid var(--ls-border-color, #e0e0e0); padding: 4px 6px; }
 
-      .preview { overflow: auto; max-height: 240px; }
+      .preview { flex: none; overflow: auto; max-height: 240px; }
       table { border-collapse: collapse; }
       caption { text-align: start; font-weight: 600; padding-bottom: 4px; }
       th, td { border: 1px solid var(--ls-border-color, #e0e0e0); padding: 2px 6px; text-align: start; white-space: nowrap; }
@@ -252,40 +252,9 @@ export class Y11nPivotDialog extends ModalDialog {
 
   // ─── Rendering ────────────────────────────────────────
 
-  private _select<T extends string>(id: string, label: string, options: ReadonlyArray<[T, string]>, chosen: T, change: (value: T) => void, invisible = false): TemplateResult {
-    return html`<div class="field">
-      <label for=${id} class=${invisible ? 'sr-only' : ''}>${label}</label>
-      <select id=${id} ?disabled=${this.readOnly} @change=${(e: Event) => change((e.target as HTMLSelectElement).value as T)}>
-        ${options.map(([value, text]) => html`<option value=${value} ?selected=${value === chosen} .selected=${value === chosen}>${text}</option>`)}
-      </select>
-    </div>`;
-  }
-
-  private _textField(id: string, label: string, value: string, change: (value: string) => void, hint?: string, error?: string): TemplateResult {
-    const described = [error && `${id}-error`, hint && `${id}-hint`].filter(Boolean).join(' ');
-    return html`<div class="field">
-      <label for=${id}>${label}</label>
-      <input
-        id=${id}
-        type="text"
-        autocomplete="off"
-        autocapitalize="off"
-        spellcheck="false"
-        aria-invalid=${error ? 'true' : 'false'}
-        aria-describedby=${described || nothing}
-        ?readonly=${this.readOnly}
-        .value=${value}
-        @change=${(e: Event) => change((e.target as HTMLInputElement).value)}
-      />
-      ${error ? html`<span id="${id}-error" class="status">${error}</span>` : nothing}
-      ${hint ? html`<span class="hint" id="${id}-hint">${hint}</span>` : nothing}
-    </div>`;
-  }
-
-  private _checkbox(id: string, label: string, checked: boolean, change: (on: boolean) => void): TemplateResult {
-    return html`<label class="check"
-      ><input type="checkbox" id=${id} .checked=${checked} ?disabled=${this.readOnly} @change=${(e: Event) => change((e.target as HTMLInputElement).checked)} />${label}</label
-    >`;
+  private _text(id: string, label: string, value: string, set: (value: string) => void, hint?: string, error?: string): TemplateResult {
+    // Once it is typed: each change reads the data again
+    return this._textField(id, label, value, set, { hint, error, when: 'change' });
   }
 
   private _renderPlace(): TemplateResult {
@@ -302,7 +271,7 @@ export class Y11nPivotDialog extends ModalDialog {
     return html`<fieldset>
       <legend>${this._t('place')}</legend>
       <div class="row">${radio(true, this._t('newSheet'))}${radio(false, this._t('inCell'))}</div>
-      ${newSheet ? nothing : this._textField('pivot-cell', this._t('cell'), cell, (text) => (this._draft = { ...this._draft, cell: text }), this._t('cellHint'))}
+      ${newSheet ? nothing : this._text('pivot-cell', this._t('cell'), cell, (text) => (this._draft = { ...this._draft, cell: text }), this._t('cellHint'))}
     </fieldset>`;
   }
 
@@ -404,13 +373,13 @@ export class Y11nPivotDialog extends ModalDialog {
       const value = field as PivotValue;
       const options = PIVOT_SUMMARIES.map((s): [PivotSummary, string] => [s, this._m(strings.pivot.summaries[s])]);
       const own = value.caption === this.tools?.caption(value.summary, value.field);
-      return html`${this._select('option-field', this._t('field'), this._columns.map((c): [string, string] => [c.name, c.name]), value.field, (name) =>
+      return html`${this._selectField('option-field', this._t('field'), this._columns.map((c): [string, string] => [c.name, c.name]), value.field, (name) =>
           set({ ...value, field: name, caption: own ? this.tools?.caption(value.summary, name) : value.caption })
         )}
-        ${this._select('option-summary', this._t('summarizeBy'), options, value.summary, (summary) =>
+        ${this._selectField('option-summary', this._t('summarizeBy'), options, value.summary, (summary) =>
           set({ ...value, summary, caption: own ? this.tools?.caption(summary, value.field) : value.caption })
         )}
-        ${this._textField('option-caption', this._t('caption'), value.caption ?? '', (caption) =>
+        ${this._text('option-caption', this._t('caption'), value.caption ?? '', (caption) =>
           set({ ...value, caption: caption.trim() || this.tools?.caption(value.summary, value.field) })
         )}`;
     }
@@ -426,16 +395,16 @@ export class Y11nPivotDialog extends ModalDialog {
       set({ ...rest, ...(grouping ? { by: grouping } : {}), ...(title ? { caption: title } : {}) });
     };
     const sorted = area === 'rows' ? this._model.rowSort : this._model.columnSort;
-    return html`${this._select('option-by', this._t('groupBy'), (['none', ...PIVOT_PERIODS, 'size'] as const).map((g) => [g, this._m(groupings[g])]), by, regroup)}
+    return html`${this._selectField('option-by', this._t('groupBy'), (['none', ...PIVOT_PERIODS, 'size'] as const).map((g) => [g, this._m(groupings[g])]), by, regroup)}
       ${typeof group.by === 'object'
-        ? this._textField('option-size', this._t('size'), String(group.by.size), (text) => set({ ...group, by: { size: Number(text.replace(',', '.')) } }))
+        ? this._text('option-size', this._t('size'), String(group.by.size), (text) => set({ ...group, by: { size: Number(text.replace(',', '.')) } }))
         : nothing}
-      ${this._textField('option-caption', this._t('caption'), group.caption ?? group.field, (text) => {
+      ${this._text('option-caption', this._t('caption'), group.caption ?? group.field, (text) => {
         const { caption: _caption, ...rest } = group;
         const caption = text.trim();
         set(caption && (caption !== group.field || group.by !== undefined) ? { ...rest, caption } : rest);
       })}
-      ${sorted ? nothing : this._checkbox('option-descending', this._t('descending'), group.descending ?? false, (on) => set({ ...group, descending: on }))}`;
+      ${sorted ? nothing : this._checkField('option-descending', this._t('descending'), group.descending ?? false, (on) => set({ ...group, descending: on }))}`;
   }
 
   private _renderFilter(filter: PivotFilter, set: (next: PivotFilter) => void): TemplateResult {
@@ -456,7 +425,7 @@ export class Y11nPivotDialog extends ModalDialog {
       }
       set({ ...filter, items: [...values], blanks });
     };
-    return html`${this._select('option-exclude', this._areaName('filters'), [['exclude', this._t('leaveOut')], ['keep', this._t('keep')]], filter.exclude ? 'exclude' : 'keep', (v) =>
+    return html`${this._selectField('option-exclude', this._areaName('filters'), [['exclude', this._t('leaveOut')], ['keep', this._t('keep')]], filter.exclude ? 'exclude' : 'keep', (v) =>
         set({ ...filter, exclude: v === 'exclude' })
       , true)}
       <div class="field">
@@ -464,8 +433,8 @@ export class Y11nPivotDialog extends ModalDialog {
         <input id="option-search" type="search" autocomplete="off" .value=${this._search} @input=${(e: Event) => (this._search = (e.target as HTMLInputElement).value)} />
       </div>
       <div role="group" aria-label=${this._t('filterItems', { field: filter.field })} class="values">
-        ${listed.length === 0 ? html`<span class="hint">${this._t('noItems')}</span>` : this._checkbox('option-all', this._t('all'), listed.every(has), (on) => pick(listed, on))}
-        ${listed.map((item, i) => this._checkbox(`option-item-${i}`, text(item), has(item), (on) => pick([item], on)))}
+        ${listed.length === 0 ? html`<span class="hint">${this._t('noItems')}</span>` : this._checkField('option-all', this._t('all'), listed.every(has), (on) => pick(listed, on))}
+        ${listed.map((item, i) => this._checkField(`option-item-${i}`, text(item), has(item), (on) => pick([item], on)))}
       </div>
       ${found.length > listed.length ? html`<span class="hint">${this._t('tooManyItems', { shown: listed.length, count: found.length })}</span>` : nothing}`;
   }
@@ -493,17 +462,17 @@ export class Y11nPivotDialog extends ModalDialog {
     return html`<fieldset>
       <legend>${this._t('layout')}</legend>
       <div class="fields">
-        ${this._select('row-totals', this._t('rowTotals'), totals(model.rows.length), chosen(model.rowTotals, model.rows.length), (rowTotals) => this._change({ rowTotals }))}
-        ${this._select('row-sort', this._t('sortRows'), orders, order(model.rowSort), (text) => this._change({ rowSort: read(text) }))}
+        ${this._selectField('row-totals', this._t('rowTotals'), totals(model.rows.length), chosen(model.rowTotals, model.rows.length), (rowTotals) => this._change({ rowTotals }))}
+        ${this._selectField('row-sort', this._t('sortRows'), orders, order(model.rowSort), (text) => this._change({ rowSort: read(text) }))}
         ${columns.length === 0
           ? nothing
-          : html`${this._select('column-totals', this._t('columnTotals'), totals(columns.length), chosen(model.columnTotals, columns.length), (columnTotals) => this._change({ columnTotals }))}
-            ${this._select('column-sort', this._t('sortColumns'), orders, order(model.columnSort), (text) => this._change({ columnSort: read(text) }))}`}
+          : html`${this._selectField('column-totals', this._t('columnTotals'), totals(columns.length), chosen(model.columnTotals, columns.length), (columnTotals) => this._change({ columnTotals }))}
+            ${this._selectField('column-sort', this._t('sortColumns'), orders, order(model.columnSort), (text) => this._change({ columnSort: read(text) }))}`}
         ${columns.length > 0 && model.values.some((v) => isShare(v.summary))
-          ? this._select('share-of', this._t('shareOf'), PIVOT_SHARES.map((s) => [s, this._m(strings.pivot.shares[s])]), model.shareOf ?? 'column', (shareOf) => this._change({ shareOf }))
+          ? this._selectField('share-of', this._t('shareOf'), PIVOT_SHARES.map((s) => [s, this._m(strings.pivot.shares[s])]), model.shareOf ?? 'column', (shareOf) => this._change({ shareOf }))
           : nothing}
       </div>
-      ${this._checkbox('pivot-styled', this._t('styled'), this._draft.styled, (styled) => (this._draft = { ...this._draft, styled }))}
+      ${this._checkField('pivot-styled', this._t('styled'), this._draft.styled, (styled) => (this._draft = { ...this._draft, styled }))}
     </fieldset>`;
   }
 
@@ -571,9 +540,9 @@ export class Y11nPivotDialog extends ModalDialog {
                       ${this._t('startAgain')}
                     </button>
                   </div>`}`
-          : html`${this._textField('pivot-source', this._t('source'), this._model.source, (text) => this._readSource(text), this._t('sourceHint'), this._sourceProblem)}
+          : html`${this._text('pivot-source', this._t('source'), this._model.source, (text) => this._readSource(text), this._t('sourceHint'), this._sourceProblem)}
               ${this.existing ? nothing : this._renderPlace()}
-              ${this._textField('pivot-name', this._t('name'), this._draft.name, (name) => (this._draft = { ...this._draft, name }))}
+              ${this._text('pivot-name', this._t('name'), this._draft.name, (name) => (this._draft = { ...this._draft, name }))}
               ${this._columns.length === 0
                 ? nothing
                 : html`${this._renderFields()}

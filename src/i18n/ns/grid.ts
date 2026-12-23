@@ -775,7 +775,7 @@ export const gridTr: GridStrings = {
   conflictStored: '{formula} (bir koşullu biçim ya da geri almanın geri getireceği bir formül)',
   nameAdded: 'Ad eklendi: {name}',
   nameChanged: 'Ad değiştirildi: {name}',
-  cannotChangeObjects: 'Tablolar, özet tablolar ve grafikler değiştirilemez',
+  cannotChangeObjects: 'Tablolar, pivot tablolar ve grafikler değiştirilemez',
   dialogLoading: 'Yükleniyor…',
   dialogFailed: 'Yüklenemedi. Yeniden deneyin',
   insertMenu: 'Ekle',

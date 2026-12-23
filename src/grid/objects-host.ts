@@ -8,7 +8,8 @@ import type { TemplateResult } from 'lit';
 import type { CellCoord, CellData, SelectionRange, SheetTable } from '../types.js';
 import type { FormulaEngine } from '../engine/formula-engine.js';
 import type { Localization } from '../i18n/messages.js';
-import type { Command, WorkbookView } from '../objects/command.js';
+import type { ChartCells } from '../charts/source.js';
+import type { Command, SheetView, WorkbookView } from '../objects/command.js';
 import type { StructureChange } from '../utils/references.js';
 import type { CommandBatch } from './state-types.js';
 
@@ -31,6 +32,31 @@ export interface HostDialog {
   render(): TemplateResult;
   /** Its element, which has `focusInitial()` */
   selector: string;
+}
+
+/** Where the cells of the sheet shown are, in px from the first cell, and what of them is in view. */
+export interface HostViewport {
+  /** Changes whenever a value, format or filter on any sheet may have */
+  readonly revision: number;
+  /** The scrolled view, without its scrollbars; 0 before it has a size */
+  readonly width: number;
+  readonly height: number;
+  readonly scrollLeft: number;
+  readonly scrollTop: number;
+  /** Width of the row headers and height of the column headers */
+  readonly headers: { width: number; height: number };
+  /** The frozen area, in px and in cells */
+  readonly frozen: { width: number; height: number; rows: number; cols: number };
+  readonly rowHeight: number;
+  /** Where a column or row starts; the one after the last where the sheet ends */
+  left(col: number): number;
+  top(row: number): number;
+  colAt(x: number): number;
+  rowAt(y: number): number;
+  /** Whether the focus is on a cell, or one is edited */
+  readonly focused: boolean;
+  /** Scroll by an amount (down: once it adds up to a row, since rows snap); false when it is at its end already */
+  scrollBy(x: number, y: number): boolean;
 }
 
 export interface MenuEntry {
@@ -64,6 +90,9 @@ export interface ObjectsHost {
   columns(table: SheetTable): readonly string[];
   /** What formulas give: arrays computed without writing them, and what the results on the sheets are */
   readonly computed: Pick<FormulaEngine, 'evaluateArray' | 'arrayLayout' | 'blockedSpill'>;
+  readonly viewport: HostViewport;
+  /** The workbook as charts read it: formulas are on `sheet`, texts in the reader's locale */
+  chartCells(sheet: SheetView): ChartCells;
   /** The value of a formula entered in a cell of the sheet shown, as text to store */
   evaluate(formula: string, cell: CellCoord): string;
   /** Whether a row of the sheet shown is in view, frozen or not */
@@ -83,6 +112,10 @@ export interface ObjectsHost {
   setFilter(range: SelectionRange | null): boolean;
 
   select(sheet: string, range: SelectionRange, active?: CellCoord): void;
+  /** Put the focus on the active cell, scrolled into view */
+  focusCells(): void;
+  /** Undo or redo as the user does */
+  history(step: 'undo' | 'redo'): void;
   announce(text: string): void;
   openDialog(dialog: HostDialog): Promise<boolean>;
   closeDialog(focus?: boolean): void;
@@ -138,6 +171,10 @@ export interface GridExtension {
   menu?(cell: CellCoord): { label: string; entries: MenuEntry[] } | null;
   /** Entries of the Insert menu */
   insert?(): MenuEntry[];
+  /** Said after a sheet's name when the user shows it */
+  sheetShown?(): string | null;
+  /** The focus came to the cells or left them, or the view got another size */
+  viewChanged?(): void;
   /** Drawn over the cells */
   layer?(): TemplateResult | null;
   key?(e: KeyboardEvent): boolean;
@@ -188,6 +225,8 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
       return menus.length === 0 ? null : { label: menus[0].label, entries: menus.flatMap((m) => m.entries) };
     },
     insert: () => collect(all.map((e) => e.insert?.())),
+    sheetShown: () => all.map((e) => e.sheetShown?.()).filter(Boolean).join('. ') || null,
+    viewChanged: () => all.forEach((e) => e.viewChanged?.()),
     layers: () => all.flatMap((e) => e.layer?.() ?? []),
     key: (e) => all.some((extension) => extension.key?.(e) === true),
   };

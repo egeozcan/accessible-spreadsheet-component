@@ -130,7 +130,7 @@ export abstract class ModalDialog extends LitElement {
       align-items: center;
     }
 
-    input:not([type='checkbox']):not([type='radio']),
+    input:not([type='checkbox']):not([type='radio']):not([type='color']),
     select,
     textarea {
       width: 100%;
@@ -242,6 +242,57 @@ export abstract class ModalDialog extends LitElement {
   /** Focus the control a keyboard user should start on. */
   focusInitial(): void {
     this.renderRoot.querySelector<HTMLElement>('[data-initial]:not(:disabled), input:not(:disabled), select:not(:disabled), button:not(:disabled)')?.focus();
+  }
+
+  /** A text field with its label, a hint, and what is wrong with what is in it. */
+  protected _textField(
+    id: string,
+    label: string,
+    value: string,
+    set: (value: string) => void,
+    { hint, error, number, lines, when = 'input' }: { hint?: string; error?: string; number?: boolean; lines?: number; when?: 'input' | 'change' } = {}
+  ): TemplateResult {
+    const described = [error && `${id}-error`, hint && `${id}-hint`].filter(Boolean).join(' ') || nothing;
+    const read = (on: string) => (e: Event) => {
+      if (on === when) set((e.target as HTMLInputElement).value);
+    };
+    return html`<div class="field">
+      <label for="${id}">${label}</label>
+      ${lines
+        ? html`<textarea id="${id}" rows="${lines}" aria-describedby="${described}" ?readonly=${this.readOnly} .value="${value}" @input="${read('input')}" @change="${read('change')}"></textarea>`
+        : html`<input
+            id="${id}"
+            type="text"
+            inputmode="${number ? 'decimal' : nothing}"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            aria-invalid="${error ? 'true' : 'false'}"
+            aria-describedby="${described}"
+            ?readonly=${this.readOnly}
+            .value="${value}"
+            @input="${read('input')}"
+            @change="${read('change')}"
+          />`}
+      ${error ? html`<span id="${id}-error" class="status">${error}</span>` : nothing}
+      ${hint ? html`<span class="hint" id="${id}-hint">${hint}</span>` : nothing}
+    </div>`;
+  }
+
+  /** A select with its label, which can be for screen readers only. */
+  protected _selectField<T extends string>(id: string, label: string, options: ReadonlyArray<readonly [T, string]>, value: T, change: (value: T) => void, hidden = false): TemplateResult {
+    return html`<div class="field">
+      <label for="${id}" class="${hidden ? 'sr-only' : ''}">${label}</label>
+      <select id="${id}" ?disabled=${this.readOnly} @change="${(e: Event) => change((e.target as HTMLSelectElement).value as T)}">
+        ${options.map(([key, text]) => html`<option value="${key}" ?selected=${key === value} .selected=${key === value}>${text}</option>`)}
+      </select>
+    </div>`;
+  }
+
+  protected _checkField(id: string, label: string, checked: boolean, change: (on: boolean) => void): TemplateResult {
+    return html`<label class="check"
+      ><input type="checkbox" id="${id}" .checked=${checked} ?disabled=${this.readOnly} @change="${(e: Event) => change((e.target as HTMLInputElement).checked)}" />${label}</label
+    >`;
   }
 
   protected _emit<T>(name: string, detail?: T): void {

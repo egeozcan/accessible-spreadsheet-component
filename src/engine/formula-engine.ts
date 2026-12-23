@@ -1503,7 +1503,7 @@ export class FormulaEngine {
 
   /**
    * The cells a reference or a defined name stands for: `"B5"`, `"A1:C3"`,
-   * `"Sheet2!A:A"`, `"sales"`. Null when the text is neither, or the name
+   * `"Sheet2!A:A"`, `"sales"`, `"A1#"`. Null when the text is neither, or the name
    * does not refer to cells (a constant, a LAMBDA).
    *
    * @param text - A reference or name, with or without a leading `=`
@@ -1520,7 +1520,7 @@ export class FormulaEngine {
         const ast = this._parse(formula);
         // Only something that names cells: no arithmetic, no function calls
         const names = (node: Node): boolean =>
-          node.t === 'ref' || node.t === 'name' || node.t === 'struct' || (node.t === 'bin' && node.op === ':' && names(node.l) && names(node.r));
+          node.t === 'ref' || node.t === 'name' || node.t === 'struct' || (node.t === 'unary' && node.op === '#' && names(node.x)) || (node.t === 'bin' && node.op === ':' && names(node.l) && names(node.r));
         if (!names(ast)) return null;
         const ref = this._eval(ast, { sheet: s, row: 0, col: 0, scope: null });
         if (!(ref instanceof RefValue)) return null;

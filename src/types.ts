@@ -480,6 +480,42 @@ export interface PivotTarget {
   valueFormats?: Array<NumberFormatOptions | null>;
 }
 
+/** What `addChart()` takes: how the chart is drawn, its data and where it stands. */
+export interface AddChartOptions extends Partial<Omit<SheetChart, 'id' | 'anchor' | 'source'>> {
+  /** A range, table, name or formula: `A1:C9`, `Sales`, `Pivot!A1#`. Default: the data around the selection */
+  source?: string;
+  /** The cell its top left corner is in. Default: beside its data */
+  cell?: CellCoord;
+  /** Size in px */
+  width?: number;
+  height?: number;
+  /** Name of the sheet it is on. Default: the one shown */
+  sheet?: string;
+}
+
+/** What `updateChart()` takes. A property that is `undefined` is removed. */
+export type ChartChanges = Omit<AddChartOptions, 'sheet'>;
+
+/** What `addSparklines()` takes. */
+export interface AddSparklinesOptions extends Partial<Omit<SheetSparkline, 'id' | 'range' | 'source'>> {
+  /** The cells to draw in */
+  range: SelectionRange;
+  /** The data of the first of them, relative as in a formula: `B2:M2` */
+  source: string;
+  /** Name of the sheet. Default: the one shown */
+  sheet?: string;
+}
+
+/** Detail for the cancelable `before-chart-change`: what the user is about to do. */
+export interface BeforeChartChangeDetail {
+  action: 'create' | 'change' | 'move' | 'remove';
+  list: 'charts' | 'sparklines';
+  /** Name of the sheet */
+  sheet: string;
+  /** Id of the chart or sparklines */
+  id: string;
+}
+
 /** Detail for the cancelable `before-pivot-change`: what the user is about to do. */
 export interface BeforePivotChangeDetail {
   action: 'create' | 'change' | 'remove' | 'details';

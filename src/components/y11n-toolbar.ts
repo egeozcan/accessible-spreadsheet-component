@@ -72,6 +72,8 @@ export type ToolbarAction =
   | 'autoSum'
   | 'table'
   | 'pivotTable'
+  | 'chart'
+  | 'sparklines'
   | 'freeze'
   | 'freezeFirstRow'
   | 'freezeFirstColumn'
@@ -118,6 +120,8 @@ export type ToolbarItem =
   | 'autoSum'
   | 'table'
   | 'pivotTable'
+  | 'chart'
+  | 'sparklines'
   | 'freeze'
   | 'find'
   | 'names';
@@ -145,7 +149,7 @@ export const TOOLBAR_GROUPS: Readonly<Record<ToolbarGroup, readonly ToolbarItem[
   styles: ['conditionalFormat', 'clearFormat'],
   cells: ['insert', 'delete', 'autoFit'],
   data: ['sortAscending', 'sortDescending', 'filter', 'reapplyFilter', 'list', 'autoSum'],
-  objects: ['table', 'pivotTable'],
+  objects: ['table', 'pivotTable', 'chart', 'sparklines'],
   view: ['freeze', 'find', 'names'],
 };
 
@@ -245,6 +249,7 @@ const SYNC_EVENTS = [
   'protection-change',
   'table-change',
   'pivot-change',
+  'chart-change',
   'workbook-load',
   'locale-change',
 ];
@@ -287,6 +292,8 @@ const ICONS = {
   find: svg`<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>`,
   table: svg`<rect x="2" y="2.5" width="12" height="11" rx="1"/><path d="M2.5 3h11v3h-11z" fill="currentColor" stroke="none"/><path d="M2 9.75h12M6 6v7.5M10 6v7.5" stroke-width="1.25"/>`,
   pivotTable: svg`<rect x="2" y="2.5" width="12" height="11" rx="1"/><path d="M2.5 3h11v3h-7.5v7h-3.5z" fill="currentColor" stroke="none"/><path d="M8.5 11h3V8.25M10 9.5l1.5-1.5L13 9.5" stroke-width="1.25"/>`,
+  chart: svg`<path d="M2 2v12h12"/><path d="M4.5 9h2v5h-2zM8 5h2v9H8zM11.5 7h2v7h-2z" fill="currentColor" stroke="none"/>`,
+  sparklines: svg`<rect x="1.5" y="4" width="13" height="8" rx="1"/><path d="M3.5 9.5L6 7l2 2 2.5-3 2 1.5" stroke-width="1.25"/>`,
   names: svg`<path d="M2.5 2.5h5l6 6-5 5-6-6z"/><circle cx="5.5" cy="5.5" r="0.75" fill="currentColor"/>`,
 };
 
@@ -1025,6 +1032,12 @@ export class Y11nToolbar extends LitElement {
       case 'pivotTable':
         void grid.openPivotDialog();
         break;
+      case 'chart':
+        void grid.openChartDialog();
+        break;
+      case 'sparklines':
+        void grid.openSparklineDialog();
+        break;
       case 'names':
         void grid.openNameManager();
         break;
@@ -1571,6 +1584,10 @@ export class Y11nToolbar extends LitElement {
         return this._button(item, 'table', icon('table'), () => this._act('table'), { disabled: d });
       case 'pivotTable':
         return this._button(item, 'pivotTable', icon('pivotTable'), () => this._act('pivotTable'), { disabled: d });
+      case 'chart':
+        return this._button(item, 'chart', icon('chart'), () => this._act('chart'), { disabled: d });
+      case 'sparklines':
+        return this._button(item, 'sparklines', icon('sparklines'), () => this._act('sparklines'), { disabled: d });
       case 'names':
         return this._button(item, 'nameManager', icon('names'), () => this._act('names'), { shortcut: 'Ctrl+F3' });
     }
