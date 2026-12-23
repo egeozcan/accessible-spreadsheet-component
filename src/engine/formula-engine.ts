@@ -53,6 +53,8 @@ import {
 } from './values.js';
 import { sameValue } from './functions-logical-info.js';
 import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, checkArraySize, power, registerPureBuiltins, transpose } from './functions.js';
+import type { ArrayLayout } from './arrays.js';
+import { type AggregateFunction, type GroupRequest, computeGroups, numberList, pivotCell } from './group.js';
 import { renameSheetInFormula } from '../utils/references.js';
 import { calcConventionsFor } from './calc-locale.js';
 import { TableLookup } from '../tables/lookup.js';
@@ -1905,6 +1907,10 @@ export class FormulaEngine {
     if (value instanceof LambdaValue) return { raw, error: '#CALC!' };
     if (value instanceof RangeValue) {
       if (value.rows * value.cols === 0) return { raw, error: '#CALC!' };
+      if (value.values.some((v) => v instanceof LambdaValue)) {
+        const shown = value.values.map((v) => (v instanceof LambdaValue ? '#CALC!' : v));
+        return this._makeResult(raw, new RangeValue(shown, value.rows, value.cols));
+      }
       const first = value.values[0];
       if (value.rows * value.cols === 1) {
         // A 1×1 array is its element; an element that is an array stays in the cell
@@ -2688,7 +2694,7 @@ export class FormulaEngine {
     if (!def) {
       if (this._tables.byName(key)) return this._structRef(name, { items: [] }, ctx);
       this._trackTable(key);
-      throw new Error('#NAME?');
+      return this._functionValue(name, ctx);
     }
     // The sheet only says where references without a sheet name point: a name
     // whose sheet is gone still works as long as it has no such reference
@@ -2703,6 +2709,32 @@ export class FormulaEngine {
     } finally {
       this._nameDepth--;
     }
+  }
+
+  /**
+   * A function's name without arguments (`SUM` in `BYROW(A1:C3, SUM)`): the
+   * function as a value, called like a LAMBDA. Its arguments become names of
+   * a scope of their own, so every kind of function gets them as it would
+   * get any expression.
+   */
+  private _functionValue(name: string, ctx: EvalCtx): LambdaValue {
+    const upper = name.toUpperCase();
+    const entry = this._functions.get(upper);
+    if (!entry) throw new Error('#NAME?');
+    if (entry.volatile) this._usedVolatile = true;
+    // PERCENTOF is the one built-in that is about a part and its whole
+    const params = upper === 'PERCENTOF' ? ['a', 'b'] : ['a'];
+    const call = (args: unknown[]): unknown => {
+      let scope: Scope | null = null;
+      const nodes = args.map((value, i): Node | null => {
+        if (value === undefined) return null;
+        const id = `\u0000${i}`;
+        scope = { name: id, value, parent: scope };
+        return { t: 'name', name: id };
+      });
+      return this._call(upper, nodes, { sheet: ctx.sheet, row: ctx.row, col: ctx.col, scope });
+    };
+    return new LambdaValue(params, { t: 'name', name: upper }, null, call, upper);
   }
 
   private _rangeOf(left: unknown, right: unknown): RefValue {
@@ -3408,6 +3440,10 @@ export class FormulaEngine {
       return acc;
     },
 
+    GROUPBY: (args, ctx) => this._groupBy(args, ctx, false),
+    PIVOTBY: (args, ctx) => this._groupBy(args, ctx, true),
+    GETPIVOTDATA: (args, ctx) => this._getPivotData(args, ctx),
+
     BYROW: (args, ctx) => this._byVector(args, ctx, true),
     BYCOL: (args, ctx) => this._byVector(args, ctx, false),
   };
@@ -3416,6 +3452,112 @@ export class FormulaEngine {
     const value = node ? this._eval(node, ctx) : undefined;
     if (!(value instanceof LambdaValue)) throw new Error('#VALUE!');
     return value;
+  }
+
+  /**
+   * GROUPBY(row_fields, values, function, [field_headers], [total_depth], [sort_order], [filter_array], [field_relationship])
+   * PIVOTBY(row_fields, col_fields, values, function, [field_headers], [row_total_depth], [row_sort_order],
+   *   [col_total_depth], [col_sort_order], [filter_array], [relative_to])
+   */
+  private _groupBy(args: Array<Node | null>, ctx: EvalCtx, pivot: boolean): unknown {
+    const required = pivot ? 4 : 3;
+    if (args.length < required || args.length > (pivot ? 11 : 8)) throw new Error('#VALUE!');
+    if (args.slice(0, required).includes(null)) throw new Error('#VALUE!');
+    const value = (i: number): unknown => (args[i] ? this._value(args[i]!, ctx) : undefined);
+    const array = (i: number): RangeValue => asArray(value(i));
+    const whole = (i: number): number | undefined => numberList(value(i))?.[0];
+    const at = pivot ? 1 : 0;
+    const rowFields = array(0);
+    const colFields = pivot ? array(1) : null;
+    const values = array(1 + at);
+    const filter = value(pivot ? 9 : 6);
+    const relationship = pivot ? 0 : (whole(7) ?? 0);
+    if (relationship !== 0 && relationship !== 1) throw new Error('#VALUE!');
+    return computeGroups({
+      rowFields,
+      colFields,
+      values,
+      ...this._aggregateFunctions(value(2 + at)),
+      headers: whole(3 + at),
+      rowTotals: whole(4 + at),
+      rowSort: numberList(value(5 + at)),
+      colTotals: pivot ? whole(7) : undefined,
+      colSort: pivot ? numberList(value(8)) : undefined,
+      filter: filter === undefined ? undefined : asArray(filter),
+      flat: relationship === 1,
+      relativeTo: pivot ? (whole(10) ?? 0) : 2,
+      words: this._conventions.locale.totals ?? { total: 'Total', grandTotal: 'Grand Total' },
+      check: () => this._checkDeadline(),
+    });
+  }
+
+  /** The functions of GROUPBY / PIVOTBY: one, or a row or column of them, with or without names for them beside. */
+  private _aggregateFunctions(given: unknown): Pick<GroupRequest, 'functions' | 'stacked' | 'labelled'> {
+    const array = asArray(given);
+    // Which way the functions go shows in the second element: a function, or the first one's name
+    const stacked = array.cols === 1 ? array.rows > 1 && array.get(1, 0) instanceof LambdaValue : !(array.get(0, 1) instanceof LambdaValue);
+    const count = stacked ? array.rows : array.cols;
+    const breadth = stacked ? array.cols : array.rows;
+    if (breadth > 2) throw new Error('#VALUE!');
+    const cell = (i: number, j: number) => (stacked ? array.get(i, j) : array.get(j, i));
+    const functions = Array.from({ length: count }, (_, i): AggregateFunction => {
+      const fn = cell(i, 0);
+      if (!(fn instanceof LambdaValue)) throw new Error(isErrorCode(fn) ? fn : '#VALUE!');
+      return {
+        label: breadth === 2 ? toText(cell(i, 1)) : (fn.builtin ?? 'CUSTOM'),
+        wantsTotal: fn.params.length > 1,
+        call: (values, total) => {
+          try {
+            const result = this._deref(fn.call(total ? [values, total] : [values]));
+            return result instanceof LambdaValue ? '#CALC!' : result;
+          } catch (e) {
+            if (isControlError(e)) throw e;
+            return toErrorCode(e);
+          }
+        },
+      };
+    });
+    return { functions, stacked, labelled: breadth === 2 };
+  }
+
+  /** GETPIVOTDATA(data_field, pivot_table, [field, item]...) over what a GROUPBY or PIVOTBY formula shows. */
+  private _getPivotData(args: Array<Node | null>, ctx: EvalCtx): unknown {
+    if (args.length < 2 || args.length % 2 !== 0 || !args[0] || !args[1]) throw new Error('#VALUE!');
+    const field = toText(this._value(args[0], ctx));
+    const ref = this._eval(args[1], ctx);
+    if (!(ref instanceof RefValue)) throw new Error('#REF!');
+    // Any cell of the pivot table will do: the formula is where the cell spilled from
+    const anchorKey = ref.sheet.data.get(cellKey(ref.top, ref.left))?.spilledFrom ?? cellKey(ref.top, ref.left);
+    const { row, col } = parseKey(anchorKey);
+    const id = cellId(ref.sheet, row, col);
+    this._trackCell(cellId(ref.sheet, ref.top, ref.left));
+    this._trackCell(id);
+    const raw = ref.sheet.data.get(anchorKey)?.rawValue ?? '';
+    if (!raw.startsWith('=')) throw new Error('#REF!');
+    const { full } = this._pull(id, ref.sheet, row, col, raw);
+    if (!full?.layout) throw new Error('#REF!');
+    const wanted: Array<{ field: string; item: unknown }> = [];
+    for (let i = 2; i < args.length; i += 2) {
+      if (!args[i] || !args[i + 1]) throw new Error('#VALUE!');
+      wanted.push({ field: toText(this._value(args[i]!, ctx)), item: this._value(args[i + 1]!, ctx) });
+    }
+    const found = pivotCell(full.layout, field, wanted);
+    if (!found) throw new Error('#REF!');
+    const result = full.get(found.row, found.col);
+    if (isErrorCode(result)) throw new Error(result);
+    return result;
+  }
+
+  /**
+   * What the rows and columns of the GROUPBY or PIVOTBY result around a cell
+   * are, with the key of the formula's cell. Null when the cell shows none.
+   */
+  arrayLayout(key: string, sheet?: string): { anchor: string; layout: ArrayLayout } | null {
+    const s = this._sheet(sheet);
+    const anchor = s.data.get(key)?.spilledFrom ?? key;
+    const { row, col } = parseKey(anchor);
+    const layout = this._results.get(cellId(s, row, col))?.full?.layout;
+    return layout ? { anchor, layout } : null;
   }
 
   private _byVector(args: Array<Node | null>, ctx: EvalCtx, byRow: boolean): unknown {

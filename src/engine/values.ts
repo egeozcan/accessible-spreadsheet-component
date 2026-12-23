@@ -33,6 +33,8 @@ export class RangeValue {
   readonly values: unknown[];
   readonly rows: number;
   readonly cols: number;
+  /** What its rows and columns are, when a pivot function made it. Whatever is computed from it is a new array without one */
+  layout?: import('./arrays.js').ArrayLayout;
 
   constructor(values: unknown[], rows: number, cols: number) {
     this.values = values;
@@ -126,7 +128,9 @@ export class LambdaValue {
     readonly body: Node,
     readonly scope: Scope | null,
     /** Runs the body with the given argument values */
-    readonly call: (args: unknown[]) => unknown
+    readonly call: (args: unknown[]) => unknown,
+    /** The name of the built-in or custom function it stands for (`SUM` given as a value) */
+    readonly builtin?: string
   ) {}
 }
 
@@ -258,6 +262,7 @@ export function toText(v: unknown): string {
     for (let r = 0; r < v.rows; r++) rows.push(v.getRow(r).map((x) => (x instanceof RangeValue ? `{${toText(x)}}` : toText(x))).join(current.listSeparator));
     return rows.join(current.listSeparator);
   }
+  if (v instanceof LambdaValue) throw new Error('#VALUE!');
   return String(v);
 }
 

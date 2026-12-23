@@ -39,6 +39,32 @@ export interface Registrar {
   agg(name: string, fn: (values: unknown[]) => unknown, opts?: { propagate?: boolean; allValues?: boolean }): void;
 }
 
+/** What a row or column of a pivot's numbers is. */
+export interface LayoutGroup {
+  /** One group, the subtotal of an outer group, or everything */
+  kind: 'item' | 'subtotal' | 'grand';
+  /** Its label on every level, `''` below a subtotal's own; for `grand` the word for the total */
+  labels: unknown[];
+  /** Rows: which of the stacked functions (`functions`); columns: which of the value columns (`values`) */
+  value: number;
+}
+
+/** What the rows and columns of a GROUPBY or PIVOTBY result are. Everything else about the result is values. */
+export interface ArrayLayout {
+  /** Rows above the numbers, columns left of them */
+  headerRows: number;
+  labelCols: number;
+  /** Names of the fields, `''` where none is known */
+  rowFields: string[];
+  colFields: string[];
+  /** Names of the value columns: the field, the function, or both */
+  values: string[];
+  /** Names of the functions whose results are below each other; empty when they are side by side */
+  functions: string[];
+  rows: LayoutGroup[];
+  cols: LayoutGroup[];
+}
+
 /** Any value as a `RangeValue` (a scalar becomes 1×1). */
 export function asArray(arg: unknown): RangeValue {
   if (arg instanceof RangeValue) return arg;

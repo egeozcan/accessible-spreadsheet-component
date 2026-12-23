@@ -42,6 +42,18 @@ const SHEETS = {
     } as Record<string, string>,
     tables: { Sales: 'A1:D5+totals' } as Record<string, string>,
   },
+  orders: {
+    grid: {
+      A1: 'Region', B1: 'Item', C1: 'Year', D1: 'Amount',
+      A2: 'North', B2: 'Pen', C2: '2023', D2: '10',
+      A3: 'North', B3: 'Ink', C3: '2024', D3: '20',
+      A4: 'South', B4: 'Pen', C4: '2023', D4: '5',
+      A5: 'South', B5: 'Pen', C5: '2024', D5: '15',
+      A6: 'north', B6: 'Ink', C6: '2023', D6: '7',
+      E1: '', E2: '', E3: '',
+    } as Record<string, string>,
+    tables: { Orders: 'A1:D6' } as Record<string, string>,
+  },
 };
 
 type Case = { f: string; e: unknown; src: 'excel' | 'docs' | 'expected'; grid?: Record<string, string>; tables?: Record<string, string>; on?: keyof typeof SHEETS; at?: string; skip?: string };

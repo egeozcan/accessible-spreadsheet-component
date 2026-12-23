@@ -519,7 +519,7 @@ function sortRank(v: unknown): number {
   return 1;
 }
 
-function compareForSort(a: unknown, b: unknown, direction: number): number {
+export function compareForSort(a: unknown, b: unknown, direction: number): number {
   const ra = sortRank(a);
   const rb = sortRank(b);
   // Blanks stay last in either direction
@@ -741,6 +741,21 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   registerLogicalInfoBuiltins(reg);
 
   // ─── Aggregates ─────────────────────────────────────
+
+  // PERCENTOF(data_subset, data_all): one sum as a share of another
+  def('PERCENTOF', 'aa', (_ctx, subset, whole) => {
+    const sum = (v: unknown): number => {
+      let total = 0;
+      for (const x of flattenDeep(asArray(v))) {
+        if (isErrorCode(x)) throw new Error(x);
+        if (typeof x === 'number') total += x;
+      }
+      return total;
+    };
+    const all = sum(whole);
+    if (all === 0) throw new Error('#DIV/0!');
+    return sum(subset) / all;
+  }, { arity: [2, 2] });
 
   agg('SUM', (args) => args.reduce((sum: number, v) => sum + (looseNumber(v) || 0), 0), { propagate: true });
 
