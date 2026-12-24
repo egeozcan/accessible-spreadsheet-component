@@ -87,8 +87,11 @@ export function growField(field: HTMLTextAreaElement, most: number, room = Infin
   style.overflowY = 'hidden';
   style.paddingBlock = '0';
   style.height = '0';
+  // The one of its stylesheet would be measured in place of the text
+  style.minHeight = '0';
   const text = field.scrollHeight;
   style.height = height;
+  style.removeProperty('min-height');
 
   const tall = Math.max(least, Math.min(most, text + border));
   const growth = { extra: tall - least, up: Math.min(tall - least, Math.max(0, tall - room)) };

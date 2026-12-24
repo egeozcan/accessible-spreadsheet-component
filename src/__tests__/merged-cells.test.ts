@@ -539,7 +539,8 @@ describe('the menu', () => {
   const entries = async (el: Y11nSpreadsheet) => {
     await press(el, 'F10', { shiftKey: true });
     const menu = await openDialog(el, 'y11n-menu');
-    const items = [...menu.shadowRoot!.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent!.trim().replace(/\s+/g, ' '));
+    const why = (i: Element) => menu.shadowRoot!.getElementById(i.getAttribute('aria-describedby') ?? '')?.textContent;
+    const items = [...menu.shadowRoot!.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent!.trim().replace(/\s+/g, ' ') + (i.ariaDisabled ?? i.getAttribute('aria-disabled') ? ` (${why(i)})` : ''));
     el.shadowRoot!.querySelector<HTMLElement>('y11n-menu')!.dispatchEvent(new CustomEvent('dialog-close'));
     await el.updateComplete;
     return items.filter((i) => /merge/i.test(i));
@@ -548,11 +549,12 @@ describe('the menu', () => {
   it('offers what the selection can be', async () => {
     const el = await withTitle();
     await go(el, 5, 5);
-    expect(await entries(el)).toEqual([]);
+    const [many, none] = [' (Select more than one cell to merge)', ' (There are no merged cells here)'];
+    expect(await entries(el)).toEqual([`Merge & center${many}`, `Merge cells${many}`, `Unmerge cells${none}`]);
     await go(el, 5, 5, 6, 6);
-    expect(await entries(el)).toEqual(['Merge & center', 'Merge cells', 'Merge across']);
+    expect(await entries(el)).toEqual(['Merge & center', 'Merge cells', 'Merge across', `Unmerge cells${none}`]);
     await go(el, 0, 0);
-    expect(await entries(el)).toEqual(['Unmerge cells']);
+    expect(await entries(el)).toEqual([`Merge & center${many}`, `Merge cells${many}`, 'Unmerge cells']);
     remote(el, '0:1', 'under');
     await go(el, 0, 0, 1, 0);
     expect(await entries(el)).toEqual(['Merge & center', 'Merge cells', 'Merge across', 'Unmerge to show']);
@@ -572,4 +574,71 @@ it('is drawn from outside the view when it reaches into it', async () => {
   expect(at(el, 0, 1)!.style.height).toBe('2800px');
   expect(at(el, 20, 0)).toBeNull();
   expect(cellEl(el, '0:1').getAttribute('aria-rowspan')).toBe('100');
+});
+
+describe('the focus on a merged cell', () => {
+  const ops = (el: Y11nSpreadsheet, ...list: object[]) => {
+    const { id: sheet } = el.getWorkbook().sheets[0];
+    el.applyRemote({ id: `ann:${++sent}`, sequenced: true, ops: list.map((op) => ({ sheet, ...op })) } as never);
+  };
+  let sent = 0;
+  const hidden = (el: Y11nSpreadsheet, axis: 'row' | 'col', ...ranges: Array<[number, number]>) => ops(el, { type: 'setHidden', axis, ranges });
+  const focus = (el: Y11nSpreadsheet) => {
+    const { row, col } = (el.shadowRoot!.activeElement as HTMLElement | null)?.dataset ?? {};
+    return `${row}:${col}`;
+  };
+  /** B2:C3 merged, and the focus on it. */
+  const onMerge = async () => {
+    const el = await mount({ '1:1': 'merged', '3:0': 'end' });
+    el.mergeCells(range(1, 1, 2, 2));
+    await go(el, 1, 1);
+    el.focus();
+    expect(focus(el)).toBe('1:1');
+    return el;
+  };
+
+  it.each<[string, (el: Y11nSpreadsheet) => void, string]>([
+    ['the host hides its first row', (el) => el.hideRows(1), '2:1'],
+    ['the host hides its first column', (el) => el.hideColumns(1), '1:2'],
+    ['a co-editor hides its first row', (el) => hidden(el, 'row', [1, 1]), '2:1'],
+    ['a co-editor hides its first column', (el) => hidden(el, 'col', [1, 1]), '1:2'],
+    ['a co-editor hides all of its rows', (el) => hidden(el, 'row', [1, 2]), '3:1'],
+    ['a co-editor takes it apart', (el) => ops(el, { type: 'removeObject', list: 'merges', id: el.getWorkbook().sheets[0].merges![0].id }), '1:1'],
+    ['a co-editor inserts a row over it', (el) => ops(el, { type: 'structure', kind: 'insert', axis: 'row', index: 0, count: 1 }), '2:1'],
+    ['a co-editor deletes its first row', (el) => ops(el, { type: 'structure', kind: 'delete', axis: 'row', index: 1, count: 1 }), '1:1'],
+    ['rows are frozen in it', (el) => el.freezePanes(2, 2), '1:1'],
+    ['a filter hides its rows', (el) => el.setFilter(range(0, 0, 3, 0), [{ col: 0, values: ['end'] }]), '3:1'],
+  ])('stays when %s', async (_what, act, at) => {
+    const el = await onMerge();
+    act(el);
+    await el.updateComplete;
+    await el.updateComplete;
+    expect(focus(el)).toBe(at);
+    expect(active(el)).toBe(at);
+  });
+
+  it('stays when what was hidden is shown again, and when that is undone', async () => {
+    const el = await onMerge();
+    hidden(el, 'row', [1, 1]);
+    await el.updateComplete;
+    hidden(el, 'row');
+    await el.updateComplete;
+    expect(focus(el)).toBe('1:1');
+    hidden(el, 'col', [1, 1]);
+    await el.updateComplete;
+    hidden(el, 'col');
+    await el.updateComplete;
+    expect(focus(el)).toBe('1:1');
+  });
+
+  it('goes to a cell that is shown when it is taken apart with its first row hidden', async () => {
+    const el = await onMerge();
+    hidden(el, 'row', [1, 1]);
+    await el.updateComplete;
+    ops(el, { type: 'removeObject', list: 'merges', id: el.getWorkbook().sheets[0].merges![0].id });
+    await el.updateComplete;
+    await el.updateComplete;
+    expect(focus(el)).toBe('2:1');
+    expect(active(el)).toBe('2:1');
+  });
 });

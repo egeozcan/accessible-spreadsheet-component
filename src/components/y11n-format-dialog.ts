@@ -180,7 +180,14 @@ export class Y11nFormatDialog extends ModalDialog {
       }
 
       @media (forced-colors: active) {
+        /* A transparent border is drawn there */
+        [role='tab'],
+        .narrow [role='tab'] {
+          border-color: ButtonFace;
+        }
+
         [role='tab'][aria-selected='true'],
+        .narrow [role='tab'][aria-selected='true'],
         button.toggle[aria-pressed='true'] {
           border-color: Highlight;
         }
@@ -201,7 +208,8 @@ export class Y11nFormatDialog extends ModalDialog {
 
   protected firstUpdated(): void {
     if (typeof ResizeObserver === 'undefined') return;
-    this._observer = new ResizeObserver(() => (this._narrow = this.offsetWidth < NARROW));
+    // In the next frame: what it changes is measured again in this one
+    this._observer = new ResizeObserver(() => requestAnimationFrame(() => (this._narrow = this.offsetWidth < NARROW)));
     this._observer.observe(this);
   }
 

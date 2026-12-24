@@ -506,7 +506,7 @@ export const chartsTr: ChartsStrings = {
   preview: 'Önizleme',
   create: 'Ekle',
   save: 'Kaydet',
-  cancel: 'Vazgeç',
+  cancel: 'İptal',
   close: 'Kapat',
   remove: 'Sil',
   sparkline: 'Mini grafik, {points}, {first} ile başlıyor, {last} ile bitiyor, en yüksek {high}, en düşük {low}',

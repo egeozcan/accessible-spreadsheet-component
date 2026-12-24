@@ -97,6 +97,8 @@ export interface FormatStrings {
   codeHint: Message;
   knownCodes: Message;
   pickCode: Message;
+  /** For the arrow keys, which only go through them */
+  pickCodeHint: Message;
   /** Why a code can't be read; `{position}` in `problemAt` counts from 1 */
   problems: Record<FormatCodeReason, Message>;
   problemAt: Message;
@@ -127,6 +129,8 @@ export interface FormatStrings {
   noColor: Message;
   /** Accessible name of the button that removes a color; `{field}` is the color's label */
   removeColor: Message;
+  /** Sets the color its field starts with */
+  startColor: Message;
   fillColor: Message;
   noFill: Message;
   contrast: Message;
@@ -224,6 +228,7 @@ export const formatEn: FormatStrings = {
   codeHint: 'Up to four parts with ; between them: positive, negative, zero, text.',
   knownCodes: 'Start from',
   pickCode: 'Choose a code…',
+  pickCodeHint: 'Press Enter to use the code',
   problems: {
     quote: 'A " is not closed',
     bracket: 'A [ is not closed',
@@ -263,6 +268,7 @@ export const formatEn: FormatStrings = {
   automatic: 'Automatic',
   noColor: 'automatic',
   removeColor: 'Remove {field}',
+  startColor: 'Use {color}',
   fillColor: 'Fill color',
   noFill: 'No fill',
   contrast: 'Contrast of text and fill: {ratio} to 1',
@@ -363,6 +369,7 @@ export const formatTr: FormatStrings = {
   codeHint: 'Aralarında ; olan en çok dört bölüm: pozitif, negatif, sıfır, metin.',
   knownCodes: 'Başlangıç kodu',
   pickCode: 'Bir kod seçin…',
+  pickCodeHint: 'Kodu kullanmak için Enter tuşuna basın',
   problems: {
     quote: 'Bir " kapatılmamış',
     bracket: 'Bir [ kapatılmamış',
@@ -402,6 +409,7 @@ export const formatTr: FormatStrings = {
   automatic: 'Otomatik',
   noColor: 'otomatik',
   removeColor: 'Kaldır: {field}',
+  startColor: 'Kullan: {color}',
   fillColor: 'Dolgu rengi',
   noFill: 'Dolgu yok',
   contrast: 'Metin ve dolgu kontrastı: {ratio}:1',
@@ -418,6 +426,6 @@ export const formatTr: FormatStrings = {
   lineColor: 'Çizgi rengi',
 
   locked: 'Kilitli',
-  lockedHint: 'Sayfa korunduğunda etkili olur: kilitli hücreler o zaman değiştirilemez. Geri al bunu geri getirmez.',
+  lockedHint: 'Sayfa korunduğunda etkili olur: kilitli hücreler o zaman değiştirilemez. Bu değişiklik Geri al ile geri alınamaz.',
   lockedSheet: 'Sayfa korumalı olduğu için bu şimdi değiştirilemiyor.',
 };

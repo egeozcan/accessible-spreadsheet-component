@@ -256,7 +256,7 @@ export const xlsxTr: XlsxStrings = {
     comments: '{count} açıklama veya not alınmadı',
     'comment-details': '{count} açıklama basitleştirildi: metin biçimleri, bahsetmeler ve değişiklik zamanları alınmadı, ve bir hücrede tek yazışma var',
     notes: '{count} not açıklamaya dönüştü. Notların kendi zamanı olmadığından dosyanın son kaydedildiği zamanı taşıyorlar; yazarı olmayanlarda “Bilinmiyor” yazar',
-    merges: '{count} birleştirilmiş hücre, başka biriyle veya bir tabloyla çakıştığı ya da sayısı çok fazla olduğu için ayrıldı',
+    merges: '{count} birleştirilmiş hücre, başka biriyle veya bir tabloyla çakıştığı ya da sayısı çok fazla olduğu için çözüldü',
     validations: '{count} veri doğrulama kuralı alınmadı',
     'validation-details': '{count} veri doğrulama kuralı basitleştirildi: iletileri, listesi, ne kadar katı olduğu veya başka bir kuralın da kapsadığı hücreler',
     'hidden-formulas': 'Dosyada gizli olan {count} hücre formülü artık görülebilir',

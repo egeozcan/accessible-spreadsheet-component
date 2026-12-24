@@ -52,6 +52,8 @@ export class SlicersExtension implements GridExtension {
   /** The slicer the focus is in, and what was selected in it when that was said last */
   private _heard: { id: string; selected: string } | null = null;
   private _timer: ReturnType<typeof setTimeout> | null = null;
+  /** What was undone or redone and is said with the result, if there is one */
+  private _step: { text: string; result: boolean } | null = null;
 
   constructor(
     private readonly _host: ObjectsHost,
@@ -156,21 +158,36 @@ export class SlicersExtension implements GridExtension {
     const now = selected === null ? '*' : JSON.stringify([...selected].sort());
     if (this._heard?.id === id && this._heard.selected !== now) {
       this._layer.keepInView('slicer', id);
-      if (this._timer) clearTimeout(this._timer);
-      this._timer = setTimeout(() => this._sayResult(id), SAY_AFTER);
+      if (this._step) this._step.result = true;
+      this._saySoon(id);
     }
     this._heard = { id, selected: now };
   }
 
+  private _saySoon(id: string): void {
+    if (this._timer) clearTimeout(this._timer);
+    this._timer = setTimeout(() => this._sayResult(id), this._step ? 0 : SAY_AFTER);
+  }
+
+  /** `text` was said of what was undone. While the focus is in a slicer, what is selected now goes with it, or it would cut that off. */
+  undone(text: string): void {
+    const id = this._heard?.id;
+    if (id === undefined || !this._layer.holds('slicer', id)) return;
+    this._step = { text, result: false };
+    this._saySoon(id);
+  }
+
   private _sayResult(id: string): void {
     this._timer = null;
+    const step = this._step;
+    this._step = null;
     const slicer = findObject(this._sheet.objects().slicers, id);
-    if (!slicer) return;
-    const { items, selected, source } = this._read(slicer);
-    if (!source) return;
+    const { items, selected, source } = (slicer && this._read(slicer)) ?? {};
+    if (!slicer || !items || !source || (step && !step.result)) return;
     const title = this._title(slicer);
     const params = { title, selected: selected?.size ?? items.length, total: items.length, rows: source.result() };
-    this._host.announce(this._t(selected === null ? 'pickedAll' : 'picked', params));
+    const result = this._t(selected === null ? 'pickedAll' : 'picked', params);
+    this._host.announce(step ? `${step.text}. ${result}` : result);
   }
 
   private _choose(id: string, { key, toggle }: SlicerSelectDetail): void {
@@ -178,6 +195,7 @@ export class SlicersExtension implements GridExtension {
     if (!slicer) return;
     const { items, selected, source, field } = this._read(slicer);
     if (!source || field === null) return;
+    this._step = null;
     const keep = key === null ? null : chooseValue(items.map((item) => item.key), selected, key, toggle);
     if (keep === null && selected === null) return this._sayResult(id);
     source.select(field, keep, 'user');

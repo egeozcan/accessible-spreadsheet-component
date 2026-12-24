@@ -109,6 +109,11 @@ export class Y11nValidationDialog extends ModalDialog {
       }
 
       @media (forced-colors: active) {
+        /* A transparent border is drawn there */
+        [role='tab'] {
+          border-color: ButtonFace;
+        }
+
         [role='tab'][aria-selected='true'] {
           border-color: Highlight;
         }

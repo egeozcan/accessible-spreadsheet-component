@@ -199,6 +199,48 @@ describe('the card', () => {
     expect(dialog.shadowRoot!.querySelector('li')!.textContent).toContain('Reply to a deleted comment');
   });
 
+  it('keeps the focus and says so when a co-editor deletes the thread it is in, with what was not sent', async () => {
+    receive({ id: 'a', cell: at(0, 0), author: BO, text: 'One' });
+    receive({ id: 'b', cell: at(0, 0), author: BO, text: 'Two' });
+    const dialog = await open();
+    await write(dialog, 'Half a tho');
+    const focus = () => dialog.shadowRoot!.activeElement as HTMLElement | null;
+    // On another thread, whose own one stays
+    inside(dialog, 'li[data-id="b"] [data-resolve]').focus();
+    lose('a');
+    await settle();
+    expect(focus()).toBe(inside(dialog, 'li[data-id="b"] [data-resolve]'));
+    expect([statusOf(dialog), inside<HTMLTextAreaElement>(dialog, '#comment-text').value]).toEqual(['The comment was deleted meanwhile. Your text is in the field below', 'Half a tho']);
+    await click(dialog, 'li[data-id="b"] [data-resolve]');
+    expect(statusOf(dialog)).toBe('Thread resolved');
+    lose('b');
+    await settle();
+    expect(focus()?.id).toBe('comment-text');
+    expect([inside(dialog, 'h2').textContent, statusOf(dialog)]).toEqual(['New comment on A1', 'The comment was deleted meanwhile. Your text is in the field below']);
+    expect(inside<HTMLTextAreaElement>(dialog, '#comment-text').value).toBe('Half a tho');
+    focus()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true, cancelable: true }));
+    await settle();
+    expect([isOpen(), said(el)]).toEqual([false, 'Your unsent comment on A1 is kept']);
+  });
+
+  it('says that a co-editor deleted a thread when nothing was typed', async () => {
+    receive({ id: 'a', cell: at(0, 0), author: BO, text: 'One' });
+    const dialog = await open();
+    inside(dialog, '[data-resolve]').focus();
+    lose('a');
+    await settle();
+    expect([dialog.shadowRoot!.activeElement?.id, statusOf(dialog)]).toEqual(['comment-text', 'Someone deleted a comment here']);
+  });
+
+  it('says what was done once: the cell behind it is not read again', async () => {
+    const dialog = await open();
+    const before = status(el);
+    await send(await write(dialog, 'Hello'));
+    expect([statusOf(dialog), status(el)]).toEqual(['Comment added', before]);
+    await click(dialog, '[data-remove]');
+    expect(said(el)).toBe('Comment deleted');
+  });
+
   it('asks which thread a reply is for when there are two', async () => {
     receive({ id: 'a', cell: at(0, 0), author: BO, text: 'One' });
     receive({ id: 'b', cell: at(0, 0), author: BO, text: 'Two' });
@@ -353,6 +395,17 @@ describe('going through them', () => {
     await settle();
     expect([el.activeSheet, active()]).toEqual(['Other', at(4, 2)]);
     expect(el.shadowRoot!.activeElement).toBe(cellEl(el, '4:2'));
+  });
+
+  it('says when a comment is in a hidden column', async () => {
+    el.addComment(at(1, 2), 'x');
+    el.hideColumns(2);
+    await el.updateComplete;
+    void el.openAllComments();
+    const dialog = await openDialog(el, 'y11n-comments-dialog');
+    inside(dialog, 'li button').click();
+    await settle();
+    expect(said(el)).toBe('C2 is in a hidden column');
   });
 
   it('says when a comment is in a row that a filter hides', async () => {

@@ -142,6 +142,10 @@ export class ClipboardManager {
   private _copySourceMerges: TableSpan[] = [];
   /** Computed values of the copied formula cells, for pasting values */
   private _copySourceValues: Map<string, string> | null = null;
+  /** What a `paste` event brought along with Ctrl+V: it is there when the page may not read the clipboard itself */
+  given: { html: string; text: string } | null = null;
+  /** The last paste had nothing to go by, since the clipboard can't be read */
+  unreadable = false;
   /** The TSV text we last wrote to the clipboard, used to detect external overwrites */
   private _lastWrittenText: string | null = null;
   /** Distinguish a cut from another clipboard entry with the very same displayed text. */
@@ -347,6 +351,7 @@ export class ClipboardManager {
     options: PasteOptions = {}
   ): Promise<PasteUpdate[] | null> {
     const toRow = rowFor ?? ((i: number) => targetRow + i);
+    this.unreadable = false;
     // Try internal paste with formula reference adjustment, but only if
     // the system clipboard still contains what we wrote (i.e. the user
     // hasn't copied something from an external app since the last copy).
@@ -358,6 +363,27 @@ export class ClipboardManager {
       this._forgetCopy();
     }
 
+    const fromHtml = (htmlText: string): PasteUpdate[] | null => {
+      const readLabel = this.readLabel;
+      // HTML parsing sees source coordinates. Text handling depends on
+      // the destination after transposition and skipping filtered rows.
+      const spans: TableSpan[] = [];
+      const parsed = this.parseHTMLTableWithFormat(
+        htmlText,
+        options.values,
+        readLabel
+          ? (r, c, text) => readLabel(cellKey(toRow(options.transpose ? c : r), targetCol + (options.transpose ? r : c)), text)
+          : undefined,
+        spans,
+        // More of it has no place
+        options.transpose ? { rows: maxCols - targetCol, cols: maxRows } : { rows: maxRows, cols: maxCols - targetCol }
+      );
+      if (!parsed) return null;
+      this._placeMerges(spans, toRow, targetCol, maxRows, maxCols, options);
+      const rows = options.transpose ? transposeRows(parsed, () => ({ value: '' })) : parsed;
+      return this._applyParsedRowsWithFormat(rows, targetCol, maxRows, maxCols, toRow);
+    };
+
     // Try reading HTML from clipboard first
     try {
       // As it was written, where the browser can: with Excel's style sheet and number formats. It is only parsed, never shown
@@ -365,26 +391,8 @@ export class ClipboardManager {
       for (const item of items) {
         if (item.types.includes('text/html')) {
           const blob = await item.getType('text/html');
-          const htmlText = await blob.text();
-          const readLabel = this.readLabel;
-          // HTML parsing sees source coordinates. Text handling depends on
-          // the destination after transposition and skipping filtered rows.
-          const spans: TableSpan[] = [];
-          const parsed = this.parseHTMLTableWithFormat(
-            htmlText,
-            options.values,
-            readLabel
-              ? (r, c, text) => readLabel(cellKey(toRow(options.transpose ? c : r), targetCol + (options.transpose ? r : c)), text)
-              : undefined,
-            spans,
-            // More of it has no place
-            options.transpose ? { rows: maxCols - targetCol, cols: maxRows } : { rows: maxRows, cols: maxCols - targetCol }
-          );
-          if (parsed) {
-            this._placeMerges(spans, toRow, targetCol, maxRows, maxCols, options);
-            const rows = options.transpose ? transposeRows(parsed, () => ({ value: '' })) : parsed;
-            return this._applyParsedRowsWithFormat(rows, targetCol, maxRows, maxCols, toRow);
-          }
+          const pasted = fromHtml(await blob.text());
+          if (pasted) return pasted;
         }
       }
     } catch {
@@ -396,7 +404,15 @@ export class ClipboardManager {
     try {
       text = await navigator.clipboard.readText();
     } catch {
-      return null;
+      // The `paste` event comes after the key press, which a refusal can be faster than
+      if (!this.given) await new Promise((resolve) => setTimeout(resolve));
+      if (!this.given) {
+        this.unreadable = true;
+        return null;
+      }
+      const pasted = this.given.html && fromHtml(this.given.html);
+      if (pasted) return pasted;
+      text = this.given.text;
     }
 
     return this.parseTSV(text, targetRow, targetCol, maxRows, maxCols, toRow, options.transpose);

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BORDER_STYLES } from '../../formats/borders.js';
 import type { BorderSide, CellFormat } from '../../types.js';
 import { classRules, formatToStyle, sanitizeFormat, styleReader, styleToFormat } from '../clipboard-format.js';
@@ -150,6 +150,29 @@ describe('formats on the clipboard', () => {
     const hostile = table('<tr><td colspan=1000 rowspan=65534>x</tr>'.repeat(3000));
     expect(hostile.length).toBe(30);
     expect(Math.max(...hostile.map((row) => row.length))).toBe(4);
+  });
+
+  it('reads what a paste event brought within the same limits as the clipboard', async () => {
+    const html = `<style>.a{width:${'1'.repeat(20_000)}x;font-weight:700}</style><table>${'<tr><td class=a>1<td>2<td>3'.repeat(200)}</table>`;
+    const refused = { read: () => Promise.reject(new Error('no')), readText: () => Promise.reject(new Error('no')) };
+    const item = { types: ['text/html'], getType: async () => ({ text: async () => html }) };
+    const paste = async (clipboard: object, given: ClipboardManager['given']) => {
+      vi.stubGlobal('navigator', { clipboard });
+      const manager = new ClipboardManager();
+      const parsed = vi.spyOn(manager, 'parseHTMLTableWithFormat');
+      manager.given = given;
+      const updates = await manager.paste(1, 1, 5, 3);
+      const rows = parsed.mock.results[0].value as unknown[][];
+      return { updates, read: [rows.length, rows[0].length] };
+    };
+    try {
+      const event = await paste(refused, { html, text: '1' });
+      expect(event.updates).toHaveLength(8);
+      expect(event.read).toEqual([5, 2]);
+      expect(event).toEqual(await paste({ ...refused, read: async () => [item] }, null));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('takes the text of a cell in the time its length takes', () => {
