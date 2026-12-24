@@ -578,9 +578,10 @@ export class TablesExtension implements GridExtension {
     });
   }
 
-  private _problem(key: keyof TablesStrings['problems']): string {
-    const { l10n } = this._host;
-    return l10n.t(l10n.strings.tables.problems[key]);
+  private _problem(key: keyof TablesStrings['problems'], cells: SelectionRange): string {
+    const { l10n, merges } = this._host;
+    const [merge] = key === 'merged' ? merges.intersecting(cells) : [];
+    return l10n.t(l10n.strings.tables.problems[key], { ref: rangeToA1(merge?.range ?? cells) });
   }
 
   private _nameProblem(name: string, previous: string | null): string | null {
@@ -591,9 +592,9 @@ export class TablesExtension implements GridExtension {
     return conflict ? this._t('nameConflict', { conflict }) : null;
   }
 
-  private _wrong(name: string | null, range: keyof TablesStrings['problems'] | null): FormProblem | null {
+  private _wrong(name: string | null, range: keyof TablesStrings['problems'] | null, cells: SelectionRange): FormProblem | null {
     if (name) return { field: 'table-name', text: name };
-    return range && { field: 'table-range', text: this._problem(range) };
+    return range && { field: 'table-range', text: this._problem(range, cells) };
   }
 
   /** Create a table as asked for in the dialog; what is wrong with it, or null. */
@@ -602,7 +603,7 @@ export class TablesExtension implements GridExtension {
     const { name, range, style, filter, totalsRow, hasHeaders } = detail;
     // Without a header row the range is all data, and one row is inserted above it
     const problem = tableRangeProblem(this._host.view, sheet.id, hasHeaders ? range : { start: range.start, end: { row: Math.max(range.end.row, range.start.row + 1), col: range.end.col } });
-    const wrong = this._wrong(this._nameProblem(name, null), problem);
+    const wrong = this._wrong(this._nameProblem(name, null), problem, range);
     if (wrong) return wrong;
     const failed = { text: this._t('notChanged') };
     if (this._host.refuse() || !this._allowed('create', { name })) return failed;
@@ -632,7 +633,7 @@ export class TablesExtension implements GridExtension {
     if (!table) return { text: this._t('notChanged') };
     const { name, range, style, filter, totals } = detail;
     const problem = sameRange(range, table.range) ? null : resizeProblem(this._host.view, sheet.id, table, range);
-    const wrong = this._wrong(this._nameProblem(name, table.name), problem);
+    const wrong = this._wrong(this._nameProblem(name, table.name), problem, range);
     if (wrong) return wrong;
     const failed = { text: this._t('notChanged') };
     if (this._host.refuse()) return failed;

@@ -113,6 +113,18 @@ test.describe('Strict Content-Security-Policy', () => {
     await page.keyboard.press('Escape');
     await expect(sheet.locator('y11n-format-dialog')).toHaveCount(0);
 
+    // Merged cells, and the question before values are lost
+    const merged = await cell(8, 3).boundingBox();
+    expect(Math.round(merged!.height)).toBe(2 * Math.round((await cell(7, 3).boundingBox())!.height));
+    expect(await cell(8, 3).evaluate((el) => (el as HTMLElement).style.marginBottom)).toMatch(/^-.*px$/);
+    await expect(cell(14, 0).locator('.ls-hides-mark')).toBeAttached();
+    await cell(6, 0).click();
+    await page.keyboard.press('Shift+ArrowRight');
+    await sheet.evaluate((el) => void (el as unknown as { mergeSelection(): unknown }).mergeSelection());
+    await expect(sheet.locator('y11n-merge-dialog [role="alertdialog"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet.locator('y11n-merge-dialog')).toHaveCount(0);
+
     // The rule manager lists the rules with their swatches
     await page.locator('y11n-spreadsheet').evaluate((el) =>
       (el as unknown as { openConditionalFormatManager(): void }).openConditionalFormatManager()

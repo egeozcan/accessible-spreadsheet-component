@@ -3471,61 +3471,6 @@ export class Y11nSpreadsheet extends LitElement {
     return this._slicers.select(id, values);
   }
 
-  /**
-   * Merge the cells of a range into one, as `Merge cells` does: the first
-   * value goes into the top left cell and the others are cleared, without a
-   * question. Merged cells the range cuts become part of it. One undo step.
-   *
-   * @param options - `center` the text; `across`: the cells of each row instead of all
-   * @throws {RangeError} If the range is a single cell or not on the sheet, or a table is in it
-   */
-  mergeCells(range: SelectionRange, options: MergeOptions & { sheet?: string } = {}): void {
-    this._syncPendingData();
-    const { sheet, ...how } = options;
-    const view = this._viewOf(sheet, 'mergeCells');
-    this._mergeCells.merge(view, this._normalizeRange(range, 'mergeCells', view.rows, view.cols), how);
-  }
-
-  /**
-   * Take the merged cells apart that have cells in a range. One undo step.
-   *
-   * @returns Whether there were some
-   */
-  unmergeCells(range: SelectionRange, sheet?: string): boolean {
-    this._syncPendingData();
-    const view = this._viewOf(sheet, 'unmergeCells');
-    return this._mergeCells.unmerge(view, this._normalizeRange(range, 'unmergeCells', view.rows, view.cols));
-  }
-
-  /** The merged ranges of a sheet (default: the one shown), row by row. */
-  getMergedRanges(sheet?: string): SelectionRange[] {
-    this._syncPendingData();
-    return this._mergeCells.list(this._viewOf(sheet, 'getMergedRanges'));
-  }
-
-  /** The merged cells a cell is one of, or null. */
-  mergeAt(cell: CellCoord, sheet?: string): MergedRange | null {
-    this._syncPendingData();
-    return this._mergeCells.at(this._viewOf(sheet, 'mergeAt'), cell);
-  }
-
-  /**
-   * Merge the selected cells as the user does: refused in read-only mode and
-   * on a protected sheet, with a question when values would be cleared, and
-   * the cancelable `before-merge-change`.
-   *
-   * @param kind - `'center'` centers the text too, `'across'` merges the cells of each row
-   * @returns Whether they were merged, or the question is asked
-   */
-  async mergeSelection(kind: MergeKind = 'cells'): Promise<boolean> {
-    return this._readyForCommand() && this._mergeCells.mergeSelection(kind);
-  }
-
-  /** Take the merged cells of the selection apart, as the user does. */
-  unmergeSelection(): boolean {
-    return this._readyForCommand() && this._mergeCells.unmergeSelection();
-  }
-
   /** Open the settings of a slicer of the sheet shown, or the dialog that inserts slicers. */
   async openSlicerDialog(id?: string): Promise<boolean> {
     return this._readyForCommand() && this._slicers.openDialog(id ?? null);
@@ -3534,6 +3479,46 @@ export class Y11nSpreadsheet extends LitElement {
   /** Put the keyboard focus on a slicer of the sheet shown, as Alt+Shift+J does. */
   focusSlicer(id: string): boolean {
     return this._readyForCommand() && this._slicers.focusSlicer(id);
+  }
+
+  // ─── Merged cells API ───────────────────────────────
+
+  /**
+   * Merge the cells of a range into one, with the merged cells it cuts. The first value is kept, the
+   * others are cleared without a question. One undo step.
+   * @throws {RangeError} If the range is a single cell or not on the sheet, or a table is in it
+   */
+  mergeCells(range: SelectionRange, { sheet, ...how }: MergeOptions & { sheet?: string } = {}): void {
+    this._syncPendingData();
+    const view = this._viewOf(sheet, 'mergeCells');
+    this._mergeCells.merge(view, this._normalizeRange(range, 'mergeCells', view.rows, view.cols), how);
+  }
+
+  /** Take the merged cells apart that have cells in a range. Returns whether there were some. */
+  unmergeCells(range: SelectionRange, sheet?: string): boolean {
+    this._syncPendingData();
+    const view = this._viewOf(sheet, 'unmergeCells');
+    return this._mergeCells.unmerge(view, this._normalizeRange(range, 'unmergeCells', view.rows, view.cols));
+  }
+
+  /** The merged ranges of a sheet (default: the one shown), row by row. */
+  getMergedRanges(sheet?: string): SelectionRange[] {
+    return this._mergeCells.list(this._viewOf(sheet, 'getMergedRanges'));
+  }
+
+  /** The merged cells a cell is one of, or null. */
+  mergeAt(cell: CellCoord, sheet?: string): MergedRange | null {
+    return this._mergeCells.at(this._viewOf(sheet, 'mergeAt'), cell);
+  }
+
+  /** Merge the selected cells as the user does, who is asked when values would be cleared. Returns whether they were merged, or that is asked. */
+  async mergeSelection(kind: MergeKind = 'cells'): Promise<boolean> {
+    return this._readyForCommand() && this._mergeCells.mergeSelection(kind);
+  }
+
+  /** Take the merged cells of the selection apart, as the user does. */
+  unmergeSelection(): boolean {
+    return this._readyForCommand() && this._mergeCells.unmergeSelection();
   }
 
   // ─── Comments API ───────────────────────────────────
@@ -5217,9 +5202,12 @@ export class Y11nSpreadsheet extends LitElement {
     const next = objectsAfterRun(state.objects, run, this._sheetSize(state), ctx.skip);
     if (next === state.objects) return;
     const { merges } = state.objects;
+    const focused = this._isShown(state) && !this._isEditing && this._gridHasFocus() ? this._getActiveCellKey() : null;
     this._setSheetObjects(state, next, ctx.source);
-    // What may spill where
-    if (next.merges !== merges) this._recalcAffectedOn(state, []);
+    if (next.merges === merges) return;
+    this._recalcAffectedOn(state, []); // Spills
+    // The focused cell may be under a merge now
+    if (focused && focused !== this._getActiveCellKey()) this.updateComplete.then(() => this._focusActiveCell());
   }
 
   private _applyTable(state: SheetState, op: TableOperation, ctx: RemoteContext): void {
@@ -8950,17 +8938,17 @@ export class Y11nSpreadsheet extends LitElement {
     };
   }
 
-  /** Classes marking a cell or header as frozen (pass -1 for a header's other axis). */
-  private _frozenClasses(row: number, col: number): string {
-    const fr = this._frozenRowCount;
-    const fc = this._frozenColCount;
+  /** Classes marking a cell or header as frozen (pass -1 for a header's other axis). Merged cells have the freeze line where they end at it. */
+  private _frozenClasses(row: number, col: number, merge: MergedCell | null = null): string {
     const classes: string[] = [];
-    // Headers pass -1 for the other axis, which must never match an edge
-    if (row >= 0 && row < fr) classes.push('frozen-row');
-    // The freeze line goes under the last frozen row a filter leaves visible
-    if (row >= 0 && row < fr && row === this._rowAxis.toward(fr - 1, -1)) classes.push('frozen-row-edge');
-    if (col >= 0 && col < fc) classes.push('frozen-col');
-    if (col >= 0 && col < fc && col === this._colAxis.toward(fc - 1, -1)) classes.push('frozen-col-edge');
+    const add = (name: string, frozen: number, axis: AxisLayout, line: number, last = line) => {
+      if (line < 0 || line >= frozen) return;
+      classes.push(name);
+      // Under the last frozen line that isn't hidden
+      if (axis.toward(last, -1) === axis.toward(frozen - 1, -1)) classes.push(`${name}-edge`);
+    };
+    add('frozen-row', this._frozenRowCount, this._rowAxis, row, merge?.range.end.row);
+    add('frozen-col', this._frozenColCount, this._colAxis, col, merge?.range.end.col);
     return classes.join(' ');
   }
 
@@ -11009,10 +10997,7 @@ export class Y11nSpreadsheet extends LitElement {
     const copiedFrom: Array<CopiedMerge['merge']> = [];
     const pasted = await this._clipboardManager.paste(row, col, this.rows, this.cols, rowFor, {
       placed: (from, to) => void placed.push({ from, to }),
-      merged(range, from) {
-        merged.push(range);
-        if (from) copiedFrom.push(from);
-      },
+      merged: (range, from) => void (merged.push(range), from && copiedFrom.push(from)),
       values: options.mode === 'values',
       transpose: options.transpose,
       movedFormulas: () => {
@@ -12008,7 +11993,7 @@ export class Y11nSpreadsheet extends LitElement {
 
     return html`
       <div
-        class="ls-cell ${isActive ? 'active-cell' : ''} ${isRefTarget ? 'ref-highlight' : ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''} ${inFillPreview ? 'fill-preview' : ''} ${filterHeader ? 'filter-header' : ''} ${choice ? 'choice-cell' : ''} ${cf ? conditionalClasses(cf) : ''} ${styles['background-color'] ? 'has-fill' : ''} ${array ? 'array-cell' : ''} ${added?.classes ?? ''} ${merge ? 'merged-cell' : ''} ${this._spillClasses(row, c)} ${this._frozenClasses(row, c)}"
+        class="ls-cell ${isActive ? 'active-cell' : ''} ${isRefTarget ? 'ref-highlight' : ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''} ${inFillPreview ? 'fill-preview' : ''} ${filterHeader ? 'filter-header' : ''} ${choice ? 'choice-cell' : ''} ${cf ? conditionalClasses(cf) : ''} ${styles['background-color'] ? 'has-fill' : ''} ${array ? 'array-cell' : ''} ${added?.classes ?? ''} ${merge ? 'merged-cell' : ''} ${this._spillClasses(row, c)} ${this._frozenClasses(row, c, merge)}"
         role="gridcell"
         aria-colindex="${c + 2}"
         aria-colspan="${merge && merge.cols > 1 ? merge.cols : nothing}"

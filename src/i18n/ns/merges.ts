@@ -70,7 +70,7 @@ export const mergesEn: MergesStrings = {
   name: 'merged cells',
 
   single: 'Select more than one cell to merge',
-  table: 'There is a table here. It can’t contain merged cells',
+  table: 'The table {name} is here. It can’t contain merged cells',
   tooMany: 'The sheet can’t have that many merged cells',
   outside: 'These cells are not on the sheet',
   none: 'There are no merged cells here',
@@ -102,7 +102,7 @@ export const mergesTr: MergesStrings = {
   name: 'birleştirilmiş hücreler',
 
   single: 'Birleştirmek için birden fazla hücre seçin',
-  table: 'Burada bir tablo var. Tabloda birleştirilmiş hücre olamaz',
+  table: 'Burada {name} tablosu var. Tabloda birleştirilmiş hücre olamaz',
   tooMany: 'Sayfada bu kadar çok birleştirilmiş hücre olamaz',
   outside: 'Bu hücreler sayfada yok',
   none: 'Burada birleştirilmiş hücre yok',

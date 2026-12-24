@@ -146,6 +146,18 @@ describe('a merged cell', () => {
     await vi.waitFor(() => expect(el.shadowRoot!.querySelector('.ls-choice-picker')).not.toBeNull());
   });
 
+  it('takes the focus of a cell it covers, also when somebody else merges', async () => {
+    const el = await mount(CELLS);
+    await go(el, 1, 1);
+    at(el, 1, 1)!.focus();
+    const { id: sheet } = el.getWorkbook().sheets[0];
+    el.applyRemote({ id: 'other:1', sequenced: false, applied: true, source: 'user', ops: [{ type: 'setObject', sheet, list: 'merges', object: { id: 'm', range: range(1, 0, 2, 1) } }] });
+    await el.updateComplete;
+    await el.updateComplete;
+    expect(el.shadowRoot!.activeElement).toBe(at(el, 1, 0));
+    expect(status(el)).toBe('A2: 1, merged A2 to B3, hides 3 values');
+  });
+
   it('has the conditional format of its first cell', async () => {
     const el = await withTitle();
     el.addConditionalFormat({ range: range(0, 0, 0, 0), condition: { type: 'formula', formula: '=TRUE' }, format: { backgroundColor: '#ff0000' } });
@@ -297,7 +309,7 @@ describe('commands', () => {
     await go(el, 0, 0, 1, 1);
     expect(await el.mergeSelection()).toBe(false);
     await el.updateComplete;
-    expect(said(el)).toContain('There is a table here');
+    expect(said(el)).toContain('The table Numbers is here');
     expect(() => el.mergeCells(range(0, 0, 1, 1))).toThrow(RangeError);
     expect(() => el.mergeCells(range(0, 0, 0, 0))).toThrow('the range is a single cell');
     expect(() => el.mergeCells(range(0, 0, 0, 99))).toThrow(RangeError);
@@ -508,6 +520,18 @@ describe('formats', () => {
     expect(at(el, 0, 2)!.style.borderRight).not.toBe('');
     expect(at(el, 0, 0)!.style.borderRight).toBe('');
   });
+});
+
+it('keep a table away, by their name', async () => {
+  const el = await withTitle();
+  await go(el, 0, 0, 2, 2);
+  void el.openTableDialog();
+  const dialog = await openDialog(el, 'y11n-table-dialog');
+  dialog.shadowRoot!.querySelector<HTMLElement>('button.primary, button[type="submit"]')!.click();
+  await dialog.updateComplete;
+  await el.updateComplete;
+  expect(dialog.shadowRoot!.textContent).toContain('The cells A1:C1 are merged');
+  expect(el.getTables()).toEqual([]);
 });
 
 describe('the menu', () => {

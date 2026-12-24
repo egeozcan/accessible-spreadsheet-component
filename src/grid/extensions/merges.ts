@@ -5,7 +5,7 @@ import { coordToRef } from '../../types.js';
 import type { Operation } from '../../collab/operation-types.js';
 import type { MessageParams } from '../../i18n/messages.js';
 import type { MergesStrings } from '../../i18n/ns/merges.js';
-import { type MergeOptions, mergeCells, mergeProblem, unmergeCells, valuesLost } from '../../merges/commands.js';
+import { type MergeOptions, type MergeProblem, mergeCells, mergeProblem, unmergeCells, valuesLost } from '../../merges/commands.js';
 import { MergeIndex, effectiveMerges } from '../../merges/merge.js';
 import { type CellValue, type CutMerges, boundsOf, cutMerge, ontoMerges, placeMerges, withoutCovered } from '../../merges/writes.js';
 import { rangesOverlap } from '../../objects/collection.js';
@@ -35,6 +35,12 @@ export class MergesExtension implements GridExtension {
   /** A sentence about merged cells, with their first and last one. */
   says(key: keyof MergesStrings, { range }: Pick<SheetMerge, 'range'>): string {
     return this._t(key, { from: coordToRef(range.start), to: coordToRef(range.end) });
+  }
+
+  /** Why cells can't be merged. */
+  private _why(problem: MergeProblem, range: SelectionRange): string {
+    const table = problem === 'table' ? this._sheet.objects().tables.find((t) => rangesOverlap(t.range, range)) : undefined;
+    return this._t(problem, { name: table?.name ?? '' });
   }
 
   // ─── Cells ────────────────────────────────────────────
@@ -96,7 +102,7 @@ export class MergesExtension implements GridExtension {
           id: `merge-${kind}`,
           label: this._t(kind),
           run: () => void this.mergeSelection(kind),
-          ...(problem ? { disabled: true, description: this._t(problem) } : locked ? { disabled: true } : {}),
+          ...(problem ? { disabled: true, description: this._why(problem, cells) } : locked ? { disabled: true } : {}),
         });
       }
     }
@@ -120,7 +126,7 @@ export class MergesExtension implements GridExtension {
     const range = this._host.merges.growRange(this._host.selection.range);
     const problem = mergeProblem(this._host.view, sheet, range, OPTIONS[kind]);
     if (problem) {
-      this._host.announce(this._t(problem));
+      this._host.announce(this._why(problem, range));
       return false;
     }
     const lost = () => valuesLost(this._host.view, sheet, range, OPTIONS[kind]);
@@ -235,7 +241,7 @@ export const mergeStyles = css`
     bottom: 0;
     width: 9px;
     height: 9px;
-    border: solid var(--ls-hidden-values-mark, #9a4a00);
+    border: solid var(--ls-hidden-values-mark, #c26a1a);
     border-width: 0 0 2px 2px;
     pointer-events: none;
   }
