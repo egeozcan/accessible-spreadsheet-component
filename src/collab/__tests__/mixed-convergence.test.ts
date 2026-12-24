@@ -142,6 +142,12 @@ const notFromOthers = (e: Event) => {
 };
 function turnTo(g: Y11nSpreadsheet): void {
   acting = g;
+  // What a dialog opened here gives the focus back to is on this page
+  let focused = document.activeElement as HTMLElement | null;
+  if (focused !== g) {
+    while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement as HTMLElement;
+    focused?.blur();
+  }
   if (typing(g) !== null) (inner(g)._isEditing ? editor(g) : field(g)).focus();
 }
 
@@ -206,9 +212,15 @@ async function answer(client: Client | undefined, s: Step, id: () => string): Pr
   if (!open) return;
   const g = client.grid;
   turnTo(g);
+  // Going there from the formula bar commits its text, during a paste once that ends
+  if (typing(g) !== null) committed.push(typing(g)!);
   const el = dialog(g, open.about)!;
   await el.updateComplete;
-  if (s.t === 'dismiss') return void el.dispatchEvent(new CustomEvent('dialog-close'));
+  if (s.t === 'dismiss') {
+    el.dispatchEvent(new CustomEvent('dialog-close'));
+    // It gives the focus back once it is drawn: before it is another's turn
+    return void (await new Promise((done) => setTimeout(done)));
+  }
   const where = markedCell(open);
   const root = el.shadowRoot!;
   if (open.about === 'comment') {

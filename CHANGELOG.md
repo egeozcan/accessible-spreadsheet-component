@@ -95,6 +95,7 @@ In co-editing (the first five left grids with different content and no error):
 - Dialogs, the filter menu and other popups kept to the coordinates they were opened for: after a co-editor inserted or deleted rows or columns, a chart got its old source back, a conditional format, a name or a table was saved for the wrong cells. They follow now, or close and say why.
 - A dialog that took a while to load opened over what the user had begun to type in a cell, and committed it half typed. With `collaborative`, so did a table or pivot table when the server confirmed it.
 - A snapshot handed to `CollabSession.resync()` after a newer one put the grid back to the older.
+- The keyboard focus was lost when the data of the chart it was in went, for example with its rows. It goes to the chart's first button.
 - A sheet name being typed was replaced when a co-editor renamed that sheet, and text in the formula bar was dropped when an own large paste over its cell ended.
 
 

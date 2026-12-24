@@ -82,6 +82,8 @@ export class Y11nChart extends LitElement {
   @state() private _proxy = 0;
   @state() private _plotFocused = false;
   private _focusNext: 'point' | 'plot' | 'table' | null = null;
+  /** What had the focus before an update, which can take it away: the data of a chart may go at any time */
+  private _held: Element | null = null;
   private _observer: ResizeObserver | null = null;
   private _observed: Element | null = null;
   private _drawn: ChartGeometry | null = null;
@@ -528,6 +530,7 @@ export class Y11nChart extends LitElement {
   }
 
   protected willUpdate(changed: PropertyValues<this>): void {
+    this._held = this.hasUpdated ? (this.shadowRoot?.activeElement ?? null) : null;
     if (changed.has('locale') || changed.has('strings')) this._own = null;
     const known = changed as Map<PropertyKey, unknown>;
     if (known.has('data') || known.has('options')) {
@@ -556,13 +559,23 @@ export class Y11nChart extends LitElement {
     }
     const next = this._focusNext;
     this._focusNext = null;
-    if (!next) return;
+    if (!next) {
+      if (this._held && !this._held.isConnected) this._focusLeft();
+      return;
+    }
     // Focusing changes what is drawn (the hint, the values): once this update is over
     queueMicrotask(() => {
       if (next === 'point') this.renderRoot.querySelectorAll<HTMLElement>('.point')[this._proxy]?.focus();
       else if (next === 'plot') this.focus();
       else this.renderRoot.querySelector<HTMLElement>('.table')?.focus();
     });
+  }
+
+  /** The element with the focus is gone: go to what is left, or out of the chart. */
+  private _focusLeft(): void {
+    this._plotFocused = false;
+    this.focus();
+    if (!this.shadowRoot?.activeElement) this._fire('chart-leave');
   }
 
   private _fire(name: string, detail?: unknown): void {
