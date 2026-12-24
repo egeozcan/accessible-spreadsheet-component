@@ -2,6 +2,7 @@
 import { type HeadlessLoadOptions, type RenderedCell, HeadlessWorkbook } from '../../engine/headless.js';
 import { type Workbook, type WorkbookLimits, type WorkbookSheet, WorkbookError, parseWorkbook } from '../../engine/workbook.js';
 import { colToLetter } from '../../types.js';
+import { objectsOf } from '../../sheet-objects.js';
 import { FormulaEngine } from '../../engine/formula-engine.js';
 import { foldCase } from '../../engine/values.js';
 import { XlsxError } from '../errors.js';
@@ -128,6 +129,7 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
     sheets += element('sheet', { name: sheet.name, sheetId: i + 1, 'r:id': pkg.relate(BOOK, 'worksheet', path) });
     for (const { name, text } of target.ownNames) ownNames.push({ name, text, sheet: i });
     memo.sheets[sheet.name] = sheetMemoOf(sheet, hashOf([xml, ...target.related]));
+    for (const { name, cells } of objectsOf(sheet).scenarios) report.add('scenarios', sheet.name, { ...cells[0]?.cell, name });
     if (sheet.meta) report.add('host-data');
     await pace.progress(1);
   }

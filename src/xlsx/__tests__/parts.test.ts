@@ -307,4 +307,9 @@ describe('the report', () => {
     const { report } = await writeXlsx(book({ name: 'One', cells }), { functions: { LISTEMIZ: () => 1 } });
     expect(report.map((e) => e.code).sort()).toEqual(['colors', 'own-functions']);
   });
+
+  it('tells of scenarios, which are not written yet', async () => {
+    const scenarios = [{ id: 's', name: 'Best', cells: [{ cell: { row: 1, col: 2 }, value: '5' }] }];
+    expect((await writeXlsx(book({ scenarios } as Partial<Workbook['sheets'][0]>))).report).toMatchObject([{ code: 'scenarios', count: 1 }]);
+  });
 });
