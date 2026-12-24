@@ -72,6 +72,18 @@ describe('a sheet rendered without a grid', () => {
     expect(Object.keys(renderWorkbook(book({}))[0])).toEqual(['id', 'name', 'rows', 'cols', 'cells']);
   });
 
+  it('takes hidden rows and merged cells into account for what-if values', () => {
+    const wb = HeadlessWorkbook.load(
+      book({
+        cells: { '0:0': { rawValue: '1' }, '1:0': { rawValue: '10' }, '2:0': { rawValue: '=SUBTOTAL(9,A1:A2)' }, '3:0': { rawValue: '=SUBTOTAL(109,A1:A3)' }, '0:2': { rawValue: '=SEQUENCE(A1)' } },
+        hiddenRows: [[1, 1]],
+        merges: [{ id: 'm', range: at('C3:D3') }],
+      })
+    );
+    const with3 = wb.evaluateWith([{ sheet: 's', cell: 'A1', value: 3 }], ['A3', 'A4', 'C1'].map((cell) => ({ sheet: 's', cell })));
+    expect(with3).toEqual([13, 3, { error: '#SPILL!' }]);
+  });
+
   it('a chart leaves out rows and columns hidden by hand', () => {
     const load = (sheet: Partial<WorkbookSheet>) =>
       HeadlessWorkbook.load(
