@@ -168,6 +168,40 @@ describe('tables in the grid', () => {
       expect(shown(el, '9:0')).toBe('30');
     });
 
+    it('undoes and redoes a header typed on a protected sheet, with the formulas that followed it', async () => {
+      // One typed without the brackets a rename writes: undo puts it back as it was
+      const { el } = await salesTable({ ...SALES, '9:0': '=SUM( Sales[Amount] )' });
+      el.defineName('Total', '=SUM( Sales[Amount] )');
+      el.addConditionalFormat({ range: range(1, 1, 3, 1), condition: { type: 'formula', formula: '=B2>AVERAGE( Sales[Amount] )' }, format: { bold: true } });
+      const before = el.getWorkbook();
+      el.setCellsUnlocked(range(0, 1, 1, 1), true);
+      el.setSheetProtection('Sheet1', {});
+      await type(el, 1, 1, '11');
+      await type(el, 0, 1, 'Net');
+      expect([raw(el, '0:1'), raw(el, '8:0')]).toEqual(['Net', '=SUM(Sales[Net])']);
+      expect(el.isCommandAllowed('undo')).toBe(true);
+      expect(el.undo()).toBe(true);
+      const { conditionalFormats } = el.getWorkbook().sheets[0];
+      expect([raw(el, '0:1'), raw(el, '8:0'), raw(el, '9:0')]).toEqual(['Amount', '=SUM(Sales[Amount])', '=SUM( Sales[Amount] )']);
+      expect([el.getNames()[0].refersTo, conditionalFormats]).toEqual(['=SUM( Sales[Amount] )', before.sheets[0].conditionalFormats]);
+      expect(el.redo()).toBe(true);
+      expect(raw(el, '0:1')).toBe('Net');
+      expect([el.undo(), el.undo()]).toEqual([true, true]);
+      expect(raw(el, '1:1')).toBe('10');
+      expect(el.canUndo).toBe(false);
+    });
+
+    it('does not undo the name of a column whose header is locked by now', async () => {
+      const { el } = await salesTable();
+      el.setCellsUnlocked(range(0, 1, 0, 1), true);
+      el.setSheetProtection('Sheet1', {});
+      await type(el, 0, 1, 'Net');
+      el.setCellsUnlocked(range(0, 1, 0, 1), false);
+      expect(el.isCommandAllowed('undo')).toBe(false);
+      expect(el.undo()).toBe(false);
+      expect(raw(el, '0:1')).toBe('Net');
+    });
+
     it('lets the host veto and rewrite a header, and respects protection and validation', async () => {
       const { el } = await salesTable();
       const veto = (e: Event) => e.preventDefault();

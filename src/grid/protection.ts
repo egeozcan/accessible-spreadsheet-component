@@ -53,7 +53,8 @@ function hasLocked({ start, end }: SelectionRange, isLocked: (cell: CellCoord) =
  * The sheet whose protection keeps a batch from being undone or redone, or
  * null when nothing does. `sheet` is the one the batch was made on. What the
  * user could do there can be undone there: values, rules and, where it is
- * allowed, comments of unlocked cells. An object of another sheet (one that
+ * allowed, comments of unlocked cells, and the name of a table's column by
+ * its header, with the formulas anywhere that follow it. An object of another sheet (one that
  * was cut there) is judged by that sheet.
  */
 export function protectedSheetOf(batch: CommandBatch, sheet: SheetState, sheets: readonly SheetState[], cells: ProtectedCells): SheetState | null {
@@ -70,14 +71,18 @@ export function protectedSheetOf(batch: CommandBatch, sheet: SheetState, sheets:
     return sheet;
   }
   const { next, left } = batch.commands ?? { next: [], left: [] };
+  const renames = next.some((op) => op.type === 'renameTableColumn');
   for (const op of next) {
     const on = 'sheet' in op ? sheets.find((s) => s.uid === op.sheet) : undefined;
     if (on && on !== sheet && !('list' in op)) continue;
     const refusing = on ?? sheet;
     if (!refusing.protection) continue;
     if (op.type === 'setCells') {
-      if (op.cells.some((c) => locked(c.key))) return refusing;
-    } else if (!('list' in op) || op.list !== 'validations') {
+      if (op.cells.some((c) => locked(c.key) && !(renames && c.value?.startsWith('=')))) return refusing;
+    } else if (op.type === 'renameTableColumn') {
+      const { row, col } = op.range.start;
+      if (cells.isLocked(refusing, cellKey(row, col + op.column))) return refusing;
+    } else if (!renames && (!('list' in op) || op.list !== 'validations')) {
       if (!('list' in op && op.list === 'comments' && refusing.protection.allowComments)) return refusing;
     }
   }
