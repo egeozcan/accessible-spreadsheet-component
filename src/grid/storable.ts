@@ -4,6 +4,7 @@
  * workbook is loaded or another grid gets the change. The checks are those of
  * the loader. They throw a `RangeError` that says what is wrong.
  */
+import { MAX_FORMULA_LENGTH } from '../engine/parser.js';
 import { DEFAULT_WORKBOOK_LIMITS as LIMITS, isCellKey, isIndex, isSheetId, workbookValidators } from '../engine/workbook.js';
 import type { CellFormatChange } from '../formats/merge.js';
 import type { Operation } from '../collab/operation-types.js';
@@ -25,16 +26,20 @@ function check<T>(read: (validators: ReturnType<typeof workbookValidators>) => T
   return problems.length > 0 ? refuse(problems[0]) : out;
 }
 
-/** How many characters a cell can hold when it is less than `rawValue` has, else null: less for a formula than for text. */
-export function exceededLimit(rawValue: string): number | null {
-  const limit = rawValue.startsWith('=') ? LIMITS.formulaLength : LIMITS.rawValueLength;
+/**
+ * How many characters a cell can hold when it is less than `rawValue` has, else
+ * null: fewer for a formula than for text. Whole sheets of cells, which may come
+ * from a grid, can have the longer formulas that inserting rows makes (`whole`).
+ */
+export function exceededLimit(rawValue: string, whole = false): number | null {
+  const limit = !rawValue.startsWith('=') ? LIMITS.rawValueLength : whole ? LIMITS.formulaLength : MAX_FORMULA_LENGTH;
   return rawValue.length > limit ? limit : null;
 }
 
 /** @param at - Key of the cell it is for */
-export function checkText(rawValue: string, method: string, at: string): void {
+export function checkText(rawValue: string, method: string, at: string, whole = false): void {
   if (typeof rawValue !== 'string') refuse(`${method}: the value for ${coordToRef(parseKey(at))} must be text`);
-  const limit = exceededLimit(rawValue);
+  const limit = exceededLimit(rawValue, whole);
   if (limit !== null) {
     refuse(`${method}: the ${rawValue.startsWith('=') ? 'formula' : 'text'} for ${coordToRef(parseKey(at))} has more than ${limit} characters`);
   }
@@ -80,7 +85,7 @@ export function checkCells(data: GridData | undefined, method: string, local = f
     checkKey(key, LIMITS.rows, LIMITS.cols, method);
     // Values of a spill and what formulas gave are computed again
     if (local) continue;
-    checkText(cell.rawValue, method, key);
+    checkText(cell.rawValue, method, key, true);
     const { format } = cell;
     if (!format || known.has(format)) continue;
     known.add(format);
@@ -164,13 +169,13 @@ export function checkSheet(options: AddSheetOptions, size: { rows: number; cols:
   if (!local) for (const key of data?.keys() ?? []) checkKey(key, sheetSize(rows, 'rows'), sheetSize(cols, 'cols'), method);
 }
 
-export function checkNames(names: ReadonlyArray<{ name: string; refersTo: string }>, method: string): void {
+/** @param whole - All names of a workbook, which may come from one (`exceededLimit()`) */
+export function checkNames(names: ReadonlyArray<{ name: string; refersTo: string }>, method: string, whole = false): void {
   if (names.length > LIMITS.names) refuse(`${method}: a workbook has at most ${LIMITS.names} names`);
   for (const { name, refersTo } of names) {
     if (name.length > MAX_NAME_LENGTH) refuse(`${method}: a name has at most ${MAX_NAME_LENGTH} characters`);
-    if (exceededLimit(refersTo.startsWith('=') ? refersTo : `=${refersTo}`) !== null) {
-      refuse(`${method}: the formula of "${name}" has more than ${LIMITS.formulaLength} characters`);
-    }
+    const limit = exceededLimit(refersTo.startsWith('=') ? refersTo : `=${refersTo}`, whole);
+    if (limit !== null) refuse(`${method}: the formula of "${name}" has more than ${limit} characters`);
   }
 }
 

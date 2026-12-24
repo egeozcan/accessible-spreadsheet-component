@@ -128,7 +128,7 @@ import {
   parseWorkbook,
 } from './engine/workbook.js';
 import { hasOwn } from './utils/json.js';
-import { sheetPrefix } from './engine/parser.js';
+import { MAX_FORMULA_LENGTH, sheetPrefix } from './engine/parser.js';
 import { engineChartCells } from './engine/chart-cells.js';
 import { foldCase } from './engine/values.js';
 import { freeSheetName, nextSheetName, validateSheetName } from './utils/sheet-names.js';
@@ -3783,7 +3783,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (!isValidName(n.name)) throw new RangeError(`setNames: "${n.name}" is not a valid name`);
       if (this._formulaEngine.findTable(n.name)) throw new RangeError(`setNames: "${n.name}" is the name of a table`);
     }
-    checkNames(names, 'setNames');
+    checkNames(names, 'setNames', true);
     const before = this._workbookNames();
     // A name based on a sheet that doesn't exist (as getNames() reports one whose
     // sheet was removed) stays that way; only a name without a sheet gets this one
@@ -4466,9 +4466,8 @@ export class Y11nSpreadsheet extends LitElement {
     const cells = this._sheets.map((s) => this._sheetCells(s));
     const problem = objectProblem([op].flat() as Operation[], this._view);
     if (!problem && !growsTooLong([op].flat() as Operation[], read, cells, this._formulaEngine.functionNames())) return false;
-    const max = DEFAULT_WORKBOOK_LIMITS.formulaLength;
-    if (source === 'programmatic') throw new RangeError(`${method}: ${problem ?? `a formula would get longer than ${max} characters`}`);
-    this._modeAnnouncement = this._t(problem ? 'notStorable' : 'formulaWouldBeTooLong', { max: max.toLocaleString(this._l10n.locale.tag) });
+    if (source === 'programmatic') throw new RangeError(`${method}: ${problem ?? `a formula would get longer than ${MAX_FORMULA_LENGTH} characters`}`);
+    this._modeAnnouncement = this._t(problem ? 'notStorable' : 'formulaWouldBeTooLong', { max: MAX_FORMULA_LENGTH.toLocaleString(this._l10n.locale.tag) });
     return true;
   }
 
@@ -7619,7 +7618,6 @@ export class Y11nSpreadsheet extends LitElement {
     // Import a pending data assignment first, so the edit commits into it
     this._syncPendingData();
     if (this._isEditing) this._commitEdit();
-    if (this._refuseUnstorable({ type: 'structure', sheet: this._activeState.uid, axis, kind, index, count }, source, `${kind} ${noun}s`)) return false;
 
     if (source === 'user') {
       if (this.readOnly) return false;
@@ -7932,7 +7930,6 @@ export class Y11nSpreadsheet extends LitElement {
       if (source === 'user') this._modeAnnouncement = this._t('alreadySorted');
       return false;
     }
-    if (this._refuseUnstorable({ type: 'sort', sheet: this._activeState.uid, range, keys: spec.keys, hasHeader, targets, order }, source, 'sort')) return false;
 
     if (source === 'user') {
       const locked = moved.some((row) => {

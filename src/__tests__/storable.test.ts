@@ -4,14 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LitElement } from 'lit';
 import '../y11n-spreadsheet.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
+import { applyOperations } from '../collab/apply.js';
 import { parseOperations } from '../collab/operations.js';
-import type { Transaction } from '../collab/operation-types.js';
-import { parseWorkbook } from '../engine/workbook.js';
+import type { Operation, Transaction } from '../collab/operation-types.js';
+import { DEFAULT_WORKBOOK_LIMITS, parseWorkbook } from '../engine/workbook.js';
 import type { CellFormat, ConditionalFormatRuleInput } from '../types.js';
+import { adjustFormulaForStructureChange } from '../utils/references.js';
 import { go, gridData, mount, press, range, raw, said, type } from './object-helpers.js';
 
 const TEXT = 'x'.repeat(32_768);
 const FORMULA = `=${'1+'.repeat(4096)}1`;
+/** Longer than any that is stored */
+const ENDLESS = `=${'1+'.repeat(16_384)}1`;
 
 let el: Y11nSpreadsheet;
 let sent: Transaction[];
@@ -85,12 +89,12 @@ describe('text that is too long', () => {
 
   it.each([
     ['setData', () => el.setData(gridData({ '0:0': TEXT }))],
-    ['setSheetData', () => el.setSheetData('Other', gridData({ '0:0': FORMULA }))],
+    ['setSheetData', () => el.setSheetData('Other', gridData({ '0:0': ENDLESS }))],
     ['setSheetsData', () => el.setSheetsData({ Sheet1: gridData({ '0:0': 'new' }), Other: gridData({ '0:0': TEXT }) })],
     ['addSheet', () => void el.addSheet('More', { data: gridData({ '0:0': TEXT }) })],
     ['fromCSV', () => el.fromCSV(`new,${TEXT}`)],
     ['defineName', () => el.defineName('rate', FORMULA)],
-    ['setNames', () => el.setNames([{ name: 'a', refersTo: '=1' }, { name: 'rate', refersTo: FORMULA }])],
+    ['setNames', () => el.setNames([{ name: 'a', refersTo: '=1' }, { name: 'rate', refersTo: ENDLESS }])],
   ])('is refused by %s, which changes nothing', (method, call) => {
     el.addSheet('Other');
     const before = el.getWorkbook();
@@ -187,7 +191,7 @@ describe('the rest of what is stored', () => {
   it.each([
     ['color', { condition: { type: 'cellValue', operator: 'greaterThan', value: 1 }, format: { textColor: 'var(--x)' } }],
     ['bar color', { condition: { type: 'dataBar', color: 'oklch(0.5 0.1 20)' } }],
-    ['text', { condition: { type: 'text', operator: 'contains', text: 'x'.repeat(9000) } }],
+    ['text', { condition: { type: 'text', operator: 'contains', text: 'x'.repeat(33_000) } }],
     ['id', { id: 'x'.repeat(200), condition: { type: 'duplicates' } }],
   ])('a conditional format is refused for its %s', (_what, rule) => {
     const input = { range: range(0, 0, 1, 1), ...rule } as ConditionalFormatRuleInput;
@@ -250,7 +254,7 @@ describe('the rest of what is stored', () => {
   });
 });
 
-describe('a change that would make a formula too long', () => {
+describe('a new name that would make a formula too long', () => {
   const full = (ref: string) => {
     const times = Math.floor(8190 / (ref.length + 1));
     return `=${`${ref}+`.repeat(times)}1`;
@@ -258,10 +262,8 @@ describe('a change that would make a formula too long', () => {
   const message = 'Nothing changed: a formula would get longer than 8,192 characters';
 
   it.each([
-    ['insertRows', full('A9'), () => el.insertRows(2, 1)],
-    ['insertColumns', full('Z9'), () => el.insertColumns(0, 1)],
-    ['sort', full('A9'), () => void el.sort(range(0, 0, 9, 0), { col: 0, direction: 'ascending' })],
     ['renameSheet', full('Sheet1!A9'), () => el.renameSheet('Sheet1', 'Sheet number one')],
+    ['removeTable', full('SUM(T[a])'), () => void el.removeTable(el.getTables()[0].id)],
     ['updateTable', full('SUM(T[a])'), () => void el.updateTable(el.getTables()[0].id, { name: 'Table_of_things' })],
   ])('is refused by %s', async (_method, formula, call) => {
     el.setData(gridData({ '0:0': 'x', '1:0': formula, '9:0': '1', '0:2': 'a', '1:2': '1' }));
@@ -273,13 +275,15 @@ describe('a change that would make a formula too long', () => {
   });
 
   it('is refused to the user, who is told', async () => {
-    el.setData(gridData({ '3:0': full('A9') }));
+    el.setData(gridData({ '3:0': full('Sheet1!A9') }));
     el.defineName('n', '=1');
     el.addSheet('Two');
-    await go(el, 0, 0);
-    expect(el.insertRowsAtSelection()).toBe(false);
     await el.updateComplete;
+    el.shadowRoot!.querySelector('y11n-sheet-tabs')!.dispatchEvent(new CustomEvent('sheet-rename', { detail: { id: 1, name: 'Sheet number one' } }));
+    await el.updateComplete;
+    expect(el.sheets).toEqual(['Sheet1', 'Two']);
     expect(said(el)).toBe(message);
+    el.setData(gridData({ '3:0': '=Sheet1!A9' }));
     el.shadowRoot!.querySelector('y11n-sheet-tabs')!.dispatchEvent(new CustomEvent('sheet-rename', { detail: { id: 1, name: 'Other' } }));
     expect(el.sheets).toEqual(['Other', 'Two']);
     el.setData(gridData({ '3:0': `="${'x'.repeat(8187)}"&n` }));
@@ -287,6 +291,88 @@ describe('a change that would make a formula too long', () => {
     await el.updateComplete;
     el.shadowRoot!.querySelector('y11n-name-manager')!.dispatchEvent(new CustomEvent('name-save', { detail: { name: 'longer', refersTo: '=1', previous: 'n' } }));
     expect(el.getNames().map((n) => n.name)).toEqual(['n']);
+    storable();
+  });
+});
+
+describe('a formula that moving references make longer than can be entered', () => {
+  const FULL = `=${'A9+'.repeat(2730)}1`;
+  const LONGER = `=${'A10+'.repeat(2730)}1`;
+
+  it('is stored and computed, and undone', async () => {
+    el.setData(gridData({ '0:1': `=${'A9+'.repeat(1000)}1`, '1:1': FULL, '8:0': '5' }));
+    await go(el, 2, 0);
+    expect(el.insertRowsAtSelection()).toBe(true);
+    await el.updateComplete;
+    expect([raw(el, '1:1'), el.getData().get('0:1')!.displayValue]).toEqual([LONGER, '5001']);
+    storable();
+    // What was stored can be put back into a grid as it is
+    el.loadWorkbook(el.getWorkbook());
+    el.setData(el.getData());
+    el.setNames([{ name: 'n', refersTo: LONGER }]);
+    expect(raw(el, '1:1')).toBe(LONGER);
+    el.insertRows(2, 1000);
+    storable();
+    el.undo();
+    expect(raw(el, '1:1')).toBe(LONGER);
+    el.redo();
+    storable();
+  });
+
+  it('and is refused when it is entered', async () => {
+    await type(el, 0, 0, LONGER);
+    expect(raw(el, '0:0')).toBe('5');
+    expect(() => el.defineName('n', LONGER)).toThrow('more than 8192 characters');
+    expect(() => el.fromCSV(LONGER)).toThrow('more than 8192 characters');
+  });
+
+  it('is entered again when a cut is pasted: that is refused, said, and undone', async () => {
+    el.setData(gridData({ '0:0': LONGER, '9:0': '1' }));
+    await go(el, 0, 0);
+    await el.cut();
+    await go(el, 1, 1);
+    await el.paste();
+    await el.updateComplete;
+    expect(raw(el, '1:1')).toBe('');
+    expect(said(el)).toContain('A formula has at most 8,192 characters');
+    el.undo();
+    expect(raw(el, '0:0')).toBe(LONGER);
+    storable();
+  });
+
+  it('is never longer than is stored: the longest of the shortest references', () => {
+    // Two rows become two of seven digits
+    const formula = `=${Array(2048).fill('1:1').join(' ')}`;
+    expect(formula).toHaveLength(8192);
+    el.setData(gridData({ '0:1': formula }));
+    const last = { type: 'structure', sheet: 's', axis: 'row', kind: 'insert', index: 0, count: 1_048_575 } as const;
+    const moved = adjustFormulaForStructureChange(formula, last);
+    expect(moved.slice(0, 17)).toBe('=1048576:1048576 ');
+    expect(moved).toHaveLength(DEFAULT_WORKBOOK_LIMITS.formulaLength);
+    // Only code can store one that would be: it shows an error rather than being lost with the workbook
+    expect(adjustFormulaForStructureChange(`=${'A9+'.repeat(10_000)}1`, { ...last, index: 3, count: 100 })).toBe('=#REF!');
+  });
+
+  it('is the same for everyone when others change what it uses: with a name it would be too long for, it keeps the old one', async () => {
+    const formula = `=${'SUM(T[a])+'.repeat(819)}1`;
+    const other = await mount({});
+    el.setData(gridData({ '0:0': 'a', '1:0': '1', '0:2': formula, '1:2': '=SUM(T[a])' }));
+    el.addTable(range(0, 0, 1, 0), { name: 'T' });
+    const before = el.getWorkbook();
+    other.loadWorkbook(before);
+    const id = before.sheets[0].id;
+    const ops: Operation[] = [
+      { type: 'renameTable', sheet: id, table: el.getTables()[0].id, from: 'T', to: 'Table_of_things' },
+      { type: 'structure', sheet: id, axis: 'row', kind: 'insert', index: 0, count: 200 },
+      { type: 'sort', sheet: id, range: range(200, 2, 201, 2), keys: [{ col: 2, direction: 'ascending' }], hasHeader: false, targets: [200, 201], order: [201, 200] },
+      { type: 'renameSheet', sheet: id, name: 'Other' },
+    ];
+    const tx = { id: 'them:1', sequenced: true, source: 'user' as const, applied: false, ops };
+    for (const grid of [el, other]) grid.applyRemote(parseOperations(JSON.parse(JSON.stringify(tx))));
+    expect(raw(el, '201:2')).toBe(formula);
+    expect(raw(el, '200:2')).toBe('=SUM(Table_of_things[a])');
+    expect(other.getWorkbook()).toEqual(el.getWorkbook());
+    expect(applyOperations(before, [tx])).toEqual(el.getWorkbook());
     storable();
   });
 });

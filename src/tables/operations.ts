@@ -93,8 +93,8 @@ export function removedTable(table: SheetTable, sheet: Pick<TableSheet, 'name' |
   };
 }
 
-/** The formula rewrite of an operation on the sheet called `sheetName`; none for `setTable`. */
-export function formulaRewrite(op: TableOperation, sheetName: string): FormulaRewrite | undefined {
+/** The formula rewrite of an operation on the sheet called `sheetName`; none for `setTable`. A formula that would get longer than `limit` is left as it is. */
+export function formulaRewrite(op: TableOperation, sheetName: string, limit?: number): FormulaRewrite | undefined {
   /** Brackets without a name mean the table the formula is in */
   const isInside = (at: FormulaCell | null, range: SelectionRange): boolean =>
     at !== null && at.row !== undefined && at.col !== undefined && foldCase(at.sheet) === foldCase(sheetName) && inRange(range, at.row, at.col);
@@ -108,14 +108,14 @@ export function formulaRewrite(op: TableOperation, sheetName: string): FormulaRe
     case 'renameTable':
       return op.from === op.to
         ? undefined
-        : { mentions: using(op.from), rewrite: (formula) => renameTableInFormula(formula, op.from, op.to) };
+        : { mentions: using(op.from), rewrite: (formula) => renameTableInFormula(formula, op.from, op.to, limit) };
     case 'renameTableColumn':
       return {
         mentions: using(op.tableName),
-        rewrite: (formula, at) => renameColumnInFormula(formula, op.tableName, op.from, op.to, isInside(at, op.range)),
+        rewrite: (formula, at) => renameColumnInFormula(formula, op.tableName, op.from, op.to, isInside(at, op.range), limit),
       };
     case 'removeTable':
-      return { mentions: using(op.was.name), rewrite: (formula, at) => structsToReferences(formula, op.was, at) };
+      return { mentions: using(op.was.name), rewrite: (formula, at) => structsToReferences(formula, op.was, at, limit) };
   }
 }
 
