@@ -256,12 +256,13 @@ describe('moving formulas with Cut', () => {
       await grid.cut();
       rows('insert', 0);
       rows('insert', 0, 'Other');
-      remote({ type: 'renameSheet', sheet: sheetId('Other'), name: 'Data' });
+      const sheet = sheetId('Other');
+      remote({ type: 'renameSheet', sheet, name: 'Data' }, { type: 'structure', sheet, axis: 'row', kind: 'insert', index: 0, count: 1 });
       // The cut cell is in row 2 now: this one is not it
       write('0:1', 'x');
       grid.goTo('B4');
       await grid.paste();
-      expect(raw('3:1')).toBe('=A2+Data!A2');
+      expect(raw('3:1')).toBe('=A2+Data!A3');
     });
 
     it('its row deleted, there is nothing left to touch', async () => {
@@ -293,6 +294,16 @@ describe('moving formulas with Cut', () => {
       grid.goTo('B4');
       await grid.paste();
       expect(grid.getComments().map((c) => [c.id, c.cell])).toEqual([[id, { row: 3, col: 1 }]]);
+    });
+
+    it('merged cells are moved, not left behind where the rows moved them', async () => {
+      grid.mergeCells({ start: { row: 1, col: 3 }, end: { row: 2, col: 4 } });
+      grid.goTo('D2');
+      await grid.cut();
+      rows('insert', 0);
+      grid.goTo('B6');
+      await grid.paste();
+      expect(grid.getMergedRanges()).toEqual([{ start: { row: 5, col: 1 }, end: { row: 6, col: 2 } }]);
     });
 
     it('goes on over an own insertion that is confirmed, but not over a change the user makes', async () => {

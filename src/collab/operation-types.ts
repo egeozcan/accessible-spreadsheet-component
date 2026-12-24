@@ -29,7 +29,9 @@ import type { StructureChange } from '../utils/references.js';
  * Which operations a release knows, for hosts to compare when a client
  * connects: 1 is 2.2, 2 adds tables and sheet objects, 3 adds borders, row
  * heights, hidden lines, default sizes, merges, validation, comments,
- * slicers and scenarios. A client or server refuses the operations of a newer version.
+ * slicers and scenarios. A client or server refuses operations of
+ * a newer version, but 2.3 drops new fields inside a format it knows without
+ * saying so: server and clients are updated together.
  */
 export const OPERATIONS_VERSION = 3;
 

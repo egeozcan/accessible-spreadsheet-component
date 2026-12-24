@@ -10940,7 +10940,7 @@ export class Y11nSpreadsheet extends LitElement {
     // Merges come with whole cells; others are written into the merged cells there are
     const mutations = this._mutationCount;
     const moves = mode === 'all' && placed.length > 0 ? this._copied.moves(copied, mutations) : null;
-    const onto = this._mergeCells.place(pasted, mode === 'all' ? merged : undefined, moves && { sheet: copied!.sheet, merges: copiedFrom.filter((m) => moves(m.range.start)) });
+    const onto = this._mergeCells.place(pasted, mode === 'all' ? merged : undefined, moves && { sheet: copied!.sheet, merges: this._copied.merges(copiedFrom.filter((m) => moves(m.range.start))) });
     if (!onto) return;
     const { updates } = onto;
     const cells = mode === 'comments' ? placed : placed.filter(({ to }) => !this._isCellLocked(cellKey(to.row, to.col)));

@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Operations `setRowHeights`, `setHidden` and `setDefaultSizes`, `borders` in the writes of `setCells`, and the new objects in `setObject` and `removeObject`.
 - Toolbar items `validation`, `whatIf`, `comments`, `merge` and `slicer`, and the actions `formatCells`, `validation`, `whatIf`, `comments`, `mergeCenter`, `mergeCells`, `mergeAcross`, `unmerge` and `slicer`. `column-resize` has `defaultWidth`.
 - `disabledShortcuts` leaves Ctrl+1, Ctrl+9, Ctrl+Shift+9, Shift+F2 or Alt+Shift+D to the page, and turns off Alt+Enter while editing. `gridLabel` names the grid.
+- `CollabSession`: `error` and the option `onError` for a transaction or snapshot that this version can't read. `flush()` finishes a large paste at once, and `loadWorkbook()` takes `preserveEdit`.
 - The message namespaces `format`, `menu`, `sizes`, `merges`, `slicers`, `validation`, `comments` and `whatif`, in English and Turkish.
 
 ### Changed
@@ -70,6 +71,21 @@ What your code may notice:
 - A chart moved with the keyboard, and a chart jumped to from far away, could end up outside the window or the visible part of the grid.
 - The find bar ran out of a window 320 px wide, and dialogs could draw their buttons over their fields in small ones.
 - `registerFunction()` left conditional formats as they were until something else was drawn.
+- Inserting a column into a table showed an empty header until the workbook was loaded again.
+- A header typed into an unlocked cell of a protected sheet could not be undone, nor anything done before it.
+
+In co-editing (the first five left grids with different content and no error):
+
+- An edit open while an own row, column or sort change was confirmed was committed half typed, and sent for the cell it had been in before. It goes on now, and follows its cell.
+- A paste or fill of more than 500 cells went to the wrong rows for others when a co-editor's change arrived while it was applied.
+- Rows or columns inserted or deleted by code while a change was in flight, after a `resync`, moved that change here but not on the server.
+- A change refused after a `resync` put back the value from before the reload, over a co-editor's.
+- A session that couldn't read a transaction went on without it. It stops and says so (`error`, `onError`). **2.3 clients and servers do not**: update all of them together (README: Collaboration).
+- What a listener changed in answer to a change was sent before that change.
+- Any change by others between Ctrl+X and Ctrl+V made the paste a copy, whose formulas are adjusted. Only a write into the cut cells does now.
+- A large paste or fill that ended took the selection and the focus back from what the user had gone on to do.
+- `setCellFormat()` from code committed an open edit, and formats given by code while a large paste was applied were lost.
+- `confirmTransaction()` threw for a sheet whose name was taken by code while it was proposed.
 
 
 ## [2.3.0] - 2026-12-23
