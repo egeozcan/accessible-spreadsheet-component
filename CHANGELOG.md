@@ -58,7 +58,7 @@ What your code may notice:
 - What a workbook can't store is refused where it is set, and not only when the workbook is loaded (README: Saving and loading workbooks). 2.3 took these silently: `setCellFormat()` and `setRangeFormat()` with an `indent`, `fontSize` or `decimals` out of range, a color such as `var(--x)` or a cell outside the sheet; `setData()` and its siblings with texts over 32,767 or formulas over 8,192 characters; `addSheet()`, `setSheetMeta()`, `setNames()`, `setFilter()`, `setColumnWidths()` and conditional formats outside the limits. They throw a `RangeError` now; the `data` property logs an error and keeps the previous cells. Users are told when a text is too long.
 - A change that would make a formula longer than 8,192 characters is refused.
 - An unreadable or longer format code, a border or a font family that isn't one is refused by `parseWorkbook()`.
-- The bundle is larger, gzipped: `index.js` with everything it loads at once 413 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 161 kB (142 kB) and `standalone.js` 460 kB (315 kB); `y11n-spreadsheet/chart` is smaller, 39 kB (50 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
+- The bundle is larger, gzipped: `index.js` with everything it loads at once 419 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 162 kB (142 kB) and `standalone.js` 466 kB (315 kB); `y11n-spreadsheet/chart` is smaller, 39 kB (50 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
 
 ### Fixed
 
