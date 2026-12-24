@@ -65,7 +65,6 @@ class CellReader {
       if (!parseCell(`A${row + 1}`)) throw damaged(`"${sheet.name}" has a row ${given}`);
       for (const part of this._parts) part.readRow?.(row, reader.attrs, sheet);
       await this._readRow(reader, row);
-      if (pace.due) await pace.progress(reader.at / reader.source.length);
     }
   }
 
@@ -75,7 +74,7 @@ class CellReader {
     let col = -1;
     for (;;) {
       // A row has as many cells as it likes, the same one over and over, and each a long formula
-      if (pace.due) await pace.pause();
+      if (pace.due) await pace.progress(reader.at / reader.source.length);
       const event = reader.next();
       if (event === 'close' && reader.depth < depth) return;
       if (event !== 'open') continue;
