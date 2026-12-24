@@ -255,6 +255,8 @@ import { type SelectionSummary, summarizeSelection } from './grid/selection-summ
 import { type InputCell, editText, readTyped } from './grid/typed-input.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
 import { type OpenText, moveOpenText } from './grid/open-text.js';
+import { cellOps } from './grid/cell-ops.js';
+import { sendsFirst } from './grid/sends-first.js';
 import { Progressive } from './grid/progressive.js';
 import { type Intent, intentAction, moveIntent } from './grid/proposals.js';
 import { InputCheck, choiceInput, lengthProblem, problemText } from './grid/validation.js';
@@ -323,7 +325,6 @@ import type { FormulaCell } from './tables/rewrite.js';
 import {
   type StaleSummary,
   formatStaleMessage,
-  formatWrite,
   restoreOverCells,
   rewriteBatchFormulas,
   staleCheckedBatch,
@@ -2759,6 +2760,8 @@ export class Y11nSpreadsheet extends LitElement {
         return;
       }
       case 'sheet': {
+        // Code can have taken the name at once meanwhile: the session reloads after that
+        if (!this._proposalOps(intent)) return;
         const op = intent.op;
         const state = this._sheets.find((s) => s.uid === op.sheet);
         switch (op.type) {
@@ -2771,9 +2774,8 @@ export class Y11nSpreadsheet extends LitElement {
           case 'removeSheet':
             return state && this._removeSheet(state, 'user') ? () => void (this._modeAnnouncement = this._t('sheetDeleted', { name: state.name })) : undefined;
           case 'renameSheet': {
-            if (!state) return;
-            const previous = state.name;
-            this._renameSheet(state, op.name, 'user');
+            const previous = state!.name;
+            this._renameSheet(state!, op.name, 'user');
             return () => void (this._modeAnnouncement = this._t('sheetRenamed', { previous, name: op.name }));
           }
           case 'moveSheet':
@@ -4236,6 +4238,7 @@ export class Y11nSpreadsheet extends LitElement {
     return this._isShown(state) ? this._snapshotSelection() : state.selection;
   }
 
+  @sendsFirst
   private _addSheet(name: string, options: AddSheetOptions, source: 'user' | 'programmatic' | 'remote'): string {
     const rows = Math.max(1, Math.round(options.rows ?? this.rows));
     const cols = Math.max(1, Math.round(options.cols ?? this.cols));
@@ -4265,6 +4268,7 @@ export class Y11nSpreadsheet extends LitElement {
     return name;
   }
 
+  @sendsFirst
   private _removeSheet(state: SheetState, source: 'user' | 'programmatic' | 'remote', author?: string): boolean {
     if (this._sheets.length === 1) return false;
     if (this._served) {
@@ -4299,6 +4303,7 @@ export class Y11nSpreadsheet extends LitElement {
     return true;
   }
 
+  @sendsFirst
   private _renameSheet(state: SheetState, newName: string, source: 'user' | 'programmatic' | 'remote'): void {
     const oldName = state.name;
     if (oldName === newName) return;
@@ -4450,6 +4455,7 @@ export class Y11nSpreadsheet extends LitElement {
    * the names as they were (`before`), emits what changed: a rename (formulas
    * that use the name follow it) and the names defined or removed.
    */
+  @sendsFirst
   private _namesChanged(
     source: NamesChangeDetail['source'],
     before?: WorkbookName[],
@@ -4577,6 +4583,8 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Events held back while a command's operations are applied: listeners see the command done, never half of it. */
   private _heldEvents: Event[] | null = null;
+  /** While a method marked `@sendsFirst` runs: its events but `operation` and those that ask first */
+  private _toldLater: Event[] | null = null;
 
   /** While a command waits for the server: the fields written here since it was sent */
   private _writtenSince: Set<string> | null = null;
@@ -4584,6 +4592,10 @@ export class Y11nSpreadsheet extends LitElement {
   dispatchEvent(event: Event): boolean {
     if (this._heldEvents) {
       this._heldEvents.push(event);
+      return true;
+    }
+    if (this._toldLater && event.type !== 'operation' && !event.cancelable) {
+      this._toldLater.push(event);
       return true;
     }
     return super.dispatchEvent(event);
@@ -6950,7 +6962,8 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Focus the active cell after the update, unless the focus is (or is going) outside the grid. */
   private _focusCellUnlessOutside(): void {
-    if (this._served) return;
+    // Moving the focus out of an open editor would commit what is typed so far
+    if (this._served || this._isEditing) return;
     this.updateComplete.then(() => {
       if (!this._focusLeaving && !this._focusedOutside()) this._focusActiveCell();
     });
@@ -7051,6 +7064,7 @@ export class Y11nSpreadsheet extends LitElement {
     // Stage mixed batches off-grid. A render between frames must never see
     // new inputs beside uncalculated formulas. Literal-only fills stay progressive.
     const staged: GridData | undefined = deltas.some((d) => d.after.startsWith('=')) ? new Map() : undefined;
+    const at = this._selectionAt();
     this._pasteInProgress = true;
     this._progressive = new Progressive({
       size: deltas.length,
@@ -7078,7 +7092,9 @@ export class Y11nSpreadsheet extends LitElement {
             if (cell) this._internalData.set(id, cell);
             else this._internalData.delete(id);
           }
-          if (made) this._finalizeBatch(batch, 'user', 'after');
+          // The user went on elsewhere meanwhile, and may be typing there
+          const moved = at !== this._selectionAt() || !!this._openText();
+          if (made) this._finalizeBatch(moved ? { ...batch, selectionAfter: this._snapshotSelection() } : batch, 'user', 'after', !moved);
           this._tagBatch(batch, count);
           if (made && rest) this._pushHistory(batch, generation);
         } finally {
@@ -7114,18 +7130,20 @@ export class Y11nSpreadsheet extends LitElement {
     this.requestUpdate();
   }
 
+  @sendsFirst
   private _finalizeBatch(
     batch: CommandBatch,
     source: ChangeSource,
-    valueSide: 'before' | 'after'
+    valueSide: 'before' | 'after',
+    focus = source !== 'programmatic' || !this._openText()
   ): void {
     // Both recalculate and selection-change listeners must see the final selection and results.
     const selection = valueSide === 'after' ? batch.selectionAfter : batch.selectionBefore;
-    this._restoreSelection(selection, () => this._recalcAffected(batch.deltas.map((d) => d.id)));
+    this._restoreSelection(selection, () => this._recalcAffected(batch.deltas.map((d) => d.id)), focus);
     const state = this._activeState;
     if (this._emitsFor(state, source)) {
       const other = valueSide === 'after' ? 'before' : 'after';
-      this._emit(this._cellOps(batch, valueSide, state), source, this._cellOps(batch, other, state));
+      this._emit(cellOps(batch, valueSide, state.uid), source, cellOps(batch, other, state.uid));
     }
 
     const shouldEmitDataChange = source !== 'user' || batch.operation !== 'edit';
@@ -7138,21 +7156,6 @@ export class Y11nSpreadsheet extends LitElement {
     }
 
     this.requestUpdate();
-  }
-
-  /** The `setCells` operation that writes one side of a batch's cell deltas (none when nothing is written). */
-  private _cellOps(batch: CommandBatch, side: 'before' | 'after', state: SheetState): Operation[] {
-    const formatKey = side === 'after' ? 'formatAfter' : 'formatBefore';
-    const otherKey = side === 'after' ? 'formatBefore' : 'formatAfter';
-    const writes = new Map<string, CellWrite>();
-    for (const delta of batch.deltas) {
-      const write: CellWrite = { key: delta.id, ...(formatKey in delta ? formatWrite(delta[otherKey], delta[formatKey]) : null) };
-      if (delta.before !== delta.after) write.value = delta[side];
-      if (Object.keys(write).length === 1) continue;
-      // A key written twice: as the grid applies them, in order
-      writes.set(delta.id, { ...writes.get(delta.id), ...write });
-    }
-    return writes.size > 0 ? [{ type: 'setCells', sheet: state.uid, cells: [...writes.values()] }] : [];
   }
 
   /** Whether a change of a sheet is emitted: not a remote one, and not one of a local sheet's content. */
@@ -7201,6 +7204,7 @@ export class Y11nSpreadsheet extends LitElement {
     return !!batch.widths || ((!!batch.filter || !!batch.conditional) && !batch.structure);
   }
 
+  @sendsFirst
   private _applyBatch(batch: CommandBatch, source: ChangeSource): void {
     // Column widths and filters are views, not data: they must not make pending writes look stale
     if (!this._isViewBatch(batch)) this._mutationCount++;
@@ -7235,6 +7239,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._finalizeBatch(batch, source, 'after');
   }
 
+  @sendsFirst
   private _revertBatch(batch: CommandBatch): void {
     if (!this._isViewBatch(batch)) this._mutationCount++;
     if (batch.structure) {
@@ -7318,7 +7323,7 @@ export class Y11nSpreadsheet extends LitElement {
   /** Make commands, with checked cells of the sheet shown, in one step. */
   private _runWithCells(batch: CommandBatch | null, along: readonly Command[], operation = batch?.operation): boolean {
     const state = this._activeState;
-    const cells = batch ? this._cellOps(batch, 'after', state) : [];
+    const cells = batch ? cellOps(batch, 'after', state.uid) : [];
     const plan = (view: WorkbookView) => {
       const ops = [...cells, ...along.flatMap((command) => command.plan(view) ?? [])];
       return ops.length > 0 ? ops : null;
@@ -9138,6 +9143,7 @@ export class Y11nSpreadsheet extends LitElement {
    * `#REF!`, rules, widths) only where it is still as the change left it.
    * Undo puts the batch on the redo stack; redo records the change made now.
    */
+  @sendsFirst
   private _applyStructuralStep(batch: CommandBatch, step: 'undo' | 'redo', since = this._recorded): void {
     const { batch: fresh } = this._structuralStep(batch, step);
     if (step === 'redo') {

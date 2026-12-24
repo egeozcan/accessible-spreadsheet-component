@@ -299,6 +299,26 @@ describe('a paste applied over several frames', () => {
   });
 });
 
+describe('someone who goes on during a paste', () => {
+  it('keeps the selection and what is typed in the formula bar when it ends', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const { grid } = w.clients[0];
+    const { done } = await startPaste(grid, 10, 0);
+    await select(grid, 5, 1);
+    const bar = grid.shadowRoot!.querySelector('y11n-formula-bar')!;
+    const field = bar.shadowRoot!.querySelector<HTMLTextAreaElement>('.formula-input')!;
+    field.focus();
+    field.value = 'bar';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    await done;
+    await settled(grid);
+    expect([inner(grid)._editingCellKey ?? bar.cellRef, field.value, raw(w, 0, '5:1'), raw(w, 0, '10:0')]).toEqual(['B6', 'bar', '', 'p0.0']);
+    expect(bar.shadowRoot!.activeElement).toBe(field);
+    await w.settle();
+    converged(w, INITIAL);
+  });
+});
+
 describe('a reload while a change is on its way', () => {
   it('moves the change with rows inserted at once by code', async () => {
     for (const reason of [undefined, 'DENIED']) {
@@ -353,6 +373,27 @@ describe('a reload while a change is on its way', () => {
     await w.settle();
     expect(w.sequencer.workbook().sheets[0].cells['1:0'].rawValue).toBe('one');
     expect(raw(w, 0, '1:0')).toBe('one');
+    converged(w, INITIAL);
+  });
+});
+
+describe('what the page changes', () => {
+  it('leaves an open edit and the formula bar alone when it formats a cell', async () => {
+    const w = await world(INITIAL, ['Ana']);
+    const { grid } = w.clients[0];
+    await startTyping(grid, 6, 1, 'half');
+    grid.setCellFormat('0:0', { bold: true });
+    await settled(grid);
+    expect([inner(grid)._isEditing, inner(grid)._editValue, raw(w, 0, '6:1')]).toEqual([true, 'half', '']);
+  });
+
+  it('can add a sheet with the name that a proposal waits with', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const [a] = w.clients;
+    (a.grid as unknown as { _handleSheetAdd(): void })._handleSheetAdd();
+    a.grid.addSheet();
+    await w.settle();
+    expect(a.grid.sheets).toEqual(['Main', 'Other', 'Sheet3']);
     converged(w, INITIAL);
   });
 });
