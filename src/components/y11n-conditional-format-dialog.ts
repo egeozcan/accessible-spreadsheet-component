@@ -34,6 +34,7 @@ import { canonicalizeFormula, localizeFormula } from '../utils/formula-locale.js
 import { DEFAULT_LOCALIZATION, type Localization, type Message } from '../i18n/messages.js';
 import type { ConditionalDialogStrings } from '../i18n/ns/conditionalDialog.js';
 import { conditionalIcon, conditionalIconStyles } from './conditional-icons.js';
+import { type Follows, type MoveText, followTyped } from './follow.js';
 import { showWhole } from './modal.js';
 
 /** Detail for the dialog's `cf-save` event: a new rule (`id: null`) or a changed one. */
@@ -411,7 +412,7 @@ function conditionFrom(
  * @fires cf-close - The dialog was dismissed
  */
 @customElement('y11n-conditional-format-dialog')
-export class Y11nConditionalFormatDialog extends LitElement {
+export class Y11nConditionalFormatDialog extends LitElement implements Follows {
   /** The rules in priority order */
   @property({ attribute: false }) rules: readonly ConditionalFormatRule[] = [];
   /** The grid's selection: the range a new rule starts with */
@@ -899,6 +900,16 @@ export class Y11nConditionalFormatDialog extends LitElement {
   }
 
   // ─── Form ──────────────────────────────────────────────
+
+  follow(move: MoveText): void {
+    const { _draft: draft } = this;
+    if (!draft) return;
+    const { range, value, value2, formula } = draft;
+    const of = { at: parseA1Range(range) };
+    followTyped(this.shadowRoot!, () => this.updateComplete, () =>
+      this._set({ range: move(range, 'cells'), value: move(value, 'value', of), value2: move(value2, 'value', of), formula: move(formula, 'formula', of) })
+    );
+  }
 
   private _set(changes: Partial<Draft>): void {
     if (this._draft) this._draft = { ...this._draft, ...changes };

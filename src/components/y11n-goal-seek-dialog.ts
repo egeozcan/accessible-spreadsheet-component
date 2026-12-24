@@ -3,6 +3,7 @@ import type { PropertyValues, TemplateResult } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import type { MessageParams } from '../i18n/messages.js';
 import type { WhatIfStrings } from '../i18n/ns/whatif.js';
+import type { MoveText } from './follow.js';
 import { ModalDialog } from './modal.js';
 
 /** What is searched, as typed; the detail of `goal-find`. */
@@ -68,6 +69,14 @@ export class Y11nGoalSeekDialog extends ModalDialog {
 
   private get _canKeep(): boolean {
     return !this.lookOnly && (this.search?.state === 'found' || this.search?.state === 'closest');
+  }
+
+  protected _follow(move: MoveText): void {
+    const { cell, changing } = this._draft;
+    const now = { cell: move(cell, 'cells'), changing: move(changing, 'cells') };
+    // What was found is still for what is in the fields, unless one of the cells is deleted
+    if (`${now.cell} ${now.changing}`.includes('#REF!')) this._set(now);
+    else this._draft = { ...this._draft, ...now };
   }
 
   private _set(changes: Partial<GoalDraft>): void {

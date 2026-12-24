@@ -1,6 +1,7 @@
 /** The Paste Special dialog: what of the copied cells to paste, and whether to transpose. */
 import { html, nothing } from 'lit';
 import { trapTab } from '../../components/modal.js';
+import type { SelectionRange } from '../../types.js';
 import { type PartHost, Popup } from './host.js';
 
 /**
@@ -20,6 +21,8 @@ export interface PasteSpecialOptions {
 
 export interface PasteSpecialHost extends PartHost {
   paste(options: Required<PasteSpecialOptions>): void;
+  /** Where it is pasted */
+  readonly target: SelectionRange;
 }
 
 export class PasteSpecial extends Popup<Required<PasteSpecialOptions>, PasteSpecialHost> {
@@ -28,7 +31,7 @@ export class PasteSpecial extends Popup<Required<PasteSpecialOptions>, PasteSpec
   }
 
   async open(): Promise<void> {
-    this._show({ mode: 'all', transpose: false });
+    this._show({ mode: 'all', transpose: false }, this._host.target);
     await this._focus('.ls-paste-special input:checked');
   }
 

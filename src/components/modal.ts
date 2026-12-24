@@ -6,6 +6,7 @@ import { LitElement, css, html, nothing } from 'lit';
 import type { CSSResultGroup, PropertyValues, TemplateResult } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import { DEFAULT_LOCALIZATION, type Localization } from '../i18n/messages.js';
+import { type Follows, type MoveText, followTyped } from './follow.js';
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]';
 
@@ -43,7 +44,7 @@ export interface FormProblem {
 }
 
 /** A modal dialog over the grid. Holds no document state: it is given what to show and fires what was chosen. */
-export abstract class ModalDialog extends LitElement {
+export abstract class ModalDialog extends LitElement implements Follows {
   /** Language of the dialog */
   @property({ attribute: false }) l10n: Localization = DEFAULT_LOCALIZATION;
   /** It can be looked at, not used */
@@ -290,6 +291,17 @@ export abstract class ModalDialog extends LitElement {
       }, 100);
     }
   }
+
+  /** Rows, columns or a sheet's name changed while it is open. */
+  follow(move: MoveText): void {
+    followTyped(this.shadowRoot!, () => this.updateComplete, () => this._follow(move), this._readsLate);
+  }
+
+  /** Whether fields with references are read when they are left */
+  protected readonly _readsLate: boolean = false;
+
+  /** Rewrite the references in what was typed, also in fields that are not shown now. */
+  protected _follow(_move: MoveText): void {}
 
   /** What is wrong with a field. */
   protected _fault(id: string): string | undefined {

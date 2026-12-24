@@ -32,7 +32,7 @@ import { type SourceLookup, rangeSource, sourceFinder, tableSource } from '../..
 import { type SlicerSource, columnFormula, columnOfFormula, sameField } from '../../slicers/source.js';
 import { headerAndData } from '../../tables/table.js';
 import { jsonEqual } from '../../utils/json.js';
-import { type CellDecoration, type GridExtension, type MenuEntry, type ObjectsHost, type Spoken, type Step, type UserEdit, checkedObject, tooLongText } from '../objects-host.js';
+import { type CellDecoration, type GridExtension, type MenuEntry, type ObjectsHost, type Place as HeldPlace, type Spoken, type Step, type UserEdit, checkedObject, tooLongText } from '../objects-host.js';
 
 type Text = Exclude<keyof PivotStrings, 'areas' | 'groupings' | 'summaries' | 'summaryOf' | 'totals' | 'shares' | 'problems'>;
 
@@ -734,7 +734,7 @@ export class PivotsExtension implements GridExtension {
       .map((value) => (value === undefined || value === '' ? null : (value as PivotItem)));
   }
 
-  private _tools(existing: CellCoord | null): PivotTools {
+  private _tools(existing: HeldPlace | null): PivotTools {
     return {
       source: (text) => {
         const source = this._source(text);
@@ -748,7 +748,7 @@ export class PivotsExtension implements GridExtension {
         return this._items(source, column);
       },
       caption: (summary, field) => this._caption(summary, field),
-      check: (draft) => this._check(draft, existing),
+      check: (draft) => this._check(draft, existing && existing.cell),
     };
   }
 
@@ -784,10 +784,12 @@ export class PivotsExtension implements GridExtension {
       const model = info.model ?? { source: this._sourceIn(info.formula) ?? start.model.source, rows: [], values: [] };
       start = { ...start, model, name: info.options?.name ?? this._nextName(), newSheet: false, styled: info.options?.style !== 'none' };
     }
-    const tools = this._tools(existing);
+    const place = existing && this._host.hold({ start: existing, end: existing });
+    const tools = this._tools(place);
     let status = '';
     let problem: FormProblem | null = null;
     return this._host.openDialog({
+      about: place ?? undefined,
       selector: 'y11n-pivot-dialog',
       load: () => import('../../components/y11n-pivot-dialog.js'),
       render: () => html`<y11n-pivot-dialog
@@ -800,7 +802,8 @@ export class PivotsExtension implements GridExtension {
         .status=${status}
         .problem=${problem}
         @pivot-save=${(e: CustomEvent<PivotDraft>) => {
-          const outcome = info ? this._change(info, e.detail) : this._create(e.detail);
+          const now = place && this._info(this._sheet, place.cell);
+          const outcome = now ? this._change(now, e.detail) : place ? this._t('notChanged') : this._create(e.detail);
           if (outcome === null) this._host.closeDialog();
           else {
             problem = { text: outcome };

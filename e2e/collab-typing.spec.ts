@@ -162,3 +162,64 @@ test.describe('keys after an edit ended with its cell', () => {
     await expect(said(page)).toContainText('Inserting or deleting rows or columns: not done');
   });
 });
+
+test.describe('what is open over the grid', () => {
+  const inGrid = (page: Page, selector: string) => page.locator('#a').locator(selector);
+
+  test('a comment being typed stays with its cell, and the caret where it was', async ({ page }) => {
+    await cell(page, 2, 0).click();
+    await page.keyboard.press('Shift+F2');
+    await expect(inGrid(page, '#comment-text')).toBeFocused();
+    await page.keyboard.type('Which');
+    await bo(page, (g) => g.insertRows(0, 2));
+    await page.keyboard.type(' one?');
+    await expect(inGrid(page, '#comment-text')).toHaveValue('Which one?');
+    await page.keyboard.press('Control+Enter');
+    await settle(page);
+    expect(await page.evaluate(() => (document.getElementById('b') as any).getComments().map((c: any) => [c.cell.row, c.text]))).toEqual([[4, 'Which one?']]);
+  });
+
+  test('a comment whose cell is deleted is said to be lost, and what is typed on goes nowhere', async ({ page }) => {
+    await cell(page, 2, 0).click();
+    await page.keyboard.press('Shift+F2');
+    await expect(inGrid(page, '#comment-text')).toBeFocused();
+    await page.keyboard.type('Which');
+    await bo(page, (g) => g.deleteRows(2, 1));
+    await page.keyboard.type(' one?', { delay: 5 });
+    await settle(page);
+    await expect(said(page)).toContainText('Your unsent comment on A3 is lost');
+    expect(await stored(page)).toEqual(NOTHING);
+    expect(await focus(page)).toBe('2:0');
+  });
+
+  test('a rule goes to the cells it was asked for, with the references typed for it', async ({ page }) => {
+    await cell(page, 1, 1).click();
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.evaluate(() => void (document.getElementById('a') as any).openValidationDialog());
+    await inGrid(page, '#validation-type').selectOption('custom');
+    await inGrid(page, '#validation-formula').fill('=B2>');
+    await bo(page, (g) => g.insertRows(0, 1));
+    await expect(inGrid(page, '#validation-formula')).toHaveValue('=B3>');
+    await page.keyboard.type('0');
+    await page.keyboard.press('Enter');
+    await settle(page);
+    expect(await page.evaluate(() => (document.getElementById('b') as any).getValidations().map((v: any) => [v.formula1, v.ranges[0].start.row, v.ranges[0].end.row]))).toEqual([['=B3>0', 2, 3]]);
+  });
+
+  test('the filter menu stays with its column, and gives the focus to the grid when that is deleted', async ({ page }) => {
+    await page.evaluate(() => (document.getElementById('a') as any).setFilter({ start: { row: 0, col: 0 }, end: { row: 3, col: 1 } }));
+    await page.evaluate(() => (document.getElementById('a') as any).openFilterMenu(1));
+    await expect(inGrid(page, '#filter-search')).toBeFocused();
+    await page.keyboard.type('3');
+    await bo(page, (g) => g.insertColumns(0, 1));
+    await expect(inGrid(page, '#filter-search')).toBeFocused();
+    await page.keyboard.type('0');
+    await expect(inGrid(page, '#filter-search')).toHaveValue('30');
+    await bo(page, (g) => g.deleteColumns(2, 1));
+    await page.keyboard.type('7', { delay: 5 });
+    await expect(inGrid(page, '.ls-filter-menu')).toHaveCount(0);
+    expect(await focus(page)).toMatch(/^\d+:\d+$/);
+    expect(Object.values(await stored(page))).not.toContain('7');
+    await expect(inGrid(page, '#editor')).not.toBeFocused();
+  });
+});

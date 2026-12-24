@@ -256,6 +256,9 @@ import { type InputCell, editText, readTyped } from './grid/typed-input.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
 import { LostEdit } from './grid/lost-edit.js';
 import { type OpenText, moveOpenText } from './grid/open-text.js';
+import { type PlaceChange, movedText } from './grid/held-places.js';
+import type { MoveText } from './components/follow.js';
+import { type DialogsHost, GridDialogs } from './grid/dialogs.js';
 import { cellOps, nameOps } from './grid/ops.js';
 import { sendsFirst } from './grid/sends-first.js';
 import { Progressive } from './grid/progressive.js';
@@ -281,7 +284,7 @@ import {
   writtenCells,
 } from './grid/commands.js';
 import {
-  type DataMenuSection, type HostDialog, type HostViewport, type InputProblem, type ObjectsHost, type PastedCells, type Step, type UserEdit, combineExtensions,
+  type DataMenuSection, type HostViewport, type InputProblem, type ObjectsHost, type PastedCells, type Step, type UserEdit, combineExtensions,
 } from './grid/objects-host.js';
 import { CopiedCells, PendingCut } from './grid/copied-cells.js';
 import { protectedSheetOf } from './grid/protection.js';
@@ -795,10 +798,6 @@ export class Y11nSpreadsheet extends LitElement {
   private _redoStack: CommandBatch[] = [];
   /** What the last `history-change` reported: undo and redo available */
   private _historyReported = '00:0';
-  /** What had the focus, outside the grid, when a dialog was opened (see `_returnFocus`) */
-  private _dialogOpener: HTMLElement | null = null;
-  /** What gets the focus back once the grid is drawn: a dialog a menu opens returns to where the menu was opened from */
-  private _returningTo: HTMLElement | null = null;
   /** True while an edit is being committed because the focus is moving to a control outside the grid */
   private _focusLeaving = false;
   private readonly _maxHistory = 100;
@@ -1005,7 +1004,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._viewObserver?.disconnect();
     this._probe.disconnect();
     this._choicePicker.close(false);
-    this._closeDialogs();
+    this._dialogs.closeAll();
     if (this._remoteTimer !== null) clearTimeout(this._remoteTimer);
     this._remoteTimer = null;
   }
@@ -1051,6 +1050,7 @@ export class Y11nSpreadsheet extends LitElement {
       const other = [this._valuesCard, this._filterMenu, this._pasteSpecial, this._cfManager, this._names].some((part) => part.isOpen);
       if (other || !this._choicePicker.isCurrent) this._choicePicker.close(!other);
     }
+    this._dialogs.checkContent();
     if (changedProps.has('functions')) {
       // On first render the old value is undefined and this.functions is the
       // default empty object.  Skip the setFunctions call in that case so we
@@ -2130,7 +2130,8 @@ export class Y11nSpreadsheet extends LitElement {
     const typed = typedOn && parseKey(typing.key).row < typedOn.rows && parseKey(typing.key).col < typedOn.cols ? typing : null;
     let lost = '';
     if (typing && !typed) this._loseEdit((lost = this._cancelled(typing.key, this._tc('workbookReloaded'))));
-    this._closeDialogs({ objects: 'held' });
+    if (options.preserveView && this._dialogs.isOpen) lost = this._dialogs.lose(this._tc('workbookReloaded'));
+    this._dialogs.closeAll({ objects: 'held' });
     this._fillPreview = null;
     this._stashSheet(this._activeState);
     // The workbook's calculation locale, before anything is computed
@@ -2180,6 +2181,7 @@ export class Y11nSpreadsheet extends LitElement {
     const active = (options.preserveView && states.find((s) => s.uid === shownUid)) || states[0];
     this._sheets = states;
     this._activeSheetId = active.id;
+    this._dialogs.fit((id) => states.find((s) => s.uid === id), () => this._tc('workbookReloaded'));
     this._workbookMeta = wb.meta;
     this.structureProtected = wb.protection?.structure === true;
     const kept = new Set(states.map((s) => s.id));
@@ -2681,7 +2683,7 @@ export class Y11nSpreadsheet extends LitElement {
   /** Before a confirmed proposal is applied: show its sheet, unless the user is typing or in a dialog on another by now. */
   private _prepareProposal(intent: Intent): void {
     const state = this._sheets.find((s) => (intent.kind === 'command' ? s.uid === intent.run.command.sheet : s.id === (intent.kind === 'history' ? intent.batch.sheetId : 'sheet' in intent ? intent.sheet : null)));
-    if (state && !this._isShown(state) && !this._served?.typing && !this._dialogOpen) this._activateSheet(state, 'user');
+    if (state && !this._isShown(state) && !this._served?.typing && !this._dialogs.isOpen) this._activateSheet(state, 'user');
   }
 
   /** Make a confirmed proposal's change, as the user's (see `confirmTransaction()`), from what was sent. Returns what follows once it is made. */
@@ -2731,7 +2733,7 @@ export class Y11nSpreadsheet extends LitElement {
         const state = this._sheets.find((s) => s.uid === op.sheet);
         switch (op.type) {
           case 'addSheet':
-            this._addSheet(op.name, { id: op.sheet, index: op.index, rows: op.rows, cols: op.cols, activate: !this._served?.typing && !this._dialogOpen }, 'user');
+            this._addSheet(op.name, { id: op.sheet, index: op.index, rows: op.rows, cols: op.cols, activate: !this._served?.typing && !this._dialogs.isOpen }, 'user');
             return () => {
               this._modeAnnouncement = this._t('sheetAdded', { name: op.name });
               intent.done?.();
@@ -2790,7 +2792,7 @@ export class Y11nSpreadsheet extends LitElement {
     const hadFocus = this._gridHasFocus() || (own && !focused && !this._focusedOutside());
     const at = this._selectionAt();
     const typing = this._openText();
-    const served: Served = (this._served = { typing, own, follow: follow || typing !== null, author, sends, confirms, ended: '' });
+    const served: Served = (this._served = { typing, own, follow: follow || typing !== null || this._dialogs.isOpen, author, sends, confirms, ended: '' });
     const outer = this._heldEvents;
     const events: Event[] = (this._heldEvents = outer ?? []);
     try {
@@ -2854,10 +2856,7 @@ export class Y11nSpreadsheet extends LitElement {
     served.typing = moveOpenText(served.typing, over, this._sheetNames, this._loc);
     if (over.type !== 'structure') return;
     if (!served.typing) {
-      const reason = served.own
-        ? structureText(over, (id, params) => this._t(id, params))
-        : remoteStructureText(over, 0, this._who(served.author), (id, params) => this._tc(id, params));
-      this._loseEdit(this._cancelled(key, reason));
+      this._loseEdit(this._cancelled(key, this._happened(over)));
     } else if (over.sheet === this._activeState.uid) {
       // A reference being picked: so does the cell picked last
       const move = (p: number) => shiftIndex(p, over) ?? over.index;
@@ -3143,6 +3142,16 @@ export class Y11nSpreadsheet extends LitElement {
     if (i >= 0) names[i] = entry;
     else names.push(entry);
     this._formulaEngine.setNames(names);
+  }
+
+  /** A change that took cells away, in words, with who made it. */
+  private _happened(change: PlaceChange): string {
+    const by = this._served && !this._served.own ? this._who(this._served.author) : null;
+    if (change.type === 'structure') {
+      return by === null ? structureText(change, (id, params) => this._t(id, params)) : remoteStructureText(change, 0, by, (id, params) => this._tc(id, params));
+    }
+    const name = this._sheets.find((s) => s.uid === change.sheet)?.name ?? '';
+    return by === null ? this._t('sheetDeleted', { name }) : this._tc('sheetDeleted', { who: by, sheet: name });
   }
 
   /** Why an edit ended that the user didn't end. */
@@ -3830,11 +3839,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._exitRefMode();
       this._commitEdit();
     }
-    this._filterMenu.close(false);
-    this._pasteSpecial.close(false);
-    this._cfManager.close(false);
-    this._valuesCard.close(false);
-    this._dialogOpener = this._focusedOutside();
+    this._dialogs.begin();
     await this._names.open();
     return true;
   }
@@ -4058,7 +4063,7 @@ export class Y11nSpreadsheet extends LitElement {
       // Committing shows the edited cell's sheet again, which may be this one
       if (state.id === this._activeSheetId) return true;
     }
-    this._closeDialogs({ names: false, objects: 'held' });
+    this._dialogs.closeAll({ names: false, objects: 'held' });
     this._switchSheetView(state, source);
     if (source !== 'programmatic') {
       this._modeAnnouncement = this._t(state.protection !== null ? 'sheetShownProtected' : 'sheetShown', {
@@ -4112,7 +4117,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (batch.sheetId === undefined || (batch.shows ?? batch.sheetId) === this._activeSheetId) return true;
     const state = this._sheets.find((s) => s.id === batch.shows) ?? this._sheets.find((s) => s.id === batch.sheetId);
     // Its turn came while the user types or answers a dialog on another sheet: it stays recorded
-    if (this._served && (this._served.typing || this._dialogOpen)) return false;
+    if (this._served && (this._served.typing || this._dialogs.isOpen)) return false;
     return !!state && this._activateSheet(state, source);
   }
 
@@ -4268,20 +4273,20 @@ export class Y11nSpreadsheet extends LitElement {
     if (this._sheets.length === 1) return false;
     if (this._served) {
       // An edit elsewhere stays open; one on this sheet has nowhere to go
-      const { typing, own } = this._served;
-      if (typing?.sheet === state.uid) {
-        this._loseEdit(this._cancelled(typing.key, own ? this._t('sheetDeleted', { name: state.name }) : this._tc('sheetDeleted', { who: this._who(author), sheet: state.name })));
-      }
+      const { typing } = this._served;
+      if (typing?.sheet === state.uid) this._loseEdit(this._cancelled(typing.key, this._happened({ type: 'removeSheet', sheet: state.uid })));
     } else {
       if (this._pasteInProgress) return false;
       this._syncPendingData();
       this._endEditForSheetChange();
     }
     const index = this._sheets.indexOf(state);
+    this._followPlaces({ type: 'removeSheet', sheet: state.uid });
     if (state.id === this._activeSheetId) {
+      if (this._served && this._dialogs.isOpen && !this._names.isOpen) this._dialogs.lose(this._happened({ type: 'removeSheet', sheet: state.uid }));
       const next = this._sheets[index + 1] ?? this._sheets[index - 1];
       if (source === 'remote') {
-        this._closeDialogs({ names: false, objects: 'held' });
+        this._dialogs.closeAll({ names: false, objects: 'held' });
         this._switchSheetView(next, 'remote');
         this._announceRemote(this._tc('shownSheetDeleted', { who: this._who(author), sheet: state.name, next: next.name }));
       } else if (!this._activateSheet(next, source)) return false;
@@ -4316,6 +4321,7 @@ export class Y11nSpreadsheet extends LitElement {
     state.name = newName;
 
     this._rewriteStoredFormulas((formula) => renameSheetInFormula(formula, oldName, newName));
+    this._followPlaces({ type: 'renameSheet', sheet: state.uid, from: oldName, name: newName });
     for (const batch of [...this._undoStack, ...this._redoStack]) {
       for (const moved of batch.structure?.names ?? []) {
         if (moved.sheet === oldName) moved.sheet = newName;
@@ -4612,7 +4618,8 @@ export class Y11nSpreadsheet extends LitElement {
       announce: (text) => void (grid._modeAnnouncement = text),
       requestUpdate: () => grid.requestUpdate(),
       focusCell: () => void grid.updateComplete.then(() => grid._focusActiveCell()),
-      returnFocus: () => grid._returnFocus(),
+      returnFocus: () => grid._dialogs.returnFocus(),
+      hold: (range) => grid._dialogs.hold(range),
       popupStyle: (cell) => grid._popupStyle(cell),
       get readOnly() {
         return grid.readOnly;
@@ -4645,10 +4652,12 @@ export class Y11nSpreadsheet extends LitElement {
       sortByColumn: ({ range }, col, direction) =>
         void grid._sortRange({ range, keys: [{ col, direction }], hasHeader: true }, 'user'),
 
-      // Choice picker
-      get structureRevision() {
-        return grid._structureRevision;
+      get target() {
+        return grid._selection.range;
       },
+
+      // Choice picker
+      choiceRule: (key) => grid._input.choicesAt(parseKey(key))?.rule,
       canChoose: (key, rule) =>
         !grid.readOnly &&
         !grid._isEditing &&
@@ -4754,10 +4763,6 @@ export class Y11nSpreadsheet extends LitElement {
   private _announcement = '';
   /** The active cell and the one before it, for what is said on entering and leaving a table */
   private _spoken: { at: string; cell: CellCoord; from: CellCoord | null } = { at: '', cell: { row: 0, col: 0 }, from: null };
-
-  /** The dialog or menu of a feature that is open */
-  @state() private _objectDialog: HostDialog | null = null;
-  private _objectDialogCleanup: (() => void) | null = null;
 
   private _createHost(): ObjectsHost {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -4872,8 +4877,9 @@ export class Y11nSpreadsheet extends LitElement {
         grid._modeAnnouncement = text;
       },
       announceRemote: (text) => grid._announceRemote(text),
-      openDialog: (dialog) => grid._openObjectDialog(dialog),
-      closeDialog: (focus = true) => grid._closeObjectDialog(focus),
+      hold: (range, options) => grid._dialogs.hold(range, options),
+      openDialog: (dialog) => grid._dialogs.open(dialog),
+      closeDialog: (focus = true) => grid._dialogs.close(focus),
       requestUpdate: () => grid.requestUpdate(),
     };
   }
@@ -4975,80 +4981,46 @@ export class Y11nSpreadsheet extends LitElement {
     if (!this._runCommand({ ...step, source: 'user', vetted, done: next })) next();
   }
 
-  private get _dialogOpen(): boolean {
-    return !!this._objectDialog || [this._filterMenu, this._pasteSpecial, this._cfManager, this._valuesCard, this._names, this._choicePicker].some((part) => part.isOpen);
-  }
+  private readonly _dialogs = new GridDialogs(
+    this._createDialogsHost(),
+    [this._filterMenu, this._pasteSpecial, this._cfManager, this._valuesCard, this._names, this._choicePicker],
+    this._names
+  );
 
-  /** Close every popup and dialog. A feature's own keeps the focus from getting lost with `'held'` (see `_closeObjectDialog()`). */
-  private _closeDialogs({ names = true, objects = false }: { names?: boolean; objects?: false | 'held' } = {}): void {
-    for (const part of [this._filterMenu, this._pasteSpecial, this._cfManager, this._valuesCard]) part.close(false);
-    if (names) this._names.close(false);
-    this._closeObjectDialog(objects);
-  }
-
-  /** Open a feature's dialog or menu in place of any other, once its element is loaded. */
-  private async _openObjectDialog(dialog: HostDialog): Promise<boolean> {
-    this._syncPendingData();
-    if (this._isEditing && !this._validation.asking) this._commitEdit();
-    this._closeDialogs();
-    const opener = this._focusedOutside() ?? this._returningTo;
-    const waiting = setTimeout(() => (this._modeAnnouncement = this._t('dialogLoading')), 500);
-    try {
-      await dialog.load();
-    } catch {
-      this._modeAnnouncement = this._t('dialogFailed');
-      return false;
-    } finally {
-      clearTimeout(waiting);
-    }
-    if (!this.isConnected) return false;
-    this._dialogOpener = opener;
-    this._objectDialog = dialog;
-    const find = () => this.renderRoot.querySelector<LitElement & { focusInitial(): void }>(dialog.selector);
-    const onPointerDown = (e: PointerEvent) => {
-      const el = find();
-      if (!el || !e.composedPath().includes(el)) this._closeObjectDialog(false);
+  private _createDialogsHost(): DialogsHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
+    return {
+      get root() { return grid.shadowRoot; },
+      get updateComplete() { return grid.updateComplete; },
+      get connected() { return grid.isConnected; },
+      get l10n() { return grid._l10n; },
+      get sheet() { return grid._activeState.uid; },
+      menuPlace: () => grid._popupStyle(grid._selection.activeCell),
+      get focusedOutside() { return grid._focusedOutside(); },
+      get focusOnCells() { return grid._gridHasFocus(); },
+      get lostEdit() { return grid._lostEdit; },
+      finishEdit() {
+        grid._syncPendingData();
+        if (grid._isEditing && !grid._validation.asking) grid._commitEdit();
+      },
+      focusCells: () => void (grid._isEditing || grid._focusActiveCell()),
+      announce(text) {
+        grid._modeAnnouncement = text;
+        if (grid._served && text) grid._served.ended = text;
+      },
+      requestUpdate: () => grid.requestUpdate(),
     };
-    document.addEventListener('pointerdown', onPointerDown);
-    this._objectDialogCleanup = () => document.removeEventListener('pointerdown', onPointerDown);
-    this._modeAnnouncement = '';
-    await this.updateComplete;
-    await find()?.updateComplete;
-    find()?.focusInitial();
-    return true;
   }
 
-  /** Close it. The focus goes back to where it came from: always, never, or only when it is in the dialog, so it is not lost. */
-  private _closeObjectDialog(focus: boolean | 'held'): void {
-    this._objectDialogCleanup?.();
-    this._objectDialogCleanup = null;
-    if (!this._objectDialog) return;
-    const { selector, closed } = this._objectDialog;
-    const held = this.shadowRoot?.activeElement?.matches(selector) ?? false;
-    this._objectDialog = null;
-    closed?.();
-    if (focus === true || (focus === 'held' && held)) this._returnFocus();
+  /** Rows, columns, sheets or their content moved: so does what is open for them. */
+  private _followPlaces(change: PlaceChange): void {
+    this._dialogs.move(change, () => this._happened(change));
+    this._dialogs.follow(this._movedText(change));
   }
 
-  private _openMenu(label: string, sections: CellMenu, place = this._popupStyle(this._selection.activeCell)): boolean {
-    if (sections.length === 0) return false;
-    const { top, left } = place;
-    void this._openObjectDialog({
-      selector: 'y11n-menu',
-      load: () => import('./components/y11n-menu.js'),
-      render: () => html`<y11n-menu
-        style=${inlineStyle({ top, left })}
-        .l10n=${this._l10n}
-        .label=${label}
-        .sections=${sections}
-        @menu-select=${(e: CustomEvent<{ id: string }>) => {
-          this._closeObjectDialog(true);
-          sections.flatMap(({ items }) => items).find((entry) => entry.id === e.detail.id)?.run();
-        }}
-        @dialog-close=${() => this._closeObjectDialog(true)}
-      ></y11n-menu>`,
-    });
-    return true;
+  private _movedText(change: PlaceChange): MoveText | null {
+    return movedText(change, this._activeState.name, (id) => this._sheets.find((s) => s.uid === id)?.name, this._loc);
   }
 
   /** The commands for a cell and what is selected; none with `cell-menu="objects"` on a cell that is part of nothing. */
@@ -5097,11 +5069,11 @@ export class Y11nSpreadsheet extends LitElement {
       if (event !== e) return;
       window.removeEventListener('contextmenu', decide);
       if (e.defaultPrevented) return;
-      const { label, sections } = this._cellMenuAt(cell);
+      const about = this._dialogs.hold({ start: cell, end: cell });
       const shell = this._grid?.parentElement?.getBoundingClientRect();
       // Without a place in it: from the keyboard
       const place = shell && (e.clientX || e.clientY) ? { left: `${e.clientX - shell.left}px`, top: `${e.clientY - shell.top}px` } : undefined;
-      if (this._openMenu(label, sections, place)) e.preventDefault();
+      if (this._dialogs.openMenu(() => this._cellMenuAt(about.cell), about, place)) e.preventDefault();
     };
     window.addEventListener('contextmenu', decide);
     setTimeout(() => window.removeEventListener('contextmenu', decide));
@@ -5112,7 +5084,7 @@ export class Y11nSpreadsheet extends LitElement {
    * pivot table, a chart, sparklines.
    */
   openInsertMenu(): boolean {
-    return this._readyForCommand() && this._openMenu(this._t('insertMenu'), oneSection(this._extensions.insert()));
+    return this._readyForCommand() && this._dialogs.openMenu(() => ({ label: this._t('insertMenu'), sections: oneSection(this._extensions.insert()) }));
   }
 
   /**
@@ -5123,9 +5095,10 @@ export class Y11nSpreadsheet extends LitElement {
    */
   openDataMenu(section?: DataMenuSection): boolean {
     if (!this._readyForCommand()) return false;
-    const entries = this._extensions.data();
-    if (section === undefined) return this._openMenu(this._t('dataMenu'), oneSection(entries));
-    return this._openMenu(this._l10n.t(this._l10n.strings.whatif.menu), oneSection(entries.filter((entry) => entry.section === section)));
+    return this._dialogs.openMenu(() => ({
+      label: section === undefined ? this._t('dataMenu') : this._l10n.t(this._l10n.strings.whatif.menu),
+      sections: oneSection(this._extensions.data().filter((entry) => section === undefined || entry.section === section)),
+    }));
   }
 
   /**
@@ -5672,9 +5645,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   async openPasteSpecial(): Promise<boolean> {
     if (this.readOnly || !this._readyForCommand()) return false;
-    this._filterMenu.close(false);
-    this._cfManager.close(false);
-    this._dialogOpener = this._focusedOutside();
+    this._dialogs.begin();
     await this._pasteSpecial.open();
     return true;
   }
@@ -6367,9 +6338,7 @@ export class Y11nSpreadsheet extends LitElement {
   async openConditionalFormatManager(): Promise<boolean> {
     this._syncPendingData();
     if (this._isEditing) this._commitEdit();
-    this._filterMenu.close(false);
-    this._pasteSpecial.close(false);
-    this._dialogOpener = this._focusedOutside();
+    this._dialogs.begin();
     await this._cfManager.open();
     return true;
   }
@@ -6960,21 +6929,6 @@ export class Y11nSpreadsheet extends LitElement {
     if (this._served || this._isEditing) return;
     this.updateComplete.then(() => {
       if (!this._focusLeaving && !this._focusedOutside()) this._focusActiveCell();
-    });
-  }
-
-  /**
-   * After a dialog closes: focus what opened it, if that was outside the grid
-   * (a toolbar button), otherwise the active cell.
-   */
-  private _returnFocus(): void {
-    const opener = this._dialogOpener;
-    this._dialogOpener = null;
-    this._returningTo = opener;
-    this.updateComplete.then(() => {
-      this._returningTo = null;
-      if (opener?.isConnected) opener.focus();
-      else this._focusActiveCell();
     });
   }
 
@@ -7823,7 +7777,6 @@ export class Y11nSpreadsheet extends LitElement {
     const filtersBefore = state.filters;
     if (batch.filter) {
       this._setSheetFilters(state, batch.filter[side]);
-      if (shown && this._filterMenu) this._filterMenu.close(false);
     }
     if (batch.conditional) {
       this._setSheetRules(state, side === 'after' ? batch.conditional.after : batch.conditional.before);
@@ -7869,8 +7822,10 @@ export class Y11nSpreadsheet extends LitElement {
     this._recalcAll();
     const op: StructureOperation = { type: 'structure', sheet: state.uid, ...applied };
     this._moveOpenText(op);
-    if (this._served?.follow || !shown) this._followStructure(state, selection, applied, rowsWere, colsWere);
+    this._dialogs.move(op, () => this._happened(op));
+    if (this._served?.follow || !shown || this._dialogs.isOpen) this._followStructure(state, selection, applied, rowsWere, colsWere);
     else this._restoreSelection(side === 'after' ? batch.selectionAfter : batch.selectionBefore);
+    this._dialogs.follow(this._movedText(op));
     if (workbookBefore) {
       this._emitStructural(workbookBefore, op, source);
     }
@@ -8130,6 +8085,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     const op: SortOperation = { type: 'sort', sheet: state.uid, range: JSON.parse(JSON.stringify(range)), keys: keys.map((k) => ({ ...k })), hasHeader, targets: [...targets], order: [...rows] };
     this._moveOpenText(op);
+    this._followPlaces(op);
     if (workbookBefore) this._emitStructural(workbookBefore, op, source);
     if (!shown) {
       this.requestUpdate();
@@ -8475,7 +8431,7 @@ export class Y11nSpreadsheet extends LitElement {
     e.preventDefault();
     e.stopPropagation();
     const key = (e.currentTarget as HTMLElement).closest<HTMLElement>('.ls-cell')!.dataset.key!;
-    if (this._choicePicker.state?.key === key) {
+    if (this._choicePicker.key === key) {
       this._choicePicker.close(true);
       return;
     }
@@ -8511,7 +8467,7 @@ export class Y11nSpreadsheet extends LitElement {
     e.preventDefault();
     e.stopPropagation();
     const key = cellEl.dataset.key!;
-    if (this._valuesCard.state?.key === key) {
+    if (this._valuesCard.key === key) {
       this.closeCellValues(true);
       return;
     }
@@ -11405,7 +11361,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _dispatchSelectionChange(): void {
     this._statusNote = '';
-    if (this._valuesCard.state?.key !== this._getActiveCellKey()) this._valuesCard.close(false);
+    if (this._valuesCard.key !== this._getActiveCellKey()) this._valuesCard.close(false);
     const detail: SelectionChangeDetail = { range: this._selection.range };
     this.dispatchEvent(
       new CustomEvent('selection-change', { detail, bubbles: true, composed: true })
@@ -11645,7 +11601,7 @@ export class Y11nSpreadsheet extends LitElement {
           ${this._valuesCard.render()} ${this._choicePicker.render()}
           ${this._names.render(this._handleNameSave)} ${this._cfManager.render()}
 
-          ${this._objectDialog?.render() ?? nothing}
+          ${this._dialogs.render()}
 
           <div
             class="ls-grid ${this._rowsSnap ? '' : 'free-scroll'}"
@@ -11691,7 +11647,7 @@ export class Y11nSpreadsheet extends LitElement {
         ${this.hideStatusBar ? nothing : this._renderStatusBar()}
 
         <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-          ${this._objectDialog || this._extensions.holdsFocus() ? this._announcement : (this._announcement = this._getAnnouncement(activeCell))}
+          ${this._dialogs.shown || this._extensions.holdsFocus() ? this._announcement : (this._announcement = this._getAnnouncement(activeCell))}
         </div>
         <div class="sr-only" role="log" aria-live="assertive" aria-atomic="true">
           ${keyed(this._contextRequest, this._modeAnnouncement)}
@@ -11863,7 +11819,7 @@ export class Y11nSpreadsheet extends LitElement {
     const hint = writable ? this._validationHint(at, choice) : '';
     const hasPopup = filterHeader || !!array || choice;
     const expanded = (filterHeader && this._filterMenu.isOpenFor(filter, c)) ||
-      this._valuesCard.state?.key === key || this._choicePicker.state?.key === key;
+      this._valuesCard.key === key || this._choicePicker.key === key;
     const presence = this._presenceAt(key);
     if (added?.style) for (const [name, value] of Object.entries(added.style)) styles[name] ??= value;
 

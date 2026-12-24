@@ -66,6 +66,8 @@ export interface CommentStrings {
   goneMeanwhile: Message;
   deletedMeanwhile: Message;
   keptDraft: Message;
+  /** `reason`: "Ana deleted row 3" */
+  draftLost: Message;
   /** A co-editor's, on the active cell */
   arrived: Message;
   /** For undo and redo */
@@ -146,6 +148,7 @@ export const commentsEn: CommentStrings = {
   goneMeanwhile: 'The comment was deleted meanwhile. Your text is in the field below',
   deletedMeanwhile: 'Someone deleted a comment here',
   keptDraft: 'Your unsent comment on {ref} is kept',
+  draftLost: 'Your unsent comment on {ref} is lost: {reason}',
   arrived: '{name} commented on {ref}: {text}',
   named: 'comment on {ref}',
 
@@ -224,6 +227,7 @@ export const commentsTr: CommentStrings = {
   goneMeanwhile: 'Yorum bu arada silindi. Metniniz aşağıdaki alanda',
   deletedMeanwhile: 'Buradaki bir yorum başkası tarafından silindi',
   keptDraft: '{ref} hücresi için gönderilmemiş yorumunuz saklandı',
+  draftLost: '{ref} hücresi için gönderilmemiş yorumunuz kayboldu: {reason}',
   arrived: '{name}, {ref} hücresine yorum yazdı: {text}',
   named: '{ref} hücresindeki yorum',
 

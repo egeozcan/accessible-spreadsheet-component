@@ -409,8 +409,10 @@ export class SlicersExtension implements GridExtension {
   private _create(chosen: ReturnType<SlicersExtension['_sources']>[number], fields: readonly string[]): FormProblem | null {
     if (fields.length === 0) return { field: 'slicer-fields', text: this._t('fieldsProblem') };
     const sheet = this._sheet;
+    // Where it is now
+    const { sheet: on, range } = this._sources().find(({ source }) => jsonEqual(source, chosen.source)) ?? chosen;
     if (sheet.objects().slicers.length + fields.length > SLICERS.limit) return { text: this._t('tooMany') };
-    let anchor = this._layer.freePlace(this._placeFor(sheet, chosen.sheet === sheet.id ? chosen.range : null));
+    let anchor = this._layer.freePlace(this._placeFor(sheet, on === sheet.id ? range : null));
     const slicers = fields.map((field, i): SheetSlicer => {
       if (i > 0) anchor = this._beside(sheet, anchor);
       return { id: this._host.newId(), source: chosen.source, field: chosen.from.formula(field), anchor, columns: 1, sort: 'ascending' };

@@ -56,6 +56,7 @@ export class FormatExtension implements GridExtension {
       if (done?.locked === 0) this._host.announce(l10n.t(l10n.strings.format.applied, { count: done.count }));
     };
     return this._host.openDialog({
+      about: this._host.hold(this._host.selection.range),
       selector: 'y11n-format-dialog',
       load: () => import('../../components/y11n-format-dialog.js'),
       render: () => html`<y11n-format-dialog

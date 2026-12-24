@@ -19,6 +19,7 @@ import {
   PIVOT_TOTALS,
   isShare,
 } from '../pivot/model.js';
+import type { MoveText } from './follow.js';
 import { ModalDialog } from './modal.js';
 
 /** A pivot table as it is being filled in, and the detail of `pivot-save`. */
@@ -166,6 +167,15 @@ export class Y11nPivotDialog extends ModalDialog {
     const target = this.renderRoot.querySelector<HTMLElement>(this._focusNext);
     this._focusNext = null;
     target?.focus();
+  }
+
+  protected readonly _readsLate = true;
+
+  protected _follow(move: MoveText): void {
+    const { cell, model } = this._draft;
+    this._draft = { ...this._draft, cell: move(cell, 'cells') };
+    const source = move(model.source, 'cells');
+    if (source !== model.source) this._readSource(source);
   }
 
   private _readSource(text: string): void {

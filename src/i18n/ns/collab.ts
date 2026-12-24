@@ -38,6 +38,10 @@ export interface CollabStrings {
   keysIgnored: Message;
   /** Why an edit ended (`editCancelled`): the whole workbook was replaced */
   workbookReloaded: Message;
+  /** A dialog, menu or popup closed because its cells were deleted (`reason`: "Ana deleted row 5") */
+  dialogClosed: Message;
+  /** `reason` when what a popup showed was taken away: a table with its filter, the values of a cell */
+  contentGone: Message;
 
   // ─── Undo and redo while others edit ───
   /** Undo found every cell of the change changed since by `{who}` */
@@ -103,6 +107,8 @@ export const collabEn: CollabStrings = {
   editCancelled: 'Edit of {ref} cancelled: {reason}',
   keysIgnored: '{message}. What you type is ignored until you press an arrow key, Enter, F2 or Escape',
   workbookReloaded: 'the workbook was reloaded',
+  dialogClosed: 'What was open has closed: {reason}',
+  contentGone: 'what it showed is gone',
 
   nothingUndoneBy: 'Nothing undone: {who} changed those cells since',
   nothingUndone: 'Nothing undone: those cells changed since',
@@ -182,6 +188,8 @@ export const collabTr: CollabStrings = {
   editCancelled: '{ref} hücresindeki düzenleme iptal edildi: {reason}',
   keysIgnored: '{message}. Bir ok tuşuna, Enter, F2 veya Escape tuşuna basana kadar yazdıklarınız yok sayılır',
   workbookReloaded: 'çalışma kitabı yeniden yüklendi',
+  dialogClosed: 'Açık olan pencere kapandı: {reason}',
+  contentGone: 'gösterdiği içerik artık yok',
 
   nothingUndoneBy: 'Hiçbir şey geri alınmadı: {who} bu hücreleri sonradan değiştirdi',
   nothingUndone: 'Hiçbir şey geri alınmadı: bu hücreler sonradan değişti',

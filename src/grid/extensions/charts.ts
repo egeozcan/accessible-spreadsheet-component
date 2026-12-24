@@ -567,6 +567,8 @@ export class ChartsExtension implements GridExtension {
   /** The dialog for the sparklines the active cell is in, or to add some. */
   openSparklineDialog(): Promise<boolean> {
     const existing = this._sparklineAt(this._host.selection.active) ?? null;
+    /** As it is now */
+    const current = () => (existing && findObject(this._sheet.objects().sparklines, existing.id)) ?? null;
     if (!existing && this._host.refuse()) return Promise.resolve(false);
     const start: SparklineDraft = existing
       ? { type: existing.type, markers: existing.markers, color: existing.color, axis: existing.axis, range: rangeToA1(existing.range), source: this._sourceText(existing.source) }
@@ -582,13 +584,14 @@ export class ChartsExtension implements GridExtension {
         .readOnly=${this._host.locked}
         .problem=${problem}
         @sparkline-save=${(e: CustomEvent<SparklineDraft>) => {
-          problem = this._saveSparklines(existing, e.detail);
+          problem = this._saveSparklines(current(), e.detail);
           if (problem) this._host.requestUpdate();
           else this._host.closeDialog();
         }}
         @sparkline-remove=${() => {
           this._host.closeDialog();
-          if (existing) this.removeSparklinesAsUser(existing.range.start);
+          const group = current();
+          if (group) this.removeSparklinesAsUser(group.range.start);
         }}
         @dialog-close=${() => this._host.closeDialog()}
       ></y11n-sparkline-dialog>`,
