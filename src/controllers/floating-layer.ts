@@ -159,6 +159,8 @@ export class FloatingLayer {
   /** The thing the focus is in, or was in last: Alt+Shift+J goes to the one after it */
   private _last: string | null = null;
   private _inside: string | null = null;
+  /** What was drawn last, in order */
+  private _drawn = '';
 
   constructor(
     private readonly _host: LayerHost,
@@ -299,6 +301,7 @@ export class FloatingLayer {
       this._drag = null;
       this._host.focusCells();
     }
+    this._keepFocus(entries);
     if (entries.length === 0) return null;
     for (const kind of new Set(entries.map((e) => e.kind))) void this._load(kind);
     const { viewport, selection } = this._host;
@@ -375,6 +378,23 @@ export class FloatingLayer {
     return this._boxElement(key)?.querySelector<FloatingElement>(kind.tag) ?? null;
   }
 
+  /** An element that is moved in the document loses the focus: when drawing changes the order, give it back. */
+  private _keepFocus(entries: readonly Entry[]): void {
+    const order = entries.map((e) => e.key).join(' ');
+    if (order === this._drawn) return;
+    this._drawn = order;
+    const key = this._inside;
+    const box = key === null ? null : this._boxElement(key);
+    let active = box && ((box.getRootNode() as Document | ShadowRoot).activeElement as HTMLElement | null);
+    if (!active || !box!.contains(active)) return;
+    while (active.shadowRoot?.activeElement) active = active.shadowRoot.activeElement as HTMLElement;
+    const held = active;
+    queueMicrotask(() => {
+      const now = (box!.getRootNode() as Document | ShadowRoot).activeElement;
+      if (held.isConnected && (!now || now === document.body)) held.focus({ preventScroll: true });
+    });
+  }
+
   // ─── Focus and scrolling ──────────────────────────────
 
   /** Put the focus on a thing, loading its element first when it isn't there yet. False when there is none. */
@@ -399,6 +419,16 @@ export class FloatingLayer {
       }
     });
     return true;
+  }
+
+  /** Scroll until a thing the focus is in is in view, after the rows under it moved. */
+  keepInView(name: string, id: string): void {
+    if (this._inside === keyOf({ name }, id)) requestAnimationFrame(() => this._inside && this._boxElement(this._inside) && this._reveal(this._boxElement(this._inside)!));
+  }
+
+  /** Whether the focus is in a thing. */
+  holds(name: string, id: string): boolean {
+    return this._inside === keyOf({ name }, id);
   }
 
   /** The user removes the thing the focus is in: where it goes next is up to the command. */
@@ -546,7 +576,8 @@ export class FloatingLayer {
     const drag = this._drag;
     if (drag?.key !== key) {
       const letter = e.key.toLowerCase();
-      const step = (e.ctrlKey || e.metaKey) && !e.altKey ? (letter === 'y' || (e.shiftKey && letter === 'z') ? 'redo' : letter === 'z' ? 'undo' : null) : null;
+      // In a text field they undo what was typed there
+      const step = (e.ctrlKey || e.metaKey) && !e.altKey && !(e.composedPath()[0] instanceof HTMLInputElement) ? (letter === 'y' || (e.shiftKey && letter === 'z') ? 'redo' : letter === 'z' ? 'undo' : null) : null;
       if (step) this._host.history(step);
       else if (e.key === 'Escape' && !kind.ownsEscape(e.composedPath()[0] as Element)) this._host.focusCells();
       else if (!this.key(e)) return;

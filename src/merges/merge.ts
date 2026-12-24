@@ -136,6 +136,24 @@ export class MergeIndex {
     return this.mergeAt(cell)?.display ?? cell;
   }
 
+  /**
+   * Going through cells: the cell that has what is shown in one, which is
+   * itself, or its merge's anchor where the merge is shown. Null for the
+   * other cells of a merge.
+   */
+  contentAt(cell: CellCoord): CellCoord | null {
+    const merge = this.mergeAt(cell);
+    if (!merge) return cell;
+    const { row, col } = merge.display ?? merge.anchor;
+    return row === cell.row && col === cell.col ? merge.anchor : null;
+  }
+
+  /** The cells a cell is shown over: from the first visible one of its merge to the end of it, or only itself. */
+  spanOf(cell: CellCoord): SelectionRange {
+    const merge = this.mergeAt(cell);
+    return merge?.display ? { start: merge.display, end: merge.range.end } : { start: cell, end: cell };
+  }
+
   /** Whether another cell is shown over a cell. */
   isCovered(cell: CellCoord): boolean {
     const display = this.mergeAt(cell)?.display;
@@ -175,6 +193,9 @@ export class MergeIndex {
     return merge !== null && sameRange(merge.range, range);
   }
 }
+
+/** For a sheet without merged cells. */
+export const NO_MERGES = new MergeIndex([], { rows: 1, cols: 1 });
 
 /**
  * What keeps the rows of a range from being sorted: a merge over several

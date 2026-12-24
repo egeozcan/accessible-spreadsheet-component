@@ -46,7 +46,9 @@ test.describe('Clipboard Operations', () => {
 
     await spreadsheet.waitForCellText(10, 3, 'Right');
     expect(await spreadsheet.getCellText(10, 1)).toBe('Title');
-    expect(await spreadsheet.getCellText(10, 2)).toBe('');
+    // The cells are merged here too: the one under the title is not there
+    await expect(spreadsheet.cell(10, 1)).toHaveAttribute('aria-colspan', '2');
+    await expect(spreadsheet.cell(10, 2)).toHaveCount(0);
     expect(await spreadsheet.getCellText(11, 3)).toBe('4');
   });
 

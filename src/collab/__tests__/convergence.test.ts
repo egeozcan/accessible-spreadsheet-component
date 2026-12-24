@@ -2,7 +2,7 @@
 /**
  * Convergence: three grids co-editing through CollabSession and the memory
  * sequencer, under seeded random interleavings of local edits, formats,
- * widths, heights, hidden lines, borders, filters, row/column changes, sorts, sheet changes, undo and redo, partial
+ * widths, heights, hidden lines, borders, merged cells, filters, row/column changes, sorts, sheet changes, undo and redo, partial
  * deliveries, server processing and forced refusals. At quiescence every
  * grid stores the same workbook (filters and protection are each reader's
  * own and left out), and it is the server's log replayed on the initial
@@ -112,6 +112,8 @@ type Command =
   | { t: 'unhide'; c: number; axis: 'row' | 'col'; line: number }
   | { t: 'defaults'; c: number; size: number | null }
   | { t: 'borders'; c: number; row: number; col: number; on: boolean }
+  | { t: 'merge'; c: number; row: number; col: number; rows: number; cols: number; across: boolean }
+  | { t: 'unmerge'; c: number; row: number; col: number }
   | { t: 'filterTable'; c: number; value: string | null }
   | { t: 'resync'; c: number };
 
@@ -123,6 +125,8 @@ const command: fc.Arbitrary<Command> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ t: fc.constant('rows' as const), c: client, kind: fc.constantFrom('insert' as const, 'delete' as const), row: fc.integer({ min: 0, max: 8 }) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('cols' as const), c: client, kind: fc.constantFrom('insert' as const, 'delete' as const), col: fc.integer({ min: 0, max: 3 }) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('sort' as const), c: client, descending: fc.boolean() }) },
+  { weight: 3, arbitrary: fc.record({ t: fc.constant('merge' as const), c: client, row: fc.integer({ min: 0, max: 6 }), col: fc.integer({ min: 0, max: 3 }), rows: fc.integer({ min: 0, max: 2 }), cols: fc.integer({ min: 0, max: 2 }), across: fc.boolean() }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('unmerge' as const), c: client, row: fc.integer({ min: 0, max: 8 }), col: fc.integer({ min: 0, max: 3 }) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('addSheet' as const), c: client }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('renameSheet' as const), c: client, name: fc.constantFrom('Ref', 'Notes', 'Other') }) },
   { weight: 3, arbitrary: fc.record({ t: fc.constant('undo' as const), c: client }) },
@@ -210,6 +214,17 @@ async function run(w: World, cmd: Command): Promise<void> {
     case 'sort':
       select(g, 1, 0, Math.min(6, rows - 1), Math.min(2, cols - 1));
       g.sortSelection(cmd.descending ? 'descending' : 'ascending');
+      break;
+    case 'merge':
+      try {
+        g.mergeCells({ start: { row: cmd.row, col: cmd.col }, end: { row: cmd.row + cmd.rows, col: cmd.col + cmd.cols } }, { across: cmd.across, center: true });
+      } catch (e) {
+        // A single cell, a table in the way, or not on the sheet any more
+        if (!(e instanceof RangeError)) throw e;
+      }
+      break;
+    case 'unmerge':
+      if (cmd.row < rows && cmd.col < cols) g.unmergeCells({ start: { row: cmd.row, col: cmd.col }, end: { row: cmd.row, col: cmd.col } });
       break;
     case 'addSheet':
       inner(g)._handleSheetAdd();

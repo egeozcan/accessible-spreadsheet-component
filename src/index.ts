@@ -4,6 +4,7 @@ export { CSVOverflowError, Y11nSpreadsheet } from './y11n-spreadsheet.js';
 export type { Y11nChart, ChartAction, ChartPointDetail } from './components/y11n-chart.js';
 export type { PivotInfo } from './grid/extensions/pivots.js';
 export type { CommentOptions } from './grid/extensions/comments.js';
+export type { MergeKind } from './grid/extensions/merges.js';
 export type { CommentAuthor } from './comments/words.js';
 export type { CommentDrafts, Y11nCommentCard } from './components/y11n-comment-card.js';
 export type { CommentGroup, Y11nCommentsDialog } from './components/y11n-comments-dialog.js';
@@ -80,6 +81,8 @@ export type {
   TablesStrings,
   PivotStrings,
   ChartsStrings,
+  MergesStrings,
+  SlicersStrings,
   WhatIfStrings,
   CommentStrings,
   FormatStrings,

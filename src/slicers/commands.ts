@@ -5,20 +5,26 @@ import type { Command, WorkbookView } from '../objects/command.js';
 import { followObject } from '../objects/follow.js';
 import { SLICERS } from './slicer.js';
 
-export function addSlicer(view: WorkbookView, sheetId: string, slicer: SheetSlicer): Command {
+/** Add slicers as one step: as many as were chosen in the dialog. */
+export function addSlicers(view: WorkbookView, sheetId: string, slicers: readonly SheetSlicer[]): Command {
   return {
     sheet: sheetId,
     plan(current) {
       const sheet = current.sheet(sheetId);
       const list = sheet?.objects().slicers ?? [];
-      if (!sheet || (list.length >= SLICERS.limit && !findObject(list, slicer.id))) return null;
-      return [{ type: 'setObject', sheet: sheetId, list: 'slicers', object: SLICERS.fit(slicer, sheet.rows, sheet.cols)! }];
+      const added = slicers.filter(({ id }) => !findObject(list, id)).length;
+      if (!sheet || slicers.length === 0 || list.length + added > SLICERS.limit) return null;
+      return slicers.map((slicer) => ({ type: 'setObject', sheet: sheetId, list: 'slicers', object: SLICERS.fit(slicer, sheet.rows, sheet.cols)! }));
     },
     follow(sheet, change) {
-      const moved = followObject(SLICERS, slicer, view, sheetId, sheet, change);
-      return moved && addSlicer(view, sheetId, moved);
+      const moved = slicers.flatMap((slicer) => followObject(SLICERS, slicer, view, sheetId, sheet, change) ?? []);
+      return moved.length > 0 ? addSlicers(view, sheetId, moved) : null;
     },
   };
+}
+
+export function addSlicer(view: WorkbookView, sheetId: string, slicer: SheetSlicer): Command {
+  return addSlicers(view, sheetId, [slicer]);
 }
 
 /** Change a slicer as it is when the command is made, so that only what `change` touches is replaced. */

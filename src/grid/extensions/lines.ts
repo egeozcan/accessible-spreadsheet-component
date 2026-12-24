@@ -118,9 +118,10 @@ export class LinesExtension implements GridExtension {
 
   // ─── For the user ─────────────────────────────────────
 
-  /** The selected rows or columns, both ends included. */
+  /** The selected rows or columns, both ends included: all of merged cells. */
   private _selected(axis: Axis): [from: number, to: number] {
-    const { start, end } = this._host.selection.range;
+    const { merges, selection } = this._host;
+    const { start, end } = merges.growRange(selection.range);
     return axis === 'row' ? [start.row, end.row] : [start.col, end.col];
   }
 

@@ -578,6 +578,40 @@ export interface AddChartOptions extends Partial<Omit<SheetChart, 'id' | 'anchor
 /** What `updateChart()` takes. A property that is `undefined` is removed. */
 export type ChartChanges = Omit<AddChartOptions, 'sheet'>;
 
+/** What `addSlicer()` takes: what it filters, and how it is shown. */
+export interface AddSlicerOptions {
+  /** Name or id of the table it filters, on any sheet; or `pivot` */
+  table?: string;
+  /** Name or id of the pivot table it filters */
+  pivot?: string;
+  /** Name of the column */
+  field: string;
+  /** Default: the name of the column */
+  title?: string;
+  /** The cell its top left corner is in. Default: beside what it filters, or below the slicers there */
+  cell?: CellCoord;
+  /** Size in px */
+  width?: number;
+  height?: number;
+  /** How many values are side by side (1) */
+  columns?: number;
+  sort?: SortDirection;
+  /** Name of the sheet it is on. Default: the one shown */
+  sheet?: string;
+}
+
+/** What `updateSlicer()` takes; `title: undefined` gives it the name of its column again. */
+export type SlicerChanges = Partial<Pick<AddSlicerOptions, 'title' | 'cell' | 'width' | 'height' | 'columns' | 'sort'>>;
+
+/** Detail for the cancelable `before-slicer-change`: what the user is about to do to slicers. Choosing values fires `before-filter` or `before-pivot-change`. */
+export interface BeforeSlicerChangeDetail {
+  action: 'create' | 'change' | 'move' | 'remove';
+  /** Name of the sheet */
+  sheet: string;
+  /** Id of the slicer; the first one of several that are created */
+  id: string;
+}
+
 /** What `addSparklines()` takes. */
 export interface AddSparklinesOptions extends Partial<Omit<SheetSparkline, 'id' | 'range' | 'source'>> {
   /** The cells to draw in */
@@ -640,6 +674,28 @@ export interface BeforeCommentChangeDetail {
   text?: string;
 }
 
+/** Detail for the cancelable `before-merge-change`: the user is about to merge cells or to take merged ones apart. */
+export interface BeforeMergeChangeDetail {
+  action: 'merge' | 'unmerge';
+  /** Name of the sheet */
+  sheet: string;
+  range: SelectionRange;
+  /** How many values merging clears; the user was asked when there are any */
+  cleared: number;
+}
+
+/** Merged cells around a cell, from `mergeAt()`. */
+export interface MergedRange {
+  range: SelectionRange;
+  /** The top left cell, which has the value */
+  anchor: CellCoord;
+  /** The first visible cell, which is shown in place of them all; null when they are all hidden */
+  display: CellCoord | null;
+  /** How many visible rows and columns they cover */
+  rows: number;
+  cols: number;
+}
+
 /**
  * Detail for `table-change`, `pivot-change`, `chart-change` (charts and
  * sparklines), `validation-change`, `comment-change` and `scenario-change`: fired when a sheet's list of them
@@ -666,6 +722,8 @@ export interface FilterChangeDetail {
   columns: FilterColumn[];
   /** Rows this filter hides, ascending. Another filter of the sheet, or the user, may hide more */
   hiddenRows: number[];
+  /** Name of the sheet, when it is not the one shown (a slicer filters it from another) */
+  sheet?: string;
   /** Id of the table it filters; left out for a filter on a plain range */
   table?: string;
   /** What triggered the change */

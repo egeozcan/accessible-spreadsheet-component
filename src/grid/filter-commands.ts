@@ -10,10 +10,33 @@ import { findObject, inRange, sameRange } from '../objects/collection.js';
 import { headerAndData, sameTableName } from '../tables/table.js';
 import { type CellCoord, type CellData, type FilterChangeDetail, type FilterTarget, type GridData, type SelectionRange, type SheetTable, cellKey } from '../types.js';
 import { rangeToA1 } from '../utils/conditional-format.js';
-import { type FilterList, filterAt, filterChanges, filterDetail, filterOf, sameFilters, withFilter } from './filters.js';
+import { type FilterList, filterAt, filterChanges, filterDetail, filterOf, hiddenByFilters, sameFilters, withFilter } from './filters.js';
 import type { FilterState } from './state-types.js';
 
+/** Distinct displayed values of cells, and what each shows the reader where that differs. */
+export interface DistinctValues {
+  /** In ascending sort order; `''` is a blank cell */
+  values: string[];
+  labels: ReadonlyMap<string, string>;
+}
+
+/** The filter of one table, on any sheet: what a slicer changes. */
+export interface TableFilter {
+  /** Whether the user can't change it: the sheet is protected */
+  readonly locked: boolean;
+  /** The values of a column, given by its place in the table; `present`: those the other columns' criteria leave rows with */
+  values(column: number): DistinctValues & { present: ReadonlySet<string> };
+  /** The values kept, or null for all */
+  kept(column: number): ReadonlySet<string> | null;
+  /** Data rows no filter of the sheet hides */
+  rowsShown(): number;
+  /** Whether it was changed. What came of it isn't said, only that it couldn't be */
+  keep(column: number, values: ReadonlySet<string> | null, source: 'user' | 'programmatic'): boolean;
+}
+
 export interface FilterHost {
+  /** Name of the sheet when it isn't the one shown */
+  readonly sheet?: string;
   readonly filters: FilterList;
   readonly tables: readonly SheetTable[];
   readonly cells: GridData;
@@ -21,13 +44,17 @@ export interface FilterHost {
   readonly active: CellCoord;
   readonly range: SelectionRange;
   isFilled(row: number, col: number): boolean;
+  /** The distinct values of cells, as they are chosen from */
+  distinct(cells: Iterable<{ key: string; cell: CellData | undefined }>): DistinctValues;
   /** The block of data around a cell, or null when there is none */
   blockAround(cell: CellCoord): SelectionRange | null;
   /** A range up to its last filled cell */
   clipped(range: SelectionRange): SelectionRange | null;
   t(key: keyof GridStrings, params?: MessageParams): string;
   announce(text: string): void;
-  /** Whether the user can't filter this sheet, which has been said */
+  /** Whether the user can't filter this sheet */
+  readonly locked: boolean;
+  /** The same, and says so */
   refuse(): boolean;
   /** Import pending data and end an edit; false while nothing can be changed */
   settle(): boolean;
@@ -117,6 +144,52 @@ export class FilterCommands {
       out.push({ key, cell: cells.get(key) });
     }
     return out;
+  }
+
+  /** A table's filter for a slicer, whether or not the table has one yet. */
+  forTable(id: string): TableFilter | null {
+    const now = (): FilterState | null => {
+      const table = findObject(this._host.tables, id);
+      return table ? (filterOf(this._host.filters, id) ?? { table: id, range: headerAndData(table), criteria: new Map(), hidden: new Set() }) : null;
+    };
+    const filter = now();
+    if (!filter) return null;
+    const { range } = filter;
+    const host = this._host;
+    return {
+      get locked() { return host.locked; },
+      values: (column) => {
+        const col = range.start.col + column;
+        const { cells, rows } = this._host;
+        const all: Array<{ key: string; cell: CellData | undefined }> = [];
+        for (let r = range.start.row + 1; r <= Math.min(range.end.row, rows - 1); r++) all.push({ key: cellKey(r, col), cell: cells.get(cellKey(r, col)) });
+        const found = this._host.distinct(all);
+        const criteria = [...filter.criteria.keys()].some((c) => c !== col);
+        const present = new Set(criteria ? this._host.distinct(this.choices(filter, col)).values : found.values);
+        // Kept, though no cell has it any longer: it is what hides the others
+        const gone = [...(filter.criteria.get(col) ?? [])].filter((value) => !found.values.includes(value));
+        return { ...found, values: [...found.values, ...gone], present };
+      },
+      kept: (column) => filter.criteria.get(range.start.col + column) ?? null,
+      rowsShown: () => {
+        const last = Math.min(range.end.row, this._host.rows - 1);
+        const hidden = hiddenByFilters(this._host.filters) ?? new Set<number>();
+        let shown = 0;
+        for (let r = range.start.row + 1; r <= last; r++) if (!hidden.has(r)) shown++;
+        return shown;
+      },
+      keep: (column, values, source) => {
+        // A cell being edited is part of what is filtered
+        const current = this._host.settle() ? now() : null;
+        if (!current) return false;
+        const criteria = new Map(current.criteria);
+        if (values) criteria.set(range.start.col + column, new Set(values));
+        else criteria.delete(range.start.col + column);
+        const result = this._commit(withFilter(this._host.filters, id, this._evaluated({ ...current, criteria })), source);
+        if (result === 'cancelled') this._host.announce(this._host.t('filterCancelled'));
+        return result === 'applied';
+      },
+    };
   }
 
   // ─── Changing, as code ───
@@ -220,7 +293,7 @@ export class FilterCommands {
       const revision = this._host.revision();
       for (const { table, after } of filterChanges(before, next)) {
         // A listener that changed the grid or a filter: `next` was worked out from stale state
-        if (!this._host.allowed(filterDetail(after, table, source)) || revision !== this._host.revision()) return 'cancelled';
+        if (!this._host.allowed(filterDetail(after, table, source, this._host.sheet)) || revision !== this._host.revision()) return 'cancelled';
       }
     }
     this._host.commit(before, next, source);

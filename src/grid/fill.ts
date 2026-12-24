@@ -5,6 +5,8 @@
  */
 import { numberFormatKind } from '../formats/options.js';
 import type { LocaleDefinition } from '../locale/locale.js';
+import type { MergeIndex } from '../merges/merge.js';
+import { repeatedMerges } from '../merges/writes.js';
 import { type CellData, type SelectionRange, cellKey, coordToRef } from '../types.js';
 import { seriesFor } from '../utils/series.js';
 import type { AxisLayout } from './axis-layout.js';
@@ -21,7 +23,12 @@ export interface FillSheet {
   source(key: string, inSource: (row: number, col: number) => boolean): CellData | undefined;
   /** The number a cell holds as a literal, or null */
   literalNumber(cell: CellData | undefined): number | null;
+  /** The merged cells: those of what is filled from are filled along */
+  merges?: MergeIndex;
 }
+
+/** The cell that has what a cell shows, null for one that a merge covers. */
+const contentAt = ({ merges }: FillSheet, row: number, col: number) => (merges ? merges.contentAt({ row, col }) : { row, col });
 
 export type FillDirection = 'down' | 'right';
 
@@ -29,6 +36,16 @@ const steps = (from: number, to: number) => Array.from({ length: Math.max(0, to 
 const inRange = ({ start, end }: SelectionRange, row: number, col: number) =>
   row >= start.row && row <= end.row && col >= start.col && col <= end.col;
 const copyRange = ({ start, end }: SelectionRange): SelectionRange => ({ start: { ...start }, end: { ...end } });
+
+/** The lines Ctrl+D (Ctrl+R) fills from and to: see `planFill()`. Null when there is nothing to fill from. */
+function linesToFill(sheet: FillSheet, { start, end }: SelectionRange, direction: FillDirection): { source: number; targets: number[] } | null {
+  const down = direction === 'down';
+  const along = down ? sheet.rows.visibleBetween(start.row, end.row) : steps(start.col, end.col);
+  if (along.length === 0) return null;
+  if (along.length > 1) return { source: along[0], targets: along.slice(1) };
+  const before = down ? sheet.rows.next(along[0], -1) : along[0] - 1;
+  return before < 0 ? null : { source: before, targets: along };
+}
 
 /**
  * Fill down (Ctrl+D) or right (Ctrl+R): the first row/column of the range
@@ -38,26 +55,22 @@ const copyRange = ({ start, end }: SelectionRange): SelectionRange => ({ start: 
  */
 export function planFill(sheet: FillSheet, { start, end }: SelectionRange, direction: FillDirection): CellUpdate[] | null {
   const down = direction === 'down';
+  const lines = linesToFill(sheet, { start, end }, direction);
+  if (!lines) return null;
+  const { source, targets } = lines;
   const rows = sheet.rows.visibleBetween(start.row, end.row);
   const cols = steps(start.col, end.col);
-  const along = down ? rows : cols;
-  if (along.length === 0) return null;
-  let source = along[0];
-  let targets = along.slice(1);
-  if (targets.length === 0) {
-    const before = down ? sheet.rows.next(source, -1) : source - 1;
-    if (before < 0) return null;
-    targets = [source];
-    source = before;
-  }
 
   const updates: CellUpdate[] = [];
   for (const target of targets) {
     for (const cross of down ? cols : rows) {
       const keyAt = (p: number) => (down ? cellKey(p, cross) : cellKey(cross, p));
-      const from = sheet.source(keyAt(source), (r, c) =>
+      const at = down ? contentAt(sheet, source, cross) : contentAt(sheet, cross, source);
+      const own = at && sheet.source(cellKey(at.row, at.col), (r, c) =>
         down ? r === source && cols.includes(c) : c === source && rows.includes(r)
       );
+      // A cell under a merge gives its lines on, not a value
+      const from = own ?? (at ? undefined : blanked(sheet.source(keyAt(source), () => false)));
       const offset = target - source;
       updates.push({
         id: keyAt(target),
@@ -67,6 +80,30 @@ export function planFill(sheet: FillSheet, { start, end }: SelectionRange, direc
     }
   }
   return updates;
+}
+
+function blanked(cell: CellData | undefined): CellData | undefined {
+  return cell && { ...cell, rawValue: '' };
+}
+
+/** The merged cells that `planFill()` or, with a `target`, `planAutoFill()` makes where it fills to. */
+export function filledMerges(sheet: FillSheet, range: SelectionRange, direction: FillDirection, target?: SelectionRange): SelectionRange[] {
+  const { merges, rows } = sheet;
+  if (!merges || merges.size === 0) return [];
+  const axis = direction === 'down' ? 'row' : 'col';
+  let source = range;
+  let [from, to]: number[][] = [[], []];
+  if (target) {
+    const lines = ({ start, end }: SelectionRange) => (axis === 'row' ? rows.visibleBetween(start.row, end.row) : steps(start.col, end.col));
+    [from, to] = [lines(range), lines(target)];
+  } else {
+    const lines = linesToFill(sheet, range, direction);
+    if (!lines) return [];
+    [from, to] = [[lines.source], [lines.source, ...lines.targets]];
+    source = { start: { ...range.start, [axis]: lines.source }, end: { ...range.end, [axis]: lines.source } };
+  }
+  const whole = merges.intersecting(source).map((m) => m.range).filter(({ start, end }) => inRange(source, start.row, start.col) && inRange(source, end.row, end.col));
+  return repeatedMerges(whole, from, to, axis);
 }
 
 /**
@@ -162,9 +199,12 @@ export function planAutoFill(sheet: FillSheet, source: SelectionRange, target: S
   const updates: CellUpdate[] = [];
   for (const x of positions(cross, source)) {
     const keyAt = (p: number) => (vertical ? cellKey(p, x) : cellKey(x, p));
-    const line = linePositions.map((p) => sheet.source(keyAt(p), inSource));
-    const series = seriesFor(
-      line.map((cell) => ({
+    const contents = linePositions.map((p) => (vertical ? contentAt(sheet, p, x) : contentAt(sheet, x, p)));
+    const line = contents.map((at, i) => (at ? sheet.source(cellKey(at.row, at.col), inSource) : blanked(sheet.source(keyAt(linePositions[i]), inSource))));
+    // The cells under a merge are not part of a series
+    const items = contents.flatMap((at, i) => (at ? [i] : []));
+    const series = items.length > 0 && seriesFor(
+      items.map((i) => line[i]).map((cell) => ({
         raw: cell?.rawValue ?? '',
         number: sheet.literalNumber(cell),
         isDate: numberFormatKind(cell?.format?.numberFormat) === 'date',
@@ -179,8 +219,10 @@ export function planAutoFill(sheet: FillSheet, source: SelectionRange, target: S
       const from = line[at];
       // Shift references by how far the cell actually moves
       const shift = p - linePositions[at];
-      const value = series
-        ? series(offset)
+      const value = !contents[at]
+        ? ''
+        : series
+        ? series(Math.floor(offset / lineLength) * items.length + items.indexOf(at))
         : shiftFormula(from?.rawValue ?? '', vertical ? shift : 0, vertical ? 0 : shift);
       updates.push({ id: keyAt(p), value, format: from?.format ?? null });
     });

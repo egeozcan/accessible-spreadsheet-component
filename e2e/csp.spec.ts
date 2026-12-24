@@ -113,6 +113,18 @@ test.describe('Strict Content-Security-Policy', () => {
     await page.keyboard.press('Escape');
     await expect(sheet.locator('y11n-format-dialog')).toHaveCount(0);
 
+    // Merged cells, and the question before values are lost
+    const merged = await cell(8, 3).boundingBox();
+    expect(Math.round(merged!.height)).toBe(2 * Math.round((await cell(7, 3).boundingBox())!.height));
+    expect(await cell(8, 3).evaluate((el) => (el as HTMLElement).style.marginBottom)).toMatch(/^-.*px$/);
+    await expect(cell(14, 0).locator('.ls-hides-mark')).toBeAttached();
+    await cell(6, 0).click();
+    await page.keyboard.press('Shift+ArrowRight');
+    await sheet.evaluate((el) => void (el as unknown as { mergeSelection(): unknown }).mergeSelection());
+    await expect(sheet.locator('y11n-merge-dialog [role="alertdialog"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet.locator('y11n-merge-dialog')).toHaveCount(0);
+
     // The rule manager lists the rules with their swatches
     await page.locator('y11n-spreadsheet').evaluate((el) =>
       (el as unknown as { openConditionalFormatManager(): void }).openConditionalFormatManager()
@@ -127,7 +139,7 @@ test.describe('Strict Content-Security-Policy', () => {
     });
     await page.waitForTimeout(200);
 
-    // Tables, pivot tables, charts and sparklines, and their dialogs, which are loaded when they are needed
+    // Tables, pivot tables, charts, sparklines and slicers, and their dialogs, which are loaded when they are needed
     const host = page.locator('y11n-spreadsheet');
     await host.evaluate((el) => {
       const sheet = el as unknown as { closeConditionalFormatManager(): void; activateSheet(name: string): void };
@@ -139,6 +151,8 @@ test.describe('Strict Content-Security-Policy', () => {
     await expect(host.locator('.ls-sparkline')).toHaveCount(4);
     const place = await host.locator('.ls-chart').first().evaluate((el) => (el as HTMLElement).style.width);
     expect(place).toBe('200px');
+    await expect(host.locator('y11n-slicer [role="option"]')).toHaveCount(4);
+    expect(await host.locator('y11n-slicer [role="option"]').nth(1).evaluate((el) => (el as HTMLElement).style.left)).toBe('50%');
     await host.locator('y11n-chart .plot').first().focus();
     await page.keyboard.press('ArrowRight');
     await expect(host.locator('y11n-chart .tip').first()).toBeVisible();
@@ -147,6 +161,7 @@ test.describe('Strict Content-Security-Policy', () => {
       ['openTableDialog', 'y11n-table-dialog'],
       ['openPivotDialog', 'y11n-pivot-dialog'],
       ['openSparklineDialog', 'y11n-sparkline-dialog'],
+      ['openSlicerDialog', 'y11n-slicer-dialog'],
       ['openGoalSeek', 'y11n-goal-seek-dialog'],
       ['openDataTableDialog', 'y11n-data-table-dialog'],
       ['openScenarioManager', 'y11n-scenario-dialog'],

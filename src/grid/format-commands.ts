@@ -11,6 +11,8 @@ import {
   type BorderEdge, type CellCoord, type CellData, type CellFormat, type FormatChangeDetail, type GridData, type NumberFormatOptions,
   type RangeBorderChange, type SelectionRange, cellKey, formatsEqual, parseKey,
 } from '../types.js';
+import { inRange } from '../objects/collection.js';
+import type { MergeIndex } from '../merges/merge.js';
 import type { AxisLayout } from './axis-layout.js';
 import type { CellDelta } from './state-types.js';
 
@@ -20,6 +22,7 @@ export interface FormatHost {
   readonly active: CellCoord;
   readonly rows: AxisLayout;
   readonly cols: AxisLayout;
+  readonly merges: MergeIndex;
   isLocked(key: string): boolean;
   /** Record and apply a change, as the user or as code */
   commit(deltas: CellDelta[], source: 'user' | 'programmatic'): void;
@@ -45,11 +48,13 @@ export class FormatCommands {
     const { cells, range } = this._host;
     const rows = this._visibleRows();
     // More cells than the sheet stores: some have no format, so nothing is shared
-    if (rows.length * (range.end.col - range.start.col + 1) > cells.size) return {};
+    if (rows.length * (range.end.col - range.start.col + 1) - this._coveredCount() > cells.size) return {};
     const formats: CellFormat[] = [];
     for (const row of rows) {
       for (let col = range.start.col; col <= range.end.col; col++) {
-        const format = cells.get(cellKey(row, col))?.format;
+        const id = this._contentKey(row, col);
+        if (id === null) continue;
+        const format = cells.get(id)?.format;
         if (!format) return {};
         formats.push(format);
       }
@@ -58,18 +63,27 @@ export class FormatCommands {
   }
 
   summary(): SelectionFormat {
-    const { cells, range, rows, cols } = this._host;
+    const { cells, range, rows, cols, merges } = this._host;
     const formats = new Set<CellFormat | undefined>();
     const borders: Array<[number, number, NonNullable<CellFormat['borders']>]> = [];
     let selected = 0;
     let unlocked = 0;
     const visit = (row: number, col: number, cell: CellData) => {
       if (cell.format?.borders) borders.push([rows.visibleIndex(row), cols.visibleIndex(col), cell.format.borders]);
-      if (row < range.start.row || row > range.end.row || col < range.start.col || col > range.end.col) return;
+      if (!inRange(range, row, col) || merges.mergeAt({ row, col })) return;
+      count(cell);
+    };
+    const count = (cell: CellData) => {
       selected++;
       formats.add(cell.format);
       if (cell.unlocked) unlocked++;
     };
+    // Merged cells count as one, which is as their anchor
+    for (const { range: merged } of merges.intersecting(range)) {
+      const shown = merges.mergeAt(merged.start)?.display;
+      const anchor = shown && inRange(range, shown.row, shown.col) && cells.get(cellKey(merged.start.row, merged.start.col));
+      if (anchor) count(anchor);
+    }
     const { start, end } = this._visibleRange();
     const area = (end.row - start.row + 1) * (end.col - start.col + 1);
     if (area + 2 * (end.row - start.row + end.col - start.col) > cells.size) {
@@ -88,15 +102,18 @@ export class FormatCommands {
         }
       }
     }
-    if (selected < area) formats.add(undefined);
+    const total = area - this._coveredCount();
+    if (selected < total) formats.add(undefined);
     const { shared, mixed } = summarizeFormats(formats);
+    // Merged cells are one, without lines inside
+    const single = merges.isOneMerge(range);
     return {
       shared: withoutBlanks(shared),
       mixed,
       borders: bordersOfRange({ start, end }, borders),
-      rows: end.row - start.row + 1,
-      cols: end.col - start.col + 1,
-      locked: unlocked === 0 ? true : unlocked === area ? false : 'mixed',
+      rows: single ? 1 : end.row - start.row + 1,
+      cols: single ? 1 : end.col - start.col + 1,
+      locked: unlocked === 0 ? true : unlocked === total ? false : 'mixed',
     };
   }
 
@@ -117,7 +134,8 @@ export class FormatCommands {
     let locked = 0;
     for (const row of this._visibleRows()) {
       for (const col of this._host.cols.visibleBetween(range.start.col, range.end.col)) {
-        const id = cellKey(row, col);
+        const id = this._contentKey(row, col);
+        if (id === null) continue;
         if (this._host.isLocked(id)) locked++;
         else cellIds.push(id);
       }
@@ -156,8 +174,9 @@ export class FormatCommands {
     if (borders) {
       const chosen = new Set(cellIds);
       for (const [key, sides] of this._borderChanges(borders)) {
-        // The cells around the selection have its outer lines too
-        if (chosen.has(key) || !this._host.isLocked(key)) changes.set(key, { ...changes.get(key), borders: sides });
+        // The cells around the selection have its outer lines too, and those a merge covers the lines around it
+        const { row, col } = this._host.merges.anchorOf(parseKey(key));
+        if (chosen.has(key) || !this._host.isLocked(cellKey(row, col))) changes.set(key, { ...changes.get(key), borders: sides });
       }
     }
     const detail: FormatChangeDetail = { cellIds: changes.size > 0 ? [...changes.keys()] : cellIds, format: { ...(format as CellFormat) }, source: 'user' };
@@ -165,6 +184,9 @@ export class FormatCommands {
     if (unlocked !== undefined) detail.unlocked = unlocked;
     if (!this._change(changes, detail)) return null;
     if (unlocked !== undefined) {
+      for (const { range: merged } of this._host.merges.intersecting(range)) {
+        if (rows.isHidden(merged.start.row)) this._host.setUnlocked({ start: merged.start, end: merged.start }, unlocked);
+      }
       for (const [from, to] of runs(rows.visibleBetween(range.start.row, range.end.row))) {
         this._host.setUnlocked({ start: { row: from, col: range.start.col }, end: { row: to, col: range.end.col } }, unlocked);
       }
@@ -224,6 +246,27 @@ export class FormatCommands {
     return rows.visibleBetween(range.start.row, range.end.row);
   }
 
+  /** The key of the cell whose format a cell shows, null for one that a merge covers. */
+  private _contentKey(row: number, col: number): string | null {
+    const { merges } = this._host;
+    const at = merges.size === 0 ? { row, col } : merges.contentAt({ row, col });
+    return at && cellKey(at.row, at.col);
+  }
+
+  /** How many visible cells of the selection are under a merge. */
+  private _coveredCount(): number {
+    const { merges, range, rows, cols } = this._host;
+    let count = 0;
+    for (const { range: merged } of merges.intersecting(range)) {
+      const inside = (axis: AxisLayout, side: 'row' | 'col') =>
+        axis.visibleBetween(Math.max(merged.start[side], range.start[side]), Math.min(merged.end[side], range.end[side])).length;
+      const { row, col } = merges.displayOf(merged.start);
+      const shown = row >= range.start.row && row <= range.end.row && col >= range.start.col && col <= range.end.col;
+      count += inside(rows, 'row') * inside(cols, 'col') - (shown ? 1 : 0);
+    }
+    return count;
+  }
+
   /** The selection counted in visible lines, where hidden ones are not between their neighbours. */
   private _visibleRange(): SelectionRange {
     const { range, rows, cols } = this._host;
@@ -237,12 +280,29 @@ export class FormatCommands {
     return { start: { row: top, col: left }, end: { row: bottom, col: right } };
   }
 
+  /** The sides of a cell that aren't inside a merge, where there are no lines. */
+  private _outside(cell: CellCoord, sides: NonNullable<CellFormatChange['borders']>): NonNullable<CellFormatChange['borders']> {
+    const { rows, cols, merges } = this._host;
+    const range = merges.mergeAt(cell)?.range;
+    if (!range) return sides;
+    const { row, col } = cell;
+    const out = { ...sides };
+    const inside = (axis: AxisLayout, line: number, side: 'row' | 'col') => line >= 0 && line >= range.start[side] && line <= range.end[side] && !axis.isHidden(line);
+    if (inside(rows, rows.next(row, -1), 'row')) delete out.top;
+    if (inside(rows, rows.next(row, 1), 'row')) delete out.bottom;
+    if (inside(cols, cols.next(col, -1), 'col')) delete out.left;
+    if (inside(cols, cols.next(col, 1), 'col')) delete out.right;
+    return out;
+  }
+
   private _borderChanges(borders: RangeBorderChange): Map<string, NonNullable<CellFormatChange['borders']>> {
-    const { rows, cols } = this._host;
+    const { rows, cols, merges } = this._host;
     const out = new Map<string, NonNullable<CellFormatChange['borders']>>();
     for (const [key, sides] of changeRangeBorders(this._visibleRange(), borders, { rows: rows.visibleCount, cols: cols.visibleCount })) {
       const { row, col } = parseKey(key);
-      out.set(cellKey(rows.visibleAt(row), cols.visibleAt(col)), sides);
+      const cell = { row: rows.visibleAt(row), col: cols.visibleAt(col) };
+      const shown = merges.size > 0 ? this._outside(cell, sides) : sides;
+      if (Object.keys(shown).length > 0) out.set(cellKey(cell.row, cell.col), shown);
     }
     return out;
   }

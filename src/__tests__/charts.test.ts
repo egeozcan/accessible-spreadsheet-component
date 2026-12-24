@@ -104,7 +104,7 @@ describe('charts on a sheet', () => {
   it('is reached with Alt+Shift+J, one after the other, and says that there are none', async () => {
     const el = await mount(SALES);
     await press(el, 'J', { altKey: true, shiftKey: true, code: 'KeyJ' });
-    expect(said(el)).toBe('There are no charts on this sheet');
+    expect(said(el)).toBe('There are no charts or slicers on this sheet');
     const lower = el.addChart({ source: 'A1:C4', cell: { row: 9, col: 0 } });
     const upper = el.addChart({ source: 'A1:C4', cell: { row: 1, col: 4 } });
     for (const id of [upper, lower, upper]) {

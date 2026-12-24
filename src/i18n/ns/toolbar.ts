@@ -35,8 +35,15 @@ export interface ToolbarStrings {
   chart: Message;
   /** Adds small charts in cells, or changes those of the active cell */
   sparklines: Message;
-  /** Opens the menu with goal seek, data tables and scenarios */
+  /** Inserts buttons that filter a table */
+  slicer: Message;
+  merge: Message;
+  mergeCenter: Message;
+  mergeCells: Message;
+  mergeAcross: Message;
+  unmerge: Message;
   comments: Message;
+  /** Opens the menu with goal seek, data tables and scenarios */
   whatIf: Message;
   validation: Message;
   groupView: Message;
@@ -168,6 +175,12 @@ export const toolbarEn: ToolbarStrings = {
   pivotTable: 'Pivot table',
   chart: 'Chart',
   sparklines: 'Sparklines',
+  slicer: 'Slicer',
+  merge: 'Merge cells',
+  mergeCenter: 'Merge & center',
+  mergeCells: 'Merge cells',
+  mergeAcross: 'Merge across',
+  unmerge: 'Unmerge cells',
   comments: 'Comments',
   whatIf: 'What-if analysis',
   validation: 'Data validation',
@@ -277,6 +290,12 @@ export const toolbarTr: ToolbarStrings = {
   pivotTable: 'Pivot tablo',
   chart: 'Grafik',
   sparklines: 'Mini grafikler',
+  slicer: 'Dilimleyici',
+  merge: 'Hücreleri birleştir',
+  mergeCenter: 'Birleştir ve ortala',
+  mergeCells: 'Hücreleri birleştir',
+  mergeAcross: 'Satır satır birleştir',
+  unmerge: 'Hücreleri ayır',
   comments: 'Yorumlar',
   whatIf: 'Durum çözümlemesi',
   validation: 'Veri doğrulama',
