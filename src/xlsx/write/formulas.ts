@@ -1,6 +1,7 @@
 /** Formula text of the grid as files have it (`../formulas.ts` says what differs). */
 import { type Token, MAX_FORMULA_LENGTH, formatStruct, functionKey, parseFormula, tokenizeFormula } from '../../engine/parser.js';
 import { type CellCoord, coordToRef } from '../../types.js';
+import { fileSheetPrefix } from '../references.js';
 import { Analysis, Rewriter, isIntersection, words } from '../formulas.js';
 
 /** Functions Excel marks as newer than its file format. */
@@ -26,9 +27,10 @@ export interface WriteNames {
   hasFunction(name: string): boolean;
   isMany(name: string): boolean;
   hasName(name: string): boolean;
-  isTable(name: string): boolean;
-  /** Whether a table has these columns: Excel refuses a file with a formula that names others */
-  hasColumns(table: string, columns: readonly string[]): boolean;
+  /** What a table is called in the file; null when there is none */
+  tableFor(name: string): string | null;
+  /** What a column of a table is called in the file; undefined when it has none: Excel refuses a file with a formula that names it */
+  columnFor(table: string, column: string): string | undefined;
   hasSheet(name: string): boolean;
   /** What a name is called in the file; null when it is the same */
   nameFor(name: string): string | null;
@@ -42,6 +44,22 @@ export type WriteFormula =
 
 /** Error codes there are in every version of Excel. */
 const CLASSIC_ERRORS = words('#DIV/0! #N/A #NAME? #NUM! #REF! #VALUE!');
+/** Characters of a text in a formula: a longer one has to be put together */
+const MAX_LITERAL = 255;
+
+/** A text as a formula has it. */
+export function textLiteral(text: string): string {
+  const parts: string[] = [];
+  for (let at = 0; at < text.length || at === 0; ) {
+    let end = Math.min(text.length, at + MAX_LITERAL);
+    // Two halves of one character stay together
+    if (end < text.length && /[\ud800-\udbff]/.test(text[end - 1])) end--;
+    parts.push(`"${text.slice(at, end).replace(/"/g, '""')}"`);
+    if (end === 0) break;
+    at = end;
+  }
+  return parts.length === 1 ? parts[0] : `(${parts.join('&')})`;
+}
 
 /**
  * A formula of the grid (starting with `=`) as files have it.
@@ -64,6 +82,7 @@ export function writeFormula(formula: string, names: WriteNames, table?: string,
   if (analysis.invalid) return refused('unsupported');
   const own = new Set<string>();
   const out = new Rewriter(body, tokens);
+  let inArray = false;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     const next = tokens[i + 1]?.type;
@@ -80,24 +99,32 @@ export function writeFormula(formula: string, names: WriteNames, table?: string,
       const { value } = token;
       const key = functionKey(value);
       if (analysis.variables.has(i)) out.replaced.set(i, `_xlpm.${value}`);
-      else if (next === 'STRUCT') continue;
-      else if (names.isTable(value)) out.after.set(i, '[]');
+      else if (names.tableFor(value) !== null) {
+        out.replaced.set(i, names.tableFor(value)!);
+        if (next !== 'STRUCT') out.after.set(i, '[]');
+      } else if (next === 'STRUCT') return refused('unsupported');
       else if (names.hasName(value)) out.replaced.set(i, names.nameFor(value) ?? value);
       else if (names.isCustom(key) || OWN.has(key)) own.add(key);
       else if (names.hasFunction(key)) out.replaced.set(i, `_xleta.${key}`);
     } else if (token.type === 'STRUCT') {
       const named = tokens[i - 1]?.type === 'NAME' && tokens[i - 1].end === token.start;
       const of = named ? tokens[i - 1].value : table;
-      const { from, to } = token.struct!;
-      if (of === undefined || !names.hasColumns(of, [from, to].filter((c) => c !== undefined))) return refused('unsupported');
-      out.replaced.set(i, (named ? '' : table!) + fileStruct(token));
+      const as = of === undefined ? null : names.tableFor(of);
+      if (as === null) return refused('unsupported');
+      const [from, to] = [token.struct!.from, token.struct!.to].map((c) => (c === undefined ? undefined : names.columnFor(of!, c)));
+      if ((token.struct!.from !== undefined && from === undefined) || (token.struct!.to !== undefined && to === undefined)) return refused('unsupported');
+      out.replaced.set(i, (named ? '' : as) + fileStruct({ ...token.struct!, from, to }));
     } else if (token.type === 'REF') {
       if (token.ref?.sheet !== undefined && !names.hasSheet(token.ref.sheet)) return refused('unsupported');
-      out.replaced.set(i, body.slice(token.start, token.refStart) + token.value);
+      out.replaced.set(i, (token.ref?.sheet === undefined ? '' : fileSheetPrefix(token.ref.sheet)) + token.value);
       if (next === 'HASH') {
         out.before.set(i, '_xlfn.ANCHORARRAY(');
         out.replaced.set(i + 1, ')');
       }
+    } else if (token.type === 'LBRACE' || token.type === 'RBRACE') inArray = token.type === 'LBRACE';
+    else if (token.type === 'STRING' && token.value.length > MAX_LITERAL) {
+      if (inArray) return refused('unsupported');
+      out.replaced.set(i, textLiteral(token.value));
     } else if (token.type === 'ERROR') {
       if (!CLASSIC_ERRORS.has(token.value)) return refused('unsupported');
       if (next === 'HASH') out.replaced.set(i + 1, '');
@@ -158,9 +185,9 @@ export function fileFunction(name: string): string {
   return FUTURE_SHEET.has(name) ? `_xlfn._xlws.${name}` : FUTURE.has(name) ? `_xlfn.${name}` : name;
 }
 
-function fileStruct({ struct }: Token): string {
-  const { items, from, to } = struct!;
-  if (items.length !== 1 || items[0] !== 'row') return formatStruct(struct!);
+function fileStruct(struct: NonNullable<Token['struct']>): string {
+  const { items, from, to } = struct;
+  if (items.length !== 1 || items[0] !== 'row') return formatStruct(struct);
   if (from === undefined) return '[#This Row]';
   const column = (name: string) => `[${name.replace(/['[\]#@]/g, "'$&")}]`;
   return `[[#This Row],${column(from)}${from === to ? '' : `:${column(to!)}`}]`;

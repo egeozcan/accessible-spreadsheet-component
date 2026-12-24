@@ -42,7 +42,7 @@ const format = fc
 
 const text = fc.oneof(fc.string({ maxLength: 12 }), fc.string({ unit: 'binary', maxLength: 6 }), fc.constantFrom(' a ', 'a\nb', '\ttab', '_x000D_', '<&>"\'', '​', '😀', '+1', '@x', '#N/A!'));
 /** Text as cells store it: nothing that reads as something else, and no formula by accident */
-const literal = text.map((t) => (/^[=\s]*$|^[=+@-]|^\s*[\d.]/.test(t) || /^(true|false)$/i.test(t.trim()) || t.startsWith('#') ? `t${t.replace(/^=/, '')}` : t));
+const literal = text.map((t) => (/^[=\s]*$|^[=+@-]|^\s*[-+]?[\d.]/.test(t) || /^(true|false)$/i.test(t.trim()) || t.startsWith('#') ? `t${t.replace(/^=/, '')}` : t));
 const number = fc.oneof(fc.integer(), fc.double({ noNaN: true, noDefaultInfinity: true })).map((n) => String(Object.is(n, -0) ? 0 : n));
 const formula = fc.constantFrom(
   '=1+2', '=SUM(A1:B5)', '=A1&"x"', '=$B$2*2', "='Sheet 2'!A1", '=IF(A1>1,"a","b")', '=SEQUENCE(2)', '=1/0', '=-A1^2', '=A1:A3', '=COUNTA(A:A)', '=LET(a,1,a+1)', '=IFERROR(A1,"")', '=A1%', '={1;2}', '="0012"', '=NOPE(1)'
@@ -228,11 +228,37 @@ describe('random workbooks', () => {
   it('are the same after writing and reading', async () => {
     await fc.assert(
       fc.asyncProperty(workbook, async (book) => {
-        const { bytes } = await writeXlsx(book);
+        const { bytes } = await writeXlsx(book, { keepDetails: true });
         const { workbook: read } = await readXlsx(bytes);
         expect(read).toEqual(book);
       }),
       run
+    );
+  }, 120_000);
+
+  it('are what every program reads and their ids, unless the host wants more', async () => {
+    await fc.assert(
+      fc.asyncProperty(workbook, async (book) => {
+        const { bytes } = await writeXlsx(book);
+        const { workbook: read } = await readXlsx(bytes);
+        const { workbook: plain } = await readXlsx(await withoutMemo(bytes));
+        expect(read.calcLocale).toBe(book.calcLocale);
+        read.sheets.forEach((s, i) => {
+          const wanted = book.sheets[i];
+          expect([s.id, s.rows, s.cols, s.cells, s.hiddenRows]).toEqual([wanted.id, wanted.rows, wanted.cols, wanted.cells, wanted.hiddenRows]);
+          expect([s.tables, s.filter, s.tableFilters]).toEqual([wanted.tables, wanted.filter, wanted.tableFilters]);
+          expect(meaning(s)).toEqual(meaning(wanted));
+          for (const key of ['charts', 'sparklines', 'conditionalFormats', 'merges', 'validations', 'slicers', 'scenarios'] as const) {
+            // Where something lies goes by the size of the sheet
+            const without = (list: ReadonlyArray<object> = []) => list.map((o) => JSON.stringify({ ...o, id: 0, ...(key === 'slicers' || key === 'charts' ? { anchor: 0 } : {}) }).replace(/"table[-\w]*"/g, '"table"'));
+            expect(without(s[key])).toEqual(without(plain.sheets[i][key]));
+            // Where all of a list is in the file, it is known which is which
+            if (s[key]?.length === wanted[key]?.length) expect(s[key]?.map((o) => o.id)).toEqual(wanted[key]?.map((o) => o.id));
+          }
+          expect(s.comments).toEqual(wanted.comments);
+        });
+      }),
+      { ...run, numRuns: Math.ceil(run.numRuns / 3) }
     );
   }, 120_000);
 

@@ -273,7 +273,7 @@ describe('names of the language', () => {
 
   it('do not get through the part only we write', async () => {
     const { bytes } = await writeXlsx(richWorkbook());
-    const evil = await changed(bytes, (name, text) => (name === 'customXml/item1.xml' ? text.replace(/>\{.*\}</s, '>{"__proto__":{"polluted":1},"calcLocale":{"a":1},"sheets":{"__proto__":{"rows":-1},"Main":{"id":"../x","rows":1e99,"cols":"9","tables":5,"pivots":[null,{"cell":null}],"charts":[1]}}}<') : text));
+    const evil = await changed(bytes, (name, text) => (name === 'customXml/item1.xml' ? text.replace(/>\{.*\}</s, '>{"__proto__":{"polluted":1},"calcLocale":{"a":1},"formats":{"__proto__":{"type":"date"},"0":5,"164":{"type":true,"decimals":1e99}},"tables":[5,{"a":1}],"names":[null,"x",1e9],"sheets":[{"id":"../x","rows":1e99,"cols":"9","pivots":[null,{"cell":null},{"cell":{"row":9,"col":1},"name":5}],"ids":{"charts":["__proto__",1],"merges":"x"},"lists":{"charts":[1]},"comments":[1]},null,{"id":"__proto__","ids":5,"lists":[]}]}<') : text));
     const { workbook } = await readXlsx(evil);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(workbook.sheets[0]).toMatchObject({ id: 'sheet1', name: 'Main' });

@@ -1,6 +1,5 @@
 /** Finds our own part of a file (`../memo.ts`). */
 import { isRecord } from '../../objects/collection.js';
-import { hasOwn } from '../../utils/json.js';
 import { type Memo, type SheetMemo, NAMESPACE } from '../memo.js';
 import type { PackageReader, Relation } from './package.js';
 import { parseXml } from './xml.js';
@@ -14,7 +13,7 @@ export async function readMemo(pkg: PackageReader, relations: Relation[]): Promi
       for (const { target: properties } of await pkg.relations(target)) pkg.mark(properties);
       try {
         const memo: unknown = JSON.parse(parseXml(text).text);
-        if (isRecord(memo) && isRecord(memo.sheets)) return memo as unknown as Memo;
+        if (isRecord(memo) && Array.isArray(memo.sheets)) return memo as unknown as Memo;
       } catch {
         // Changed by someone: as if it weren't there
       }
@@ -25,8 +24,8 @@ export async function readMemo(pkg: PackageReader, relations: Relation[]): Promi
   return null;
 }
 
-export function sheetMemo(memo: Memo | null, name: string): SheetMemo | undefined {
-  if (!memo || !hasOwn(memo.sheets, name)) return undefined;
-  const sheet: unknown = memo.sheets[name];
+/** What is known of the sheet with a number in the file, which it keeps when it is moved or renamed. */
+export function sheetMemo(memo: Memo | null, number: number | undefined): SheetMemo | undefined {
+  const sheet: unknown = number === undefined ? undefined : memo?.sheets[number - 1];
   return isRecord(sheet) ? (sheet as unknown as SheetMemo) : undefined;
 }

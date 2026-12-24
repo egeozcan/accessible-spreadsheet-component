@@ -6,6 +6,7 @@ import { referenceText } from '../references.js';
 import { DEFAULT_COLOR, EXTENSION, TYPES } from '../sparklines.js';
 import type { SheetWriting } from './sheet.js';
 import { encodeXString, textElement } from './xml.js';
+import { namesSource } from './rules.js';
 import { cssToHex } from './colors.js';
 import { NS } from './package.js';
 
@@ -27,6 +28,7 @@ export async function writeSparklines(target: SheetWriting): Promise<void> {
     }
     if (lost > 0) target.add('sparklines', { ...start, count: lost });
     if (singles === '') continue;
+    if (namesSource(source)) target.add('fixed-sources', start);
     const read = color === undefined ? null : cssToHex(color);
     if (color !== undefined && !read?.solid) target.add('colors');
     const type14 = Object.keys(TYPES).find((key) => TYPES[key] === type);

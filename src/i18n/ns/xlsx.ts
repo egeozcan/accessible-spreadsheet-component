@@ -85,6 +85,8 @@ export interface XlsxReportStrings {
   // ─── What lies on a sheet ───
   names: Message;
   'name-scopes': Message;
+  /** Names of cells and tables that Excel doesn't allow */
+  renamed: Message;
   tables: Message;
   'table-styles': Message;
   'table-headers': Message;
@@ -99,6 +101,10 @@ export interface XlsxReportStrings {
   sparklines: Message;
   'sparkline-details': Message;
   'pivot-tables': Message;
+  /** Names of pivot tables, and their number formats with symbols or codes */
+  'pivot-details': Message;
+  /** Charts, sparklines and rules that went by a table, a name or a formula */
+  'fixed-sources': Message;
   slicers: Message;
   'slicer-details': Message;
   scenarios: Message;
@@ -153,7 +159,7 @@ export const xlsxEn: XlsxStrings = {
     notes: { one: '{count} note became a comment. Notes have no time of their own, so it has the time the file was last saved; without an author it says “Unknown”', other: '{count} notes became comments. Notes have no time of their own, so they have the time the file was last saved; those without an author say “Unknown”' },
     merges: { one: '{count} merged cell was split, as it overlaps another one or a table, or is one too many', other: '{count} merged cells were split, as they overlap others or a table, or are too many' },
     validations: { one: '{count} data validation rule was left out', other: '{count} data validation rules were left out' },
-    'validation-details': { one: '{count} data validation rule was simplified: its messages, its list or how strict it is', other: '{count} data validation rules were simplified: their messages, their lists or how strict they are' },
+    'validation-details': { one: '{count} data validation rule was simplified: its messages, its list, how strict it is, or cells that another rule has too', other: '{count} data validation rules were simplified: their messages, their lists, how strict they are, or cells that another rule has too' },
     'hidden-formulas': { one: 'The formula of {count} cell, hidden in the file, can be seen', other: 'The formulas of {count} cells, hidden in the file, can be seen' },
     'rich-values': { one: '{count} cell holds a picture or linked data, of which only the text is kept', other: '{count} cells hold pictures or linked data, of which only the text is kept' },
     'error-values': { one: '{count} error became the nearest one there is', other: '{count} errors became the nearest one there is' },
@@ -189,7 +195,8 @@ export const xlsxEn: XlsxStrings = {
     'host-data': 'Data the application keeps with the workbook is not written into the file',
     names: { one: '{count} defined name was left out: {names}', other: '{count} defined names were left out: {names}' },
     'name-scopes': { one: '{count} name that belonged to one sheet now belongs to the workbook: {names}', other: '{count} names that belonged to one sheet now belong to the workbook: {names}' },
-    tables: { one: '{count} table became plain cells: {names}', other: '{count} tables became plain cells: {names}' },
+    renamed: { one: '{count} name is another one in the file, as Excel does not allow it: {names}', other: '{count} names are others in the file, as Excel does not allow them: {names}' },
+    tables: { one: '{count} table became plain cells: {names}. Formulas that use its name became their last values', other: '{count} tables became plain cells: {names}. Formulas that use their names became their last values' },
     'table-styles': { one: '{count} table has the nearest style there is: {names}', other: '{count} tables have the nearest style there is: {names}' },
     'table-headers': { one: '{count} table heading became plain text, as the file needs it', other: '{count} table headings became plain text, as the file needs it' },
     filters: { one: '{count} filter was left out', other: '{count} filters were left out' },
@@ -202,6 +209,8 @@ export const xlsxEn: XlsxStrings = {
     sparklines: { one: '{count} sparkline was left out', other: '{count} sparklines were left out' },
     'sparkline-details': { one: '{count} group of sparklines was simplified', other: '{count} groups of sparklines were simplified' },
     'pivot-tables': { one: '{count} pivot table became its values: {names}', other: '{count} pivot tables became their values: {names}' },
+    'pivot-details': { one: 'The name of {count} pivot table, or its number formats for new cells, are not in the file: {names}', other: 'The names of {count} pivot tables, or their number formats for new cells, are not in the file: {names}' },
+    'fixed-sources': { one: '{count} chart, sparkline or rule now refers to cells, where it named a table, a name or a formula', other: '{count} charts, sparklines or rules now refer to cells, where they named a table, a name or a formula' },
     slicers: { one: '{count} slicer or timeline was left out', other: '{count} slicers and timelines were left out' },
     'slicer-details': { one: '{count} slicer was simplified: {names}', other: '{count} slicers were simplified: {names}' },
     scenarios: { one: '{count} scenario was left out: {names}', other: '{count} scenarios were left out: {names}' },
@@ -245,7 +254,7 @@ export const xlsxTr: XlsxStrings = {
     notes: '{count} not açıklamaya dönüştü. Notların kendi zamanı olmadığından dosyanın son kaydedildiği zamanı taşıyorlar; yazarı olmayanlarda “Unknown” yazar',
     merges: '{count} birleştirilmiş hücre, başka biriyle veya bir tabloyla çakıştığı ya da sayısı çok fazla olduğu için ayrıldı',
     validations: '{count} veri doğrulama kuralı alınmadı',
-    'validation-details': '{count} veri doğrulama kuralı basitleştirildi: iletileri, listesi veya ne kadar katı olduğu',
+    'validation-details': '{count} veri doğrulama kuralı basitleştirildi: iletileri, listesi, ne kadar katı olduğu veya başka bir kuralın da kapsadığı hücreler',
     'hidden-formulas': 'Dosyada gizli olan {count} hücre formülü artık görülebilir',
     'rich-values': '{count} hücrede resim veya bağlı veri var; yalnızca metni korundu',
     'error-values': '{count} hata, bulunan en yakın hataya dönüştü',
@@ -281,7 +290,8 @@ export const xlsxTr: XlsxStrings = {
     'host-data': 'Uygulamanın çalışma kitabıyla sakladığı veriler dosyaya yazılmadı',
     names: '{count} tanımlı ad alınmadı: {names}',
     'name-scopes': 'Tek bir sayfaya ait {count} ad artık çalışma kitabına ait: {names}',
-    tables: '{count} tablo düz hücrelere dönüştü: {names}',
+    renamed: 'Excel izin vermediği için {count} ad dosyada değiştirildi: {names}',
+    tables: '{count} tablo düz hücrelere dönüştü: {names}. Adlarını kullanan formüller son değerlerine dönüştü',
     'table-styles': '{count} tablo, bulunan en yakın stille gösteriliyor: {names}',
     'table-headers': 'Dosya gerektirdiği için {count} tablo başlığı düz metne dönüştü',
     filters: '{count} filtre alınmadı',
@@ -294,6 +304,8 @@ export const xlsxTr: XlsxStrings = {
     sparklines: '{count} mini grafik alınmadı',
     'sparkline-details': '{count} mini grafik grubu basitleştirildi',
     'pivot-tables': '{count} özet tablo değerlerine dönüştü: {names}',
+    'pivot-details': '{count} özet tablonun adı veya yeni hücreler için sayı biçimleri dosyada yok: {names}',
+    'fixed-sources': '{count} grafik, mini grafik veya kural, bir tablonun, bir adın veya bir formülün yerine artık hücrelere başvuruyor',
     slicers: '{count} dilimleyici veya zaman çizelgesi alınmadı',
     'slicer-details': '{count} dilimleyici basitleştirildi: {names}',
     scenarios: '{count} senaryo alınmadı: {names}',

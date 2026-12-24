@@ -293,7 +293,7 @@ describe('slicers', () => {
     expect(parts['xl/tables/table1.xml']).toContain('<autoFilter ref="A1:B4"></autoFilter>');
     expect(said).toEqual(['slicers E1', 'slicer-details']);
     const { sheets: [sheet], names } = (await readXlsx(bytes)).workbook;
-    expect([sheet.filter, sheet.tableFilters, sheet.slicers!.length, names!.length]).toEqual([undefined, undefined, 4, 1]);
+    expect([sheet.filter, sheet.tableFilters, sheet.slicers!.length, names!.length]).toEqual([undefined, undefined, 2, 1]);
   });
 });
 
@@ -314,7 +314,7 @@ describe('scenarios', () => {
     expect(xml).toContain('<scenario name="Best" count="1"><inputCells r="B2" val="8"/></scenario><scenario name="best (2)"');
     expect(xml).toContain(`comment="${'c'.repeat(255)}"`);
     expect(said).toEqual(['scenario-details B2']);
-    expect((await readXlsx(bytes)).workbook.sheets[0].scenarios![0].cells).toEqual(at('=A1*2'));
+    expect((await readXlsx(bytes)).workbook.sheets[0].scenarios).toMatchObject([{ id: 'a', cells: at('8') }, { id: 'b', name: 'best (2)' }]);
   });
 });
 

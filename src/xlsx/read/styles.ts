@@ -33,8 +33,8 @@ export interface CellStyle {
 const MIN_FONT = 6;
 const MAX_FONT = 96;
 
-function readNumberFormat(code: string, memo?: FormatMemo, known = true): Read & Pick<CellStyle, 'days'> {
-  const { options, exact } = readCode(code, memo);
+function readNumberFormat(code: string, stored?: unknown, known = true): Read & Pick<CellStyle, 'days'> {
+  const { options, exact } = readCode(code, stored);
   return { format: options ? { numberFormat: options } : {}, issues: exact && known ? [] : [{ code: 'number-formats', name: code }], days: options ? daysOf(options) : null };
 }
 
@@ -181,7 +181,7 @@ export class StyleReader {
       if (!read) {
         const listed = this._codes.get(id);
         const { code, known } = listed === undefined ? codeOfId(id) : { code: listed, known: true };
-        numbers.set(id, (read = readNumberFormat(code, this._formats, known)));
+        numbers.set(id, (read = readNumberFormat(code, this._formats?.[id], known)));
       }
       return read;
     };
@@ -221,7 +221,7 @@ export class StyleReader {
     delete font.format.fontSize;
     const number = child(node, 'numFmt');
     const parts: Read[] = [font, readFill(child(node, 'fill'), this._palette, true), readBorder(child(node, 'border'), this._palette)];
-    if (number) parts.push(readNumberFormat(number.attrs.formatCode ?? 'General', this._formats));
+    if (number) parts.push(readNumberFormat(number.attrs.formatCode ?? 'General', this._formats?.[indexAttr(number.attrs.numFmtId) ?? -1]));
     return { format: Object.assign({}, ...parts.map((p) => p.format)) as CellFormat, issues: parts.flatMap((p) => p.issues) };
   }
 

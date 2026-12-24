@@ -320,6 +320,62 @@ describe('tables', () => {
   });
 });
 
+describe('what Excel would take a file for damaged for', () => {
+  const at = (row: number, col: number, toRow = row, toCol = col) => ({ start: { row, col }, end: { row: toRow, col: toCol } });
+  const style = { name: 'blue', bandedRows: true, bandedColumns: false, firstColumn: false, lastColumn: false } as const;
+
+  it('is not written: long column names, tables with the names of rows and columns, sheets that look like cells', async () => {
+    const long = `${'x'.repeat(260)}`;
+    const wanted = book(
+      {
+        name: 'R1C1',
+        cells: {
+          '0:0': { rawValue: `${long}1` }, '0:1': { rawValue: `${long}2` }, '0:2': { rawValue: 'Unit\nprice' }, '0:3': { rawValue: 'Unit price2' },
+          '1:0': { rawValue: '1' }, '1:1': { rawValue: '2' }, '1:2': { rawValue: '3' }, '1:3': { rawValue: '=[@[Unit price]]*2' },
+          '4:0': { rawValue: `=SUM(R[${long}2])+SUM(r[Unit price])` }, '4:1': { rawValue: '=C+1' }, '4:2': { rawValue: '=ROWS(_R)' }, '4:3': { rawValue: '=SUM(R1C1!A2:B2)' },
+        },
+        tables: [{ id: 't', name: 'R', range: at(0, 0, 1, 3), totalsRow: false, style }],
+        slicers: [{ id: 's', source: { table: 't' }, field: '=R[Unit price]', anchor: { row: 6, col: 0, dx: 0, dy: 0, width: 200, height: 200 }, columns: 1, sort: 'ascending' }],
+        filter: { range: at(7, 0, 9, 0), columns: [] },
+        conditionalFormats: [{ id: 'c', range: at(0, 0), condition: { type: 'text', operator: 'contains', text: long }, format: { bold: true } }, { id: 'd', range: at(0, 0), condition: { type: 'cellValue', operator: 'equal', value: long }, format: { bold: true } }],
+      },
+      { version: 3, names: [{ name: 'C', refersTo: '=R1C1!$A$2', sheet: 'a' }, { name: '_R', refersTo: '=R1C1!$A$1:$A$2', sheet: 'a' }] }
+    );
+    const { bytes, report } = await writeXlsx(wanted);
+    const parts = await unpack(bytes);
+    const table = parts['xl/tables/table1.xml'];
+    expect(table).toContain('name="__R" displayName="__R"');
+    const columns = [...table.matchAll(/<tableColumn id="\d" name="([^"]*)"/g)].map((m) => m[1]);
+    expect(columns).toEqual(['x'.repeat(255), `${'x'.repeat(254)}2`, 'Unit_x000a_price', 'Unit price2']);
+    expect(table).toContain('<calculatedColumnFormula xml:space="preserve">__R[[#This Row],[Unit\nprice]]*2</calculatedColumnFormula>');
+    expect(parts['xl/sharedStrings.xml']).toContain(`<t>${'x'.repeat(254)}2</t>`);
+    const sheet = parts['xl/worksheets/sheet1.xml'];
+    expect(sheet).toContain(`SUM(__R[${'x'.repeat(254)}2])+SUM(__R[Unit\nprice])`);
+    expect(sheet).toContain('<f>_C+1</f>');
+    expect(sheet).toContain('<f>ROWS(_R)</f>');
+    expect(sheet).toContain("<f>SUM('R1C1'!A2:B2)</f>");
+    expect(sheet.match(/"x{255}"&amp;"x{5}"/g)).toHaveLength(2);
+    expect(parts['xl/workbook.xml']).toContain("'R1C1'!$A$8:$A$10");
+    expect(parts['xl/slicerCaches/slicerCache1.xml']).toContain('sourceName="Unit_x000a_price"');
+    expect(report.map((r) => [r.code, r.cells ?? r.message])).toEqual([['renamed', expect.stringMatching(/C → _C, R → __R/)], ['long-text', ['A1:B1']]]);
+
+    const back = (await readXlsx(bytes)).workbook.sheets[0];
+    expect([back.cells['0:2'].rawValue, back.cells['1:3'].rawValue, back.tables![0].name]).toEqual(['Unit\nprice', '=[@[Unit price]]*2', '__R']);
+    expect(back.cells['4:0'].rawValue).toBe(`=SUM(__R[${'x'.repeat(254)}2])+SUM(__R[Unit price])`);
+    expect(back.slicers![0].field).toBe('=__R[Unit price]');
+  });
+
+  it('is not written: a number format twice', async () => {
+    const custom = (code: string) => ({ numberFormat: { type: 'custom' as const, code } });
+    const { bytes } = await writeXlsx(book({
+      cells: Object.fromEntries(['0.000', '0.0"a"', '0.000', '0.0"b"', '0.0"a"'].map((code, col) => [`0:${col}`, { rawValue: '1', format: { ...custom(code), ...(col > 1 ? { bold: true } : {}) } }])),
+      conditionalFormats: [{ id: 'c', range: at(0, 0), condition: { type: 'blanks' }, format: { bold: true } }],
+    }));
+    const formats = [...(await unpack(bytes))['xl/styles.xml'].matchAll(/<numFmt numFmtId="(\d+)" formatCode="([^"]*)"/g)].map((m) => [m[1], m[2]]);
+    expect(formats).toEqual([['164', '0.000'], ['165', '0.0&quot;a&quot;'], ['166', '0.0&quot;b&quot;']]);
+  });
+});
+
 describe('defined names', () => {
   const values = '<sheetData><row r="1"><c r="A1"><v>7</v></c><c r="B1"><f>Rate*2</f><v>14</v></c><c r="C1"><f>Twice+1</f><v>15</v></c></row></sheetData>';
   const names = (...list: string[]) => `<definedNames>${list.join('')}</definedNames>`;

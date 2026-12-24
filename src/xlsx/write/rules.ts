@@ -1,10 +1,28 @@
 /** Formulas of rules, conditional formats and validation, which files allow less in than cells. */
-import { tokenizeFormula } from '../../engine/parser.js';
+import { type TokenType, tokenizeFormula } from '../../engine/parser.js';
 import { foldCase } from '../../engine/values.js';
 import { rangeToA1 } from '../../utils/conditional-format.js';
 import { mapFormulaReferences } from '../../utils/references.js';
 import type { SheetWriting } from './sheet.js';
 import { writeFormula } from './formulas.js';
+
+/** Whether a formula goes by the names of tables, which rules of files can't. */
+export function namesTables(formula: string): boolean {
+  return has(formula, ['STRUCT']);
+}
+
+/** Whether a source is more than cells: a table, a name or what a formula gives. */
+export function namesSource(source: string): boolean {
+  return has(source, ['STRUCT', 'NAME', 'FUNC']);
+}
+
+function has(formula: string, types: readonly TokenType[]): boolean {
+  try {
+    return tokenizeFormula(formula.slice(1)).some((t) => types.includes(t.type));
+  } catch {
+    return false;
+  }
+}
 
 export interface RuleFormula {
   text: string;

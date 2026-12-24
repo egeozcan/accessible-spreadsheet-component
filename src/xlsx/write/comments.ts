@@ -148,10 +148,9 @@ export async function writeComments(target: SheetWriting): Promise<void> {
 
 /** What the file doesn't say of a comment, or says otherwise. Not its text, nor who wrote it: what is deleted in Excel is to be gone from the file. */
 function memoOf(comment: SheetComment, written: { cell: CellCoord; first: boolean; resolved: boolean }): CommentMemo {
-  const { id, cell, at, edited, parent, resolved, author } = comment;
+  const { id, cell, edited, parent, resolved, author } = comment;
   const out: CommentMemo = { id };
   if (cell.row !== written.cell.row || cell.col !== written.cell.col) out.cell = cell;
-  if (new Date(at).toISOString().replace('.000Z', 'Z') !== at) out.at = at;
   if (edited !== undefined) out.edited = edited;
   // The parent has another id in the file, and is always the first comment of the cell
   if (!written.first || parent !== undefined) out.parent = parent ?? null;

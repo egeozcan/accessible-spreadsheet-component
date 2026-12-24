@@ -15,7 +15,7 @@ import { type AttributeValues, element } from '../xml.js';
 import { LISTS, MAX_FORMULA, MAX_TEXT, MAX_TITLE } from '../validation.js';
 import type { SheetWriting } from './sheet.js';
 import { firstCell } from '../rules.js';
-import { ruleWriter } from './rules.js';
+import { namesTables, ruleWriter } from './rules.js';
 import { encodeXString, textElement } from './xml.js';
 
 /** Functions a list may come from: they give cells, not values */
@@ -49,6 +49,8 @@ function ownRanges(rules: readonly SheetValidation[]): SelectionRange[][] {
   });
 }
 
+const areaOf = (ranges: readonly SelectionRange[]) => ranges.reduce((sum, { start, end }) => sum + (end.row - start.row + 1) * (end.col - start.col + 1), 0);
+
 /** Cut a range so that its first cell has a formula wherever any of it has: `has` tells where references stay on the sheet. */
 function workable(range: SelectionRange, has: (cell: CellCoord) => boolean): SelectionRange[] {
   const { start, end } = range;
@@ -76,8 +78,9 @@ export function writeValidations(target: SheetWriting): void {
     const { type, operator, ignoreBlank, dropdown, prompt, error, values } = rule;
     const first = rule.ranges[0].start;
     const formulas = [rule.formula1, rule.formula2].filter((f): f is string => f !== undefined);
-    if (ranges.length === 0) return;
-    let simplified = false;
+    // Rules before it have all of its cells
+    if (ranges.length === 0) return target.add('validations', first);
+    let simplified = areaOf(ranges) < areaOf(rule.ranges);
     const cut = (text: string | undefined, max: number): string | undefined => {
       if (text === undefined) return undefined;
       if (text.length > max) simplified = true;
@@ -124,6 +127,7 @@ export function writeValidations(target: SheetWriting): void {
       }
     }
     if (simplified) target.add('validation-details', first);
+    if (formulas.some(namesTables)) target.add('fixed-sources', first);
   });
   if (count > 0) target.element('dataValidations', element('dataValidations', { count }, xml));
 }

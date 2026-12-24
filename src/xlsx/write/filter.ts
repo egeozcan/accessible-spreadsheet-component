@@ -2,7 +2,7 @@
 import { type SheetFilter, sheetFilters } from '../../engine/sheet-filters.js';
 import { rangeToA1 } from '../../utils/conditional-format.js';
 import { rangesOverlap } from '../../objects/collection.js';
-import { sheetPrefix } from '../../engine/parser.js';
+import { fileSheetPrefix } from '../references.js';
 import { attributes, escapeAttribute } from '../xml.js';
 import { encodeXString } from './xml.js';
 import type { SheetWriting } from './sheet.js';
@@ -27,5 +27,5 @@ export function writeFilter(target: SheetWriting): void {
   if (tables.some((t) => rangesOverlap(t.range, filter.range))) return target.add('filters');
   target.element('autoFilter', filterXml(filter));
   const absolute = rangeToA1(filter.range).replace(/([A-Z]+)([0-9]+)/g, '$$$1$$$2');
-  target.ownNames.push({ name: '_xlnm._FilterDatabase', text: sheetPrefix(name) + absolute });
+  target.ownNames.push({ name: '_xlnm._FilterDatabase', text: fileSheetPrefix(name) + absolute });
 }

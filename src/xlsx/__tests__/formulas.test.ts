@@ -17,8 +17,8 @@ const writing: WriteNames = {
   hasFunction: reading.hasFunction,
   isMany: (name) => name === 'Prices',
   hasName: (name) => reading.hasName(name, null),
-  isTable: (name) => name === 'Sales',
-  hasColumns: (table) => table === 'Sales',
+  tableFor: (name) => ({ sales: 'Sales', r: '_R' })[name.toLowerCase()] ?? null,
+  columnFor: (_, column) => (column === 'Two lines' ? 'Two\nlines' : column),
   hasSheet: () => true,
   nameFor: (name) => (name === 'Rate_2' ? 'Rate2' : null),
 };
@@ -158,6 +158,16 @@ describe('writing formulas', () => {
     ['=SUM (A1)', 'SUM(A1)'],
     ['=sum(a1)+rate_2', 'SUM(A1)+rate_2'],
     ['=Rate_2', 'Rate2'],
+    // Sheets with names Excel takes for something else
+    ["=Q1!A1+Jan2024!A1:B2+RC!A1+r1c1!$A$1+C!A:A+TRUE!A1", "array 'Q1'!A1+'Jan2024'!A1:B2+'RC'!A1+'r1c1'!$A$1+'C'!A:A+'TRUE'!A1"],
+    ["=Data!A1+Crc!A1+'It''s'!1:2", "array Data!A1+Crc!A1+'It''s'!1:2"],
+    ['=R[A]+SUM(R)', 'array _R[A]+SUM(_R[])'],
+    ['=SUM(Sales[Two lines])', 'SUM(Sales[Two\nlines])'],
+    // Texts longer than Excel reads in one piece
+    [`=A1&"${'a'.repeat(255)}"`, `A1&"${'a'.repeat(255)}"`],
+    [`=A1&"${'a'.repeat(254)}\u{1f600}""b"`, `A1&("${'a'.repeat(254)}"&"\u{1f600}""b")`],
+    [`=LEN("${'"'.repeat(1200)}")`, `LEN(("${'"'.repeat(510)}"&"${'"'.repeat(510)}"&"${'"'.repeat(180)}"))`],
+    [`=SUM({1,"${'a'.repeat(256)}"})`, 'unsupported'],
   ])('%s is %s', (ours, theirs) => {
     expect(write(ours)).toBe(theirs);
   });

@@ -5,7 +5,8 @@ import { MAX_COLS, MAX_FORMULA_LENGTH, MAX_ROWS } from '../../engine/parser.js';
 import { literalFor } from '../../utils/literal.js';
 import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
-import type { SheetMemo } from '../memo.js';
+import { isRecord } from '../../objects/collection.js';
+import type { PivotMemo, SheetMemo } from '../memo.js';
 import { tooLarge } from '../errors.js';
 import { type PackageReader, type Relation, relationById } from './package.js';
 import type { CellStyle, StyleReader } from './styles.js';
@@ -36,6 +37,10 @@ export interface BookReading {
   readonly tableNames: Set<string>;
   /** Names of those that are in the file but not here, folded */
   readonly goneTables: Set<string>;
+  /** Ids of the tables by their numbers in the file, if it is one of ours */
+  readonly tableIds: readonly unknown[];
+  /** Pivot tables that were given a name so far */
+  pivots: number;
   /** Cells read so far, in all sheets */
   cells: number;
   /** Characters of formulas made from those the file has only once */
@@ -81,6 +86,8 @@ export class SheetReading {
   tableAt: (row: number, col: number) => string | undefined = () => undefined;
   /** The text of parts related to this one, in the order they were read, for `SheetMemo.hash` */
   readonly related: string[] = [];
+  /** The pivot tables the memo has, by the cells of their formulas */
+  readonly pivots = new Map<string, PivotMemo>();
   rows = 0;
   cols = 0;
   private readonly _blanks: string[] = [];
@@ -97,6 +104,9 @@ export class SheetReading {
     name: string
   ) {
     this.out = { id, name, rows: 0, cols: 0, cells: {} };
+    for (const pivot of Array.isArray(memo?.pivots) ? memo.pivots : []) {
+      if (isRecord(pivot) && isRecord(pivot.cell)) this.pivots.set(`${pivot.cell.row}:${pivot.cell.col}`, pivot);
+    }
   }
 
   get name(): string {

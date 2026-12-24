@@ -40,17 +40,16 @@ export function tableByNumber(book: BookReading, id: string | undefined): FileTa
   return byNumber.get(book)?.get(id ?? '');
 }
 /** Whose ids are taken, by workbook */
-const idsOf = new WeakMap<BookReading, Set<string>>();
+const idsOf = new WeakMap<BookReading, { taken: Set<string>; next: number }>();
 
-/** The id the table had when the file was written, else a new one. */
-function idFor(sheet: SheetReading, name: string): string {
-  const { book, memo } = sheet;
+/** The id the table with a number in the file had when it was written, else a new one. */
+function idFor({ book }: SheetReading, number: string | undefined): string {
   let ids = idsOf.get(book);
-  if (!ids) idsOf.set(book, (ids = new Set()));
-  const known: unknown = (Array.isArray(memo?.tables) ? memo.tables : []).find((t) => t?.name === name)?.id;
-  let id = isObjectId(known) ? known : `table${book.tableNames.size}`;
-  for (let n = 1; ids.has(id); n++) id = `table${n}`;
-  ids.add(id);
+  if (!ids) idsOf.set(book, (ids = { taken: new Set(), next: 1 }));
+  const known: unknown = book.tableIds[(indexAttr(number) ?? 0) - 1];
+  let id = isObjectId(known) ? known : '';
+  while (id === '' || ids.taken.has(id)) id = `table${ids.next++}`;
+  ids.taken.add(id);
   return id;
 }
 export const tableName = ({ attrs }: XmlNode) => decodeXString(attrs.displayName ?? attrs.name ?? '');
@@ -78,7 +77,7 @@ function readTable(node: XmlNode, sheet: SheetReading): void {
     return sheet.add('tables', { name });
   }
   tableNames.add(foldCase(name));
-  const id = idFor(sheet, name);
+  const id = idFor(sheet, attrs.id);
   const style = child(node, 'tableStyleInfo');
   const look = readStyle(style?.attrs.name, sheet.book.styles);
   if (!look.exact) sheet.add('table-styles', { name });

@@ -63,6 +63,19 @@ export interface WriteXlsxOptions extends XlsxOptions, Pick<HeadlessLoadOptions,
   /** The name of the sheet to show when the file is opened. Default: the first */
   activeSheet?: string;
   limits?: Partial<WorkbookLimits>;
+  /**
+   * Keep what Excel has no place for, so that `readXlsx()` gives it back:
+   * labels of rules, names of pivot tables, charts and rules that go by a
+   * table, and all objects exactly as they were. Default: `false`, and the
+   * report says what is lost.
+   *
+   * This stores texts of the workbook a second time, in a part of the file
+   * Excel doesn't show or change: names, lists of allowed values, rules,
+   * scenarios, titles. **They stay in the file after someone deletes them in
+   * Excel**, for anyone who looks inside. Use it for files that come back to
+   * you, not for files you pass on.
+   */
+  keepDetails?: boolean;
 }
 
 export interface WriteXlsxResult {
@@ -125,13 +138,13 @@ export async function readXlsx(input: ArrayBuffer | Uint8Array | BlobLike, optio
  * @throws {XlsxError} With the code `invalid-workbook` if it isn't one
  */
 export async function writeXlsx(workbook: Workbook, options: WriteXlsxOptions = {}): Promise<WriteXlsxResult> {
-  const { limits = {}, activeSheet, functions, sheetCells, now, deadline, signal, onProgress, locale } = options;
+  const { limits = {}, activeSheet, keepDetails, functions, sheetCells, now, deadline, signal, onProgress, locale } = options;
   return worded(options, async () => {
     const pace = new Pace(signal, onProgress);
     pace.check();
     const report = new Report();
     const { writeBook } = await import('./xlsx/write/book.js');
-    const bytes = await writeBook(workbook, { limits, activeSheet, functions, sheetCells, now, deadline }, report, pace);
+    const bytes = await writeBook(workbook, { limits, activeSheet, keepDetails, functions, sheetCells, now, deadline }, report, pace);
     return { bytes, report: report.entries(locale) };
   });
 }

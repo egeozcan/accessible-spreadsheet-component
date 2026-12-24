@@ -12,6 +12,7 @@ import { columnNames } from '../../tables/columns.js';
 import { columnIndex } from '../../tables/structured-refs.js';
 import { TABLE_SLICERS } from '../slicers.js';
 import { attributes, element } from '../xml.js';
+import { columnAttribute } from './tables.js';
 import { encodeXString } from './xml.js';
 import { NS } from './package.js';
 import type { BookTable, BookWriting, SheetWriting } from './sheet.js';
@@ -51,7 +52,7 @@ function freeName(wanted: string, taken: Set<string>, between: string): string {
 }
 
 /** The table a slicer filters and which of its columns, or null when either is gone. */
-function columnOf({ source, field }: SheetSlicer, { tables }: BookWriting): { on: BookTable; index: number; name: string } | null {
+function columnOf({ source, field }: SheetSlicer, { tables, names: fileNames }: BookWriting): { on: BookTable; index: number; name: string; text: string } | null {
   const on = 'table' in source ? tables.get(source.table) : undefined;
   if (!on) return null;
   const { start, end } = on.table.range;
@@ -59,7 +60,7 @@ function columnOf({ source, field }: SheetSlicer, { tables }: BookWriting): { on
   try {
     const node = parseFormula(field.slice(1));
     const index = node.t === 'struct' && node.ref.from !== undefined ? columnIndex(names, node.ref.from) : -1;
-    return index < 0 ? null : { on, index, name: names[index] };
+    return index < 0 ? null : { on, index, name: names[index], text: fileNames.columnFor(on.table.name, names[index])! };
   } catch {
     return null;
   }
@@ -77,14 +78,16 @@ export async function writeSlicers(target: SheetWriting): Promise<void> {
       target.add('slicers', { row: slicer.anchor.row, col: slicer.anchor.col, name: slicer.title });
       continue;
     }
-    const { on, index, name: column } = place;
+    const { on, index, text } = place;
+    // What reading takes for the column's name
+    const column = text.replace(/\n/g, ' ');
     const key = `${on.number}:${index}`;
     let cache = all.caches.get(key);
     if (!cache) {
       const name = freeName(`Slicer_${column.replace(/[^\p{L}\p{N}_]/gu, '_').slice(0, 200)}`, all.taken, '');
       const { sort } = slicer;
       const content =
-        `<slicerCacheDefinition${attributes({ xmlns: NS.x14, 'xmlns:x': NS.main, name, sourceName: encodeXString(column) })}><extLst><x:ext uri="{2F2917AC-EB37-4324-AD4E-5DD8C200BD13}" xmlns:x15="${X15}">` +
+        `<slicerCacheDefinition${attributes({ xmlns: NS.x14, 'xmlns:x': NS.main, name, sourceName: columnAttribute(text) })}><extLst><x:ext uri="{2F2917AC-EB37-4324-AD4E-5DD8C200BD13}" xmlns:x15="${X15}">` +
         element('x15:tableSlicerCache', { tableId: on.number, column: index + 1, sortOrder: sort === 'descending' ? sort : undefined }) +
         '</x:ext></extLst></slicerCacheDefinition>';
       const path = pkg.path('xl/slicerCaches/slicerCache#.xml');

@@ -181,7 +181,7 @@ export const COMMENTS_PART: SheetPart = {
 export function recallComments(comments: readonly SheetComment[], memo: readonly CommentMemo[]): SheetComment[] {
   if (memo.length !== comments.length || !memo.every((m) => isRecord(m) && isObjectId(m.id)) || new Set(memo.map((m) => m.id)).size < memo.length) return [...comments];
   return comments.map((comment, i) => {
-    const { id, cell, at, edited, parent, resolved, named } = memo[i];
+    const { id, cell, edited, parent, resolved, named } = memo[i];
     const { parent: _parent, resolved: _resolved, ...rest } = comment;
     const { name } = comment.author;
     const done = resolved ?? comment.resolved;
@@ -189,7 +189,6 @@ export function recallComments(comments: readonly SheetComment[], memo: readonly
       ...rest,
       id,
       ...(cell ? { cell } : {}),
-      ...(at !== undefined ? { at } : {}),
       ...(edited !== undefined ? { edited } : {}),
       ...(typeof parent === 'string' ? { parent } : {}),
       ...(done && typeof parent !== 'string' ? { resolved: true as const } : {}),

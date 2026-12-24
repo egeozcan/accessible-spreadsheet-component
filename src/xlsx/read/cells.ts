@@ -1,10 +1,11 @@
 /** Reads the cells of a worksheet, `<sheetData>`. */
-import { type CellFormat, type SelectionRange, type SheetPivot, dateToSerial } from '../../types.js';
+import { type CellFormat, type SelectionRange, dateToSerial } from '../../types.js';
 import { formulaShifter } from '../../utils/references.js';
 import { jsonEqual } from '../../utils/json.js';
 import { damaged, tooLarge } from '../errors.js';
 import type { ReportPlace } from '../report.js';
 import { ERRORS } from '../cells.js';
+import type { PivotMemo } from '../memo.js';
 import { type XmlAttributes, type XmlReader, decodeXString, indexAttr } from './xml.js';
 import { type SheetPart, type SheetReading, parseCell, parseRange } from './sheet.js';
 import { readText } from './strings.js';
@@ -33,7 +34,7 @@ class CellReader {
   /** The first cell of each shared formula, by its index */
   private readonly _shared = new Map<string, { row: number; col: number; read: ReadFormula; shift: ReturnType<typeof formulaShifter> | null }>();
   /** By column: down to which row a formula above puts its values, and which one */
-  private readonly _covered = new Map<number, { to: number; pivot?: SheetPivot }>();
+  private readonly _covered = new Map<number, { to: number; pivot?: PivotMemo }>();
   private _coveredColumns = 0;
   /** What-if tables, until every cell that may be in front of them is read */
   private readonly _dataTables: Array<{ row: number; col: number; inputs: string; rows: number; cols: number }> = [];
@@ -148,9 +149,8 @@ class CellReader {
     if (number < 61 && days(number)) sheet.add('dates-1900', place);
   }
 
-  private _pivotAt(row: number, col: number): SheetPivot | undefined {
-    const pivots = this._sheet.memo?.pivots;
-    return Array.isArray(pivots) ? pivots.find((p) => p?.cell?.row === row && p.cell.col === col) : undefined;
+  private _pivotAt(row: number, col: number): PivotMemo | undefined {
+    return this._sheet.pivots.size > 0 ? this._sheet.pivots.get(`${row}:${col}`) : undefined;
   }
 
   /** The raw value of a cell with a formula, or null when its value is all there is to it. */
@@ -262,7 +262,7 @@ class CellReader {
 }
 
 /** A cell's own format: none when it is only the number format its pivot table gives it. */
-function withoutPivotFormat(format: CellFormat | undefined, pivot: SheetPivot | undefined): CellFormat | null {
+function withoutPivotFormat(format: CellFormat | undefined, pivot: PivotMemo | undefined): CellFormat | null {
   if (!format || !pivot) return format ?? null;
   const given = [pivot.valueFormats, pivot.labelFormats].flatMap((list) => (Array.isArray(list) ? list : []));
   return given.some((numberFormat) => numberFormat && jsonEqual(format, { numberFormat })) ? null : format;

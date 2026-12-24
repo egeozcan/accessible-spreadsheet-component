@@ -11,7 +11,7 @@ import { daysOf } from '../number-formats.js';
 import { type WriteNames, dataTableOf, writeFormula } from './formulas.js';
 import type { StringWriter } from './strings.js';
 import type { StyleWriter } from './styles.js';
-import { isRenamedHeader } from './tables.js';
+import { headerIssue } from './tables.js';
 import { encodeXString } from './xml.js';
 
 function areaAt(row: number, col: number, rows: number, cols: number): string {
@@ -24,7 +24,7 @@ export interface CellsToWrite {
   rendered: readonly RenderedCell[];
   stored: Readonly<Record<string, WorkbookCell>>;
   /** The texts that header cells of tables have to have */
-  headers: ReadonlyMap<string, string>;
+  headers: ReadonlyMap<string, { text: string }>;
   /** The number format of a cell, a pivot table's included */
   numberFormat(key: string): NonNullable<WorkbookCell['format']>['numberFormat'];
   tableAt(row: number, col: number): string | undefined;
@@ -57,8 +57,9 @@ export async function writeCells(cells: CellsToWrite, target: CellTarget): Promi
     const { value, raw } = cell;
     const header = cells.headers.get(cell.key);
     if (header !== undefined) {
-      if (isRenamedHeader(cell, header)) add('table-headers', place);
-      return text(header);
+      const issue = headerIssue(cell, header.text);
+      if (issue) add(issue, place);
+      return text(header.text);
     }
     if (raw === '' && cell.spilledFrom === undefined) return { attrs: {}, xml: '' };
     // Text that only looks like a formula, a number, …: `="00123"`
