@@ -5,6 +5,7 @@
  */
 import { isFontFamily } from '../engine/workbook.js';
 import { BORDER_SIDES, BORDER_STYLES, edgeCss } from '../formats/borders.js';
+import { storableColor } from '../formats/color.js';
 import { parseColor } from '../formats/contrast.js';
 import { isFontSize } from '../formats/font-size.js';
 import { formatCodeOf, isStorableCode, optionsForCode } from '../formats/options.js';
@@ -14,9 +15,8 @@ const MAX_INDENT = 15;
 /** Px of one step of an indent, for programs that don't know `mso-char-indent-count` */
 const INDENT = 9;
 
-/** Text that can go into a style as a color, whatever it means there. */
-const isColorText = (value: unknown): value is string =>
-  typeof value === 'string' && value !== '' && value.length <= 100 && /^[a-zA-Z0-9#(),.\s%/-]+$/.test(value);
+/** A color as it can be stored; undefined for one that can't be. */
+const readColor = (value: unknown): string | undefined => (typeof value === 'string' && storableColor(value)) || undefined;
 
 // ─── Writing ───
 
@@ -156,13 +156,13 @@ function readEdge(value: string): BorderEdge | null {
     else rest.push(word);
   }
   const line = lineStyle(style, width);
-  const color = rest.join(' ');
-  return line && { style: line, ...(isOwnColor(color) ? { color } : {}) };
+  const color = ownColor(rest.join(' '));
+  return line && { style: line, ...(color ? { color } : {}) };
 }
 
 /** A color of the format, not that of the program or of the text around it. */
-const isOwnColor = (value: string | undefined): value is string =>
-  isColorText(value) && !/^(windowtext|window|currentcolor|inherit|initial|unset|auto|automatic|none|transparent)$/i.test(value);
+const ownColor = (value: string | undefined): string | undefined =>
+  value && /^(windowtext|window|currentcolor|inherit|initial|unset|auto|automatic|none|transparent)$/i.test(value) ? undefined : readColor(value);
 
 /**
  * The format a style stands for, as far as it says one.
@@ -183,11 +183,11 @@ export function styleToFormat(style: string): CellFormat | undefined {
   if (decoration.includes('underline')) format.underline = true;
   if (decoration.includes('line-through')) format.strikethrough = true;
 
-  const color = css.get('color');
-  if (isOwnColor(color)) format.textColor = color;
-  const fill = css.get('background-color') ?? css.get('background');
+  const color = ownColor(css.get('color'));
+  if (color) format.textColor = color;
+  const fill = ownColor(css.get('background-color') ?? css.get('background'));
   // `background` may hold a picture and more; it counts as a color only when it is one
-  if (isOwnColor(fill) && (css.has('background-color') || parseColor(fill))) format.backgroundColor = fill;
+  if (fill && (css.has('background-color') || parseColor(fill))) format.backgroundColor = fill;
 
   const align = get('text-align');
   if (align === 'left' || align === 'center' || align === 'right') format.textAlign = align;
@@ -230,8 +230,10 @@ export function sanitizeFormat(raw: unknown): CellFormat | undefined {
     const value = raw[key];
     if (typeof value === 'boolean') format[key] = value;
   }
-  if (isColorText(raw.textColor)) format.textColor = raw.textColor;
-  if (isColorText(raw.backgroundColor)) format.backgroundColor = raw.backgroundColor;
+  for (const key of ['textColor', 'backgroundColor'] as const) {
+    const color = readColor(raw[key]);
+    if (color) format[key] = color;
+  }
   if (raw.textAlign === 'left' || raw.textAlign === 'center' || raw.textAlign === 'right') format.textAlign = raw.textAlign;
   if (raw.verticalAlign === 'top' || raw.verticalAlign === 'middle' || raw.verticalAlign === 'bottom') format.verticalAlign = raw.verticalAlign;
   if (isFontSize(raw.fontSize)) format.fontSize = raw.fontSize;
@@ -251,7 +253,8 @@ function sanitizeBorders(raw: unknown): CellBorders | undefined {
     const edge = raw[side];
     if (!isObject(edge)) continue;
     const style = BORDER_STYLES.find((known) => known === edge.style);
-    if (style) borders[side] = { style, ...(isColorText(edge.color) ? { color: edge.color } : {}) };
+    const color = readColor(edge.color);
+    if (style) borders[side] = { style, ...(color ? { color } : {}) };
   }
   return Object.keys(borders).length > 0 ? borders : undefined;
 }

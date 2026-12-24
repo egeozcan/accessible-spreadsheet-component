@@ -28,6 +28,7 @@ import type {
 } from '../types.js';
 import { BORDER_SIDES, BORDER_STYLES } from '../formats/borders.js';
 import { MAX_FORMAT_CODE_LENGTH, formatCodeProblem } from '../formats/code.js';
+import { isStorableColor } from '../formats/color.js';
 
 // Moved to types.ts; kept here so existing imports keep working
 export type { WorkbookCell };
@@ -240,11 +241,6 @@ const LINE_KEY = /^\d+$/;
 const LANGUAGE_TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 const NUMBER_TYPES = new Set(['number', 'currency', 'percent', 'scientific', 'date', 'custom']);
 const BOOLEAN_FORMAT_KEYS = ['bold', 'italic', 'underline', 'strikethrough', 'wrap'] as const;
-/**
- * Colours as CSS colour values only: hex, rgb()/hsl() with numbers, or a
- * keyword. They are set on other users' grids, so nothing else gets through.
- */
-const COLOR = /^(#[0-9a-fA-F]{3,8}|(rgba?|hsla?)\(\s*[-+0-9.%,\s/]*\)|[a-zA-Z]{1,32})$/;
 
 /** The deepest indent of a cell, in steps, as in Excel. */
 export const MAX_INDENT = 15;
@@ -312,7 +308,7 @@ export function workbookValidators(lim: WorkbookLimits, problem: (path: string, 
   };
 
   const color = (value: unknown, path: string): string | undefined => {
-    if (typeof value !== 'string' || value.length > 64 || !COLOR.test(value.trim())) {
+    if (!isStorableColor(value)) {
       return problem(path, 'must be a CSS color (#rgb, #rrggbb, rgb(), hsl() or a color name)'), undefined;
     }
     return value;
