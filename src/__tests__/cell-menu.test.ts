@@ -144,11 +144,14 @@ describe('the menu of a cell', () => {
     await rightClick(el, at(el, '[data-header-row="2"]'));
     const menu = await menuOf(el);
     expect(menu.label).toBe('Commands for A3:F3');
-    expect(names(menu)).toEqual(['Cut', 'Copy', 'Paste', 'Paste special…', 'Insert row above', 'Insert row below', 'Delete row', 'Merge & center', 'Merge cells', 'Add comment…', 'Data validation…', 'Format cells…', 'Describe cell']);
+    expect(names(menu)).toEqual([
+      'Row height…', 'Fit to content', 'Hide row', 'Unhide rows', 'Insert row above', 'Insert row below', 'Delete row',
+      'Cut', 'Copy', 'Paste', 'Paste special…', 'Merge & center', 'Merge cells', 'Add comment…', 'Data validation…', 'Format cells…', 'Describe cell',
+    ]);
 
     const cols = await mount();
     await rightClick(cols, at(cols, '[data-header-col="1"]'));
-    expect(names(await menuOf(cols)).slice(4, 7)).toEqual(['Insert column left', 'Insert column right', 'Delete column']);
+    expect(names(await menuOf(cols)).slice(0, 7)).toEqual(['Column width…', 'Fit to content', 'Hide column', 'Unhide columns', 'Insert column left', 'Insert column right', 'Delete column']);
   });
 
   it('leaves the event to a page that handles it, and Shift+right click to the browser', async () => {

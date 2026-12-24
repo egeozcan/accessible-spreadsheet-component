@@ -28,13 +28,13 @@ export class CellProbe {
   private readonly _colors = new Map<string, string>();
   private _observer: ResizeObserver | null = null;
   private _observed: HTMLElement | null = null;
-  private _size = 0;
+  private _size = '';
   /** Something was asked before there was an element to measure in */
   private _unmet = false;
 
   /**
    * @param _root - An empty, hidden element inside the grid that has its font and colors
-   * @param _changed - The theme or font changed: what was drawn by the old one is out of date
+   * @param _changed - The theme, font or line height changed: what was drawn by the old one is out of date
    */
   constructor(
     private readonly _root: () => HTMLElement | null,
@@ -53,10 +53,11 @@ export class CellProbe {
     const sample = document.createElement('span');
     sample.className = 'ls-cell-sample';
     root.append(sample);
-    this._size = sample.offsetWidth;
+    const size = () => `${sample.offsetWidth}x${sample.offsetHeight}`;
+    this._size = size();
     this._observer = new ResizeObserver(() => {
-      if (sample.offsetWidth === this._size) return;
-      this._size = sample.offsetWidth;
+      if (size() === this._size) return;
+      this._size = size();
       this._reset();
     });
     this._observer.observe(sample);

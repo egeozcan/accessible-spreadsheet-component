@@ -20,6 +20,7 @@ import type { ChartsStrings } from './ns/charts.js';
 import type { WhatIfStrings } from './ns/whatif.js';
 import type { FormatStrings } from './ns/format.js';
 import type { MenuStrings } from './ns/menu.js';
+import type { SizesStrings } from './ns/sizes.js';
 import type { CommentStrings } from './ns/comments.js';
 import type { ValidationStrings } from './ns/validation.js';
 
@@ -41,6 +42,7 @@ export type {
   WhatIfStrings,
   FormatStrings,
   MenuStrings,
+  SizesStrings,
   ValidationStrings,
 };
 
@@ -78,6 +80,8 @@ export interface SpreadsheetStrings {
   format: FormatStrings;
   /** The menu of a cell */
   menu: MenuStrings;
+  /** Row heights, column widths, hidden rows and columns */
+  sizes: SizesStrings;
   /** Comments: their card, the list of all, what cells and menus say */
   comments: CommentStrings;
   /** Data validation: what rules say, its dialog, values that break a rule */

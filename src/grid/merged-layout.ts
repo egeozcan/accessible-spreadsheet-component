@@ -65,6 +65,11 @@ export function linesToRender(
   return { rows: sorted(knownRows), cols: sorted(knownCols) };
 }
 
+/** Whether a cell has the content of a merge within its row, which is as high as that needs. Rows that are merged are not fitted to it. */
+export function mergedInRow({ anchor, range }: MergedCell, row: number, col: number): boolean {
+  return range.end.row === range.start.row && anchor.row === row && anchor.col === col;
+}
+
 /** Inline styles of the cell a merge is shown as. */
 export function mergedStyles(rows: Pane, cols: Pane, { display, range }: MergedCell): Record<string, string> {
   const { row, col } = display!;

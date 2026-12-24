@@ -44,7 +44,10 @@ export interface LayerViewport {
   readonly scrollTop: number;
   readonly headers: { width: number; height: number };
   readonly frozen: { width: number; height: number; rows: number; cols: number };
+  /** Default height of a row */
   readonly rowHeight: number;
+  /** What it scrolls down by, in px: a row where rows snap, else 1 */
+  readonly scrollStep: number;
   /** Where a column or row starts; the one after the last where the sheet ends */
   left(col: number): number;
   top(row: number): number;
@@ -462,8 +465,9 @@ export class FloatingLayer {
       return 0;
     };
     const { viewport } = this._host;
-    // By whole rows, since it stops at rows
-    const scroll = (x: number, y: number) => viewport.scrollBy(x, Math.sign(y) * Math.ceil(Math.abs(y) / viewport.rowHeight) * viewport.rowHeight);
+    // At least as far, where it stops at rows
+    const { scrollStep } = viewport;
+    const scroll = (x: number, y: number) => viewport.scrollBy(x, Math.sign(y) * Math.ceil(Math.abs(y) / scrollStep) * scrollStep);
     const whole = floating.getBoundingClientRect();
     const x = distance(whole, 'left', 'right');
     const y = distance(whole, 'top', 'bottom');
@@ -597,7 +601,7 @@ export class FloatingLayer {
     } else {
       const [col, row] = [viewport.colAt(left), viewport.rowAt(top)];
       const atCol = x === 0 ? left : x > 0 ? viewport.left(col + 1) : left > viewport.left(col) ? viewport.left(col) : viewport.left(Math.max(0, viewport.colAt(left - 1)));
-      const atRow = y === 0 ? top : y > 0 ? viewport.top(viewport.rowAt(viewport.top(row) + viewport.rowHeight)) : top > viewport.top(row) ? viewport.top(row) : Math.max(0, top - viewport.rowHeight);
+      const atRow = y === 0 ? top : y > 0 ? viewport.top(row + 1) : top > viewport.top(row) ? viewport.top(row) : viewport.top(viewport.rowAt(Math.max(0, top - 1)));
       drag.now = this._bounded({ ...drag.now, left: atCol, top: atRow }, kind);
       this._host.announce(kind.say('movedTo', { ref: coordToRef(this._anchor(drag.now, kind)) }));
     }
