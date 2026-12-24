@@ -8,12 +8,14 @@ import type { Pace } from '../pace.js';
 import { isRecord } from '../../objects/collection.js';
 import type { PivotMemo, SheetMemo } from '../memo.js';
 import { tooLarge } from '../errors.js';
+import { type Budget, COST } from './budget.js';
 import { type PackageReader, type Relation, relationById } from './package.js';
 import type { CellStyle, StyleReader } from './styles.js';
 import type { Literal, SharedText } from './strings.js';
 import { DayCells, hasDayNumber } from './days.js';
 import type { ReadFormula } from './formulas.js';
 import type { BookNames } from './names.js';
+import type { PivotPlaces } from './pivot-tables.js';
 import type { XmlAttributes, XmlNode } from './xml.js';
 
 export interface BookReading {
@@ -41,6 +43,8 @@ export interface BookReading {
   readonly goneTables: Set<string>;
   /** Ids of the tables by their numbers in the file, if it is one of ours */
   readonly tableIds: readonly unknown[];
+  /** The pivot tables of the file, which are values here */
+  readonly pivotTables: PivotPlaces;
   /** Pivot tables that were given a name so far */
   pivots: number;
   /** Cells read so far, in all sheets */
@@ -67,6 +71,7 @@ export interface SheetPart {
   finish?(sheet: SheetReading): void | Promise<void>;
 }
 
+const NOT_READ = { external: 'external-links', pivot: 'pivot-formulas', unsupported: 'unsupported-formulas' } as const;
 /** Characters shared formulas may come to, written out: 128 for each of a million cells */
 const MAX_MADE = 1 << 27;
 const DEFAULT_ROWS = 100;
@@ -83,7 +88,7 @@ export class SheetReading {
   keepsValues = false;
   readonly values = new Map<string, string>();
   /** In a file that counts days from 1904 */
-  readonly days = new DayCells();
+  readonly days: DayCells;
   /** The tables here, as cells ask for them */
   tableAt: (row: number, col: number) => string | undefined = () => undefined;
   /** The text of parts related to this one, in the order they were read, for `SheetMemo.hash` */
@@ -106,6 +111,7 @@ export class SheetReading {
     name: string
   ) {
     this.out = { id, name, rows: 0, cols: 0, cells: {} };
+    this.days = new DayCells(this.budget);
     for (const pivot of Array.isArray(memo?.pivots) ? memo.pivots : []) {
       if (isRecord(pivot) && isRecord(pivot.cell)) this.pivots.set(`${pivot.cell.row}:${pivot.cell.col}`, pivot);
     }
@@ -113,6 +119,11 @@ export class SheetReading {
 
   get name(): string {
     return this.out.name;
+  }
+
+  /** For what is kept of it, unless a limit says how much that can be. */
+  get budget(): Budget {
+    return this.book.pkg.budget;
   }
 
   add(code: XlsxReportCode, place?: ReportPlace): void {
@@ -153,11 +164,14 @@ export class SheetReading {
     const blank = rawValue === '';
     if (blank && !format && !style.unlocked) return;
     const { limits } = this.book;
-    if (row >= limits.rows || col >= limits.cols) throw tooLarge(`cell ${colToLetter(col)}${row + 1} of "${this.name}"`);
+    for (const [name, at] of [['rows', row], ['cols', col]] as const) if (at >= limits[name]) throw tooLarge(`cell ${colToLetter(col)}${row + 1} of "${this.name}"`, { name, most: limits[name] });
     if (this._stored >= limits.cellsPerSheet || this.book.cells >= limits.cells) {
       if (blank) return this.add('blank-cells', { row, col });
       const least = this._blanks.pop();
-      if (least === undefined) throw tooLarge(`more than ${Math.min(limits.cellsPerSheet, limits.cells)} cells`);
+      if (least === undefined) {
+        const name = this._stored >= limits.cellsPerSheet ? 'cellsPerSheet' : 'cells';
+        throw tooLarge(`more than ${limits[name]} cells at ${colToLetter(col)}${row + 1} of "${this.name}"`, { name, most: limits[name] });
+      }
       delete this.out.cells[least];
       const [r, c] = least.split(':').map(Number);
       this.add('blank-cells', { row: r, col: c });
@@ -205,7 +219,7 @@ export class SheetReading {
   accept(read: ReadFormula, place: ReportPlace): string | null {
     const { unknownFunctions, date1904 } = this.book;
     if (read.formula === null) {
-      this.add(read.reason === 'external' ? 'external-links' : 'unsupported-formulas', place);
+      this.add(NOT_READ[read.reason], place);
       return null;
     }
     if (read.unknown.length > 0) {
@@ -218,6 +232,11 @@ export class SheetReading {
     }
     if (date1904 && hasDayNumber(read.formula)) this.add('date-formulas', place);
     return read.formula;
+  }
+
+  /** Keep the text of a related part, where there is a hash to compare it with. */
+  relatedText(...xml: string[]): void {
+    if (this.memo?.hash !== undefined) this.related.push(...xml);
   }
 
   /** Count a formula made from one of another cell. */
@@ -276,6 +295,13 @@ export function parseRange(ref: string | undefined): SelectionRange | null {
 }
 
 /** The ranges of a list of references separated by spaces (`sqref`). */
-export function parseRanges(sqref: string | undefined): SelectionRange[] {
-  return (sqref ?? '').split(/\s+/).flatMap((ref) => parseRange(ref) ?? []);
+export function parseRanges(sqref: string | undefined, budget: Budget): SelectionRange[] {
+  const out: SelectionRange[] = [];
+  for (const [ref] of (sqref ?? '').matchAll(/\S+/g)) {
+    const range = parseRange(ref);
+    if (!range) continue;
+    budget.spend(COST.range);
+    out.push(range);
+  }
+  return out;
 }

@@ -2,6 +2,7 @@
 import { foldCase } from '../../engine/values.js';
 import { coordToRef } from '../../types.js';
 import { attributes, element } from '../xml.js';
+import { placeOfCell } from '../memo.js';
 import { MAX_COMMENT } from '../scenarios.js';
 import type { SheetWriting } from './sheet.js';
 import { encodeXString } from './xml.js';
@@ -13,7 +14,7 @@ export function writeScenarios(target: SheetWriting): void {
   const cells = book.computed.chartCells(sheet.id);
   const taken = new Set<string>();
   let xml = '';
-  for (const { name: wanted, comment = '', cells: inputs } of scenarios) {
+  for (const { id, name: wanted, comment = '', cells: inputs } of scenarios) {
     const place = { ...inputs[0].cell, name: wanted };
     let simplified = comment.length > MAX_COMMENT;
     // Two people may each have added a "Best case"
@@ -31,6 +32,7 @@ export function writeScenarios(target: SheetWriting): void {
       return element('inputCells', { r: coordToRef(cell), val: encodeXString(val) });
     });
     if (simplified) target.add('scenario-details', place);
+    target.placed('scenarios', id, placeOfCell(inputs[0].cell));
     xml += `<scenario${attributes({ name: encodeXString(name), count: inputs.length, comment: comment ? encodeXString(comment.slice(0, MAX_COMMENT)) : undefined })}>${values.join('')}</scenario>`;
   }
   target.element('scenarios', `<scenarios current="0" show="0">${xml}</scenarios>`);

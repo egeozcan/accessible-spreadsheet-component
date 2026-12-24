@@ -1,6 +1,7 @@
 /** Reads the parts of an Office file and the relationships between them. */
 import { relationsPath } from '../package.js';
 import type { ZipReader } from './zip.js';
+import { Budget, COST } from './budget.js';
 import { type XmlNode, children, parseXml, xmlText } from './xml.js';
 
 /** A relationship of a part to another, `target` as the path in the archive. */
@@ -39,6 +40,8 @@ export function resolvePath(from: string, target: string): string {
 export class PackageReader {
   /** Parts that were read or are known not to matter; the others are reported */
   readonly seen = new Set<string>();
+  /** One for all parts */
+  readonly budget = new Budget();
   private readonly _relations = new Map<string, Promise<Relation[]>>();
 
   constructor(readonly zip: ZipReader) {}
@@ -48,6 +51,13 @@ export class PackageReader {
     this.seen.add(path.toLowerCase());
   }
 
+  /** Say so of a part and of what belongs to it. */
+  async markAll(path: string, depth = 0): Promise<void> {
+    this.mark(path);
+    if (depth > 4) return;
+    for (const { target, external } of await this.relations(path)) if (!external && !this.seen.has(target.toLowerCase())) await this.markAll(target, depth + 1);
+  }
+
   /** The text of an XML part, or null when there is none. */
   async text(path: string): Promise<string | null> {
     this.mark(path);
@@ -55,9 +65,14 @@ export class PackageReader {
     return bytes && xmlText(bytes);
   }
 
-  async xml(path: string): Promise<XmlNode | null> {
+  /** The document element of an XML part, or null when there is none. For `only` see `XmlReader.node()`. */
+  async xml(path: string, only?: readonly string[]): Promise<XmlNode | null> {
     const text = await this.text(path);
-    return text === null ? null : parseXml(text);
+    return text === null ? null : this.parse(text, only);
+  }
+
+  parse(text: string, only?: readonly string[]): XmlNode {
+    return parseXml(text, this.budget, only);
   }
 
   /** The relationships of a part; of the package itself for `''`. */
@@ -68,10 +83,11 @@ export class PackageReader {
   }
 
   private async _readRelations(part: string): Promise<Relation[]> {
-    const root = await this.xml(relationsPath(part));
+    const root = await this.xml(relationsPath(part), []);
     return children(root ?? undefined, 'Relationship').flatMap(({ attrs }) => {
       const external = attrs.TargetMode === 'External';
       if (attrs.Id === undefined || attrs.Target === undefined) return [];
+      this.budget.spend(COST.item);
       const type = attrs.Type ?? '';
       return [{ id: attrs.Id, type: type.slice(type.lastIndexOf('/') + 1), target: external ? attrs.Target : resolvePath(part, attrs.Target), external }];
     });

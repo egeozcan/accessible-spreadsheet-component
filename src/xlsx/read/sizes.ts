@@ -8,6 +8,7 @@ import { type LineRange, fitLines, linesOf, normalizeLines, removeLines } from '
 import { DEFAULT_WIDTH, MAX_WIDTH, USUAL_DIGITS } from '../sizes.js';
 import { GRID_COLUMN, GRID_ROW, digitsToPixels, pointsToPixels, widthToPixels } from '../units.js';
 import type { SheetPart, SheetReading } from './sheet.js';
+import { COST } from './budget.js';
 import { type XmlAttributes, boolAttr, children, indexAttr, numberAttr } from './xml.js';
 
 const isDefault = (width: number) => Math.abs(width - DEFAULT_WIDTH) < 1e-4;
@@ -113,11 +114,16 @@ export const SIZES: SheetPart = {
   readRow(row, attrs, sheet) {
     const { ht, customHeight, hidden, outlineLevel, customFormat, s } = attrs;
     if (ht !== undefined || hidden !== undefined) {
+      sheet.budget.spend(COST.item);
       const height = numberAttr(ht);
       if (boolAttr(hidden) || height === 0) sheet.hiddenRows.add(row);
       if (boolAttr(customHeight) && height !== undefined && height > 0) sizesFor(sheet).heights.set(row, size(pointsToPixels(height)));
     }
-    sizesOf.get(sheet)?.named?.add(row);
+    const named = sizesOf.get(sheet)?.named;
+    if (named) {
+      sheet.budget.spend(COST.item / 2);
+      named.add(row);
+    }
     if (Number(outlineLevel ?? 0) > 0) sheet.add('outline');
     if (boolAttr(customFormat)) wholeStyle(sheet, s);
   },

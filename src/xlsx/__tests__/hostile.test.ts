@@ -108,6 +108,25 @@ describe('files that want too much', () => {
     expect(await codeOf(file, { limits: { sheets: 1 } })).toBe('too-large');
   });
 
+  it('say which limit they are over, and what it is', async () => {
+    const rows = Array.from({ length: 30 }, (_, r) => `<row r="${r + 1}"><c r="A${r + 1}"><v>${r}</v></c></row>`).join('');
+    const file = await smallFile({ sheets: [`<sheetData>${rows}</sheetData>`, `<sheetData>${rows}</sheetData>`] });
+    const said = async (limits: object, locale?: string) => {
+      const { code, message, limit } = (await problem(file, { limits, locale }))!;
+      expect(code).toBe('too-large');
+      return [message, limit];
+    };
+    expect(await said({ cells: 40 })).toEqual(['This file is too large: it has more than 40 cells', { name: 'cells', most: 40 }]);
+    expect(await said({ cellsPerSheet: 20 })).toEqual(['This file is too large: a sheet has more than 20 cells', { name: 'cellsPerSheet', most: 20 }]);
+    expect((await said({ rows: 10 }))[0]).toBe('This file is too large: a sheet has more than 10 rows');
+    expect((await said({ sheets: 1 }))[0]).toBe('This file is too large: it has more than 1 sheet');
+    expect((await said({ entries: 2 }))[0]).toBe('This file is too large: it is made of more than 2 parts');
+    expect((await said({ unpackedBytes: 524_288 / 512 }))[0]).toMatch(/^This file is too large: unpacked it takes more than [\d.]+ MB$/);
+    expect(await said({ cells: 40 }, 'tr')).toEqual(['Bu dosya çok büyük: 40 hücreden fazlası var', { name: 'cells', most: 40 }]);
+    const many = await smallFile({ sheets: Array.from({ length: 1 }, () => `<sheetData>${Array.from({ length: 2501 }, (_, r) => `<row r="${r + 1}">${'<c><v>1</v></c>'.repeat(100)}</row>`).join('')}</sheetData>`) });
+    expect((await problem(many))!.message).toBe('This file is too large: a sheet has more than 250,000 cells');
+  });
+
   it('cannot fill the memory with a few elements', async () => {
     const all = 'A1:XFD1048576';
     const file = await smallFile({
@@ -240,6 +259,40 @@ describe('many small things on a sheet', () => {
       expect(Date.now() - started, name).toBeLessThan(5000);
     }
   }, 300_000);
+
+  it('stop when they are asked to, whatever they are at', async () => {
+    const long = 'SUM(A1,'.repeat(60) + '1+A1'.repeat(2100) + ')'.repeat(60);
+    const ROWS = 5000;
+    const files: Array<[name: string, file: SmallFile]> = [
+      ['conditional formats that come to nothing', { sheets: [`<sheetData/><conditionalFormatting sqref="A1:B2">${many(ROWS, (i) => `<cfRule type="cellIs" operator="none" priority="${i}"><formula>${i}+${long}</formula></cfRule>`)}</conditionalFormatting>`] }],
+      ['rules that come to nothing', { sheets: [`<sheetData/><dataValidations>${many(ROWS, (i) => `<dataValidation type="whole" sqref="A1:B2"><formula1>${i}+${long}</formula1><formula2>)</formula2></dataValidation>`)}</dataValidations>`] }],
+      ['names', { sheets: ['<sheetData/>'], workbook: `<definedNames>${many(ROWS, (i) => `<definedName name="n_${i}">${i}+${long}</definedName>`)}</definedNames>` }],
+      ['formulas in one row', { sheets: [`<sheetData><row r="1">${many(ROWS, (i) => `<c r="A1"><f>${i}+${long}</f></c>`)}</row></sheetData>`] }],
+    ];
+    for (const [name, file] of files) {
+      const bytes = await smallFile(file);
+      const stop = new AbortController();
+      const started = Date.now();
+      setTimeout(() => stop.abort(), 500);
+      await expect(readXlsx(bytes, { signal: stop.signal, limits: { ratio: 1e9 } }), name).rejects.toThrow(/abort/i);
+      expect(Date.now() - started, name).toBeLessThan(3000);
+    }
+  }, 120_000);
+
+  it('are not tried without end when they come to nothing', async () => {
+    const long = '1+A1'.repeat(500);
+    const { workbook, report } = await readXlsx(
+      await smallFile({
+        sheets: [
+          `<sheetData/><conditionalFormatting sqref="A1">${many(5000, (i) => `<cfRule type="cellIs" operator="none" priority="${i}"><formula>${long}</formula></cfRule>`)}<cfRule type="expression" priority="9999"><formula>A1</formula></cfRule></conditionalFormatting>` +
+            `<dataValidations>${many(9000, () => `<dataValidation type="whole" sqref="A1"><formula1>${long}</formula1></dataValidation>`)}<dataValidation type="whole" operator="equal" sqref="A1"><formula1>1</formula1></dataValidation></dataValidations>`,
+        ],
+      }),
+      { limits: { ratio: 1e9 } }
+    );
+    expect(workbook.sheets[0].conditionalFormats ?? workbook.sheets[0].validations).toBeUndefined();
+    expect(report.map((r) => [r.code, r.count])).toEqual([['conditional-formats', 5001], ['validations', 9001]]);
+  }, 60_000);
 
   it('are held by a file, however large they are', async () => {
     const values = 'x'.repeat(30_000);

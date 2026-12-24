@@ -9,7 +9,10 @@ import { foldCase } from '../../engine/values.js';
 import { MAX_FORMULA_LENGTH, isValidName } from '../../engine/parser.js';
 import type { WorkbookName } from '../../engine/workbook.js';
 import { mapFormulaReferences } from '../../utils/references.js';
+import type { Pace } from '../pace.js';
 import type { Report } from '../report.js';
+import { type Budget, COST } from './budget.js';
+import type { PivotPlaces } from './pivot-tables.js';
 import { standsForMany } from '../formulas.js';
 import { type ReadFormula, type ReadNames, type ReadPlace, readFormula } from './formulas.js';
 import { type XmlNode, boolAttr, decodeXString, indexAttr } from './xml.js';
@@ -39,7 +42,7 @@ interface FileName {
   many: boolean;
   /** Its formula as the grid has it; null when it can't be carried over */
   read: ReadFormula;
-  /** Names whose formulas use it */
+  /** Names whose formulas use it, as often as they do */
   users: FileName[];
 }
 
@@ -62,21 +65,29 @@ export class BookNames implements ReadNames {
    * @param goneTables - Names of the file's tables that are not among them, folded
    */
   constructor(
-    nodes: XmlNode[],
-    sheets: ReadonlyArray<{ name: string; as: string | null }>,
+    private readonly _all: ReadonlyArray<{ name: string; as: string | null }>,
     private readonly _tables: ReadonlySet<string>,
     private readonly _goneTables: ReadonlySet<string>,
     private readonly _functions: ReadonlySet<string>,
-    private readonly _report: Report
+    private readonly _pivots: Pick<PivotPlaces, 'has'>,
+    private readonly _report: Report,
+    private readonly _budget: Budget
   ) {
-    sheets.forEach(({ name, as }, index) => {
+    _all.forEach(({ name, as }, index) => {
       if (as === null || this._sheets.has(foldCase(name))) return;
       this._sheets.set(foldCase(name), { index, as });
       this._byOwnName.set(foldCase(as), index);
     });
+  }
+
+  /** Read the names of the file, once. */
+  async fill(nodes: readonly XmlNode[], pace: Pace): Promise<void> {
+    const { _all: sheets } = this;
     const key = ({ name, sheet }: { name: string; sheet?: number }) => (sheet === undefined ? foldCase(name) : `${sheet}!${foldCase(name)}`);
     const found: Array<Pick<FileName, 'name' | 'sheet' | 'text'>> = [];
     for (const { attrs, text } of nodes) {
+      if (pace.due) await pace.pause();
+      this._budget.spend(COST.item * 5);
       const name = decodeXString(attrs.name ?? '');
       const sheet = indexAttr(attrs.localSheetId);
       if (/^_xlnm\.(Print_Area|Print_Titles)$/i.test(name)) this._report.add('print-setup', sheets[sheet ?? -1]?.as ?? undefined);
@@ -103,15 +114,21 @@ export class BookNames implements ReadNames {
       this._here.set(foldCase(as), full);
     }
     // A name can stand for another one: twice is as deep as anyone goes
-    for (let round = 0; round < 2; round++) for (const n of this._names) n.many = standsForMany(n.text, (name) => this._find(name, n.sheet)?.many ?? false);
-    this._readAll(sheets.map((s) => s.name));
+    for (let round = 0; round < 2; round++) {
+      for (const n of this._names) {
+        if (pace.due) await pace.pause();
+        n.many = standsForMany(n.text, (name) => this._find(name, n.sheet)?.many ?? false);
+      }
+    }
+    await this._readAll(pace);
   }
 
   /** What each name stands for; one that uses another that can't be carried over can't be either. */
-  private _readAll(fileNames: readonly string[]): void {
+  private async _readAll(pace: Pace): Promise<void> {
     for (const n of this._names) {
+      if (pace.due) await pace.pause();
       this._user = n;
-      const read = this.read(n.text, { sheet: fileNames[n.sheet ?? 0] ?? '', as: 'array' });
+      const read = this.read(n.text, { sheet: this._all[n.sheet ?? 0]?.name ?? '', as: 'array' });
       n.read = read.formula !== null && read.formula.length > MAX_FORMULA_LENGTH ? { formula: null, reason: 'unsupported' } : read;
     }
     this._user = null;
@@ -123,6 +140,15 @@ export class BookNames implements ReadNames {
         gone.push(user);
       }
     }
+    // One that uses another with a function there is none of shows no value either
+    const unknown = this._names.filter((n) => n.read.formula !== null && n.read.unknown.length > 0);
+    for (let n = unknown.pop(); n; n = unknown.pop()) {
+      for (const user of n.users) {
+        if (user.read.formula === null || user.read.unknown.length > 0 || n.read.formula === null) continue;
+        user.read = { formula: user.read.formula, unknown: n.read.unknown };
+        unknown.push(user);
+      }
+    }
   }
 
   private _find(name: string, sheet: number | undefined): FileName | undefined {
@@ -130,6 +156,12 @@ export class BookNames implements ReadNames {
     return (sheet === undefined ? undefined : this._byName.get(`${sheet}!${key}`)) ?? this._byName.get(key);
   }
 
+  isPivot = (sheet: string, cell: { row: number; col: number } | null): boolean => this._pivots.has(sheet, cell);
+  /** While names are read it isn't known of all of them; what they use is passed on after that. */
+  unknownIn = (name: string, sheet: string | null): readonly string[] => {
+    const read = this._user ? undefined : this._used(name, sheet)?.read;
+    return read && read.formula !== null ? read.unknown : [];
+  };
   hasFunction = (name: string): boolean => this._functions.has(name);
   /** The name used on a sheet as the file calls it, or as it is called here (null). */
   private _used(name: string, sheet: string | null): FileName | undefined {
@@ -146,7 +178,10 @@ export class BookNames implements ReadNames {
 
   isGone = (name: string, sheet: string | null): boolean => {
     const found = this._used(name, sheet);
-    if (found && this._user) found.users.push(this._user);
+    if (found && this._user && found.users[found.users.length - 1] !== this._user) {
+      this._budget.spend(16);
+      found.users.push(this._user);
+    }
     if (found) return !this._user && found.read.formula === null;
     const key = foldCase(name);
     // Here every name is the whole workbook's: one of another sheet, or a new one, would be taken for it

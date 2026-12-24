@@ -12,7 +12,7 @@ import type { AbortSignalLike, BlobLike } from './xlsx/platform.js';
 import type { FileBytes } from './xlsx/zip.js';
 import { Report, type XlsxReportEntry, xlsxLocalizer } from './xlsx/report.js';
 
-export { XlsxError, type XlsxErrorCode } from './xlsx/errors.js';
+export { XlsxError, type XlsxErrorCode, type XlsxLimitReached } from './xlsx/errors.js';
 export type { XlsxReportCode, XlsxReportEntry, XlsxSeverity } from './xlsx/report.js';
 export type { AbortSignalLike, BlobLike } from './xlsx/platform.js';
 export type { Workbook, WorkbookLimits } from './engine/workbook.js';
@@ -41,7 +41,9 @@ export interface ReadXlsxOptions extends XlsxOptions {
   /**
    * What to do with formulas that use functions there are none of: `keep`
    * (default) keeps them, showing `#NAME?`; `values` takes the values the
-   * file has for them. Both are reported.
+   * file has for them. Both are reported. Formulas that ask another program
+   * or read a pivot table by its fields (`CUBEVALUE`, `RTD`, `GETPIVOTDATA`)
+   * always become their values: nothing here could give them.
    */
   unknownFunctions?: 'keep' | 'values';
   /** Names of functions the grid has registered (`registerFunction()`), which are not unknown then */
@@ -68,9 +70,11 @@ export interface WriteXlsxOptions extends XlsxOptions, Pick<HeadlessLoadOptions,
    * labels of rules, names of pivot tables, charts and rules that go by a
    * table, and all objects exactly as they were. Default: `false`, and the
    * report says what is lost. A sheet gets them back only if it is as it was
-   * written: once another program has changed it, what the file itself says
-   * counts. Has no effect when a name or table had to be renamed for Excel
-   * (`renamed` in the report).
+   * written, which a hash of its parts tells: once another program has
+   * changed it, what the file itself says counts, with the ids of what is
+   * still in its place. Has no effect when a name or table had to be renamed for Excel
+   * (`renamed` in the report). Without it the file has only ids, places and
+   * sizes in a part of its own: nothing a person wrote, nor a hash of it.
    *
    * This stores texts of the workbook a second time, in a part of the file
    * Excel doesn't show or change: names, lists of allowed values, rules,
@@ -96,7 +100,10 @@ async function worded<T>(options: XlsxOptions, work: () => Promise<T>, unexpecte
     const known = error instanceof XlsxError ? error : options.signal?.aborted ? undefined : unexpected?.(error);
     if (!known) throw error;
     const l10n = xlsxLocalizer.resolve(options.locale);
-    throw new XlsxError(known.code, l10n.t(l10n.strings.error[known.code]), known.detail, known.cause);
+    const { code, detail, cause, limit } = known;
+    const most = limit?.name === 'unpackedBytes' ? limit.most / 2 ** 20 : limit?.most;
+    const text = limit ? l10n.t(l10n.strings.limit[limit.name], { count: most!.toLocaleString(l10n.tag, { maximumFractionDigits: 1 }) }) : l10n.t(l10n.strings.error[code]);
+    throw new XlsxError(code, text, detail, cause, limit);
   }
 }
 

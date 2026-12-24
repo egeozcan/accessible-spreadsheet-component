@@ -2,6 +2,7 @@
 import { effectiveMerges } from '../../merges/merge.js';
 import { RangeIndex } from '../../objects/range-index.js';
 import { rangeToA1 } from '../../utils/conditional-format.js';
+import { placeOfRanges } from '../memo.js';
 import { element } from '../xml.js';
 import type { SheetWriting } from './sheet.js';
 
@@ -15,6 +16,7 @@ export function writeMerges(target: SheetWriting): void {
     if (!inEffect.has(merge) || inTables.anyIn(merge.range) >= 0) target.add('merges', merge.range.start);
     else {
       xml += element('mergeCell', { ref: rangeToA1(merge.range) });
+      target.placed('merges', merge.id, placeOfRanges([merge.range]));
       count++;
     }
   }

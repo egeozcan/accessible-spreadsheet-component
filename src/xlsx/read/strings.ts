@@ -1,5 +1,6 @@
 /** Reads texts of cells: the shared list, and texts written into the cell itself. */
 import type { Pace } from '../pace.js';
+import { type Budget, COST } from './budget.js';
 import { XmlReader, decodeXString } from './xml.js';
 
 export interface SharedText {
@@ -33,20 +34,22 @@ export function readText(reader: XmlReader): SharedText {
       else if (reader.name === 'rPh') reader.skip();
       else if (reader.name === 'rPr') formatted++;
     } else if (event === 'text') {
-      if (collecting) text += reader.text;
+      if (collecting) text = reader.append(text);
     } else if (event === 'close') collecting = false;
     else break;
   }
   return { text: decodeXString(text), rich: formatted > 0 };
 }
 
-export async function readStrings(xml: string | null, pace: Pace): Promise<SharedText[]> {
+export async function readStrings(xml: string | null, pace: Pace, budget: Budget): Promise<SharedText[]> {
   const out: SharedText[] = [];
   if (xml === null) return out;
-  const reader = new XmlReader(xml);
+  const reader = new XmlReader(xml, budget);
   for (let event = reader.next(); event !== 'end'; event = reader.next()) {
     if (event !== 'open' || reader.name !== 'si') continue;
-    out.push(readText(reader));
+    const text = readText(reader);
+    budget.spend(COST.item + text.text.length);
+    out.push(text);
     if (pace.due) await pace.pause();
   }
   return out;

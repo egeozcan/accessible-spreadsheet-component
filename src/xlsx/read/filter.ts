@@ -156,7 +156,7 @@ export const FILTER: SheetPart = {
           lists = listsOf(sheet, filter, shown[i]);
           hides = hiddenBy(shown[i], sheet.rows, range, lists);
         }
-        for (const row of hides) explained.add(row);
+        for (const row of hides) if (hiddenRows.has(row)) explained.add(row);
         if (pace.due) await pace.pause();
       }
       out.push({ table: table?.id ?? null, range, columns: lists });

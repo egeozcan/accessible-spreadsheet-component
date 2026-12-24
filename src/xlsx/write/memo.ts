@@ -1,6 +1,7 @@
 /** Writes our own part of a file (`../memo.ts`). */
-import { isObjectId } from '../../objects/kind.js';
 import { type Memo, type PivotMemo, type SheetMemo, NAMESPACE, RECALLED, plainFormat } from '../memo.js';
+import { sheetFilters } from '../../engine/sheet-filters.js';
+import { rangeToA1 } from '../../utils/conditional-format.js';
 import { jsonEqual } from '../../utils/json.js';
 import type { SheetPivot } from '../../types.js';
 import { element, escapeText } from '../xml.js';
@@ -25,25 +26,24 @@ export async function writeMemo(pkg: PackageWriter, book: string, memo: Memo): P
 
 /**
  * What the memo has of a sheet.
- * @param hash - Of the sheet's parts
- * @param whole - Keep everything as it is, also what a person wrote
+ * @param hash - Of the sheet's parts, to keep everything as it is, also what a person wrote
  */
-export function sheetMemoOf(target: SheetWriting, hash: string, whole: boolean): SheetMemo {
-  const { sheet, comments, unfiltered } = target;
+export function sheetMemoOf(target: SheetWriting, hash: string | null): SheetMemo {
+  const { sheet, comments, unfiltered, ids } = target;
   const { id, rows, cols, local, hiddenRows, filter, tableFilters } = sheet;
-  const memo: SheetMemo = { id, rows, cols, hash };
+  const whole = hash !== null;
+  const memo: SheetMemo = { id, rows, cols, ...(whole ? { hash } : {}) };
   if (local) memo.local = local;
   if (comments.length > 0) memo.comments = comments;
   if (unfiltered.length > 0) memo.unfiltered = unfiltered;
-  if (hiddenRows && (filter ?? tableFilters)) memo.hiddenRows = hiddenRows;
-  if (sheet.pivots) memo.pivots = whole ? sheet.pivots : sheet.pivots.map((pivot) => pivotMemo(pivot, target));
-  for (const key of RECALLED) {
-    const list = sheet[key];
-    if (!list) continue;
-    if (whole) memo.lists = { ...memo.lists, [key]: list };
-    // Some ids may be any text
-    else if (list.every((item) => isObjectId(item.id))) memo.ids = { ...memo.ids, [key]: list.map((item) => item.id) };
+  if (hiddenRows && (filter ?? tableFilters)) {
+    memo.hiddenRows = hiddenRows;
+    memo.filters = sheetFilters(sheet).map((f) => rangeToA1(f.range));
   }
+  if (sheet.protection?.allowComments && (sheet.charts ?? sheet.slicers)) memo.allowComments = true;
+  if (sheet.pivots) memo.pivots = whole ? sheet.pivots : sheet.pivots.map((pivot) => pivotMemo(pivot, target));
+  if (Object.keys(ids).length > 0) memo.ids = ids;
+  if (whole) for (const key of RECALLED) if (sheet[key]) memo.lists = { ...memo.lists, [key]: sheet[key] };
   return memo;
 }
 

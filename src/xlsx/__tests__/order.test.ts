@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { writeXlsx } from '../../xlsx.js';
 import { WORKSHEET_ORDER } from '../write/sheet.js';
+import { Budget } from '../read/budget.js';
 import { type XmlNode, parseXml } from '../read/xml.js';
 import { unpack } from './files.js';
 import { richWorkbook } from './rich.js';
@@ -98,7 +99,7 @@ describe('written XML', () => {
     const problems: string[] = [];
     const kinds = new Set<string>();
     for (const [name, text] of Object.entries(parts)) {
-      const root = parseXml(text);
+      const root = parseXml(text, new Budget());
       if (OTHER.test(name)) continue;
       kinds.add(root.name);
       check(root, MODELS.find(([path]) => name.startsWith(path))?.[1] ?? MAIN, name, problems);

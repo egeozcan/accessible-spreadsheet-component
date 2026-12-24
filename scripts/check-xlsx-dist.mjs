@@ -18,7 +18,7 @@ import { gzipSync } from 'node:zlib';
  * counted: who has the grid has them already. What both halves need is counted
  * in each, so the two numbers don't add up to the size of the converter.
  */
-const BUDGETS_KB = { read: 55, write: 45 };
+const BUDGETS_KB = { read: 58, write: 46 };
 
 const fail = (message) => {
   console.error(`check-xlsx-dist: ${message}`);

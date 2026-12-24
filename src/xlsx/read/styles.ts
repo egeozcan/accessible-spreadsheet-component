@@ -12,6 +12,7 @@ import { type FormatMemo, type ShowsDay, codeOfId, daysOf, readCode } from '../n
 import { pointsToPixels } from '../units.js';
 import { blend } from '../colors.js';
 import { type XmlNode, boolAttr, child, children, indexAttr, numberAttr } from './xml.js';
+import { type Budget, COST } from './budget.js';
 import type { Palette } from './colors.js';
 
 /** A part of a format, read. */
@@ -149,16 +150,21 @@ function readAlignment(alignment: XmlNode | undefined, usual: string | undefined
   return { format, issues: simple ? [] : [{ code: 'alignment' }] };
 }
 
+/** What of `<styleSheet>` is read, here and by `Palette` */
+export const STYLES = ['numFmts', 'fonts', 'fills', 'borders', 'cellStyleXfs', 'cellXfs', 'dxfs', 'colors'];
+
 const isEmpty = (format: object) => Object.keys(format).length === 0;
 
 export class StyleReader {
   private readonly _cells: CellStyle[];
-  private readonly _differential: XmlNode[];
+  private readonly _differential: readonly XmlNode[];
   private readonly _codes = new Map<number, string>();
+  private readonly _rules = new Map<number, Read>();
 
   constructor(
     root: XmlNode | null,
     private readonly _palette: Palette,
+    budget: Budget,
     private readonly _formats?: FormatMemo
   ) {
     const sheet = root ?? undefined;
@@ -170,9 +176,14 @@ export class StyleReader {
     const named = children(child(sheet, 'cellStyleXfs'), 'xf');
     const normal = fonts[indexAttr(named[0]?.attrs.fontId) ?? 0];
     const vertical = child(named[0], 'alignment')?.attrs.vertical;
-    const fontsRead = fonts.map((f) => readFont(f, normal, this._palette));
-    const fills = children(child(sheet, 'fills'), 'fill').map((f) => readFill(f, this._palette));
-    const borders = children(child(sheet, 'borders'), 'border').map((b) => readBorder(b, this._palette));
+    const read = (list: string, name: string, one: (node: XmlNode) => Read) => {
+      const nodes = children(child(sheet, list), name);
+      budget.spend(nodes.length * COST.item * 2);
+      return nodes.map(one);
+    };
+    const fontsRead = read('fonts', 'font', (f) => readFont(f, normal, this._palette));
+    const fills = read('fills', 'fill', (f) => readFill(f, this._palette));
+    const borders = read('borders', 'border', (b) => readBorder(b, this._palette));
     const numbers = new Map<number, Read & Pick<CellStyle, 'days'>>();
     const numberFormat = (id: number) => {
       let read = numbers.get(id);
@@ -184,7 +195,9 @@ export class StyleReader {
       return read;
     };
     const none: Read = { format: {}, issues: [] };
-    this._cells = children(child(sheet, 'cellXfs'), 'xf').map((xf) => {
+    const cells = children(child(sheet, 'cellXfs'), 'xf');
+    budget.spend(cells.length * COST.item * 5);
+    this._cells = cells.map((xf) => {
       // What a cell's own record leaves out is that of its named style
       const base = named[indexAttr(xf.attrs.xfId) ?? 0];
       const id = (name: string) => indexAttr(xf.attrs[name]) ?? indexAttr(base?.attrs[name]) ?? 0;
@@ -211,8 +224,14 @@ export class StyleReader {
   }
 
   /** The format of a rule by its index in the file, or of one written with the rule. */
-  rule(dxf: number | XmlNode | undefined): { format: CellFormat; issues: Issue[] } {
-    const node = typeof dxf === 'number' ? this._differential[dxf] : dxf;
+  rule(dxf: number | XmlNode | undefined): Read {
+    if (typeof dxf !== 'number') return this._rule(dxf);
+    let read = this._rules.get(dxf);
+    if (!read) this._rules.set(dxf, (read = this._rule(this._differential[dxf])));
+    return read;
+  }
+
+  private _rule(node: XmlNode | undefined): Read {
     if (!node) return { format: {}, issues: [] };
     const font = readFont(child(node, 'font'), undefined, this._palette);
     // A rule can only add to a cell's font: it has no size or family of its own

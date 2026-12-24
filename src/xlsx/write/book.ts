@@ -138,7 +138,7 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
     await pkg.add(path, `${TYPES}.worksheet+xml`, xml);
     sheets += element('sheet', { name: sheet.name, sheetId: i + 1, 'r:id': pkg.relate(BOOK, 'worksheet', path) });
     for (const { name, text, global } of target.ownNames) ownNames.push({ name, text, sheet: global ? undefined : i });
-    memo.sheets.push(sheetMemoOf(target, hashOf([xml, ...target.related]), whole));
+    memo.sheets.push(sheetMemoOf(target, whole ? hashOf([xml, ...target.related]) : null));
     if (sheet.meta) report.add('host-data');
     await pace.progress(1);
   }
@@ -154,7 +154,7 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
   if (book.strings.size > 0) await part('xl/sharedStrings.xml', `${TYPES}.sharedStrings+xml`, 'sharedStrings', book.strings.xml());
   if (dynamic) await part('xl/metadata.xml', `${TYPES}.sheetMetadata+xml`, 'sheetMetadata', METADATA_XML);
   const definedNames = names.write(report, ownNames);
-  if (definedNames.sheets.length > 0) memo.names = definedNames.sheets.map((at) => (at === null ? null : at + 1));
+  if (whole && definedNames.sheets.length > 0) memo.names = definedNames.sheets.map((at) => (at === null ? null : at + 1));
   if (book.tables.size > 0) memo.tables = [...book.tables.keys()];
   memo.formats = book.styles.memo(whole);
   await writeMemo(pkg, BOOK, memo);

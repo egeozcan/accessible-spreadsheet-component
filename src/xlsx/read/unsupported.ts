@@ -6,7 +6,7 @@
  */
 import type { Report, XlsxReportCode } from '../report.js';
 import { type SheetReading, parseRange } from './sheet.js';
-import { type XmlNode, boolAttr, child, descend, parseXml } from './xml.js';
+import { type XmlNode, type XmlReader, boolAttr, descend } from './xml.js';
 import type { PackageReader, Relation } from './package.js';
 
 type Children = 'children';
@@ -15,6 +15,8 @@ const ELEMENTS: Readonly<Record<string, XlsxReportCode | [XlsxReportCode, Childr
   dimension: null,
   pageMargins: null,
   phoneticPr: null,
+  dataConsolidate: null,
+  sheetCalcPr: null,
   ignoredErrors: null,
   cellWatches: null,
   // Reported with the part they belong to
@@ -62,40 +64,49 @@ const known = <T>(table: Readonly<Record<string, T>>, key: string): T | undefine
 
 type Add = SheetReading['add'];
 
-function tell(what: XlsxReportCode | [XlsxReportCode, Children] | null | undefined, node: XmlNode, add: Add, name: string): void {
+function tell(what: XlsxReportCode | null | undefined, name: string, add: Add): void {
   if (what === null) return;
-  if (what === undefined) return add('unknown', { name });
-  if (typeof what === 'string') return add(what);
-  const items = node.children;
-  for (const item of items) {
-    const range = parseRange((item.attrs.ref ?? item.attrs.sqref)?.split(' ')[0]);
-    if (range) add(what[0], range.start);
-    else if (item.name !== 'extLst') add(what[0]);
+  if (what === undefined) add('unknown', { name });
+  else add(what);
+}
+
+/** Say what the element at hand is about and go past it, without putting it together: nothing says how large it is. */
+async function leave(reader: XmlReader, sheet: SheetReading, table: typeof ELEMENTS, key: string): Promise<void> {
+  const { pace } = sheet.book;
+  const what = known(table, key);
+  if (!Array.isArray(what)) {
+    tell(what, reader.name, (code, place) => sheet.add(code, place));
+    return reader.leave(pace);
   }
+  await reader.inside(pace, () => {
+    const { name, attrs } = reader;
+    const range = parseRange((attrs.ref ?? attrs.sqref)?.split(' ', 1)[0]);
+    if (range || name !== 'extLst') sheet.add(what[0], range?.start);
+    return reader.leave(pace);
+  });
 }
 
 /** An element of a worksheet no part reads. */
-export function leaveElement(node: XmlNode, sheet: SheetReading): void {
-  const add: Add = (code, place) => sheet.add(code, place);
-  if (node.name === 'sheetPr') {
-    if (child(node, 'tabColor')) add('view-options');
-    if (boolAttr(child(node, 'pageSetUpPr')?.attrs.fitToPage)) add('print-setup');
-    return;
-  }
-  if (node.name === 'dataConsolidate' || node.name === 'sheetCalcPr') return;
-  tell(known(ELEMENTS, node.name), node, add, node.name);
+export async function leaveElement(reader: XmlReader, sheet: SheetReading): Promise<void> {
+  if (reader.name !== 'sheetPr') return leave(reader, sheet, ELEMENTS, reader.name);
+  const { pace } = sheet.book;
+  await reader.inside(pace, () => {
+    if (reader.name === 'tabColor') sheet.add('view-options');
+    if (reader.name === 'pageSetUpPr' && boolAttr(reader.attrs.fitToPage)) sheet.add('print-setup');
+    return reader.leave(pace);
+  });
 }
 
-/** An extension of a worksheet no part reads. */
-export function leaveExtension(node: XmlNode, sheet: SheetReading): void {
-  const content = node.children[0];
-  if (content) tell(known(EXTENSIONS, (node.attrs.uri ?? '').toUpperCase()), content, (code, place) => sheet.add(code, place), content.name);
-}
-
-async function markTree(pkg: PackageReader, target: string, depth = 0): Promise<void> {
-  pkg.mark(target);
-  if (depth > 4) return;
-  for (const next of await pkg.relations(target)) if (!next.external && !pkg.seen.has(next.target.toLowerCase())) await markTree(pkg, next.target, depth + 1);
+/** An extension of a worksheet no part reads. What is in it tells what it is. */
+export async function leaveExtension(reader: XmlReader, sheet: SheetReading): Promise<void> {
+  const { pace } = sheet.book;
+  const uri = (reader.attrs.uri ?? '').toUpperCase();
+  let first = true;
+  await reader.inside(pace, () => {
+    if (!first) return reader.leave(pace);
+    first = false;
+    return leave(reader, sheet, EXTENSIONS, uri);
+  });
 }
 
 /** Parts that need no word of their own: what they belong to has been reported, or nothing is missing. */
@@ -119,12 +130,8 @@ export async function leaveRelations(sheet: SheetReading, claimed: ReadonlySet<s
   for (const relation of sheet.relations) {
     const { type, target, external } = relation;
     if (external || claimed.has(type)) continue;
-    if (type === 'pivotTable') {
-      const root = await pkg.xml(target);
-      sheet.add('pivot-tables', { ...(parseRange(child(root ?? undefined, 'location')?.attrs.ref)?.start ?? {}), name: root?.attrs.name });
-      await markTree(pkg, target);
-    } else if (type === 'timeline') {
-      const root = await pkg.xml(target);
+    if (type === 'timeline') {
+      const root = await pkg.xml(target, []);
       for (const item of root?.children ?? []) if (item.name !== 'extLst') sheet.add('slicers', { name: item.attrs.caption ?? item.attrs.name });
     } else await leaveRelation(relation, pkg, (code) => sheet.add(code));
   }
@@ -134,7 +141,7 @@ async function leaveRelation({ type, target }: Relation, pkg: PackageReader, add
   const code = known(REPORTED, type);
   if (code) add(code);
   // Values of pictures in cells and of linked data: reported with the cells
-  if (code || QUIET.has(type) || /^(rd|richValue|FeaturePropertyBag)/i.test(type)) await markTree(pkg, target);
+  if (code || QUIET.has(type) || /^(rd|richValue|FeaturePropertyBag)/i.test(type)) await pkg.markAll(target);
 }
 
 /** Elements of the workbook itself that are read, or don't matter here. */
@@ -148,7 +155,10 @@ export async function leaveWorkbook(root: XmlNode, relations: readonly Relation[
   const add: Add = (code, place) => report.add(code, undefined, place);
   for (const node of root.children) {
     if (node.name === 'extLst') {
-      for (const ext of node.children) if (ext.children[0]) tell(known(EXTENSIONS, (ext.attrs.uri ?? '').toUpperCase()), ext.children[0], add, ext.children[0].name);
+      for (const { attrs, children: [content] } of node.children) {
+        const what = known(EXTENSIONS, (attrs.uri ?? '').toUpperCase());
+        if (content) tell(Array.isArray(what) ? undefined : what, content.name, add);
+      }
     } else if (node.name === 'customWorkbookViews') add('view-options');
     else if (node.name === 'fileSharing') add('protection-options');
     else if (!WORKBOOK.has(node.name)) add('unknown', { name: node.name });
@@ -160,10 +170,10 @@ export async function leaveWorkbook(root: XmlNode, relations: readonly Relation[
     if (type === 'customXml') {
       const text = (await pkg.text(target)) ?? '';
       add(text.slice(0, 1000).includes('DataMashup') ? 'queries' : 'custom-data');
-      await markTree(pkg, target);
+      await pkg.markAll(target);
     } else if (type === 'core-properties') {
-      const properties = parseXml((await pkg.text(target)) ?? '<x/>');
-      if (properties.children.some((p) => ['title', 'subject', 'keywords', 'description', 'category'].includes(p.name) && p.text.trim() !== '')) add('properties');
+      const properties = await pkg.xml(target);
+      if (properties?.children.some((p) => ['title', 'subject', 'keywords', 'description', 'category'].includes(p.name) && p.text.trim() !== '')) add('properties');
     } else await leaveRelation(relation, pkg, add);
   }
 }

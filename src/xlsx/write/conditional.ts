@@ -5,6 +5,7 @@
  */
 import { type ConditionalColorStop, type ConditionalDatePeriod, type ConditionalFormatCondition, type ConditionalFormatRule, type ConditionalIconSetName, type ConditionalOperand, type ConditionalTextOperator, type ConditionalThreshold, type SelectionRange, coordToRef } from '../../types.js';
 import { ICON_SET_LABELS, rangeToA1 } from '../../utils/conditional-format.js';
+import { placeOfRanges } from '../memo.js';
 import { type AttributeValues, element, escapeText } from '../xml.js';
 import { BAR, DRAWN, EXTENSION, NEGATIVE_BAR, PLAIN } from '../conditional.js';
 import type { SheetWriting } from './sheet.js';
@@ -186,6 +187,7 @@ export function writeConditional(target: SheetWriting): void {
     const id = `{00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}}`;
     const written = write(rule, id);
     if (!written) return target.add('conditional-formats', rule.range.start);
+    target.placed('conditionalFormats', rule.id, placeOfRanges([rule.range]));
     if (rule.label) target.add('conditional-details', rule.range.start);
     if (written.fixed) target.add('fixed-sources', rule.range.start);
     const { index, xml, issues } = book.styles.rule(DRAWN.has(rule.condition.type) ? {} : (rule.format ?? {}));

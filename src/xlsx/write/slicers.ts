@@ -11,6 +11,7 @@ import { foldCase } from '../../engine/values.js';
 import { columnNames } from '../../tables/columns.js';
 import { columnIndex } from '../../tables/structured-refs.js';
 import { TABLE_SLICERS } from '../slicers.js';
+import { placeOfCell } from '../memo.js';
 import { attributes, element } from '../xml.js';
 import { columnAttribute } from './tables.js';
 import { encodeXString } from './xml.js';
@@ -102,6 +103,7 @@ export async function writeSlicers(target: SheetWriting): Promise<void> {
     const name = freeName(slicer.title ?? column, all.taken, ' ');
     xml += element('slicer', { name: encodeXString(name), cache: cache.name, caption: encodeXString(slicer.title ?? column), columnCount: slicer.columns > 1 ? slicer.columns : undefined, rowHeight: BUTTON });
     target.slicers.push({ name, anchor: slicer.anchor });
+    target.placed('slicers', slicer.id, placeOfCell(slicer.anchor));
   }
   if (xml === '') return;
   const content = element('slicers', { xmlns: NS.x14, 'xmlns:x': NS.main }, xml);

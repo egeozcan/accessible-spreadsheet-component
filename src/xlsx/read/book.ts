@@ -8,9 +8,8 @@ import { XlsxError, damaged, tooLarge } from '../errors.js';
 import type { Report, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
 import type { FormatMemo } from '../number-formats.js';
-import { RECALLED, type SheetMemo, hashOf } from '../memo.js';
+import type { SheetMemo } from '../memo.js';
 import { isObjectId } from '../../objects/kind.js';
-import { sheetFilters, storeSheetFilters } from '../../engine/sheet-filters.js';
 import { type ZipLimits, ZipReader } from './zip.js';
 import { type Relation, PackageReader, relationById } from './package.js';
 import { type BookReading, type SheetPart, SheetReading } from './sheet.js';
@@ -18,16 +17,17 @@ import { foldCase } from '../../engine/values.js';
 import { READERS } from './parts.js';
 import { tableName } from './tables.js';
 import { hasDayNumber } from './days.js';
-import { recallComments } from './comments.js';
 import { readMemo, sheetMemo } from './memo.js';
-import { StyleReader } from './styles.js';
+import { isUnchanged, recall } from './recall.js';
+import { STYLES, StyleReader } from './styles.js';
 import { Palette } from './colors.js';
 import { readStrings } from './strings.js';
 import { BookNames, sheetNames } from './names.js';
-import { type XmlNode, XmlReader, alternative, boolAttr, child, children, decodeXString, indexAttr, relationAttr } from './xml.js';
-import { dynamicMetadata } from './metadata.js';
+import { type XmlNode, XmlReader, boolAttr, child, children, decodeXString, indexAttr, relationAttr } from './xml.js';
+import { METADATA, dynamicMetadata } from './metadata.js';
 import { leaveElement, leaveExtension, leaveRelations, leaveUnseen, leaveWorkbook } from './unsupported.js';
 import { readCells } from './cells.js';
+import { PivotPlaces } from './pivot-tables.js';
 
 export interface ReadSettings {
   limits: Partial<WorkbookLimits & ZipLimits>;
@@ -39,6 +39,8 @@ export interface ReadSettings {
   noAuthor: string;
 }
 
+/** What of `<workbook>` has more to it than attributes */
+const WORKBOOK = ['bookViews', 'sheets', 'definedNames', 'extLst'];
 const ZIP_LIMITS: ZipLimits = { entries: 10_000, unpackedBytes: 256 * 1024 * 1024, ratio: 500 };
 /** The first bytes of the container of `.xls` files and of encrypted ones */
 const COMPOUND = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
@@ -79,6 +81,7 @@ function claims(parts: readonly SheetPart[]): { elements: Map<string, SheetPart>
 
 class BookReader {
   private readonly _claims = claims(READERS);
+  private readonly _rowReaders = READERS.filter((part) => part.readRow);
 
   constructor(
     private readonly _pkg: PackageReader,
@@ -93,17 +96,17 @@ class BookReader {
     const path = packageRelations.find((r) => r.type === 'officeDocument' && !r.external)?.target;
     if (path === undefined || !pkg.zip.has(path)) throw new XlsxError('not-xlsx', 'The archive has no workbook');
     if (/\.bin$/i.test(path)) throw new XlsxError('xlsb', 'The workbook is in the .xlsb format');
-    const root = (await pkg.xml(path))!;
+    const root = (await pkg.xml(path, WORKBOOK))!;
     if (root.name !== 'workbook') throw new XlsxError('not-xlsx', `The document is a "${root.name}"`);
     const relations = await pkg.relations(path);
     const related = (type: string) => relations.find((r) => r.type === type && !r.external)?.target;
-    const optional = async (type: string) => {
+    const optional = async (type: string, only: readonly string[]) => {
       const target = related(type);
-      return target === undefined ? null : pkg.xml(target);
+      return target === undefined ? null : pkg.xml(target, only);
     };
 
-    const theme = await optional('theme');
-    const stylesheet = await optional('styles');
+    const theme = await optional('theme', ['themeElements']);
+    const stylesheet = await optional('styles', STYLES);
     const strings = related('sharedStrings');
     const memo = await readMemo(pkg, relations);
     // LibreOffice carries it along too, but numbers sheets and tables by where they are: it can't be known which is which
@@ -114,17 +117,18 @@ class BookReader {
       report,
       pace,
       limits: { ...DEFAULT_WORKBOOK_LIMITS, ...this._settings.limits },
-      styles: new StyleReader(stylesheet, new Palette(theme, stylesheet), isRecord(memo?.formats) ? (memo.formats as FormatMemo) : undefined),
-      strings: await readStrings(strings === undefined ? null : await pkg.text(strings), pace),
+      styles: new StyleReader(stylesheet, new Palette(theme, stylesheet), pkg.budget, isRecord(memo?.formats) ? (memo.formats as FormatMemo) : undefined),
+      strings: await readStrings(strings === undefined ? null : await pkg.text(strings), pace, pkg.budget),
       names: undefined as unknown as BookNames,
       date1904: boolAttr(child(root, 'workbookPr')?.attrs.date1904),
-      dynamic: dynamicMetadata(await optional('sheetMetadata')),
+      dynamic: dynamicMetadata(await optional('sheetMetadata', METADATA)),
       unknownFunctions: this._settings.unknownFunctions,
       noAuthor: this._settings.noAuthor,
       relations,
       tableNames: new Set(),
       tableIds: numbers && Array.isArray(memo?.tables) ? memo.tables : [],
       goneTables: new Set(),
+      pivotTables: new PivotPlaces(),
       pivots: 0,
       cells: 0,
       made: 0,
@@ -145,22 +149,22 @@ class BookReader {
     for (const name of this._settings.functions) functions.add(name.toUpperCase());
     const at = new Map(kept.map((s, i) => [s, i]));
     const here = all.map((s) => ({ name: s.name, as: names[at.get(s) ?? -1] ?? null }));
-    book.names = new BookNames(children(child(root, 'definedNames'), 'definedName'), here, book.tableNames, book.goneTables, functions, report);
+    book.names = new BookNames(here, book.tableNames, book.goneTables, functions, book.pivotTables, report, pkg.budget);
+    await book.names.fill(children(child(root, 'definedNames'), 'definedName'), pace);
 
-    const trusted = new Set<SheetReading>();
+    const unchanged = new Set<SheetReading>();
     for (const [i, sheet] of sheets.entries()) {
       pace.stage(0.2 + (0.7 * i) / sheets.length, 0.2 + (0.7 * (i + 1)) / sheets.length);
       const text = await pkg.text(sheet.path);
       if (text === null) throw damaged(`the sheet "${sheet.name}" is missing`);
       await this._readSheet(text, sheet);
-      if (sheet.memo && sheet.memo.hash === hashOf([text, ...sheet.related])) trusted.add(sheet);
+      if (isUnchanged(sheet, text)) unchanged.add(sheet);
       await leaveRelations(sheet, this._claims.relations);
     }
     for (const sheet of sheets) {
       for (const part of READERS) await part.finish?.(sheet);
       Object.assign(sheet.out, sheet.size());
-      // What only fits the sheet as it was: one that was local and has something on it now is not local any more
-      if (sheet.memo) recall(sheet, sheet.memo, trusted.has(sheet));
+      if (sheet.memo) recall(sheet, sheet.memo, unchanged.has(sheet));
       await pace.progress(1);
     }
 
@@ -171,7 +175,7 @@ class BookReader {
 
     const workbook: Workbook = { format: 'y11n-workbook', version: 1, sheets: sheets.map((s) => s.out) };
     // Names have no ids: which is which is known only while nothing has changed
-    const same = trusted.size === sheets.length && Array.isArray(memo?.names) ? new Map(all.map((s, i) => [s.number, i])) : undefined;
+    const same = unchanged.size === sheets.length && Array.isArray(memo?.names) ? new Map(all.map((s, i) => [s.number, i])) : undefined;
     const homes = same && memo!.names!.map((number) => (number === null ? null : same.get(number)));
     const definedNames = book.names.names(all.map((s) => ids[at.get(s) ?? -1] ?? null), homes);
     if (book.date1904) for (const { name, refersTo } of definedNames) if (hasDayNumber(refersTo)) report.add('date-formulas', undefined, { name });
@@ -206,7 +210,7 @@ class BookReader {
         await this._markSheet(relation.target, goneTables);
       } else {
         if (sheet.hidden) report.add('hidden-sheets', undefined, place);
-        if (kept.push(sheet) > limit) throw tooLarge(`more than ${limit} sheets`);
+        if (kept.push(sheet) > limit) throw tooLarge(`more than ${limit} sheets`, { name: 'sheets', most: limit });
       }
       if (pace.due) await pace.pause();
     }
@@ -243,37 +247,45 @@ class BookReader {
   }
 
   private async _readSheet(text: string, sheet: SheetReading): Promise<void> {
-    const reader = new XmlReader(text);
+    const reader = new XmlReader(text, sheet.book.pkg.budget);
     reader.next();
     const { name }: { name: string } = reader;
     if (name !== 'worksheet') throw damaged(`"${sheet.name}" is not a worksheet`);
-    const rowReaders = READERS.filter((part) => part.readRow);
-    for (;;) {
-      const event = reader.next();
-      if (event === 'end') return;
-      if (event !== 'open') continue;
-      if (reader.name === 'sheetData') {
-        await readCells(reader, sheet, rowReaders);
-        continue;
+    const { elements, extensions } = this._claims;
+    await this._each(reader, async () => {
+      if (reader.name === 'sheetData') return readCells(reader, sheet, this._rowReaders);
+      if (reader.name === 'extLst') {
+        return this._each(reader, async () => {
+          const uri = (reader.attrs.uri ?? '').toUpperCase();
+          const part = extensions.get(uri);
+          if (part) await this._give(part, reader, sheet, uri);
+          else await leaveExtension(reader, sheet);
+        });
       }
-      for (const node of alternative(reader.node())) {
-        if (node.name === 'extLst') await this._readExtensions(node, sheet);
-        else {
-          const part = this._claims.elements.get(node.name);
-          if (part) await part.read?.(node, sheet);
-          else leaveElement(node, sheet);
-        }
-      }
-    }
+      const part = elements.get(reader.name);
+      if (part) await this._give(part, reader, sheet);
+      else await leaveElement(reader, sheet);
+    });
+    if (reader.next() !== 'end') throw damaged(`"${sheet.name}" has more than one root`);
   }
 
-  private async _readExtensions(list: XmlNode, sheet: SheetReading): Promise<void> {
-    for (const ext of children(list, 'ext')) {
-      const uri = (ext.attrs.uri ?? '').toUpperCase();
-      const part = this._claims.extensions.get(uri);
-      if (part) await part.read?.(ext, sheet, uri);
-      else leaveExtension(ext, sheet);
-    }
+  /** The element at hand for a part, which may only have claimed it because what it is about is elsewhere. */
+  private async _give(part: SheetPart, reader: XmlReader, sheet: SheetReading, extension?: string): Promise<void> {
+    if (part.read) await part.read(reader.node(), sheet, extension);
+    else await reader.leave(this._pace);
+  }
+
+  /** The elements in the one at hand, one after the other, and those of `AlternateContent` as `alternative()` has them. */
+  private _each(reader: XmlReader, visit: () => Promise<void>): Promise<void> {
+    return reader.inside(this._pace, async () => {
+      if (reader.name !== 'AlternateContent') return visit();
+      let chosen = false;
+      await reader.inside(this._pace, async () => {
+        if (chosen) return reader.leave(this._pace);
+        chosen = true;
+        await this._each(reader, visit);
+      });
+    });
   }
 
   /**
@@ -292,53 +304,6 @@ class BookReader {
       }
     }
   }
-}
-
-/** What is said of a list that the memo has as it was. */
-const KNOWN_BETTER: Readonly<Record<(typeof RECALLED)[number], readonly XlsxReportCode[]>> = {
-  charts: ['charts', 'chart-details'],
-  sparklines: ['sparklines', 'sparkline-details'],
-  conditionalFormats: ['conditional-formats', 'conditional-details'],
-  merges: ['merges'],
-  validations: ['validations', 'validation-details'],
-  slicers: ['slicers', 'slicer-details'],
-  scenarios: ['scenarios', 'scenario-details'],
-};
-
-/** Objects with the ids they had, when it is all of them. */
-function withIds<T extends { id: string }>(items: readonly T[] | undefined, ids: unknown): T[] | undefined {
-  if (!items || !Array.isArray(ids) || ids.length !== items.length || !ids.every(isObjectId) || new Set(ids).size < ids.length) return undefined;
-  return items.map((item, i) => ({ ...item, id: ids[i] }));
-}
-
-/** What a memo has of a sheet; most of it only when the file still has what was written with it. */
-function recall(sheet: SheetReading, memo: SheetMemo, trusted: boolean): void {
-  const { out } = sheet;
-  // A pivot table is where its formula is
-  const pivots = [...sheet.pivots.values()].filter(({ cell: { row, col } }) => {
-    const key = `${row}:${col}`;
-    return Object.prototype.hasOwnProperty.call(out.cells, key) && /^=(GROUPBY|PIVOTBY)\(/i.test(out.cells[key].rawValue);
-  });
-  if (pivots.length > 0) out.pivots = pivots.map((p) => ({ ...p, name: p.name ?? `PivotTable${++sheet.book.pivots}` }));
-  if (!trusted) return;
-  if (memo.local === true) out.local = true;
-  const lists = out as unknown as Record<string, Array<{ id: string }> | undefined>;
-  for (const key of RECALLED) {
-    const before: unknown = memo.lists?.[key];
-    if (Array.isArray(before)) {
-      lists[key] = before as Array<{ id: string }>;
-      sheet.book.report.forget(sheet.name, KNOWN_BETTER[key]);
-    } else lists[key] = withIds(lists[key], memo.ids?.[key]) ?? lists[key];
-    if (!lists[key]) delete lists[key];
-  }
-  if (Array.isArray(memo.comments)) out.comments = recallComments(out.comments ?? [], memo.comments);
-  if (Array.isArray(memo.hiddenRows)) out.hiddenRows = memo.hiddenRows;
-  if (Array.isArray(memo.unfiltered)) {
-    const known = new Set<unknown>(memo.unfiltered);
-    storeSheetFilters(out, sheetFilters(out).filter((f) => f.columns.length > 0 || !known.has(f.table)));
-  }
-  // Said when the file was written
-  sheet.book.report.forget(sheet.name, ['comment-details', 'protection-options']);
 }
 
 const REPAIRS: Readonly<Record<string, XlsxReportCode>> = {

@@ -12,11 +12,12 @@ const found = new WeakMap<SheetReading, SheetScenario[]>();
 export const SCENARIOS_PART: SheetPart = {
   elements: ['scenarios'],
 
-  read(node, sheet) {
-    const { limits } = sheet.book;
+  async read(node, sheet) {
+    const { limits, pace } = sheet.book;
     const most = Math.min(SCENARIOS.limit * 4, limits.objectsPerSheet);
     const out: SheetScenario[] = [];
     for (const scenario of children(node, 'scenario')) {
+      if (pace.due) await pace.pause();
       const { attrs } = scenario;
       const name = decodeXString(attrs.name ?? '');
       const comment = decodeXString(attrs.comment ?? '');

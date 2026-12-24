@@ -25,6 +25,6 @@ export const PROTECTION: SheetPart = {
   finish(sheet) {
     const { objects, scenarios } = open.get(sheet) ?? {};
     // Who may comment may change charts and slicers too
-    if ((objects && (sheet.out.charts ?? sheet.out.slicers)) || (scenarios && sheet.out.scenarios)) sheet.add('protection-options');
+    if ((objects && !sheet.memo?.allowComments && (sheet.out.charts ?? sheet.out.slicers)) || (scenarios && sheet.out.scenarios)) sheet.add('protection-options');
   },
 };
