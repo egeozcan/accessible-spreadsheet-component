@@ -17,6 +17,7 @@ import type { WorkbookCell } from '../../engine/workbook.js';
 import { type SheetFilter, storeSheetFilters } from '../../engine/sheet-filters.js';
 import { filteredRows } from '../../engine/filter.js';
 import { headerAndData } from '../../tables/table.js';
+import { hasOwn } from '../../utils/json.js';
 import { RangeIndex } from '../../objects/range-index.js';
 import { COST, WORK } from '../budget.js';
 import { type XmlNode, boolAttr, child, children, decodeXString, indexAttr } from './xml.js';
@@ -101,15 +102,17 @@ async function countedText(sheet: SheetReading, key: string): Promise<string | n
   return shownText(sheet, key);
 }
 
-/** Compare a cell with the list of its column. One that isn't known goes by its row: seen, or taken for hidden by the filter. */
+/** The one of a list that a cell shows. One that isn't known goes by its row: seen, or taken for hidden by the filter. */
+const inList = (list: ReadonlyMap<string, CellData>, text: string | null, hidden: boolean): CellData => (text !== null ? list.get(text) : hidden ? null : list.values().next().value) ?? OTHER;
+
+/** Compare a cell with the list of its column. */
 async function compare(sheet: SheetReading, { cells, lists, unknown }: Shown, key: string): Promise<void> {
   const text = await countedText(sheet, key);
   if (text === '') return;
   const { row, col } = parseKey(key);
-  const list = lists.get(col);
   if (text === null) unknown.add(col);
   if (!cells.has(key)) sheet.budget.spend(COST.item);
-  cells.set(key, (text !== null ? list?.get(text) : sheet.hiddenRows.has(row) ? null : list?.values().next().value) ?? OTHER);
+  cells.set(key, inList(lists.get(col)!, text, sheet.hiddenRows.has(row)));
 }
 
 /** What the filtered columns of each filter show, in one pass over the cells: no two filters share one. */
@@ -128,7 +131,7 @@ async function shownCells(sheet: SheetReading, filters: readonly FileFilter[]): 
   for (const key in sheet.out.cells) await visit(key);
   // What a formula elsewhere puts in cells that aren't stored
   await pace.each(sheet.values.keys(), async (key) => {
-    if (!Object.prototype.hasOwnProperty.call(sheet.out.cells, key)) await visit(key);
+    if (!hasOwn(sheet.out.cells, key)) await visit(key);
   });
   return out;
 }
@@ -169,24 +172,24 @@ async function listsOf(sheet: SheetReading, { range, columns }: FileFilter, { ce
   const lists = columns.filter((c) => c.values || !unknown.has(c.col));
   const visible = new Map(lists.map((c) => [c.col, { texts: new Map((unknown.has(c.col) ? c.values! : []).map((text) => [text, cellOf(text)])), filled: 0 }]));
   const { pace } = sheet.book;
-  await pace.each(cells.keys(), async (key) => {
-    const { row, col } = parseKey(key);
-    const column = visible.get(col);
-    if (!column || hiddenRows.has(row)) return;
-    const text = await countedText(sheet, key);
-    column.filled++;
-    if (text !== null && !column.texts.has(text)) {
-      pace.budget.spend(COST.item + 2 * text.length);
-      column.texts.set(text, cellOf(text));
-    }
-    cells.set(key, (text === null ? column.texts.values().next().value : column.texts.get(text)) ?? OTHER);
-  });
-  // Now that the lists are whole: which of the hidden rows are not in them
-  await pace.each(cells.keys(), async (key) => {
-    const { row, col } = parseKey(key);
-    const column = visible.get(col);
-    if (column && hiddenRows.has(row)) cells.set(key, column.texts.get((await countedText(sheet, key)) ?? '\u0000') ?? OTHER);
-  });
+  // Bound: two. When the lists are whole: which of the hidden rows are not in them
+  for (const hidden of [false, true]) {
+    await pace.each(cells.keys(), async (key) => {
+      const { row, col } = parseKey(key);
+      const column = visible.get(col);
+      if (!column || hiddenRows.has(row) !== hidden) return;
+      const text = await countedText(sheet, key);
+      const { texts } = column;
+      if (!hidden) {
+        column.filled++;
+        if (text !== null && !texts.has(text)) {
+          pace.budget.spend(COST.item + 2 * text.length);
+          texts.set(text, cellOf(text));
+        }
+      }
+      cells.set(key, inList(texts, text, hidden));
+    });
+  }
   let rows = 0;
   for (let row = range.start.row + 1; row <= Math.min(range.end.row, sheet.rows - 1); row++) {
     if (pace.step()) await pace.pause();

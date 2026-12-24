@@ -539,6 +539,16 @@ describe('one value out of an array cell', () => {
     expect(doubled.values).toEqual([10, 12]);
   });
 
+  it('a function in such an array is shown as an error, and stops nothing', () => {
+    const engine = new FormulaEngine();
+    const data = makeData({ A1: '=MAP({1},LAMBDA(a,HSTACK(LAMBDA(x,x),SUM,2)))', B1: '=1+1' });
+    engine.setData(data);
+    engine.recalculate();
+    expect(shown(data, 'A1')).toBe('#VALUE!, #NAME?, 2');
+    expect(data.get(key('A1'))!.array!.values).toEqual(['#VALUE!', '#NAME?', 2]);
+    expect(shown(data, 'B1')).toBe('2');
+  });
+
   it('a value written over an array formula in place drops its array and spill', () => {
     const engine = new FormulaEngine();
     const data: GridData = new Map([['0:0', { rawValue: '=SEQUENCE(2)', displayValue: '', type: 'text' }]]);

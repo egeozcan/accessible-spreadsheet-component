@@ -321,11 +321,12 @@ export function flattenDeep(value: unknown, out: unknown[] = []): unknown[] {
 /**
  * Text shown for an array kept in one cell: items separated by `, `, rows
  * by `; `, nested arrays in braces. It is a display value, so numbers are
- * canonical whatever the calculation's locale.
+ * canonical whatever the calculation's locale. A function has no text, and
+ * showing a cell can't fail: it is the error it would be alone.
  */
 export function arrayToText(value: RangeValue): string {
   const item = (v: unknown): string =>
-    v instanceof RangeValue ? `{${arrayToText(v)}}` : typeof v === 'number' ? numberToText(v) : toText(v);
+    v instanceof RangeValue ? `{${arrayToText(v)}}` : typeof v === 'number' ? numberToText(v) : v instanceof LambdaValue ? functionError(v) : toText(v);
   const rows: string[] = [];
   for (let r = 0; r < value.rows; r++) {
     rows.push(value.getRow(r).map(item).join(', '));
@@ -340,7 +341,7 @@ export function toCellArray(value: RangeValue): CellArray {
     if (v instanceof RangeValue) return toCellArray(v);
     if (v === undefined || v === null) return null;
     if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') return v;
-    return String(v);
+    return v instanceof LambdaValue ? functionError(v) : String(v);
   });
   return { rows: value.rows, cols: value.cols, values };
 }
