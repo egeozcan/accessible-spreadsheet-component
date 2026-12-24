@@ -10,9 +10,13 @@ import type {
   ConditionalFormatRule,
   SelectionRange,
   SheetChart,
+  SheetComment,
+  SheetMerge,
   SheetPivot,
+  SheetSlicer,
   SheetSparkline,
   SheetTable,
+  SheetValidation,
 } from '../types.js';
 import type { Operation } from '../collab/operation-types.js';
 import type { StructureChange } from '../utils/references.js';
@@ -23,6 +27,10 @@ export interface SheetObjects {
   readonly pivots: readonly SheetPivot[];
   readonly charts: readonly SheetChart[];
   readonly sparklines: readonly SheetSparkline[];
+  readonly merges: readonly SheetMerge[];
+  readonly validations: readonly SheetValidation[];
+  readonly comments: readonly SheetComment[];
+  readonly slicers: readonly SheetSlicer[];
 }
 
 /** A sheet as commands and inverses read it: stored state, one thing at a time. */

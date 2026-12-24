@@ -3,29 +3,47 @@
  * Storage, operations, structure changes and undo go through this module
  * and the kinds; adding a kind means adding it here.
  */
-import type { SharedObjectKind, SheetChart, SheetPivot, SheetSparkline, SheetTable } from './types.js';
+import type {
+  SharedObjectKind,
+  SheetChart,
+  SheetComment,
+  SheetMerge,
+  SheetPivot,
+  SheetSlicer,
+  SheetSparkline,
+  SheetTable,
+  SheetValidation,
+} from './types.js';
 import { CHARTS } from './charts/chart.js';
 import { SPARKLINES } from './charts/sparkline.js';
+import { COMMENTS } from './comments/comment.js';
+import { MERGES } from './merges/merge.js';
 import { field, mapObjects, normalizeObjects } from './objects/collection.js';
 import type { SheetObjects } from './objects/command.js';
-import type { NormalizeContext, ObjectKind } from './objects/kind.js';
+import { type NormalizeContext, type ObjectKind, type SortMove, rowsAfterSort } from './objects/kind.js';
 import { PIVOTS } from './pivot/pivot.js';
+import { SLICERS } from './slicers/slicer.js';
 import { TABLES } from './tables/table.js';
 import { jsonClone } from './utils/json.js';
 import type { StructureChange } from './utils/references.js';
+import { VALIDATIONS } from './validation/rule.js';
 
 interface ObjectTypes {
   tables: SheetTable;
   pivots: SheetPivot;
   charts: SheetChart;
   sparklines: SheetSparkline;
+  merges: SheetMerge;
+  validations: SheetValidation;
+  comments: SheetComment;
+  slicers: SheetSlicer;
+  // scenarios: SheetScenario;  (src/whatif/scenarios.ts, SCENARIOS)
 }
 
 export type { SheetObjects };
 
 export type ObjectKey = keyof ObjectTypes;
 export type SheetObject = ObjectTypes[ObjectKey];
-
 
 /** The same lists as a stored sheet has them: left out when empty. */
 export type StoredSheetObjects = { [K in ObjectKey]?: ObjectTypes[K][] };
@@ -35,10 +53,24 @@ const KINDS: { readonly [K in ObjectKey]: ObjectKind<ObjectTypes[K]> } = {
   pivots: PIVOTS,
   charts: CHARTS,
   sparklines: SPARKLINES,
+  merges: MERGES,
+  validations: VALIDATIONS,
+  comments: COMMENTS,
+  slicers: SLICERS,
+  // scenarios: SCENARIOS,  (also in `NO_OBJECTS`, `SheetObjects` and `SharedObjectKind`)
 };
 
 export const OBJECT_KEYS = Object.keys(KINDS) as ObjectKey[];
-export const NO_OBJECTS: SheetObjects = Object.freeze({ tables: [], pivots: [], charts: [], sparklines: [] });
+export const NO_OBJECTS: SheetObjects = Object.freeze({
+  tables: [],
+  pivots: [],
+  charts: [],
+  sparklines: [],
+  merges: [],
+  validations: [],
+  comments: [],
+  slicers: [],
+});
 
 /** A kind by its key, its objects as `SheetObject`s: what callers that treat all kinds alike use. */
 export function objectKind(key: ObjectKey): ObjectKind<SheetObject> {
@@ -71,6 +103,15 @@ export function mapSheetObjectFormulas(
   map: (formula: string, at?: { row: number; col: number }) => string
 ): SheetObjects {
   return mapLists(objects, (key, list) => mapObjects(list, (o) => objectKind(key).mapFormulas(o, map)));
+}
+
+/** The objects of a sheet after a sort on it: those that go with a cell's content; the same when none does. */
+export function permuteSheetObjects(objects: SheetObjects, sort: SortMove): SheetObjects {
+  const rowAfter = rowsAfterSort(sort);
+  return mapLists(objects, (key, list) => {
+    const kind = objectKind(key);
+    return kind.permute ? mapObjects(list, (o) => kind.permute!(o, rowAfter)) : list;
+  });
 }
 
 /** The objects on a sheet of another size (its data was replaced); the same when all fit. */

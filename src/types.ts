@@ -562,7 +562,7 @@ export interface BeforePivotChangeDetail {
  * `getSparklines()`.
  */
 export interface ObjectsChangeDetail {
-  list: 'tables' | 'pivots' | 'charts' | 'sparklines';
+  list: 'tables' | SharedObjectKind;
   /** Name of the sheet they are on */
   sheet: string;
   source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
@@ -833,8 +833,89 @@ export interface SheetSparkline {
   axis: 'own' | 'group';
 }
 
+/** Cells merged into one: the top left one (the anchor) has the value, the format and the comment. */
+export interface SheetMerge {
+  id: string;
+  /** Two cells at least. Of merges that overlap (two people merged at once), the one with the lowest id is in effect */
+  range: SelectionRange;
+}
+
+export type SheetValidationType = 'any' | 'list' | 'whole' | 'decimal' | 'date' | 'time' | 'textLength' | 'custom';
+
+/** How a value is compared with `formula1` (and `formula2`, for the two that take a range). */
+export type SheetValidationOperator =
+  | 'between'
+  | 'notBetween'
+  | 'equal'
+  | 'notEqual'
+  | 'greaterThan'
+  | 'lessThan'
+  | 'greaterThanOrEqual'
+  | 'lessThanOrEqual';
+
+/**
+ * What may be entered in cells, stored in the workbook (`ValidationRule` is
+ * a host's own rule, which is not). Formulas are relative to the first cell
+ * of the first range, as a conditional format's are.
+ */
+export interface SheetValidation {
+  id: string;
+  /** Where it applies. Of rules that overlap (two people set them at once), the one with the lowest id counts */
+  ranges: SelectionRange[];
+  type: SheetValidationType;
+  /** For `whole`, `decimal`, `date`, `time` and `textLength`: `between` when left out */
+  operator?: SheetValidationOperator;
+  /** With its `=`: the limit, the condition of `custom`, or where a list has its values */
+  formula1?: string;
+  /** The upper limit of `between` and `notBetween` */
+  formula2?: string;
+  /** The values of a list, when it isn't given by `formula1` */
+  values?: string[];
+  /** Whether a blank cell, and a rule whose source is blank, is let through. Default: true */
+  ignoreBlank?: boolean;
+  /** Whether a list is offered in the cell. Default: true */
+  dropdown?: boolean;
+  /** Shown while the cell is active */
+  prompt?: { title?: string; text: string };
+  /** What happens to a value that breaks the rule. Default: `stop` */
+  error?: { style: 'stop' | 'warning' | 'information'; title?: string; text?: string };
+}
+
+/** One comment. A thread is a comment without `parent` and those that name it. */
+export interface SheetComment {
+  id: string;
+  cell: CellCoord;
+  /** `id` is the host's for the person, when it has one */
+  author: { id?: string; name: string };
+  /** Plain text */
+  text: string;
+  /** When it was written: ISO 8601, in UTC */
+  at: string;
+  /** When it was last changed */
+  edited?: string;
+  /** For a reply: the id of the thread's first comment */
+  parent?: string;
+  /** On a thread's first comment */
+  resolved?: true;
+}
+
+/** Buttons that filter a table or a pivot table by one of its fields. */
+export interface SheetSlicer {
+  id: string;
+  /** What it filters. Kept when that is deleted, since undoing the deletion brings it back */
+  source: { table: string } | { pivot: string; sheet: string };
+  /** The field, as a formula: `=Sales[Region]`, or its header cell for a pivot table over plain cells (`=Data!$B$1`) */
+  field: string;
+  /** In place of the field's name */
+  title?: string;
+  anchor: ChartAnchor;
+  /** Columns the values are shown in */
+  columns: number;
+  sort: SortDirection;
+}
+
 /** The sheet objects one writer replaces as a whole, last writer wins (`setObject`). */
-export type SharedObjectKind = 'pivots' | 'charts' | 'sparklines';
+export type SharedObjectKind = 'pivots' | 'charts' | 'sparklines' | 'merges' | 'validations' | 'comments' | 'slicers';
 
 /** What the conditional-format rules give one cell, from `getConditionalFormatResult()`. */
 export interface ConditionalFormatResult {
@@ -999,6 +1080,8 @@ export interface SheetsChangeDetail {
 export interface SheetProtection {
   /** Whether users can still filter (and sort, where every moved cell is unlocked). Default: true */
   allowFilter?: boolean;
+  /** Whether users can still write comments. Default: false */
+  allowComments?: boolean;
 }
 
 /** Detail for the `protection-change` event, fired after protection changed (never by a user). */

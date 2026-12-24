@@ -1,6 +1,6 @@
 /** Sparklines as stored: one entry for a range of cells, its source relative to the first of them. */
 import type { SheetSparkline } from '../types.js';
-import { field, isRecord, moveRange } from '../objects/collection.js';
+import { field, fitRange, isRecord, moveRange } from '../objects/collection.js';
 import { fieldReader } from '../objects/fields.js';
 import type { NormalizeContext, ObjectKind } from '../objects/kind.js';
 import { type StructureChange, adjustFormulaForStructureChange, shiftFormulaReferences } from '../utils/references.js';
@@ -43,10 +43,8 @@ export const SPARKLINES: ObjectKind<SheetSparkline> = {
   normalize,
   adjust,
   fit(sparkline, rows, cols) {
-    const { start, end } = sparkline.range;
-    if (end.row < rows && end.col < cols) return sparkline;
-    if (start.row >= rows || start.col >= cols) return null;
-    return { ...sparkline, range: { start, end: { row: Math.min(end.row, rows - 1), col: Math.min(end.col, cols - 1) } } };
+    const range = fitRange(sparkline.range, rows, cols);
+    return range === sparkline.range ? sparkline : range && { ...sparkline, range };
   },
   mapFormulas(sparkline, map) {
     const source = map(sparkline.source, sparkline.range.start);

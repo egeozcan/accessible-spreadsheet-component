@@ -1,7 +1,7 @@
 /** What a user does with charts and sparklines, as commands. */
 import type { SelectionRange, SheetChart, SheetSparkline } from '../types.js';
 import type { Operation } from '../collab/operation-types.js';
-import { findObject, rangesOverlap } from '../objects/collection.js';
+import { findObject, rangeWithout, rangesOverlap } from '../objects/collection.js';
 import type { Command, WorkbookView } from '../objects/command.js';
 import { type StructureChange, adjustFormulaForStructureChange, shiftFormulaReferences } from '../utils/references.js';
 import { CHARTS } from './chart.js';
@@ -47,20 +47,6 @@ export function removeChart(sheetId: string, chartId: string): Command {
     sheet: sheetId,
     plan: (view) => (findObject(view.sheet(sheetId)?.objects().charts ?? [], chartId) ? [{ type: 'removeObject', sheet: sheetId, list: 'charts', id: chartId }] : null),
   };
-}
-
-/** What is left of a range when another is taken out of it: up to four ranges. */
-export function rangeWithout(range: SelectionRange, cut: SelectionRange): SelectionRange[] {
-  if (!rangesOverlap(range, cut)) return [range];
-  const { start, end } = range;
-  const top = Math.max(start.row, cut.start.row);
-  const bottom = Math.min(end.row, cut.end.row);
-  const parts: SelectionRange[] = [];
-  if (start.row < cut.start.row) parts.push({ start, end: { row: cut.start.row - 1, col: end.col } });
-  if (start.col < cut.start.col) parts.push({ start: { row: top, col: start.col }, end: { row: bottom, col: cut.start.col - 1 } });
-  if (end.col > cut.end.col) parts.push({ start: { row: top, col: cut.end.col + 1 }, end: { row: bottom, col: end.col } });
-  if (end.row > cut.end.row) parts.push({ start: { row: cut.end.row + 1, col: start.col }, end });
-  return parts;
 }
 
 /** Operations that take the sparklines out of a range; those partly in it keep the rest. */

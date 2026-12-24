@@ -1,9 +1,10 @@
 /**
  * What a row/column insertion or deletion does to the parts of a sheet that
- * are not formulas: the frozen panes, column widths and the filter. Shared by
+ * are not formulas: the frozen panes, sizes, hidden lines and filters. Shared by
  * the grid and the headless `applyOperations()`, so both move them the same way.
  */
 import type { SelectionRange } from '../types.js';
+import { type LineRange, normalizeLines } from './line-ranges.js';
 import { type StructureChange, shiftIndex } from './references.js';
 
 /**
@@ -18,14 +19,46 @@ export function frozenAfterStructureChange(frozen: number, change: StructureChan
   return frozen - overlap;
 }
 
-/** Custom column widths after a column insertion or deletion: they move with their columns. */
-export function widthsAfterStructureChange(widths: ReadonlyMap<number, number>, change: StructureChange): Map<number, number> {
+/** Sizes of rows or columns after a change on the same axis: they move with their lines. */
+export function sizesAfterStructureChange(sizes: ReadonlyMap<number, number>, change: StructureChange): Map<number, number> {
   const after = new Map<number, number>();
-  for (const [col, width] of widths) {
-    const moved = change.axis === 'col' ? shiftIndex(col, change) : col;
-    if (moved !== null) after.set(moved, width);
+  for (const [line, size] of sizes) {
+    const moved = shiftIndex(line, change);
+    if (moved !== null) after.set(moved, size);
   }
   return after;
+}
+
+/** Custom column widths after a column insertion or deletion: they move with their columns. */
+export function widthsAfterStructureChange(widths: ReadonlyMap<number, number>, change: StructureChange): Map<number, number> {
+  return change.axis === 'col' ? sizesAfterStructureChange(widths, change) : new Map(widths);
+}
+
+/** Row heights set by hand after a row insertion or deletion: they move with their rows. */
+export function heightsAfterStructureChange(heights: ReadonlyMap<number, number>, change: StructureChange): Map<number, number> {
+  return change.axis === 'row' ? sizesAfterStructureChange(heights, change) : new Map(heights);
+}
+
+/**
+ * Hidden rows or columns after a change on the same axis. What is inserted
+ * among them is shown, or whoever inserted it would look for it in vain.
+ */
+export function linesAfterStructureChange(lines: readonly LineRange[], change: StructureChange): readonly LineRange[] {
+  const { kind, index, count } = change;
+  if (lines.length === 0 || lines[lines.length - 1][1] < index) return lines;
+  return normalizeLines(
+    lines.flatMap(([from, to]): LineRange[] => {
+      if (to < index) return [[from, to]];
+      if (kind === 'insert') {
+        if (from >= index) return [[from + count, to + count]];
+        return [[from, index - 1], [index + count, to + count]];
+      }
+      const past = index + count;
+      const start = from < index ? from : Math.max(from, past) - count;
+      const end = to < past ? index - 1 : to - count;
+      return start <= end ? [[start, end]] : [];
+    })
+  );
 }
 
 /** A filter as far as structure changes are concerned: its range, criteria by column and hidden rows. */

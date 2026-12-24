@@ -1,7 +1,7 @@
 // @vitest-environment node
 /**
  * The layers of the source tree. A module imports from its own layer or a
- * lower one, never a higher one, so a feature (tables, pivots, charts) can be
+ * lower one, never a higher one, so a feature (tables, pivots, merges, ...) can be
  * read, tested and removed without the grid, and the features don't know
  * each other. What broke this order before the test existed is listed, and
  * the lists may only get shorter.
@@ -17,7 +17,7 @@ const SOURCES = Object.fromEntries(
 /** First match wins. */
 const LAYERS: Array<[number, RegExp]> = [
   [1, /^(types\.ts|locale\/|i18n\/|utils\/|formats\/|objects\/|engine\/(parser|values|calc-locale|arrays)\.ts|collab\/operation-types\.ts)/],
-  [2, /^(tables|pivot|charts)\//],
+  [2, /^(tables|pivot|charts|merges|validation|comments|slicers|whatif)\//],
   [3, /^sheet-objects\.ts/],
   [4, /^(engine|collab)\//],
   [5, /^(directives|controllers|components)\//],
@@ -100,8 +100,8 @@ describe('module boundaries', () => {
     expect(EDGES.filter((e) => e.from.startsWith('formats/') && e.to === 'types.ts' && !e.typeOnly)).toEqual([]);
   });
 
-  it('keeps tables, pivots and charts apart', () => {
-    const feature = (file: string) => /^(tables|pivot|charts)\//.exec(file)?.[1];
+  it('keeps the features apart', () => {
+    const feature = (file: string) => /^(tables|pivot|charts|merges|validation|comments|slicers|whatif)\//.exec(file)?.[1];
     expect(EDGES.filter((e) => feature(e.from) && feature(e.to) && feature(e.from) !== feature(e.to))).toEqual([]);
     // Their grid extensions too: what they share is in `objects-host.ts`
     const extension = (file: string) => /^grid\/extensions\/([a-z-]+)\.ts/.exec(file)?.[1];

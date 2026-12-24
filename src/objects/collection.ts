@@ -26,6 +26,27 @@ export function withObject<T extends Identified>(list: readonly T[], object: T):
   return list.map((o, i) => (i === at ? object : o));
 }
 
+/**
+ * The list after many changes at once, sorted once: `objects` in place of
+ * those with their ids, or added, and `removed` (ids) left out.
+ */
+export function withObjects<T extends Identified>(list: readonly T[], objects: readonly T[], removed: Iterable<string> = []): readonly T[] {
+  const byKey = new Map(list.map((o) => [o.id, o]));
+  let changed = false;
+  let added = false;
+  for (const id of removed) if (byKey.delete(id)) changed = true;
+  for (const object of objects) {
+    const before = byKey.get(object.id);
+    if (before && jsonEqual(before, object)) continue;
+    changed = true;
+    if (!before) added = true;
+    byKey.set(object.id, object);
+  }
+  if (!changed) return list;
+  const out = [...byKey.values()];
+  return added ? out.sort(byId) : out;
+}
+
 export function withoutObject<T extends Identified>(list: readonly T[], id: string): readonly T[] {
   return list.some((o) => o.id === id) ? list.filter((o) => o.id !== id) : list;
 }
@@ -102,6 +123,28 @@ export function sameRange(a: SelectionRange, b: SelectionRange): boolean {
 
 export function rangesOverlap(a: SelectionRange, b: SelectionRange): boolean {
   return a.start.row <= b.end.row && b.start.row <= a.end.row && a.start.col <= b.end.col && b.start.col <= a.end.col;
+}
+
+/** What is left of a range when another is taken out of it: up to four ranges. */
+export function rangeWithout(range: SelectionRange, cut: SelectionRange): SelectionRange[] {
+  if (!rangesOverlap(range, cut)) return [range];
+  const { start, end } = range;
+  const top = Math.max(start.row, cut.start.row);
+  const bottom = Math.min(end.row, cut.end.row);
+  const parts: SelectionRange[] = [];
+  if (start.row < cut.start.row) parts.push({ start, end: { row: cut.start.row - 1, col: end.col } });
+  if (start.col < cut.start.col) parts.push({ start: { row: top, col: start.col }, end: { row: bottom, col: cut.start.col - 1 } });
+  if (end.col > cut.end.col) parts.push({ start: { row: top, col: cut.end.col + 1 }, end: { row: bottom, col: end.col } });
+  if (end.row > cut.end.row) parts.push({ start: { row: cut.end.row + 1, col: start.col }, end });
+  return parts;
+}
+
+/** The part of a range on a sheet of a size: the same when all of it is, null when none is. */
+export function fitRange(range: SelectionRange, rows: number, cols: number): SelectionRange | null {
+  const { start, end } = range;
+  if (end.row < rows && end.col < cols) return range;
+  if (start.row >= rows || start.col >= cols) return null;
+  return { start, end: { row: Math.min(end.row, rows - 1), col: Math.min(end.col, cols - 1) } };
 }
 
 export function inRange(range: SelectionRange, row: number, col: number): boolean {
