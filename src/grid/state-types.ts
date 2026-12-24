@@ -191,6 +191,8 @@ export interface CommandBatch {
   sheetId?: number;
   /** The sheet that was shown when a change of another one was made (a slicer there): undo shows it, not the one changed */
   shows?: number;
+  /** Its number in the order batches were recorded in */
+  n?: number;
   /** The transaction emitted when it was last applied (`rejectTransaction()` finds it by this) */
   txId?: string;
   deltas: CellDelta[];

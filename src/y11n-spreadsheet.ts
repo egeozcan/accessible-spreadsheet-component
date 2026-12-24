@@ -152,10 +152,8 @@ import { frozenAfterStructureChange, widthsAfterStructureChange } from './utils/
 import {
   type AddSheetOperation,
   type CellWrite,
-  type MoveSheetOperation,
-  type RemoveSheetOperation,
-  type RenameSheetOperation,
   type SortOperation,
+  type StructureOperation,
   type Operation,
   type RemoveNameOperation,
   type RenameNameOperation,
@@ -256,6 +254,9 @@ import { ValuesCard, type ValuesCardHost } from './grid/parts/values-card.js';
 import { type SelectionSummary, summarizeSelection } from './grid/selection-summary.js';
 import { type InputCell, editText, readTyped } from './grid/typed-input.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
+import { type OpenText, moveOpenText } from './grid/open-text.js';
+import { Progressive } from './grid/progressive.js';
+import { type Intent, intentAction, moveIntent } from './grid/proposals.js';
 import { InputCheck, choiceInput, lengthProblem, problemText } from './grid/validation.js';
 import { growsTooLong } from './grid/formula-growth.js';
 import { checkCells, checkedRange, checkedWidths, checkEdge, checkFilterValues, checkFormat, checkKey, checkMeta, checkNames, checkRule, checkRuleCount, checkSheet, checkText, checkWrites, isStorableData, isTooLong, objectProblem, sheetSize, tooManyRules } from './grid/storable.js';
@@ -269,7 +270,6 @@ import {
 import {
   type CommandRun,
   type CommandSource,
-  followRun,
   historyCommand,
   needsServer,
   restoreObjects,
@@ -379,64 +379,21 @@ interface RemoteContext {
   quiet?: boolean;
 }
 
-/**
- * A sequenced user action in collaborative mode: what it means to do, so it
- * can be proposed again on the workbook as it is when the server refused it.
- * `stale` marks one that can no longer be made.
- */
-type Intent = { stale?: boolean } & (
-  | { kind: 'structure'; sheet: number; change: StructureChange; done?: () => void }
-  | { kind: 'sort'; sheet: number; spec: Omit<SortDetail, 'source'>; targets: number[]; order: number[]; recompute?: boolean }
-  | { kind: 'history'; step: 'undo' | 'redo'; batch: CommandBatch }
-  | { kind: 'sheet'; op: AddSheetOperation | RemoveSheetOperation | RenameSheetOperation | MoveSheetOperation; done?(): void }
-  | { kind: 'names'; ops: Operation[] }
-  | { kind: 'command'; run: CommandRun }
-);
-
-/** What an intent is called in announcements about it. */
-function intentAction(intent: Intent): keyof CollabStrings {
-  switch (intent.kind) {
-    case 'structure':
-      return 'actionStructure';
-    case 'sort':
-      return 'actionSort';
-    case 'history':
-      return intent.step === 'undo' ? 'actionUndo' : 'actionRedo';
-    case 'sheet':
-      return 'actionSheet';
-    case 'names':
-      return 'actionNames';
-    case 'command':
-      return intent.run.source === 'undo' ? 'actionUndo' : intent.run.source === 'redo' ? 'actionRedo' : 'actionObject';
-  }
+/** A change from outside while it is applied (see `_applyServed()`). */
+interface Served {
+  typing: OpenText | null;
+  /** The user's own, which waited for the server */
+  own: boolean;
+  /** Whether the selection stays with its cells rather than in its place */
+  follow: boolean;
+  author?: string;
+  /** Why the edit that was open ended */
+  ended: string;
 }
 
-/**
- * A row/column change the user asked for, moved over one a co-editor made
- * first, as the user meant it: an insertion stays above the same content, a
- * deletion deletes the rows that are left of those it named. Null when it no
- * longer can be made (the rows are gone, or rows were inserted among them).
- */
-export function transformStructureChange(mine: StructureChange, over: StructureChange): StructureChange | null {
-  if (mine.axis !== over.axis) return { ...mine };
-  const overEnd = over.index + over.count;
-  if (mine.kind === 'insert') {
-    if (over.kind === 'insert') return over.index <= mine.index ? { ...mine, index: mine.index + over.count } : { ...mine };
-    if (mine.index >= overEnd) return { ...mine, index: mine.index - over.count };
-    if (mine.index > over.index) return { ...mine, index: over.index };
-    return { ...mine };
-  }
-  const end = mine.index + mine.count;
-  if (over.kind === 'insert') {
-    if (over.index <= mine.index) return { ...mine, index: mine.index + over.count };
-    if (over.index >= end) return { ...mine };
-    return null;
-  }
-  const overlap = Math.max(0, Math.min(end, overEnd) - Math.max(mine.index, over.index));
-  const count = mine.count - overlap;
-  if (count <= 0) return null;
-  const index = mine.index < over.index ? mine.index : mine.index >= overEnd ? mine.index - over.count : over.index;
-  return { ...mine, index, count };
+interface ServedOptions extends Partial<Pick<Served, 'own' | 'follow' | 'author'>> {
+  /** Runs once it is made and told */
+  done?(): void;
 }
 
 /** Options for `loadWorkbook()`. */
@@ -445,6 +402,8 @@ export interface LoadWorkbookOptions {
   sheetCells?: Record<string, GridData | Record<string, WorkbookCell>>;
   /** Keep the shown sheet, and each sheet's selection and scroll position, where the sheet still exists */
   preserveView?: boolean;
+  /** With `preserveView`, keep what is being typed where its cell still exists (for the same workbook with its rows and columns in place). `false`: say that it is lost */
+  preserveEdit?: boolean;
   /** Keep the undo history of sheets that still exist (for a host reloading the same workbook) */
   preserveHistory?: boolean;
   /** Bounds for the check (`parseWorkbook()`) */
@@ -817,14 +776,16 @@ export class Y11nSpreadsheet extends LitElement {
   /** The proposal waiting for the server (collaborative mode), and the sequenced actions queued behind it */
   private _proposal: { id: string; intent: Intent } | null = null;
   private _intents: Intent[] = [];
-  /** Set while a confirmed proposal is applied: its own emission was the proposal, so it is not sent again */
-  private _swallowEmit = false;
+  /** While a transaction or a confirmation from outside is applied (see `_applyServed()`) */
+  private _served: Served | null = null;
   /** The inverse each recent applied transaction was emitted with, by id (`rejectTransaction()`) */
   private _inverses = new Map<string, Operation[]>();
 
   /** Track which cell started editing for commit logic */
   private _editingCellKey: string | null = null;
 
+  /** How many batches have been recorded: numbers them (`CommandBatch.n`) */
+  private _recorded = 0;
   private _undoStack: CommandBatch[] = [];
   private _redoStack: CommandBatch[] = [];
   /** What the last `history-change` reported: undo and redo available */
@@ -847,6 +808,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Whether an async paste operation is currently in progress */
   private _pasteInProgress = false;
+  private _progressive: Progressive | null = null;
 
   /** A formula bar commit made while a large paste was applied, applied when it is done */
   private _barCommitAfterPaste: { value: string; cellRef: string } | null = null;
@@ -2059,6 +2021,17 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /**
+   * Finish a large paste, fill or clear that is being applied over several
+   * frames now, so that its events fire before this returns. A clipboard
+   * that is still being read is not waited for (`settle()` does). For what
+   * must come after it: `CollabSession` calls this before it applies what
+   * the server says.
+   */
+  flush(): void {
+    this._progressive?.finish();
+  }
+
+  /**
    * End an edit as moving the focus away would: a value the cell accepts is
    * committed, a rejected one discarded (and announced). Also ends picking a
    * reference with the pointer or on another sheet. Does nothing when no edit
@@ -2129,7 +2102,7 @@ export class Y11nSpreadsheet extends LitElement {
   /**
    * Replace the whole workbook with a saved one (`getWorkbook()`, or JSON
    * from anywhere: it is checked with `parseWorkbook()` first). An edit or
-   * dialog that is open is cancelled. Formulas are computed once, filters
+   * dialog that is open is cancelled (but see `preserveEdit`). Formulas are computed once, filters
    * hide their rows again, and the first sheet is shown. Fires `workbook-load`.
    *
    * @param workbook - The workbook, as data or parsed JSON
@@ -2146,7 +2119,11 @@ export class Y11nSpreadsheet extends LitElement {
     }
     if (this._pasteInProgress) return false;
     this._syncPendingData();
-    if (this._isEditing) {
+    const typing = this._openText();
+    const typedOn = options.preserveView && options.preserveEdit && typing && wb.sheets.find((s) => s.id === typing.sheet);
+    const typed = typedOn && parseKey(typing.key).row < typedOn.rows && parseKey(typing.key).col < typedOn.cols ? typing : null;
+    if (typing && !typed && options.preserveEdit !== undefined) this._modeAnnouncement = this._tc('changesDropped', { count: 1 });
+    if (this._isEditing && !typed) {
       // Discarded without moving the focus: the load may come from a control outside the grid
       this._refMode = false;
       this._isEditing = false;
@@ -2237,8 +2214,9 @@ export class Y11nSpreadsheet extends LitElement {
       return filtered;
     });
 
-    const bar = this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar');
-    bar?.resetDraft();
+    const bar = this._formulaBar;
+    if (typed && !this._isEditing) bar?.keepDraft(typed.text, this.updateComplete);
+    else bar?.resetDraft();
     bar?.resetNameBox();
     this.dispatchEvent(
       new CustomEvent<WorkbookLoadDetail>('workbook-load', {
@@ -2539,24 +2517,20 @@ export class Y11nSpreadsheet extends LitElement {
   confirmTransaction(id: string): boolean {
     const proposal = this._proposal;
     if (!proposal || proposal.id !== id) return false;
+    this.flush();
     const newer = this._writtenSince;
     this._writtenSince = null;
     this._proposal = null;
-    this._prepareProposal(proposal.intent);
-    if (proposal.intent.kind === 'command') {
-      const { run } = proposal.intent;
-      this._applyCommand(run, withoutNewer(run.sent!, newer ?? new Set(), this._view), false);
-      this._nextProposal();
-      this.requestUpdate();
-      return true;
-    }
-    // Its operations went out with the proposal: the emission applying it makes is not sent again
-    this._swallowEmit = true;
-    try {
-      this._applyProposal(proposal.intent);
-    } finally {
-      this._swallowEmit = false;
-    }
+    const { intent } = proposal;
+    let done: (() => void) | void;
+    this._applyServed(
+      () => {
+        this._prepareProposal(intent);
+        done = intent.kind === 'command' ? this._applyCommand(intent.run, withoutNewer(intent.run.sent!, newer ?? new Set(), this._view), false) : this._applyProposal(intent);
+      },
+      // The selection stays with its cells when it is another by now: it was not made for this change
+      { own: true, follow: intent.at !== this._selectionAt(), done: () => done?.() }
+    );
     this._nextProposal();
     this.requestUpdate();
     return true;
@@ -2585,6 +2559,7 @@ export class Y11nSpreadsheet extends LitElement {
    * @returns Whether the grid knew the transaction
    */
   rejectTransaction(id: string | string[], options: RejectTransactionOptions = {}): boolean {
+    this.flush();
     const reason = options.reason ?? 'denied';
     const ids = Array.isArray(id) ? id : [id];
     const proposal = this._proposal;
@@ -2634,6 +2609,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Propose a sequenced user action, or queue it behind the proposal waiting. */
   private _propose(intent: Intent): boolean {
+    intent.at = this._selectionAt();
     if (this._proposal) {
       this._intents.push(intent);
       return true;
@@ -2737,39 +2713,30 @@ export class Y11nSpreadsheet extends LitElement {
     }
   }
 
-  /** Before a confirmed proposal is applied: show its sheet, and end an edit it would disturb. */
+  /** Before a confirmed proposal is applied: show its sheet, unless the user is typing or in a dialog on another by now. */
   private _prepareProposal(intent: Intent): void {
-    this._syncPendingData();
-    const sheetId = intent.kind === 'command' ? this._sheets.find((s) => s.uid === intent.run.command.sheet)?.id : intent.kind === 'history' ? intent.batch.sheetId : intent.kind === 'structure' || intent.kind === 'sort' ? intent.sheet : undefined;
-    if (sheetId === undefined) {
-      if (intent.kind === 'sheet') this._endEditForSheetChange();
-      return;
-    }
-    const state = this._sheets.find((s) => s.id === sheetId);
-    if (!state) return;
-    if (this._isEditing && this._editSheetId === state.id) {
-      this._exitRefMode();
-      this._commitEdit();
-    }
-    if (!this._isShown(state)) this._activateSheet(state, 'user');
+    const state = this._sheets.find((s) => (intent.kind === 'command' ? s.uid === intent.run.command.sheet : s.id === (intent.kind === 'history' ? intent.batch.sheetId : 'sheet' in intent ? intent.sheet : null)));
+    if (state && !this._isShown(state) && !this._served?.typing && !this._dialogOpen) this._activateSheet(state, 'user');
   }
 
-  /** Make a confirmed proposal's change, as the user's (see `confirmTransaction()`). */
-  private _applyProposal(intent: Intent): void {
+  /** Make a confirmed proposal's change, as the user's (see `confirmTransaction()`). Returns what follows once it is made. */
+  private _applyProposal(intent: Intent): (() => void) | void {
     switch (intent.kind) {
       case 'structure': {
         const state = this._sheets.find((s) => s.id === intent.sheet);
-        if (!state || !this._isShown(state)) return;
-        this._commitBatch(this._structureBatch(intent.change, state, this._snapshotSelection()), 'user');
-        this._afterStructure(intent.change, intent.done);
-        return;
+        if (!state) return;
+        const batch = this._structureBatch(intent.change, state, this._sheetSelection(state));
+        batch.sheetId = state.id;
+        this._commitBatch(batch, 'user');
+        return () => this._afterStructure(intent.change, intent.done, state);
       }
       case 'sort': {
         const state = this._sheets.find((s) => s.id === intent.sheet);
-        if (!state || !this._isShown(state)) return;
+        if (!state) return;
         const { spec, targets, order } = intent;
-        const selection = this._snapshotSelection();
+        const selection = this._sheetSelection(state);
         const batch: CommandBatch = {
+          sheetId: state.id,
           deltas: [],
           selectionBefore: selection,
           selectionAfter: selection,
@@ -2782,16 +2749,13 @@ export class Y11nSpreadsheet extends LitElement {
           },
         };
         this._commitBatch(batch, 'user');
-        this._announceSort(spec, 0);
-        return;
+        return () => this._announceSort(spec, 0);
       }
       case 'history': {
         const { batch, step } = intent;
         if (!this._sheets.some((s) => s.id === batch.sheetId)) return;
-        const count = this._transactionCount;
         if (step === 'undo') this._redoStack.push(batch);
-        this._applyStructuralStep(batch, step);
-        this._tagBatch(step === 'undo' ? batch : this._undoStack[this._undoStack.length - 1], count);
+        this._applyStructuralStep(batch, step, intent.since);
         return;
       }
       case 'sheet': {
@@ -2799,24 +2763,21 @@ export class Y11nSpreadsheet extends LitElement {
         const state = this._sheets.find((s) => s.uid === op.sheet);
         switch (op.type) {
           case 'addSheet':
-            this._addSheet(op.name, { id: op.sheet, index: op.index, rows: op.rows, cols: op.cols, activate: true }, 'user');
-            this._modeAnnouncement = this._t('sheetAdded', { name: op.name });
-            intent.done?.();
-            return;
+            this._addSheet(op.name, { id: op.sheet, index: op.index, rows: op.rows, cols: op.cols, activate: !this._served?.typing && !this._dialogOpen }, 'user');
+            return () => {
+              this._modeAnnouncement = this._t('sheetAdded', { name: op.name });
+              intent.done?.();
+            };
           case 'removeSheet':
-            if (state && this._removeSheet(state, 'user')) this._modeAnnouncement = this._t('sheetDeleted', { name: state.name });
-            return;
-          case 'renameSheet':
+            return state && this._removeSheet(state, 'user') ? () => void (this._modeAnnouncement = this._t('sheetDeleted', { name: state.name })) : undefined;
+          case 'renameSheet': {
             if (!state) return;
-            {
-              const previous = state.name;
-              this._renameSheet(state, op.name, 'user');
-              this._modeAnnouncement = this._t('sheetRenamed', { previous, name: op.name });
-            }
-            return;
+            const previous = state.name;
+            this._renameSheet(state, op.name, 'user');
+            return () => void (this._modeAnnouncement = this._t('sheetRenamed', { previous, name: op.name }));
+          }
           case 'moveSheet':
             if (state) this._moveSheet(state, op.index, 'user');
-            return;
         }
         return;
       }
@@ -2833,59 +2794,9 @@ export class Y11nSpreadsheet extends LitElement {
     }
   }
 
-  /**
-   * A co-editor's row/column change or sort reached a sheet: the proposal
-   * waiting and the actions queued behind it follow it (a row change moves
-   * with its rows, a sort is computed again), or can no longer be made.
-   */
+  /** A co-editor's row/column change or sort reached a sheet: the proposal waiting and the actions queued behind it follow it. */
   private _transformProposals(state: SheetState, over: { change: StructureChange } | { sort: SortOperation }): void {
-    const intents = this._proposal ? [this._proposal.intent, ...this._intents] : [...this._intents];
-    for (const intent of intents) {
-      if (intent.kind === 'history') {
-        if (intent.batch.sheetId === state.id) intent.stale = true;
-        continue;
-      }
-      if (intent.kind === 'command') {
-        if (!followRun(intent.run, 'change' in over ? { sheet: state.uid, change: over.change } : over.sort, this._sheetNames)) intent.stale = true;
-        continue;
-      }
-      if ((intent.kind !== 'structure' && intent.kind !== 'sort') || intent.sheet !== state.id) continue;
-      if (!('change' in over)) {
-        if (intent.kind === 'sort') intent.recompute = true;
-        continue;
-      }
-      if (intent.kind === 'structure') {
-        const moved = transformStructureChange(intent.change, over.change);
-        if (moved) intent.change = moved;
-        else intent.stale = true;
-        continue;
-      }
-      // A sort: its range follows its rows or columns, and it is computed again
-      const { range } = intent.spec;
-      const isRow = over.change.axis === 'row';
-      const lo = isRow ? range.start.row : range.start.col;
-      const hi = isRow ? range.end.row : range.end.col;
-      // Ends that were deleted: what is left of the range in between
-      let start = shiftIndex(lo, over.change);
-      let end = shiftIndex(hi, over.change);
-      if (start === null) start = over.change.index;
-      if (end === null) end = over.change.index - 1;
-      if (end < start) {
-        intent.stale = true;
-        continue;
-      }
-      intent.spec.range = isRow
-        ? { start: { row: start, col: range.start.col }, end: { row: end, col: range.end.col } }
-        : { start: { row: range.start.row, col: start }, end: { row: range.end.row, col: end } };
-      intent.spec.keys = isRow
-        ? intent.spec.keys
-        : intent.spec.keys.flatMap((k) => {
-            const col = shiftIndex(k.col, over.change);
-            return col === null ? [] : [{ ...k, col }];
-          });
-      if (intent.spec.keys.length === 0) intent.stale = true;
-      intent.recompute = true;
-    }
+    for (const intent of [this._proposal?.intent, ...this._intents]) if (intent) moveIntent(intent, state, over, this._sheetNames);
   }
 
   /** Give a recorded batch the id of the transaction emitted for it since `count`, so a refusal can find it. */
@@ -2894,18 +2805,119 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _applyRemoteNow(tx: Transaction, options: ApplyRemoteOptions, quiet = false): void {
-    this._syncPendingData();
-    const hadFocus = this._gridHasFocus();
-    const shown = this._activeSheetId;
-    const selection = JSON.stringify(this._snapshotSelection());
-    const ctx: RemoteContext = { source: 'remote', author: options.author, skip: (op, reason) => options.onSkip?.(op, reason), quiet };
-    this._applyOps(tx.ops, ctx);
+    const { author } = options;
+    const ctx: RemoteContext = { source: 'remote', author, skip: (op, reason) => options.onSkip?.(op, reason), quiet };
+    this._applyServed(() => this._applyOps(tx.ops, ctx), { author });
     this.requestUpdate();
+  }
+
+  /**
+   * Make a change that comes from outside: a co-editor's, or (`own`) one of
+   * the user's that waited for the server. It can come at any moment, so it
+   * ends nothing the user is doing: what is being typed goes on and follows
+   * its cell, and the focus stays where it is. Listeners hear of it when all
+   * of it is made: what they change is a change of its own, made after it.
+   */
+  private _applyServed(work: () => void, { own = false, follow = !own, author, done }: ServedOptions): void {
+    this._syncPendingData();
+    const focused = this.shadowRoot?.activeElement;
+    const hadFocus = this._gridHasFocus() || (own && !focused && !this._focusedOutside());
+    const at = this._selectionAt();
+    const typing = this._openText();
+    const served: Served = (this._served = { typing, own, follow: follow || typing !== null, author, ended: '' });
+    const outer = this._heldEvents;
+    const events: Event[] = (this._heldEvents = outer ?? []);
+    try {
+      work();
+      if (typing) this._putOpenText(typing, served);
+    } finally {
+      this._heldEvents = outer;
+      this._served = null;
+    }
+    const now = this._selectionAt();
+    for (const intent of [this._proposal?.intent, ...this._intents]) if (intent?.at === at) intent.at = now;
+    if (!outer) for (const event of events) this.dispatchEvent(event);
+    done?.();
+    if (served.ended) this._modeAnnouncement = served.ended;
     // The active cell moved with its content: so does the focus, if the grid had it
-    if (hadFocus && shown === this._activeSheetId && JSON.stringify(this._snapshotSelection()) !== selection) {
-      this.updateComplete.then(() => {
-        if (!this._isEditing && !this._focusedOutside()) this._focusActiveCell();
-      });
+    if (!hadFocus || (!own && (at === now || parseInt(at) !== parseInt(now)))) return;
+    void this.updateComplete.then(() => {
+      const active = this.shadowRoot?.activeElement;
+      if (!this._isEditing && (!active || this._gridHasFocus()) && !this._focusedOutside()) this._focusActiveCell();
+    });
+  }
+
+  /** The sheet shown and what is selected on it, to tell whether that changed. */
+  private _selectionAt(): string {
+    return `${this._activeSheetId}:${JSON.stringify(this._snapshotSelection())}`;
+  }
+
+  private get _formulaBar(): Y11nFormulaBar | null | undefined {
+    return this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar');
+  }
+
+  /** What the user is typing for a cell, in the editor or in the formula bar. */
+  private _openText(): OpenText | null {
+    if (!this._isEditing || !this._editingCellKey) {
+      const text = this._formulaBar?.draft ?? null;
+      return text === null ? null : { sheet: this._activeState.uid, key: this._getActiveCellKey(), text, marks: [] };
+    }
+    const { selectionStart, selectionEnd } = this._editor;
+    const sheet = (this._sheets.find((s) => s.id === this._editSheetId) ?? this._activeState).uid;
+    return { sheet, key: this._editingCellKey, text: this._editValue, marks: [this._refInsertStart, this._refInsertEnd, selectionStart, selectionEnd] };
+  }
+
+  /** What is being typed follows a row or column change or a sort that comes from outside. */
+  private _moveOpenText(over: StructureOperation | SortOperation): void {
+    const served = this._served;
+    if (!served?.typing) return;
+    const { key } = served.typing;
+    served.typing = moveOpenText(served.typing, over, this._sheetNames, this._loc);
+    if (over.type !== 'structure') return;
+    if (!served.typing) {
+      const reason = served.own
+        ? structureText(over, (id, params) => this._t(id, params))
+        : remoteStructureText(over, 0, this._who(served.author), (id, params) => this._tc(id, params));
+      served.ended = this._tc('editCancelled', { ref: coordToRef(parseKey(key)), reason });
+    } else if (over.sheet === this._activeState.uid) {
+      // A reference being picked: so does the cell picked last
+      const move = (p: number) => shiftIndex(p, over) ?? over.index;
+      if (over.axis === 'row') this._refCursorRow = Math.min(move(this._refCursorRow), this.rows - 1);
+      else this._refCursorCol = Math.min(move(this._refCursorCol), this.cols - 1);
+    }
+  }
+
+  /** After a change from outside: what was being typed goes on where its cell is now, or ends with it. */
+  private _putOpenText(was: OpenText, { typing, ended }: Served): void {
+    if (typing?.key === was.key && typing.text === was.text) {
+      if (!this._isEditing) this._formulaBar?.keepDraft(was.text, this.updateComplete);
+      return;
+    }
+    this._endRefPick?.();
+    this._validation.stopAsking();
+    if (!typing) {
+      if (this._isEditing) this._cancelEditByRemote(ended);
+      else this._formulaBar?.resetDraft();
+      return;
+    }
+    if (this._isEditing) {
+      const [start, end, from, to] = typing.marks;
+      this._editingCellKey = typing.key;
+      this._editValue = typing.text;
+      this._refInsertStart = start;
+      this._refInsertEnd = end;
+      void this.updateComplete.then(() => this._isEditing && this._editor.setSelectionRange(from, to));
+    } else {
+      this._formulaBar?.keepDraft(typing.text, this.updateComplete);
+    }
+    const cell = parseKey(typing.key);
+    const state = this._sheets.find((s) => s.uid === typing.sheet)!;
+    if (!this._isShown(state)) state.selection = { anchor: cell, head: cell, active: null };
+    else if (this._getActiveCellKey() !== typing.key) {
+      this._selection.setSelection(cell, cell, null);
+      this._leaveHidden();
+      this._dispatchSelectionChange();
+      this._ensureCellVisible(cell.row, cell.col);
     }
   }
 
@@ -3022,15 +3034,6 @@ export class Y11nSpreadsheet extends LitElement {
         if (kind === 'insert' ? index > size : index + count > size) return ctx.skip(op, `${index}+${count} is outside the sheet`);
         if (kind === 'delete' && count >= size) return ctx.skip(op, 'at least one row and column must remain');
         const message = remoteStructureText(change, size, this._who(ctx.author), (key, params) => this._tc(key, params));
-        // An edit on the sheet follows its cell, or ends with it
-        if (this._isEditing && this._editingCellKey && this._editSheetId === state.id) {
-          const { row, col } = parseKey(this._editingCellKey);
-          const moved = shiftIndex(axis === 'row' ? row : col, change);
-          if (moved === null) {
-            this._cancelEditByRemote(this._tc('editCancelled', { ref: coordToRef({ row, col }), reason: message }));
-          }
-          else this._editingCellKey = axis === 'row' ? cellKey(moved, col) : cellKey(row, moved);
-        }
         const scroll = shown ? this._scrollAnchor() : null;
         this._mutationCount++;
         // Coordinates on this sheet went stale: a paste waiting for the clipboard is dropped
@@ -3175,7 +3178,8 @@ export class Y11nSpreadsheet extends LitElement {
     this._editListMode = false;
     this._validationMessage = '';
     this._modeAnnouncement = message;
-    this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar')?.resetDraft();
+    if (this._served) Object.assign(this._served, { typing: null, ended: message });
+    this._formulaBar?.resetDraft();
     if (hadFocus) {
       this.updateComplete.then(() => {
         if (!this._focusedOutside()) this._focusActiveCell();
@@ -3851,7 +3855,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Move the keyboard focus to the Name Box (what Ctrl+G does). */
   focusNameBox(): void {
-    this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar')?.focusNameBox();
+    this._formulaBar?.focusNameBox();
   }
 
   // ─── Name Internals ─────────────────────────────────
@@ -4083,7 +4087,8 @@ export class Y11nSpreadsheet extends LitElement {
     this._activeSheetId = state.id;
     this._loadSheet(state);
     // Text typed into the formula bar or the Name Box was for the sheet that was shown
-    const bar = this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar');
+    if (this._served && !this._isEditing) this._served.typing = null;
+    const bar = this._formulaBar;
     bar?.resetDraft();
     bar?.resetNameBox();
     this.dispatchEvent(
@@ -4262,10 +4267,10 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _removeSheet(state: SheetState, source: 'user' | 'programmatic' | 'remote', author?: string): boolean {
     if (this._sheets.length === 1) return false;
-    if (source === 'remote') {
+    if (this._served) {
       // An edit elsewhere stays open; one on this sheet has nowhere to go
       if (this._isEditing && this._editSheetId === state.id) {
-        this._cancelEditByRemote(this._tc('sheetDeleted', { who: this._who(author), sheet: state.name }));
+        this._cancelEditByRemote(this._served.own ? this._t('sheetDeleted', { name: state.name }) : this._tc('sheetDeleted', { who: this._who(author), sheet: state.name }));
       }
     } else {
       if (this._pasteInProgress) return false;
@@ -4298,8 +4303,8 @@ export class Y11nSpreadsheet extends LitElement {
     const oldName = state.name;
     if (oldName === newName) return;
     this._syncPendingData();
-    // A co-editor's rename leaves an open edit alone (its text is not rewritten)
-    if (this._isEditing && source !== 'remote') {
+    // One that comes from outside leaves an open edit alone (its text is not rewritten)
+    if (this._isEditing && !this._served) {
       this._exitRefMode();
       this._commitEdit();
     }
@@ -4983,6 +4988,10 @@ export class Y11nSpreadsheet extends LitElement {
     if (!this._runCommand({ ...step, source: 'user', vetted, done: next })) next();
   }
 
+  private get _dialogOpen(): boolean {
+    return !!this._objectDialog || [this._filterMenu, this._pasteSpecial, this._cfManager, this._valuesCard, this._names, this._choicePicker].some((part) => part.isOpen);
+  }
+
   /** Close every popup and dialog. A feature's own keeps the focus from getting lost with `'held'` (see `_closeObjectDialog()`). */
   private _closeDialogs({ names = true, objects = false }: { names?: boolean; objects?: false | 'held' } = {}): void {
     for (const part of [this._filterMenu, this._pasteSpecial, this._cfManager, this._valuesCard]) part.close(false);
@@ -5298,13 +5307,13 @@ export class Y11nSpreadsheet extends LitElement {
     const named = !removes && this._renamesFormulas(ops);
     const before = removes || named || ops.some((op) => isTableOperation(op) && isLocal(op)) ? this._comparableSnapshot() : null;
     let undo = removes ? [] : invertOperations(ops, this._view);
-    const held: Event[] = [];
-    this._heldEvents = held;
+    const outer = this._heldEvents;
+    const held: Event[] = (this._heldEvents = outer ?? []);
     try {
       const ctx: RemoteContext = { source, skip: () => {} };
       this._applyOps(ops, ctx);
     } finally {
-      this._heldEvents = null;
+      this._heldEvents = outer;
     }
     const after = before && this._comparableSnapshot();
     const effects = after ? diffWorkbooks(before, after) : [];
@@ -5321,7 +5330,7 @@ export class Y11nSpreadsheet extends LitElement {
       const shared = ops.filter((op) => !isLocal(op));
       this._emit(shared.length === ops.length ? shared : [...shared, ...effects.filter((op) => !isLocal(op))], source, undo.filter((op) => !isLocal(op)));
     }
-    for (const event of held) this.dispatchEvent(event);
+    if (!outer) for (const event of held) this.dispatchEvent(event);
     this.requestUpdate();
   }
 
@@ -5387,11 +5396,12 @@ export class Y11nSpreadsheet extends LitElement {
     }
     const vetted = this._planCommand(run);
     if (!vetted) return false;
-    this._applyCommand(run, vetted, true);
+    this._applyCommand(run, vetted, true)();
     return true;
   }
 
-  private _applyCommand(run: CommandRun, ops: Operation[], emit: boolean): void {
+  /** Apply a command's operations. Returns what follows: saying it, and what waits for it. */
+  private _applyCommand(run: CommandRun, ops: Operation[], emit: boolean): () => void {
     const { source, batch } = run;
     const selection = this._snapshotSelection();
     const sheetId = batch?.sheetId ?? this._sheets.find((s) => s.uid === run.command.sheet)?.id;
@@ -5410,14 +5420,17 @@ export class Y11nSpreadsheet extends LitElement {
     });
     // Nothing went out (a local sheet's): the number is the next transaction's
     if (recorded && this._transactionCount === count) delete (recorded as CommandBatch).txId;
-    if (batch) {
+    // The selection is another by now, or something is being typed: it stays
+    if (batch && !this._served?.follow) {
       this._restoreSelection(source === 'undo' ? batch.selectionBefore : batch.selectionAfter, undefined, !this._extensions.holdsFocus());
-      const { operation: by } = batch;
-      const what = by === 'paste' || by === 'fill' ? this._t(by === 'paste' ? 'aPaste' : 'aFill') : this._extensions.names(ops);
-      if (what) this._sayStep(source as 'undo' | 'redo', what);
     }
-    if (run.announce) this._modeAnnouncement = typeof run.announce === 'string' ? run.announce : run.announce();
-    run.done?.();
+    return () => {
+      const by = batch?.operation;
+      const what = by === 'paste' || by === 'fill' ? this._t(by === 'paste' ? 'aPaste' : 'aFill') : batch && this._extensions.names(ops);
+      if (what) this._sayStep(source as 'undo' | 'redo', what);
+      if (run.announce) this._modeAnnouncement = typeof run.announce === 'string' ? run.announce : run.announce();
+      run.done?.();
+    };
   }
 
   /** Undo or redo a recorded command, as far as it still applies. */
@@ -6937,6 +6950,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Focus the active cell after the update, unless the focus is (or is going) outside the grid. */
   private _focusCellUnlessOutside(): void {
+    if (this._served) return;
     this.updateComplete.then(() => {
       if (!this._focusLeaving && !this._focusedOutside()) this._focusActiveCell();
     });
@@ -7028,32 +7042,59 @@ export class Y11nSpreadsheet extends LitElement {
     return this._whilePending(this._runProgressive(batch));
   }
 
-  private async _runProgressive(whole: CommandBatch): Promise<void> {
+  private _runProgressive(whole: CommandBatch): Promise<void> {
     const { rest, steps } = this._divertEdit(whole);
     const batch = rest ?? { ...whole, deltas: [] };
-    let done = false;
+    const { deltas } = batch;
+    const sheetId = (batch.sheetId = this._activeSheetId);
+    const generation = this._generationOf(sheetId);
+    // Stage mixed batches off-grid. A render between frames must never see
+    // new inputs beside uncalculated formulas. Literal-only fills stay progressive.
+    const staged: GridData | undefined = deltas.some((d) => d.after.startsWith('=')) ? new Map() : undefined;
     this._pasteInProgress = true;
-    batch.sheetId = this._activeSheetId;
-    const generation = this._generationOf(batch.sheetId);
-    const count = this._transactionCount;
-    try {
-      if (await this._applyBatchProgressive(batch)) {
-        this._tagBatch(batch, count);
-        if (rest) this._pushHistory(batch, generation);
-        done = true;
-      }
-    } finally {
-      this._pasteInProgress = false;
-      if (done) this._afterUserEdit(rest, steps);
-      // Remote changes that arrived meanwhile
-      this._flushRemoteQueue();
-      // A formula bar commit made meanwhile
-      const waiting = this._barCommitAfterPaste;
-      this._barCommitAfterPaste = null;
-      if (waiting && !this._applyFormulaBarCommit(waiting)) {
-        this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar')?.resetDraft();
-      }
-    }
+    this._progressive = new Progressive({
+      size: deltas.length,
+      chunk: Y11nSpreadsheet.PASTE_CHUNK_SIZE,
+      // The data was replaced between frames: the rest of this batch (and
+      // its history entry) would apply to cells it was never built for
+      valid: () => generation === this._generationOf(sheetId),
+      apply: (from, to) => {
+        this._mutationCount++;
+        const chunk = deltas.slice(from, to);
+        for (const delta of chunk) {
+          this._applyRawValueByString(delta.id, delta.after, this._activeState, staged);
+          if ('formatAfter' in delta) this._applyCellFormat(delta.id, delta.formatAfter, this._activeState, staged);
+        }
+        if (staged) return;
+        // Frames drawn before the batch is finalized must not show stale conditional formats
+        this._contentChanged(chunk.map((d) => d.id));
+        if (to < deltas.length) this.requestUpdate();
+      },
+      end: (made) => {
+        const count = this._transactionCount;
+        try {
+          for (const { id } of made && staged ? deltas : []) {
+            const cell = staged!.get(id);
+            if (cell) this._internalData.set(id, cell);
+            else this._internalData.delete(id);
+          }
+          if (made) this._finalizeBatch(batch, 'user', 'after');
+          this._tagBatch(batch, count);
+          if (made && rest) this._pushHistory(batch, generation);
+        } finally {
+          this._pasteInProgress = false;
+          this._progressive = null;
+          if (made) this._afterUserEdit(rest, steps);
+          // Remote changes that arrived meanwhile
+          this._flushRemoteQueue();
+          // A formula bar commit made meanwhile
+          const waiting = this._barCommitAfterPaste;
+          this._barCommitAfterPaste = null;
+          if (waiting && !this._applyFormulaBarCommit(waiting)) this._formulaBar?.resetDraft();
+        }
+      },
+    });
+    return this._progressive?.done ?? Promise.resolve();
   }
 
   /**
@@ -7063,6 +7104,7 @@ export class Y11nSpreadsheet extends LitElement {
   private _pushHistory(batch: CommandBatch, generation: number): void {
     batch.sheetId ??= this._activeSheetId;
     if (generation !== this._generationOf(batch.sheetId)) return;
+    batch.n = ++this._recorded;
     this._undoStack.push(batch);
     this._redoStack = [];
     if (this._undoStack.length > this._maxHistory) {
@@ -7115,18 +7157,14 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Whether a change of a sheet is emitted: not a remote one, and not one of a local sheet's content. */
   private _emitsFor(state: SheetState, source: string): boolean {
-    return source !== 'remote' && !state.local;
+    return source !== 'remote' && !state.local && !this._heldEvents;
   }
 
   /** Fire `operation` for a change made here (never for a remote one). */
   private _emit(ops: Operation[], source: TransactionSource, inverse?: Operation[]): void {
-    // While a command runs, what its operations change goes out as one transaction afterwards
+    // While a command runs, what its operations change goes out as one transaction afterwards; a confirmed proposal has gone out
     if (ops.length === 0 || source === 'remote' || this._heldEvents) return;
     if (this._writtenSince) for (const field of writtenFields(ops).keys()) this._writtenSince.add(field);
-    if (this._swallowEmit) {
-      this._swallowEmit = false;
-      return;
-    }
     const transaction: Transaction = {
       id: `${this._clientId}:${++this._transactionCount}`,
       ops,
@@ -7166,12 +7204,13 @@ export class Y11nSpreadsheet extends LitElement {
   private _applyBatch(batch: CommandBatch, source: ChangeSource): void {
     // Column widths and filters are views, not data: they must not make pending writes look stale
     if (!this._isViewBatch(batch)) this._mutationCount++;
+    const state = this._sheets.find((s) => s.id === batch.sheetId);
     if (batch.structure) {
-      this._applyStructureBatch(batch, 'after', source);
+      this._applyStructureBatch(batch, 'after', source, state);
       return;
     }
     if (batch.sort) {
-      this._applySortBatch(batch, 'after', source);
+      this._applySortBatch(batch, 'after', source, state);
       return;
     }
     if (batch.widths) {
@@ -7656,9 +7695,9 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** After the user's row or column change: say it, and let what is on the sheet follow (a table fills its new rows). */
-  private _afterStructure(change: StructureChange, done?: () => void): void {
+  private _afterStructure(change: StructureChange, done?: () => void, state = this._activeState): void {
     this._modeAnnouncement = structureText(change, (key, params) => this._t(key, params));
-    this._runSteps(this._extensions.restructured(change));
+    this._runSteps(this._extensions.restructured(change, this._view.sheet(state.uid)!));
     done?.();
   }
 
@@ -7825,11 +7864,12 @@ export class Y11nSpreadsheet extends LitElement {
       this._formulaEngine.setSheetSize(rows, cols, state.name);
     }
     this._recalcAll();
-    if (source === 'remote') this._followStructure(state, selection, applied, rowsWere, colsWere);
+    const op: StructureOperation = { type: 'structure', sheet: state.uid, ...applied };
+    this._moveOpenText(op);
+    if (this._served?.follow || !shown) this._followStructure(state, selection, applied, rowsWere, colsWere);
     else this._restoreSelection(side === 'after' ? batch.selectionAfter : batch.selectionBefore);
     if (workbookBefore) {
-      const { axis, kind, index, count } = applied;
-      this._emitStructural(workbookBefore, { type: 'structure', sheet: state.uid, axis, kind, index, count }, source);
+      this._emitStructural(workbookBefore, op, source);
     }
 
     if (!shown) {
@@ -8079,19 +8119,15 @@ export class Y11nSpreadsheet extends LitElement {
       this._formulaEngine.updateData(this._internalData, ids);
       this._recalcAffected(ids);
       this._applyNumberFormatsToKeys(new Set(ids));
-      // A remote sort moves content under the selection, which stays where it is
-      if (source !== 'remote') this._restoreSelection(side === 'after' ? batch.selectionAfter : batch.selectionBefore);
+      // One from outside moves content under the selection, which stays where it is
+      if (!this._served?.follow) this._restoreSelection(side === 'after' ? batch.selectionAfter : batch.selectionBefore);
     } else {
       this._formulaEngine.updateData(data, ids, state.name);
       this._recalcAffectedOn(state, ids);
     }
-    if (workbookBefore) {
-      this._emitStructural(
-        workbookBefore,
-        { type: 'sort', sheet: state.uid, range: JSON.parse(JSON.stringify(range)), keys: keys.map((k) => ({ ...k })), hasHeader, targets: [...targets], order: [...rows] },
-        source
-      );
-    }
+    const op: SortOperation = { type: 'sort', sheet: state.uid, range: JSON.parse(JSON.stringify(range)), keys: keys.map((k) => ({ ...k })), hasHeader, targets: [...targets], order: [...rows] };
+    this._moveOpenText(op);
+    if (workbookBefore) this._emitStructural(workbookBefore, op, source);
     if (!shown) {
       this.requestUpdate();
       return;
@@ -9007,7 +9043,7 @@ export class Y11nSpreadsheet extends LitElement {
 
     if (batch.structure || batch.sort) {
       // Rows, columns and sorts are sequenced: in collaborative mode, a proposal
-      if (this.collaborative) return this._propose({ kind: 'history', step: 'undo', batch });
+      if (this.collaborative) return this._propose({ kind: 'history', step: 'undo', batch, since: this._recorded });
       // Recorded before reverting, for the same reason as in _commitBatch
       this._redoStack.push(batch);
       this._applyStructuralStep(batch, 'undo');
@@ -9042,7 +9078,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (!this._showSheetOf(batch, 'redo')) return false;
 
     if (batch.structure || batch.sort) {
-      if (this.collaborative) return this._propose({ kind: 'history', step: 'redo', batch });
+      if (this.collaborative) return this._propose({ kind: 'history', step: 'redo', batch, since: this._recorded });
       this._applyStructuralStep(batch, 'redo');
       return true;
     }
@@ -9102,7 +9138,7 @@ export class Y11nSpreadsheet extends LitElement {
    * `#REF!`, rules, widths) only where it is still as the change left it.
    * Undo puts the batch on the redo stack; redo records the change made now.
    */
-  private _applyStructuralStep(batch: CommandBatch, step: 'undo' | 'redo'): void {
+  private _applyStructuralStep(batch: CommandBatch, step: 'undo' | 'redo', since = this._recorded): void {
     const { batch: fresh } = this._structuralStep(batch, step);
     if (step === 'redo') {
       this._undoStack.push(fresh);
@@ -9111,8 +9147,14 @@ export class Y11nSpreadsheet extends LitElement {
     this._mutationCount++;
     const state = this._sheets.find((s) => s.id === batch.sheetId) ?? this._activeState;
     fresh.sheetId = state.id;
+    const rules = this._sheetRules(state);
+    const { tables } = state.objects;
     if (fresh.structure) this._applyStructureBatch(fresh, 'after', step, state);
     else this._applySortBatch(fresh, 'after', step, state);
+    // What the user did while the undo waited was done to the rows as they were
+    if (step === 'undo' && since < this._recorded) {
+      this._transformHistory(state, fresh.structure ? { change: fresh.structure.change } : { sort: { ...fresh.sort!, range: fresh.sort!.detail.range } }, rules, tables, since);
+    }
   }
 
   /**
@@ -9294,12 +9336,14 @@ export class Y11nSpreadsheet extends LitElement {
    * the sheet are dropped, as their snapshots no longer fit, and so is the
    * sheet's redo history. Formulas other sheets' batches hold that refer to
    * the sheet are rewritten too, so they still match what is stored.
+   * With `since`, over an undo of the user's that waited for the server: only
+   * what was recorded after it was asked for (`CommandBatch.n`).
    */
-  private _transformHistory(state: SheetState, over: { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } }, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[] = state.objects.tables): void {
+  private _transformHistory(state: SheetState, over: { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } }, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[] = state.objects.tables, since = -1): void {
     const sid = state.id;
     let newest = -1;
     this._undoStack.forEach((b, i) => {
-      if (b.sheetId === sid && (b.structure || b.sort)) newest = i;
+      if (b.sheetId === sid && (b.structure || b.sort) && since < 0) newest = i;
     });
     const rulesAfter = this._sheetRules(state);
     const { sort } = over as { sort?: Omit<SortOperation, 'type' | 'sheet'> };
@@ -9307,6 +9351,7 @@ export class Y11nSpreadsheet extends LitElement {
     const follow = (commands: OperationsBatch) => followBatch(commands, by, this._sheetNames);
     const kept: CommandBatch[] = [];
     this._undoStack.forEach((b, i) => {
+      if ((b.n ?? 0) <= since) return void kept.push(b);
       if (b.commands) {
         if (i <= newest && (b.sheetId === sid || JSON.stringify(b.commands).includes(state.uid))) return;
         const commands = follow(b.commands);
@@ -9322,6 +9367,7 @@ export class Y11nSpreadsheet extends LitElement {
       kept.push('change' in over ? this._rewriteBatchFormulas(b, state.name, over.change) : b);
     });
     this._undoStack = kept;
+    if (since >= 0) return;
     this._redoStack = this._redoStack
       .filter((b) => b.sheetId !== sid)
       .flatMap((b) => {
@@ -10940,64 +10986,6 @@ export class Y11nSpreadsheet extends LitElement {
     else await this._runUserBatch(vetted);
   }
 
-  /**
-   * Apply a command batch progressively in chunks, yielding to the event loop
-   * between chunks via requestAnimationFrame to keep the UI responsive.
-   */
-  private _applyBatchProgressive(batch: CommandBatch): Promise<boolean> {
-    const sheetId = this._activeSheetId;
-    const generation = this._generationOf(sheetId);
-    return new Promise((resolve) => {
-      const deltas = batch.deltas;
-      // Stage mixed batches off-grid. A render between frames must never see
-      // new inputs beside uncalculated formulas. Literal-only fills stay progressive.
-      const staged: GridData | undefined = deltas.some((d) => d.after.startsWith('=')) ? new Map() : undefined;
-      let offset = 0;
-
-      const applyChunk = () => {
-        // The data was replaced between frames: the rest of this batch (and
-        // its history entry) would apply to cells it was never built for.
-        if (generation !== this._generationOf(sheetId)) {
-          resolve(false);
-          return;
-        }
-        this._mutationCount++;
-        const end = Math.min(offset + Y11nSpreadsheet.PASTE_CHUNK_SIZE, deltas.length);
-
-        const written: string[] = [];
-        for (let i = offset; i < end; i++) {
-          const delta = deltas[i];
-          this._applyRawValueByString(delta.id, delta.after, this._activeState, staged);
-          if ('formatAfter' in delta) {
-            this._applyCellFormat(delta.id, delta.formatAfter, this._activeState, staged);
-          }
-          if (!staged) written.push(delta.id);
-        }
-        // Frames drawn before the batch is finalized must not show stale conditional formats
-        if (!staged) this._contentChanged(written);
-
-        offset = end;
-
-        if (offset < deltas.length) {
-          if (!staged) this.requestUpdate();
-          requestAnimationFrame(applyChunk);
-        } else {
-          if (staged) {
-            for (const { id } of deltas) {
-              const cell = staged.get(id);
-              if (cell) this._internalData.set(id, cell);
-              else this._internalData.delete(id);
-            }
-          }
-          this._finalizeBatch(batch, 'user', 'after');
-          resolve(true);
-        }
-      };
-
-      applyChunk();
-    });
-  }
-
   // ─── Cell Clearing ──────────────────────────────────
 
   private _clearSelectedCells(): void {
@@ -11336,7 +11324,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     if (!this._applyFormulaBarCommit(e.detail)) {
       // Rejected: drop the draft so it can't be committed into another cell later
-      this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar')?.resetDraft();
+      this._formulaBar?.resetDraft();
     }
   }
 
@@ -11374,7 +11362,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     const accepted = this._accepted === `${targetKey}=${value}`;
     this._accepted = null;
-    const bar = this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar');
+    const bar = this._formulaBar;
     // Enter keeps the focus in the bar; when it has left, the value is kept and the problem said
     if (found?.style === 'warning' && !accepted && bar?.matches(':focus-within')) {
       this._validation.ask(targetKey, detail.value, found, {

@@ -2,9 +2,12 @@
  * Grids co-editing through `CollabSession` and the memory sequencer, for the
  * session tests and the convergence property test (jsdom).
  */
+import { expect } from 'vitest';
 import type { Y11nSpreadsheet } from '../../y11n-spreadsheet.js';
 import '../../y11n-spreadsheet.js';
 import { type Workbook, requiredVersion } from '../../engine/workbook.js';
+import { applyOperations } from '../apply.js';
+import type { Transaction } from '../operations.js';
 import { CollabSession } from '../session.js';
 import { type MemoryConnection, type MemorySequencer, createMemorySequencer } from '../memory-sequencer.js';
 
@@ -26,7 +29,7 @@ export interface World {
 export async function world(
   initial: Workbook,
   names: string[],
-  options: { manual?: boolean; collaborative?: boolean; maxRetries?: number } = {}
+  options: { manual?: boolean; collaborative?: boolean; maxRetries?: number; onError?: (error: Error) => void } = {}
 ): Promise<World> {
   const manual = options.manual ?? true;
   const sequencer = createMemorySequencer(initial, { manual });
@@ -51,6 +54,7 @@ export async function world(
       lastStructuralSeq: 0,
       submit: (submission) => client.connection.submit(submission),
       maxRetries: options.maxRetries,
+      onError: options.onError,
       onResyncNeeded: () => {
         client.resyncs++;
         // As a host would: fetch the snapshot, then hand it over
@@ -64,12 +68,19 @@ export async function world(
       let moved = sequencer.process();
       for (const c of clients) moved += c.connection.deliver();
       await new Promise((r) => setTimeout(r, 0));
-      const busy = clients.some((c) => c.session.pending > 0 || c.connection.waiting > 0 || c.session.resyncing);
+      const busy = clients.some((c) => c.grid.busy || c.session.pending > 0 || c.connection.waiting > 0 || c.session.resyncing);
       if (!moved && !busy && sequencer.queued === 0) return;
     }
     throw new Error('the world did not settle');
   };
   return { sequencer, clients, settle };
+}
+
+/** Everyone stores the same, and it is the log replayed on the initial workbook. */
+export function converged(w: World, initial: Workbook): void {
+  const log: Transaction[] = w.sequencer.log.map((t) => ({ id: `seq:${t.seq}`, ops: t.ops, sequenced: t.sequenced, source: 'remote', applied: true }));
+  const expected = shared(applyOperations(initial, log));
+  for (const c of w.clients) expect(shared(c.grid.getWorkbook()), c.name).toEqual(expected);
 }
 
 /** A workbook without what is each reader's own: filters, protection, read-only and unlocked flags. */
