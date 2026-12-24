@@ -69,6 +69,11 @@ const FIXTURE: Workbook = {
         // Reads the other sheet
         '10:0': ['=Other!A1/3', PLAIN],
         '10:1': '=Other!B1:B3',
+        // Halves a binary number has a little less of
+        '14:0': ['1.005', CURRENCY],
+        '14:1': ['0.10005', { numberFormat: { type: 'percent', decimals: 2 } }],
+        '14:2': ['1.005', { numberFormat: { type: 'custom', code: '0.00' } }],
+        '14:3': '=TEXT(1.005,"0.00")',
       }),
     },
     {
@@ -180,5 +185,6 @@ describe('headless rendering matches the grid', () => {
     expect(at(other, '0:0')?.display).toBe('$12,345.00');
     expect(at(other, '2:1')).toMatchObject({ display: '$6.00', spilledFrom: '1:1' });
     expect(at(main, '10:1')?.display).toBe('0.25');
+    expect(['14:0', '14:1', '14:2', '14:3'].map((key) => at(main, key)?.display)).toEqual(['$1.01', '10.01%', '1.01', '1.01']);
   });
 });

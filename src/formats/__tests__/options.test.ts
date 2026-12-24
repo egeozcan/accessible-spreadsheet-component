@@ -31,14 +31,32 @@ describe('formatCodeOf', () => {
       fc.record({ type: fc.constantFrom('number' as const, 'percent' as const), decimals: fc.integer({ min: 0, max: 6 }), thousandsSep: fc.boolean() }),
       fc.record({ type: fc.constant('currency' as const), decimals: fc.integer({ min: 0, max: 6 }), currencySymbol: fc.constantFrom('$', '€', 'kr ', 'A]-') })
     );
-    // Halves are left out: the simple types round the binary number, codes the 15 digits shown
     fc.assert(
-      fc.property(options, fc.integer({ min: 1, max: 1e9 }), (o, n) => {
-        const value = n / 1000 + 0.00000012;
+      fc.property(options, fc.integer({ min: 0, max: 1e9 }), fc.constantFrom(1, 1000, 1e6, 1e-9), (o, n, size) => {
         const code = formatCodeOf(o);
-        expect(formatNumber(value, { type: 'custom', code })).toBe(formatNumber(value, o));
+        expect(formatNumber(n / size, { type: 'custom', code })).toBe(formatNumber(n / size, o));
       })
     );
+  });
+
+  it('is rounded as Excel does: 15 digits, half away from zero', () => {
+    const number = (value: number, decimals: number, type: NumberFormatOptions['type'] = 'number') => formatNumber(value, { type, decimals });
+    expect(number(1.005, 2)).toBe('1.01');
+    expect(number(-1.005, 2)).toBe('-1.01');
+    expect(number(0.5, 0)).toBe('1');
+    expect(number(2.5, 0)).toBe('3');
+    expect(number(1.0049999999999999, 2)).toBe('1.01');
+    expect(number(0.1, 20)).toBe('0.10000000000000000000');
+    expect(number(1e21, 0)).toBe('1,000,000,000,000,000,000,000');
+    expect(number(-0.004, 2)).toBe('0.00');
+    expect(number(0.00285, 1, 'percent')).toBe('0.3%');
+    expect(number(0.10005, 2, 'percent')).toBe('10.01%');
+    expect(number(1.005, 2, 'currency')).toBe('$1.01');
+    expect(number(1.005, 2, 'scientific')).toBe('1.01e+0');
+    expect(number(-9.995e-7, 2, 'scientific')).toBe('-1.00e-6');
+    expect(number(0, 2, 'scientific')).toBe('0.00e+0');
+    expect(formatNumber(-1234.565, { type: 'currency', currencySymbol: '€' }, TR_TR)).toBe('-€1.234,57');
+    expect(formatNumber(-0.10005, { type: 'percent' }, TR_TR)).toBe('-%10,01');
   });
 });
 
@@ -66,9 +84,9 @@ describe('optionsForCode', () => {
     const codes = ['0', '0.000', '#,##0.0', '0%', '0.00%', '$0.00', '[$kr]#,##0.0', 'd/m/yy', 'dd.mm.yyyy hh:mm:ss', 'h:mm'];
     fc.assert(
       fc.property(fc.constantFrom(...codes), fc.integer({ min: 100_000, max: 2_000_000_000 }), (code, n) => {
-        // Whole seconds and no halves, which the simple types round their own way
-        const value = Math.round((n / 1000) * 86_400) / 86_400 + 1e-9;
         const options = optionsForCode(code)!;
+        // Whole seconds: the date type leaves out parts of one, codes round to it
+        const value = options.type === 'date' ? Math.round((n / 1000) * 86_400) / 86_400 + 1e-9 : n / 1000;
         expect(options.type).not.toBe('custom');
         expect(formatNumber(value, options)).toBe(formatNumber(value, { type: 'custom', code }));
       })
