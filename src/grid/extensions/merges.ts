@@ -114,17 +114,18 @@ export class MergesExtension implements GridExtension {
   async mergeSelection(kind: MergeKind): Promise<boolean> {
     if (this._host.refuse()) return false;
     const { sheet } = this._host.selection;
-    // As they are now: the question can take its time
     const range = this._host.merges.growRange(this._host.selection.range);
     const problem = mergeProblem(this._host.view, sheet, range, OPTIONS[kind]);
     if (problem) {
       this._host.announce(this._why(problem, range));
       return false;
     }
-    const lost = () => valuesLost(this._host.view, sheet, range, OPTIONS[kind]);
+    const place = this._host.hold(range);
+    const lost = () => valuesLost(this._host.view, sheet, place.range, OPTIONS[kind]);
     const count = lost();
     if (count === 0) return this._merge(range, kind, 0);
     return this._host.openDialog({
+      about: place,
       selector: 'y11n-merge-dialog',
       load: () => import('../../components/y11n-merge-dialog.js'),
       render: () => html`<y11n-merge-dialog
@@ -133,7 +134,7 @@ export class MergesExtension implements GridExtension {
         .across=${kind === 'across'}
         @merge-confirm=${() => {
           this._host.closeDialog();
-          if (this._host.selection.sheet === sheet && !this._host.refuse()) this._merge(range, kind, lost());
+          if (this._host.selection.sheet === sheet && !this._host.refuse()) this._merge(place.range, kind, lost());
         }}
         @dialog-close=${() => {
           this._host.closeDialog();

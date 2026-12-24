@@ -14,6 +14,8 @@ export interface OpenText {
   text: string;
   /** Places in the text: where the reference being picked starts and ends */
   marks: number[];
+  /** Nothing is typed yet: the caret is in the formula bar */
+  untouched?: boolean;
 }
 
 /**

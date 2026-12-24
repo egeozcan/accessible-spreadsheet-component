@@ -393,6 +393,7 @@ export class LinesExtension implements GridExtension {
       else this._lines.resizeColumns(this._shown('col', from, to), size);
     };
     return this._host.openDialog({
+      about: this._host.hold(this._host.selection.range),
       selector: 'y11n-size-dialog',
       load: () => import('../../components/y11n-size-dialog.js'),
       render: () => html`<y11n-size-dialog

@@ -110,6 +110,8 @@ export class Y11nSheetTabs extends LitElement {
   /** Sheet whose tab is a name field at the moment */
   @state() private _renamingId: number | null = null;
   @state() private _renameError = '';
+  /** The name the field started with, which is the sheet's until something is typed */
+  private _renamedFrom = '';
   /** Sheet the delete confirmation asks about */
   @state() private _confirmId: number | null = null;
   @state() private _menuOpen = false;
@@ -511,6 +513,7 @@ export class Y11nSheetTabs extends LitElement {
     this._closeMenu(false);
     this._confirmId = null;
     this._renamingId = id;
+    this._renamedFrom = this._sheet(id)!.name;
     this._renameError = '';
     this._runAfterRender(() => {
       const input = this._renameInput();
@@ -581,14 +584,20 @@ export class Y11nSheetTabs extends LitElement {
   // ─── Lifecycle ─────────────────────────────────────────
 
   protected willUpdate(): void {
-    // Whatever was open for a sheet that is gone, or can't be edited any more, closes
+    // Whatever was open for a sheet that is gone, or can't be edited any more, closes; the focus stays in the bar
+    const toTabs = () => this._focusedElement() && this._runAfterRender(() => this.focusActiveTab());
     if (this._renamingId !== null && (this.readOnly || !this._sheet(this._renamingId))) {
       this._renamingId = null;
       this._renameError = '';
+      toTabs();
     }
     if (this._confirmId !== null && (this.readOnly || this.sheets.length <= 1 || !this._sheet(this._confirmId))) {
       this._confirmId = null;
+      toTabs();
     }
+    // Renamed by someone else meanwhile: the field follows until something is typed in it
+    const renaming = this._renamingId === null ? undefined : this._sheet(this._renamingId);
+    if (renaming && (!this._renameInput() || this._renameInput()!.value === this._renamedFrom)) this._renamedFrom = renaming.name;
     if (this.readOnly) this._menuOpen = false;
     if (this._drag && (this.readOnly || this._renamingId !== null || !this._sheet(this._drag.id))) this._endDrag();
 
@@ -983,7 +992,7 @@ export class Y11nSheetTabs extends LitElement {
     }
     // Spaces around a name are never wanted (and not allowed)
     const name = input.value.trim();
-    if (name === sheet.name) {
+    if (name === sheet.name || name === this._renamedFrom) {
       this._endRename(refocus);
       return;
     }
@@ -1015,7 +1024,7 @@ export class Y11nSheetTabs extends LitElement {
 
   private _handleRenameBlur(e: FocusEvent): void {
     // Still the focused element: the window lost focus, not the field. Keep editing
-    if (this._focusedElement() === e.target) return;
+    if (this._focusedElement() === e.target || !(e.target as Node).isConnected) return;
     // Focus is already where the user sent it: commit without taking it back
     this._commitRename(false);
   }
@@ -1174,7 +1183,7 @@ export class Y11nSheetTabs extends LitElement {
         aria-label="${this._t('renameLabel', { name: sheet.name })}"
         aria-invalid="${invalid ? 'true' : nothing}"
         aria-describedby="${invalid ? 'sheet-rename-error' : nothing}"
-        .value="${sheet.name}"
+        .value="${this._renamedFrom}"
         @keydown="${this._handleRenameKeydown}"
         @input="${this._handleRenameInput}"
         @blur="${this._handleRenameBlur}"

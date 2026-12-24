@@ -7,7 +7,8 @@
 import type { GridStrings } from '../../i18n/strings.js';
 import type { Localization, MessageParams } from '../../i18n/messages.js';
 import type { LocaleDefinition } from '../../locale/locale.js';
-import type { CellCoord } from '../../types.js';
+import type { CellCoord, SelectionRange } from '../../types.js';
+import type { Place } from '../held-places.js';
 
 export interface PartHost {
   /** Where the grid renders, to find a part's own elements in */
@@ -24,6 +25,8 @@ export interface PartHost {
   focusCell(): void;
   /** Focus what opened a dialog, when that is outside the grid, else the active cell */
   returnFocus(): void;
+  /** Cells of the sheet shown that go along with rows and columns (see `ObjectsHost.hold()`) */
+  hold(range: SelectionRange): Place;
   /** Where a popup under a cell goes */
   popupStyle(cell: CellCoord): Record<string, string>;
 }
@@ -31,6 +34,7 @@ export interface PartHost {
 /** A popup over the cells: open with a state, or closed. A press outside it closes it, like a native dropdown. */
 export abstract class Popup<State extends object, Host extends PartHost> {
   private _state: State | null = null;
+  private _about: Place | null = null;
   private _unlisten: (() => void) | null = null;
 
   constructor(
@@ -47,12 +51,23 @@ export abstract class Popup<State extends object, Host extends PartHost> {
     return this._state !== null;
   }
 
+  /** The cells it is open for: it closes when they are deleted */
+  get about(): Place | null {
+    return this._about;
+  }
+
+  /** Whether what it shows is still there */
+  get isCurrent(): boolean {
+    return true;
+  }
+
   /** Close it; with `focus`, its focus goes back to where it belongs. */
   close(focus: boolean): void {
     this._unlisten?.();
     this._unlisten = null;
     if (!this._state) return;
     this._state = null;
+    this._about = null;
     this._host.requestUpdate();
     if (focus) this._giveFocusBack();
   }
@@ -61,7 +76,8 @@ export abstract class Popup<State extends object, Host extends PartHost> {
     this._host.focusCell();
   }
 
-  protected _show(state: State): void {
+  protected _show(state: State, about?: SelectionRange): void {
+    if (about) this._about = this._host.hold(about);
     this._update(state);
     if (this._unlisten) return;
     // Bubble phase, so that the button which opened it can also close it

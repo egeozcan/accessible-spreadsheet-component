@@ -4,6 +4,7 @@ import { property, state } from 'lit/decorators.js';
 import type { SheetSparkline } from '../types.js';
 import { SERIES_COLORS } from '../charts/palette.js';
 import type { ChartsStrings } from '../i18n/ns/charts.js';
+import type { MoveText } from './follow.js';
 import { ModalDialog } from './modal.js';
 
 /** Sparklines as they are filled in: what is stored, with range and data as text. */
@@ -35,6 +36,11 @@ export class Y11nSparklineDialog extends ModalDialog {
 
   protected willUpdate(): void {
     this._draft ??= this.start;
+  }
+
+  protected _follow(move: MoveText): void {
+    const { source, range } = this._draft!;
+    this._set({ source: move(source, 'cells'), range: move(range, 'cells') });
   }
 
   private _set(changes: Partial<SparklineDraft>): void {

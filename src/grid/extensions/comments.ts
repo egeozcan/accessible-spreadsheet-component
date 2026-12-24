@@ -31,6 +31,7 @@ import {
   type MenuPart,
   type MenuTarget,
   type ObjectsHost,
+  type Place,
   type PastedCells,
   type PastedPart,
   type Spoken,
@@ -55,14 +56,25 @@ const PREVIEWED = 3;
 /** Of a co-editor's comment that is said */
 const SAID = 200;
 
+/** The cell of a card. */
+interface CardCell {
+  place: Place;
+  /** What drafts for a new thread are kept under */
+  key: string;
+  /** The same for replies and edits: ids of its comments, as the card showed them last */
+  others: string[];
+}
+
 const same = (a: CellCoord, b: CellCoord): boolean => a.row === b.row && a.col === b.col;
 
 export class CommentsExtension implements GridExtension {
   /** What was typed and not sent, while the grid lives */
   private readonly _drafts: CommentDrafts = new Map();
-  /** The card is open, always for the active cell */
-  private _card: { status: string; problem: FormProblem | null } | null = null;
-  private _preview: { sheet: string; cell: CellCoord } | null = null;
+  /** The cells it was typed for, which go along with rows, columns and sorts */
+  private readonly _drafted = new Set<CardCell>();
+  private _cards = 0;
+  private _card: { of: CardCell; status: string; problem: FormProblem | null } | null = null;
+  private _preview: Place | null = null;
   private _hover: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly _host: ObjectsHost) {}
@@ -145,7 +157,7 @@ export class CommentsExtension implements GridExtension {
     clearTimeout(this._hover);
     this._hover = setTimeout(() => {
       if (this._card) return;
-      this._preview = { sheet: this._sheet.id, cell };
+      this._preview = this._host.hold({ start: cell, end: cell }, { sorted: true });
       window.addEventListener('keydown', this._escapePreview, true);
       this._host.requestUpdate();
     }, HOVER.open);
@@ -177,7 +189,7 @@ export class CommentsExtension implements GridExtension {
 
   layer(): TemplateResult | null {
     const preview = this._preview;
-    if (!preview || this._card || preview.sheet !== this._sheet.id) return null;
+    if (!preview || preview.gone || this._card || preview.sheet !== this._sheet.id) return null;
     const threads = this._threads(preview.cell);
     if (threads.length === 0) return null;
     const { viewport, l10n } = this._host;
@@ -201,10 +213,44 @@ export class CommentsExtension implements GridExtension {
 
   // ─── The card ─────────────────────────────────────────
 
-  /** What drafts for a new thread on the active cell are kept under. */
-  private get _place(): string {
-    const { sheet, active } = this._host.selection;
-    return `${sheet}:${active.row}:${active.col}`;
+  /** What a card for the active cell is about: the same as before when something typed there waits. */
+  private _cellOf(active: CellCoord): CardCell {
+    const sheet = this._sheet.id;
+    const threads = this._keysAt(active);
+    const known = [...this._drafted].find(({ place }) => place.sheet === sheet && same(place.cell, active));
+    if (!known) {
+      const of: CardCell = { place: this._host.hold({ start: active, end: active }, { sorted: true, gone: () => this._lost(of) }), key: `cell:${++this._cards}`, others: threads };
+      return of;
+    }
+    // A reply to a thread that was deleted meanwhile is there for a new one
+    for (const key of known.others.filter((other) => !threads.includes(other) && this._drafts.has(other))) {
+      this._drafts.set(known.key, [this._drafts.get(known.key), this._drafts.get(key)].filter(Boolean).join('\n\n'));
+      this._drafts.delete(key);
+    }
+    known.others = threads;
+    return known;
+  }
+
+  /** What replies and edits are kept under at a cell. */
+  private _keysAt(cell: CellCoord): string[] {
+    return this._threads(cell).flatMap(({ first, replies }) => [first, ...replies]).flatMap(({ id }) => [id, `edit:${id}`]);
+  }
+
+  private _hasDrafts({ key, others }: CardCell): boolean {
+    return [key, ...others].some((k) => this._drafts.has(k));
+  }
+
+  /** The cell of something typed was deleted, and that with it. */
+  private _lost(of: CardCell): void {
+    // An open card says so itself, as it closes
+    if (this._card?.of === of || !this._hasDrafts(of)) return;
+    this._host.announceRemote(this._forget(of));
+  }
+
+  private _forget(of: CardCell): string {
+    for (const key of [of.key, ...of.others]) this._drafts.delete(key);
+    this._drafted.delete(of);
+    return this._t('draftLost', { ref: coordToRef(of.place.cell), reason: of.place.gone });
   }
 
   /** Open the comments of the active cell, or a field for the first one. */
@@ -212,8 +258,17 @@ export class CommentsExtension implements GridExtension {
     this._closePreview();
     const { active } = this._host.selection;
     if (this._threads(active).length === 0 && this._host.refuse('cannotChangeComments')) return false;
-    const card = { status: '', problem: null };
+    const of = this._cellOf(active);
+    const card = { of, status: '', problem: null };
     const opened = await this._host.openDialog({
+      about: of.place,
+      lost: (reason) => {
+        const drafts = this._hasDrafts(of);
+        if (drafts && of.place.gone) return this._forget(of);
+        const { l10n } = this._host;
+        const closed = l10n.t(l10n.strings.collab.dialogClosed, { reason });
+        return drafts ? `${closed}. ${this._t('keptDraft', { ref: coordToRef(of.place.cell) })}` : closed;
+      },
       selector: 'y11n-comment-card',
       load: () => import('../../components/y11n-comment-card.js'),
       closed: () => this._closed(card),
@@ -227,13 +282,15 @@ export class CommentsExtension implements GridExtension {
   }
 
   private _renderCard(card: NonNullable<CommentsExtension['_card']>): TemplateResult {
-    const { viewport, selection, l10n } = this._host;
+    const { viewport, l10n } = this._host;
+    const { cell } = card.of.place;
+    card.of.others = this._keysAt(cell);
     return html`<y11n-comment-card
-      style=${inlineStyle(beside(viewport.box(selection.active), CARD.width, CARD.height, viewport, CARD.least))}
+      style=${inlineStyle(beside(viewport.box(cell), CARD.width, CARD.height, viewport, CARD.least))}
       .l10n=${l10n}
-      .ref=${coordToRef(selection.active)}
-      .threads=${this._threads(selection.active)}
-      .place=${this._place}
+      .ref=${coordToRef(cell)}
+      .threads=${this._threads(cell)}
+      .place=${card.of.key}
       .user=${this._user}
       .drafts=${this._drafts}
       .readOnly=${!this._host.mayComment}
@@ -248,14 +305,13 @@ export class CommentsExtension implements GridExtension {
     ></y11n-comment-card>`;
   }
 
-  private _closed(card: object): void {
+  private _closed(card: NonNullable<CommentsExtension['_card']>): void {
     if (this._card !== card) return;
     this._card = null;
-    const { active } = this._host.selection;
-    const comments = this._threads(active).flatMap(({ first, replies }) => [first, ...replies]);
-    if ([this._place, ...comments.flatMap(({ id }) => [id, `edit:${id}`])].some((key) => this._drafts.has(key))) {
-      this._host.announce(this._t('keptDraft', { ref: coordToRef(active) }));
-    }
+    const { of } = card;
+    if (of.place.gone || !this._hasDrafts(of)) return void this._drafted.delete(of);
+    this._drafted.add(of);
+    this._host.announce(this._t('keptDraft', { ref: coordToRef(of.place.cell) }));
   }
 
   /** In the card, whose status region is the one that is read while it is open. */
@@ -283,12 +339,13 @@ export class CommentsExtension implements GridExtension {
   }
 
   private _send(text: string, thread: string | null): void {
+    if (!this._card) return;
     const { id: sheet } = this._sheet;
-    const { active } = this._host.selection;
+    const { key, place: { cell } } = this._card.of;
     const comment = this._new(text);
-    const command = thread === null ? addComment(sheet, active, comment) : replyToComment(sheet, thread, comment);
-    if (!this._change('add', [{ ...comment, cell: { ...active }, ...(thread === null ? {} : { parent: thread }) }], command, 'comment-text')) return;
-    this._drafts.delete(thread ?? this._place);
+    const command = thread === null ? addComment(sheet, cell, comment) : replyToComment(sheet, thread, comment);
+    if (!this._change('add', [{ ...comment, cell: { ...cell }, ...(thread === null ? {} : { parent: thread }) }], command, 'comment-text')) return;
+    this._drafts.delete(thread ?? key);
     this._say(this._t(thread === null ? 'added' : 'replied'));
   }
 
@@ -309,7 +366,7 @@ export class CommentsExtension implements GridExtension {
     const count = commentThreads(this._sheet.objects().comments).find(({ first }) => first.id === id)?.replies.length ?? 0;
     if (!this._change('remove', [comment], removeComment(this._sheet.id, id))) return;
     const said = count > 0 ? this._t('removedThread', { count }) : this._t('removed');
-    if (this._threads(this._host.selection.active).length > 0) return this._say(said);
+    if (this._card && this._threads(this._card.of.place.cell).length > 0) return this._say(said);
     this._host.closeDialog();
     this._host.announce(said);
   }
@@ -433,8 +490,9 @@ export class CommentsExtension implements GridExtension {
     if (source !== 'remote' || sheet !== selection.sheet || before.comments === after.comments) return;
     const known = new Set(before.comments.map((c) => c.id));
     const user = this._host.user;
+    const active = this._card?.of.place.cell ?? selection.active;
     for (const comment of after.comments) {
-      if (known.has(comment.id) || !same(comment.cell, selection.active) || (user && isOwn(comment, this._user))) continue;
+      if (known.has(comment.id) || !same(comment.cell, active) || (user && isOwn(comment, this._user))) continue;
       const said = this._t('arrived', { name: comment.author.name, ref: coordToRef(comment.cell), text: excerpt(comment.text, SAID) });
       if (this._card) this._say(said);
       else this._host.announceRemote(said);

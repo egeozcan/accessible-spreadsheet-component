@@ -3,7 +3,7 @@ import { type TemplateResult, html, nothing } from 'lit';
 import { trapTab } from '../../components/modal.js';
 import { inlineStyle } from '../../directives/inline-style.js';
 import { localArrayItemText, localArrayText } from '../../engine/display.js';
-import { type CellArray, coordToRef, parseKey } from '../../types.js';
+import { type CellArray, cellKey, coordToRef, parseKey } from '../../types.js';
 import { arrayItemText, arrayText, describeArray } from '../array-text.js';
 import { type PartHost, Popup } from './host.js';
 
@@ -12,9 +12,8 @@ export interface ValuesCardHost extends PartHost {
   arrayOf(key: string): CellArray | undefined;
 }
 
-/** The cell whose values are shown, and the path into nested arrays. */
+/** The path into nested arrays. */
 interface CardState {
-  key: string;
   path: number[];
 }
 
@@ -27,8 +26,19 @@ export class ValuesCard extends Popup<CardState, ValuesCardHost> {
     super(host, '.ls-array-card');
   }
 
+  /** The cell whose values are shown, where it is now. */
+  get key(): string | undefined {
+    const cell = this.about?.cell;
+    return cell && cellKey(cell.row, cell.col);
+  }
+
+  get isCurrent(): boolean {
+    return this._host.arrayOf(this.key!) !== undefined;
+  }
+
   async open(key: string): Promise<void> {
-    this._show({ key, path: [] });
+    const cell = parseKey(key);
+    this._show({ path: [] }, { start: cell, end: cell });
     this._host.announce('');
     await this._focus('.ls-array-card-body');
   }
@@ -36,7 +46,7 @@ export class ValuesCard extends Popup<CardState, ValuesCardHost> {
   /** Show another level (into a nested array, or back out). */
   private _go(path: number[]): void {
     if (!this.state) return;
-    this._update({ key: this.state.key, path });
+    this._update({ path });
     void this._focus('.ls-array-card-body');
   }
 
@@ -54,7 +64,7 @@ export class ValuesCard extends Popup<CardState, ValuesCardHost> {
 
   render(): unknown {
     const card = this.state;
-    const root = card && this._host.arrayOf(card.key);
+    const root = card && this._host.arrayOf(this.key!);
     if (!root) return nothing;
     const { t, l10n } = this._host;
     let array = root;
@@ -65,7 +75,7 @@ export class ValuesCard extends Popup<CardState, ValuesCardHost> {
       trail.push(t('valuesItem', { index: index + 1 }));
       array = item;
     }
-    const cell = parseKey(card.key);
+    const { cell } = this.about!;
     const title = [coordToRef(cell), ...trail].join(' › ');
     const { body, more } = this._renderValues(array, card.path.slice(0, trail.length));
 

@@ -11,6 +11,7 @@ import { SERIES_COLORS } from '../charts/palette.js';
 import type { MessageParams } from '../i18n/messages.js';
 import type { ChartsStrings } from '../i18n/ns/charts.js';
 import { parseLocalInput } from '../utils/input-parse.js';
+import type { MoveText } from './follow.js';
 import { ModalDialog } from './modal.js';
 import './y11n-chart.js';
 
@@ -233,6 +234,11 @@ export class Y11nChartDialog extends ModalDialog {
     const { data, left, problem } = this._result;
     if (!data) return problem ?? this._t('noData');
     return describeChart(data, this._filled(), this.l10n, left);
+  }
+
+  protected _follow(move: MoveText): void {
+    const { _draft: draft } = this;
+    if (draft) this._set({ source: move(draft.source, 'cells'), cell: move(draft.cell, 'cells') });
   }
 
   private _set(changes: Partial<ChartDraft>): void {

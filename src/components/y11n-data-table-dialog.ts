@@ -2,6 +2,7 @@ import { html, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import type { WhatIfStrings } from '../i18n/ns/whatif.js';
+import type { MoveText } from './follow.js';
 import { ModalDialog } from './modal.js';
 
 /** A data table as it is filled in, and the detail of `data-table-save`. */
@@ -38,6 +39,11 @@ export class Y11nDataTableDialog extends ModalDialog {
 
   protected willUpdate(): void {
     if (!this.hasUpdated && this.start) this._draft = { ...this.start };
+  }
+
+  protected _follow(move: MoveText): void {
+    const { range, row, col } = this._draft;
+    this._draft = { range: move(range, 'cells'), row: move(row, 'cells'), col: move(col, 'cells') };
   }
 
   private _save(e: Event): void {

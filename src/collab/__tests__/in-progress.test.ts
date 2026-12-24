@@ -145,7 +145,7 @@ describe('an edit open while an own change is confirmed', () => {
     await startTyping(a.grid, 13, 1, 'gone');
     await w.settle();
     expect(inner(a.grid)._isEditing).toBe(false);
-    expect(said(w, 0)).toBe('Edit of B14 cancelled: Deleted row 14');
+    expect(said(w, 0)).toBe('Edit of B14 cancelled: Deleted row 14. What you type is ignored until you press an arrow key, Enter, F2 or Escape');
     expect(w.sequencer.log).toHaveLength(1);
     converged(w, INITIAL);
   });
@@ -331,6 +331,28 @@ describe('someone who goes on during a paste', () => {
     await w.settle();
     converged(w, INITIAL);
   });
+
+  it('keeps what is typed in the formula bar for a cell the paste writes', async () => {
+    for (const text of [LARGE, LARGE.replace('p0.0', '=Other!A1')]) {
+      const w = await world(INITIAL, ['Ana', 'Bo']);
+      const { grid } = w.clients[0];
+      const { done } = await startPaste(grid, 10, 0, text);
+      await select(grid, 34, 1);
+      const field = grid.shadowRoot!.querySelector('y11n-formula-bar')!.shadowRoot!.querySelector<HTMLTextAreaElement>('.formula-input')!;
+      field.focus();
+      field.value = '15%';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await done;
+      await settled(grid);
+      expect([field.value, raw(w, 0, '34:1')]).toEqual(['15%', 'p24.1']);
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+      await settled(grid);
+      expect([field.value, raw(w, 0, '34:1')]).toEqual(['15%', '0.15']);
+      await w.settle();
+      converged(w, INITIAL);
+      document.body.innerHTML = '';
+    }
+  });
 });
 
 describe('a reload while a change is on its way', () => {
@@ -365,7 +387,7 @@ describe('a reload while a change is on its way', () => {
     a.session.receive({ type: 'resync' });
     a.session.resync(w.sequencer.snapshot());
     expect(inner(a.grid)._isEditing).toBe(false);
-    expect(said(w, 0)).toBe('The workbook was reloaded; your change to 1 cell could not be kept');
+    expect(said(w, 0)).toBe('Edit of B7 cancelled: the workbook was reloaded. What you type is ignored until you press an arrow key, Enter, F2 or Escape');
     await w.settle();
     converged(w, INITIAL);
   });
@@ -388,6 +410,154 @@ describe('a reload while a change is on its way', () => {
     expect(w.sequencer.workbook().sheets[0].cells['1:0'].rawValue).toBe('one');
     expect(raw(w, 0, '1:0')).toBe('one');
     converged(w, INITIAL);
+  });
+});
+
+describe('a listener that writes while a reload is under way', () => {
+  it('has its change after the ones made again, for everyone', async () => {
+    for (const taken of [false, true]) {
+      const w = await world(INITIAL, ['Ana', 'Bo']);
+      const [a] = w.clients;
+      a.grid.fromCSV('abc', { start: { row: 6, col: 0 } });
+      if (taken) w.sequencer.process();
+      a.grid.addEventListener('data-change', () => {
+        if (raw(w, 0, '6:0') === 'abc') a.grid.fromCSV('ABC', { start: { row: 6, col: 0 } });
+      });
+      a.session.receive({ type: 'resync' });
+      a.session.resync(w.sequencer.snapshot());
+      expect(raw(w, 0, '6:0')).toBe('ABC');
+      a.grid.fromCSV('next', { start: { row: 7, col: 0 } });
+      await w.settle();
+      expect([raw(w, 0, '6:0'), raw(w, 1, '6:0'), raw(w, 0, '7:0'), raw(w, 1, '7:0')]).toEqual(['ABC', 'ABC', 'next', 'next']);
+      converged(w, INITIAL);
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('may insert rows then', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const [a] = w.clients;
+    a.grid.fromCSV('mine', { start: { row: 6, col: 0 } });
+    a.grid.addEventListener('data-change', () => a.grid.insertRows(2, 1), { once: true });
+    a.session.receive({ type: 'resync' });
+    a.session.resync(w.sequencer.snapshot());
+    expect(raw(w, 0, '7:0')).toBe('mine');
+    await w.settle();
+    expect(raw(w, 1, '7:0')).toBe('mine');
+    converged(w, INITIAL);
+  });
+
+  it('sends nothing else under a txId that was sent', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const [a, b] = w.clients;
+    const sent = new Map<string, Set<string>>();
+    const submit = a.connection.submit.bind(a.connection);
+    a.connection.submit = (s) => {
+      sent.set(s.txId, (sent.get(s.txId) ?? new Set()).add(JSON.stringify([s.base, s.ops])));
+      submit(s);
+    };
+    a.grid.fromCSV('one', { start: { row: 6, col: 0 } });
+    a.session.receive({ type: 'resync' });
+    a.grid.fromCSV('two', { start: { row: 7, col: 0 } });
+    a.session.resync(w.sequencer.snapshot());
+    a.grid.fromCSV('three', { start: { row: 8, col: 0 } });
+    // A second reload after the rows moved: what was sent is not what waits now
+    await select(b.grid, 1, 0);
+    b.grid.insertRowsAtSelection('above');
+    w.sequencer.process();
+    a.session.receive({ type: 'resync' });
+    a.session.resync(w.sequencer.snapshot());
+    await w.settle();
+    for (const [id, contents] of sent) expect([id, contents.size]).toEqual([id, 1]);
+    expect([raw(w, 1, '7:0'), raw(w, 1, '8:0'), raw(w, 1, '9:0')]).toEqual(['one', 'two', 'three']);
+    converged(w, INITIAL);
+  });
+});
+
+describe('what the server says while a snapshot is fetched', () => {
+  it('is applied on the snapshot, as in the example of the README', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const [a, b] = w.clients;
+    a.session.receive({ type: 'resync' });
+    // The snapshot is made, and on its way
+    const snapshot = w.sequencer.snapshot();
+    b.grid.fromCSV('meanwhile', { start: { row: 6, col: 0 } });
+    w.sequencer.process();
+    b.connection.deliver();
+    b.grid.insertRows(1, 1);
+    w.sequencer.process();
+    a.connection.deliver();
+    expect(a.session.head).toBe(0);
+    const resyncs = a.resyncs;
+    a.session.resync(snapshot);
+    expect(a.session.head).toBe(w.sequencer.head);
+    expect(raw(w, 0, '7:0')).toBe('meanwhile');
+    expect(a.resyncs).toBe(resyncs);
+    await w.settle();
+    converged(w, INITIAL);
+  });
+
+  it('is not lost with a snapshot older than what the grid shows', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const [a, b] = w.clients;
+    const snapshot = w.sequencer.snapshot();
+    b.grid.fromCSV('early', { start: { row: 6, col: 0 } });
+    w.sequencer.process();
+    b.connection.deliver();
+    b.grid.insertRows(1, 1);
+    w.sequencer.process();
+    a.connection.deliver();
+    a.grid.fromCSV('mine', { start: { row: 12, col: 0 } });
+    // A page that fetches one of its own accord
+    a.session.resync(snapshot);
+    expect([a.session.head, raw(w, 0, '7:0'), raw(w, 0, '12:0')]).toEqual([2, 'early', 'mine']);
+    await w.settle();
+    converged(w, INITIAL);
+  });
+});
+
+describe('a snapshot that comes late', () => {
+  it('changes nothing after a newer one, whose transactions the session never saw', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const [a, b] = w.clients;
+    const early = w.sequencer.snapshot();
+    b.grid.fromCSV('one', { start: { row: 6, col: 0 } });
+    w.sequencer.process();
+    // Both fetched by the page: the one asked for last is there first
+    a.session.resync(w.sequencer.snapshot());
+    a.session.resync(early);
+    expect([a.session.head, raw(w, 0, '6:0')]).toEqual([1, 'one']);
+    await w.settle();
+    converged(w, INITIAL);
+  });
+
+  it('is brought forward also after an earlier one was', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const [a, b] = w.clients;
+    const early = w.sequencer.snapshot();
+    b.grid.fromCSV('one', { start: { row: 6, col: 0 } });
+    w.sequencer.process();
+    a.connection.deliver();
+    a.session.resync(early);
+    a.session.resync(early);
+    expect([a.session.head, raw(w, 0, '6:0')]).toEqual([1, 'one']);
+  });
+
+  it('is asked for again when it is needed, and loaded when there is no other', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo'], { lateSnapshots: true });
+    const [a, b] = w.clients;
+    const early = w.sequencer.snapshot();
+    b.grid.fromCSV('one', { start: { row: 6, col: 0 } });
+    w.sequencer.process();
+    a.session.resync(w.sequencer.snapshot());
+    w.sequencer.requestResync(a.connection.connectionId);
+    a.connection.deliver();
+    expect(a.session.resyncing).toBe(true);
+    a.session.resync(early);
+    expect([a.resyncs, a.session.resyncing, raw(w, 0, '6:0')]).toEqual([2, true, 'one']);
+    // A server that was put back to it
+    a.session.resync(early);
+    expect([a.session.head, a.session.resyncing, raw(w, 0, '6:0')]).toEqual([0, false, '']);
   });
 });
 

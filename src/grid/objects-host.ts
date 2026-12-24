@@ -19,9 +19,12 @@ import type { Operation } from '../collab/operation-types.js';
 import type { SlicerSource } from '../slicers/source.js';
 import type { StructureChange } from '../utils/references.js';
 import type { TableFilter } from './filter-commands.js';
+import type { Place, PlaceOptions } from './held-places.js';
 import type { CellBox } from '../utils/beside.js';
 import type { ShortcutId } from './shortcuts.js';
 import type { CommandBatch } from './state-types.js';
+
+export type { Place };
 
 export interface RunOptions {
   /** Default: `user` (checked, can be vetoed) */
@@ -46,6 +49,12 @@ export interface HostDialog {
   selector: string;
   /** Told when it was closed, also by something else than itself */
   closed?(): void;
+  /** The cells it is for (`ObjectsHost.hold()`): when they are deleted, it closes and says why */
+  about?: Place;
+  /** What is said then, when more is lost than the dialog; `reason` is what happened to the cells */
+  lost?(reason: string): string;
+  /** Told when rows, columns or a sheet moved, or a sort their content; references in it are moved by its element (`Follows`) */
+  followed?(): void;
 }
 
 /** Where the cells of the sheet shown are, in px from the first cell, and what of them is in view. */
@@ -203,6 +212,12 @@ export interface ObjectsHost {
   announce(text: string): void;
   /** Say politely what a co-editor did */
   announceRemote(text: string): void;
+  /**
+   * Cells of the sheet shown that something open is for: they go along with
+   * rows, columns and (`sorted`) content that move meanwhile. What a dialog
+   * remembers of cells is kept this way, never as coordinates.
+   */
+  hold(range: SelectionRange, options?: PlaceOptions): Place;
   openDialog(dialog: HostDialog): Promise<boolean>;
   closeDialog(focus?: boolean): void;
   requestUpdate(): void;

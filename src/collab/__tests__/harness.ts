@@ -17,6 +17,8 @@ export interface Client {
   session: CollabSession;
   connection: MemoryConnection;
   resyncs: number;
+  /** Snapshots on their way (`lateSnapshots`): what hands them over */
+  fetches: Array<() => void>;
 }
 
 export interface World {
@@ -29,7 +31,7 @@ export interface World {
 export async function world(
   initial: Workbook,
   names: string[],
-  options: { manual?: boolean; collaborative?: boolean; maxRetries?: number; onError?: (error: Error) => void } = {}
+  options: { manual?: boolean; collaborative?: boolean; maxRetries?: number; lateSnapshots?: boolean; onError?: (error: Error) => void } = {}
 ): Promise<World> {
   const manual = options.manual ?? true;
   const sequencer = createMemorySequencer(initial, { manual });
@@ -42,7 +44,7 @@ export async function world(
     grid.loadWorkbook(initial);
     grid.collaborative = options.collaborative ?? true;
     await grid.updateComplete;
-    const client = { name, grid, resyncs: 0 } as Client;
+    const client = { name, grid, resyncs: 0, fetches: [] as Array<() => void> } as Client;
     client.connection = sequencer.connect({
       author: name,
       manual,
@@ -57,6 +59,10 @@ export async function world(
       onError: options.onError,
       onResyncNeeded: () => {
         client.resyncs++;
+        if (options.lateSnapshots) {
+          const snapshot = sequencer.snapshot();
+          return void client.fetches.push(() => client.session.resync(snapshot));
+        }
         // As a host would: fetch the snapshot, then hand it over
         queueMicrotask(() => client.session.resync(sequencer.snapshot()));
       },
@@ -66,7 +72,10 @@ export async function world(
   const settle = async () => {
     for (let round = 0; round < 200; round++) {
       let moved = sequencer.process();
-      for (const c of clients) moved += c.connection.deliver();
+      for (const c of clients) {
+        moved += c.connection.deliver();
+        for (const handOver of c.fetches.splice(0)) handOver();
+      }
       await new Promise((r) => setTimeout(r, 0));
       const busy = clients.some((c) => c.grid.busy || c.session.pending > 0 || c.connection.waiting > 0 || c.session.resyncing);
       if (!moved && !busy && sequencer.queued === 0) return;

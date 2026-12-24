@@ -92,6 +92,15 @@ In co-editing (the first five left grids with different content and no error):
 - A large paste or fill that ended took the selection and the focus back from what the user had gone on to do.
 - `setCellFormat()` from code committed an open edit, and formats given by code while a large paste was applied were lost.
 - `confirmTransaction()` threw for a sheet whose name was taken by code while it was proposed.
+- In collaborative mode, a second Ctrl+Z was applied at once while the undo of a row, column or sort change waited for the server, to cells that then moved: values came back in other cells, or the grids ended up different. Ctrl+Z right after an insertion that still waited undid the change before it. Steps are now taken in order.
+- The undo of deleted rows or columns was computed again when the server confirmed it. A formula changed meanwhile left the grid with other content than everyone else. What was sent is what is applied.
+- Messages that arrived while a session waited for a snapshot were dropped, and with them changes that the snapshot didn't have.
+- What was typed on in the formula bar after a co-editor deleted its row, column or sheet replaced the value of another cell. It goes nowhere until the user does something else, and lost text is said to be lost.
+- Dialogs, the filter menu and other popups kept to the coordinates they were opened for: after a co-editor inserted or deleted rows or columns, a chart got its old source back, a conditional format, a name or a table was saved for the wrong cells. They follow now, or close and say why.
+- A dialog that took a while to load opened over what the user had begun to type in a cell, and committed it half typed. With `collaborative`, so did a table or pivot table when the server confirmed it.
+- A snapshot handed to `CollabSession.resync()` after a newer one put the grid back to the older.
+- The keyboard focus was lost when the data of the chart it was in went, for example with its rows. It goes to the chart's first button.
+- A sheet name being typed was replaced when a co-editor renamed that sheet, and text in the formula bar was dropped when an own large paste over its cell ended.
 
 
 ## [2.3.0] - 2026-12-23

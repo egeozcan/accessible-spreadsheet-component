@@ -43,7 +43,7 @@ import {
   scenarioSummary,
 } from '../../whatif/scenarios.js';
 import { summaryCells, writeSummary } from '../../whatif/summary-sheet.js';
-import { type GridExtension, type MenuEntry, type ObjectsHost, type Spoken, checkedObject, tooLongText } from '../objects-host.js';
+import { type GridExtension, type MenuEntry, type ObjectsHost, type Place, type Spoken, checkedObject, tooLongText } from '../objects-host.js';
 
 /** A cell, on the sheet shown unless `sheet` names another. */
 export type SheetCell = CellCoord & { sheet?: string };
@@ -245,11 +245,14 @@ export class WhatIfExtension implements GridExtension {
     let status = '';
     let problem: FormProblem | null = null;
     let search: GoalSearch | null = null;
-    let kept: { cell: CellCoord; x: number; text: string } | null = null;
+    let kept: { at: Place; x: number } | null = null;
+    /** What was found, in words, for its cells where they are now */
+    let outcome: (() => string) | null = null;
     /** The search that is running or was the last: an older one has no say any more */
     let current = 0;
     const show = (next: { status?: string; problem?: FormProblem | null; search?: GoalSearch | null }) => {
       ({ status = '', problem = null, search = null } = next);
+      outcome = null;
       this._host.requestUpdate();
     };
 
@@ -289,19 +292,24 @@ export class WhatIfExtension implements GridExtension {
       );
       if (id !== current) return;
       if (!result) return show({ problem: { text: this._t(stopped === 'slow' ? 'tooSlow' : 'changedMeanwhile') } });
-      const text = this._outcome(result, goal, values.size === 1);
       // Nothing to keep when the changing cell makes no difference
       const useful = result.found || (result.value !== null && values.size > 1);
-      if (useful) {
-        const x = this._value(result.x, this._format(goal.changing.sheet, goal.changing.cell));
-        kept = { cell: goal.changing.cell, x: result.x, text: this._t('goalKept', { ref: goal.changingRef, x }) };
-      }
-      show({ status: text, search: useful ? { state: result.found ? 'found' : 'closest' } : null });
+      const changing = this._host.hold(one(goal.changing.cell));
+      const formula = goal.cell.sheet.id === sheet.id ? this._host.hold(one(goal.cell.cell)) : goal.cell;
+      if (useful) kept = { at: changing, x: result.x };
+      const said = () => {
+        const now = { cell: { ...goal.cell, cell: formula.cell }, changing: { ...goal.changing, cell: changing.cell } };
+        const refs = { ref: this._ref(now.cell.sheet, now.cell.cell), changingRef: this._ref(sheet, changing.cell) };
+        return this._outcome(result, { ...goal, ...now, ...refs }, values.size === 1);
+      };
+      show({ status: said(), search: useful ? { state: result.found ? 'found' : 'closest' } : null });
+      outcome = said;
     };
 
     const keep = (): void => {
       if (!kept || this._host.readOnly) return;
-      const { cell, x, text } = kept;
+      const { x, at: { cell } } = kept;
+      const text = this._t('goalKept', { ref: coordToRef(cell), x: this._value(x, this._format(sheet, cell)) });
       const key = cellKey(cell.row, cell.col);
       const there = sheet.cell(key)?.rawValue === String(x);
       if (!there && !this._host.run(writeCell(sheet.id, [{ key, value: String(x) }]))) {
@@ -316,6 +324,9 @@ export class WhatIfExtension implements GridExtension {
       selector: 'y11n-goal-seek-dialog',
       load: () => import('../../components/y11n-goal-seek-dialog.js'),
       closed: () => void current++,
+      followed: () => {
+        if (outcome) status = outcome();
+      },
       render: () => html`<y11n-goal-seek-dialog
         .l10n=${this._host.l10n}
         .start=${start}
@@ -493,7 +504,9 @@ export class WhatIfExtension implements GridExtension {
       col: existing?.inputs.col ?? '',
     };
     let problem: FormProblem | null = null;
+    const place = existing && this._host.hold(one(existing.anchor));
     return this._host.openDialog({
+      about: place ?? undefined,
       selector: 'y11n-data-table-dialog',
       load: () => import('../../components/y11n-data-table-dialog.js'),
       render: () => html`<y11n-data-table-dialog
@@ -503,12 +516,13 @@ export class WhatIfExtension implements GridExtension {
         .readOnly=${this._host.readOnly}
         .problem=${problem}
         @data-table-save=${(e: CustomEvent<DataTableDraft>) => {
-          problem = this._saveTable(e.detail, existing);
+          problem = this._saveTable(e.detail, place && this._table(place.cell));
           this._host.requestUpdate();
         }}
         @data-table-remove=${() => {
-          if (this._removeTable(existing!)) return this._host.closeDialog();
-          problem = { text: this._t('refused', { ref: coordToRef(existing!.anchor) }) };
+          const table = this._table(place!.cell);
+          if (!table || this._removeTable(table)) return this._host.closeDialog();
+          problem = { text: this._t('refused', { ref: coordToRef(table.anchor) }) };
           this._host.requestUpdate();
         }}
         @dialog-close=${() => this._host.closeDialog()}

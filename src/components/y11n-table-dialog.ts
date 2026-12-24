@@ -7,6 +7,7 @@ import type { TablesStrings } from '../i18n/ns/tables.js';
 import { DEFAULT_TABLE_STYLE, TABLE_STYLE_NAMES } from '../tables/table.js';
 import { TABLE_TOTALS, type TableTotal } from '../tables/totals.js';
 import { parseA1Range, rangeToA1 } from '../utils/conditional-format.js';
+import type { MoveText } from './follow.js';
 import { ModalDialog } from './modal.js';
 
 /** Detail for the table dialog's `table-save`: the table as it was filled in. */
@@ -84,6 +85,10 @@ export class Y11nTableDialog extends ModalDialog {
     this._filter = table ? this.filtered : suggestion !== null;
     this._totalsRow = table?.totalsRow ?? false;
     this._style = { ...(table?.style ?? DEFAULT_TABLE_STYLE) };
+  }
+
+  protected _follow(move: MoveText): void {
+    this._range = move(this._range, 'cells');
   }
 
   private _save(e: Event): void {

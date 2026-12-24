@@ -3,14 +3,14 @@ import { html, nothing } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
 import { trapTab } from '../../components/modal.js';
 import { inlineStyle } from '../../directives/inline-style.js';
-import { coordToRef, parseKey } from '../../types.js';
+import { cellKey, coordToRef, parseKey } from '../../types.js';
 import type { Choice, Choices } from '../objects-host.js';
 import { type PartHost, Popup } from './host.js';
 
 export interface ChoiceHost extends PartHost {
-  /** Changes when rows or columns are inserted or deleted */
-  readonly structureRevision: number;
   /** Whether a cell can be given one of the rule's choices now: it is still the active cell, has the rule and can be written */
+  /** The rule that gives a cell its choices */
+  choiceRule(key: string): object | undefined;
   canChoose(key: string, rule: object): boolean;
   /** What is stored in a cell */
   storedValue(key: string): string | undefined;
@@ -20,10 +20,8 @@ export interface ChoiceHost extends PartHost {
 }
 
 interface ChoiceState {
-  key: string;
   rule: object;
   choices: readonly Choice[];
-  revision: number;
 }
 
 export class ChoicePicker extends Popup<ChoiceState, ChoiceHost> {
@@ -36,15 +34,28 @@ export class ChoicePicker extends Popup<ChoiceState, ChoiceHost> {
     const choices = list();
     if (choices.length === 0) return false;
     this._host.announce('');
-    this._show({ key, rule, choices, revision: this._host.structureRevision });
+    const cell = parseKey(key);
+    this._show({ rule, choices }, { start: cell, end: cell });
     void this._focus('#validation-choices');
     return true;
   }
 
+  /** The cell it is open for, where it is now. */
+  get key(): string | undefined {
+    const cell = this.about?.cell;
+    return cell && cellKey(cell.row, cell.col);
+  }
+
+  /** Rows or columns moved, and its rule with them. */
+  followed(): void {
+    const rule = this.isOpen && !this.about!.gone && this._host.choiceRule(this.key!);
+    if (rule) this._update({ ...this.state!, rule });
+  }
+
   /** A host can replace rules, protect a sheet or move the selection while it is open: then it has to close. */
   get isCurrent(): boolean {
-    const { state } = this;
-    return !!state && state.revision === this._host.structureRevision && this._host.canChoose(state.key, state.rule);
+    const { state, key } = this;
+    return !!state && this._host.canChoose(key!, state.rule);
   }
 
   protected _giveFocusBack(): void {
@@ -52,12 +63,12 @@ export class ChoicePicker extends Popup<ChoiceState, ChoiceHost> {
   }
 
   private readonly _apply = (): void => {
-    const { state } = this;
+    const { state, key } = this;
     if (!state) return;
     const label = this._element<HTMLSelectElement>('#validation-choices')?.value;
     const choice = label && this.isCurrent && state.choices.find((c) => c.label === label);
     this.close(true);
-    if (choice) this._host.choose(state.key, choice);
+    if (choice) this._host.choose(key!, choice);
   };
 
   private readonly _handleKeydown = (e: KeyboardEvent): void => {
@@ -74,10 +85,10 @@ export class ChoicePicker extends Popup<ChoiceState, ChoiceHost> {
   render(): unknown {
     const { state } = this;
     if (!state) return nothing;
-    const { key, choices } = state;
+    const { choices } = state;
     const { t } = this._host;
-    const cell = parseKey(key);
-    const raw = this._host.storedValue(key);
+    const { cell } = this.about!;
+    const raw = this._host.storedValue(this.key!);
     const selected = Math.max(0, choices.findIndex(({ rawValue }) => rawValue === raw));
     return keyed(state, html`
       <div

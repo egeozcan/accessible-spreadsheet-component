@@ -678,32 +678,34 @@ export class ValidationExtension implements GridExtension {
     const counts = list.map((r) => cellsIn(r, range)).filter((count) => count > 0);
     const rule = ruleAt(list, active) ?? list.find((r) => cellsIn(r, range) > 0) ?? null;
     const size = (range.end.row - range.start.row + 1) * (range.end.col - range.start.col + 1);
+    const place = this._host.hold(range);
     const draft = this._draft(rule, range.start);
     const shared = rule !== null && !rule.ranges.every((r) => inside(r, range));
     let problem: FormProblem | null = null;
     const { l10n } = this._host;
     const locale = readerLocale(l10n);
     return this._host.openDialog({
+      about: place,
       selector: 'y11n-validation-dialog',
       load: () => import('../../components/y11n-validation-dialog.js'),
       render: () => html`<y11n-validation-dialog
         .l10n=${this._host.l10n}
         .start=${draft}
-        .cells=${rangeToA1(range)}
-        .first=${coordToRef(range.start)}
+        .cells=${rangeToA1(place.range)}
+        .first=${coordToRef(place.cell)}
         .examples=${{ date: limitText('date', 46023, locale), time: limitText('time', 0.375, locale), cells: `A1:A${Math.min(9, this._sheet.rows)}` }}
         .exists=${rule !== null}
         .several=${counts.length > 0 && counts[0] < size}
         .shared=${shared}
-        .errorDefault=${(now: ValidationDraft) => this._defaultError(now, range.start)}
+        .errorDefault=${(now: ValidationDraft) => this._defaultError(now, place.cell)}
         .problem=${problem}
         @validation-save=${({ detail }: CustomEvent<ValidationDraft>) => {
-          problem = this._save(detail, rule?.id ?? null, range);
+          problem = this._save(detail, rule?.id ?? null, place.range);
           if (problem) this._host.requestUpdate();
           else this._host.closeDialog();
         }}
         @validation-remove=${({ detail }: CustomEvent<{ everywhere: boolean }>) => {
-          this._remove(detail.everywhere ? (rule?.id ?? null) : null, range);
+          this._remove(detail.everywhere ? (rule?.id ?? null) : null, place.range);
           this._host.closeDialog();
         }}
         @dialog-close=${() => this._host.closeDialog()}

@@ -4,7 +4,9 @@ import { property, state } from 'lit/decorators.js';
 import type { MessageParams } from '../i18n/messages.js';
 import type { ValidationStrings } from '../i18n/ns/validation.js';
 import type { SheetValidationOperator, SheetValidationType } from '../types.js';
+import { parseA1Range } from '../utils/conditional-format.js';
 import { VALIDATION_OPERATORS, VALIDATION_TYPES, hasLimits, takesTwo } from '../validation/rule.js';
+import type { MoveText } from './follow.js';
 import { ModalDialog } from './modal.js';
 
 type ErrorStyle = 'stop' | 'warning' | 'information';
@@ -130,6 +132,15 @@ export class Y11nValidationDialog extends ModalDialog {
     // The tab the field to correct is on
     const field = changed.has('problem') && this.problem?.field;
     if (field) this._tab = TABS.find((tab) => field.startsWith(`validation-${tab}-`)) ?? 'settings';
+  }
+
+  protected _follow(move: MoveText): void {
+    const { type, source, formula1, formula2 } = this._draft;
+    const of = { at: parseA1Range(this.cells) };
+    const kind = type === 'custom' ? 'formula' : type === 'list' && source === 'cells' ? 'cells' : 'value';
+    this._set({ formula1: move(formula1, kind, of), formula2: move(formula2, kind, of) });
+    // The grid says so too, but not before the next change when several come at once
+    this.cells = move(this.cells, 'cells');
   }
 
   private _set(change: Partial<ValidationDraft>): void {

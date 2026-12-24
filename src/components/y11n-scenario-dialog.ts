@@ -4,6 +4,7 @@ import { property, state } from 'lit/decorators.js';
 import type { MessageParams } from '../i18n/messages.js';
 import type { WhatIfStrings } from '../i18n/ns/whatif.js';
 import { MAX_SCENARIO_CELLS } from '../whatif/scenarios.js';
+import type { MoveText } from './follow.js';
 import { ModalDialog } from './modal.js';
 
 /** A scenario in the list. */
@@ -211,6 +212,18 @@ export class Y11nScenarioDialog extends ModalDialog {
     }
     this._fields = fields;
     return true;
+  }
+
+  protected readonly _readsLate = true;
+
+  protected _follow(move: MoveText): void {
+    if (this.view.kind === 'summary') this._results = move(this._results, 'cells');
+    if (this.view.kind !== 'edit') return;
+    const { cells, values } = this._draft;
+    // What was typed goes with the cell it is for
+    const kept = Object.entries(values).map(([ref, text]) => [move(ref, 'cells'), text.startsWith('=') ? move(text, 'formula') : text]);
+    this._set({ cells: move(cells, 'cells'), values: Object.fromEntries(kept) });
+    this._readFields();
   }
 
   private _value({ ref, value }: ScenarioField): string {

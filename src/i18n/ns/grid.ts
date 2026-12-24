@@ -176,6 +176,8 @@ export interface GridStrings {
   dialogLoading: Message;
   /** A dialog could not be loaded */
   dialogFailed: Message;
+  /** A dialog was loaded after the user had begun to type in a cell */
+  dialogTooLate: Message;
   /** Name of the menu of things to insert (Alt+Shift+N) */
   insertMenu: Message;
   /** Name of the menu of things to do with the data (Alt+Shift+D) */
@@ -547,6 +549,7 @@ export const gridEn: GridStrings = {
   cannotChangeComments: 'Cannot change comments',
   dialogLoading: 'Loading…',
   dialogFailed: 'This could not be loaded. Try again',
+  dialogTooLate: 'The dialog was not opened, because you began to type',
   insertMenu: 'Insert',
   dataMenu: 'Data',
   nameIsTable: '{name} is the name of a table',
@@ -851,6 +854,7 @@ export const gridTr: GridStrings = {
   cannotChangeComments: 'Yorumlar değiştirilemez',
   dialogLoading: 'Yükleniyor…',
   dialogFailed: 'Yüklenemedi. Yeniden deneyin',
+  dialogTooLate: 'Yazmaya başladığınız için pencere açılmadı',
   insertMenu: 'Ekle',
   dataMenu: 'Veri',
   nameIsTable: '{name} bir tablonun adı',
