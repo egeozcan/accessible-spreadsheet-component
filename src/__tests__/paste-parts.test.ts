@@ -17,6 +17,9 @@ const at = (row: number, col: number) => ({ row, col });
 let el: Y11nSpreadsheet;
 let html: string | null;
 let text: string;
+/** Whether the page may read the clipboard; otherwise the `paste` event of Ctrl+V brings what is on it */
+let readable = true;
+const WAYS = ['clipboard read', 'paste event'];
 
 beforeEach(() => {
   document.body.innerHTML = '';
@@ -25,9 +28,9 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'clipboard', {
     configurable: true,
     value: {
-      readText: async () => text,
+      readText: async () => (readable ? text : Promise.reject(new Error('NotAllowedError'))),
       read: async () => {
-        if (html === null) throw new Error('no HTML');
+        if (html === null || !readable) throw new Error('no HTML');
         const written = html;
         return [{ types: ['text/html'], getType: async () => ({ text: async () => written }) }];
       },
@@ -54,9 +57,16 @@ async function copy(from: [number, number, number?, number?], how: 'copy' | 'cut
   await go(el, ...from);
   await el[how]();
 }
+async function pasteByKeys(): Promise<void> {
+  await press(el, 'v', { ctrlKey: true });
+  const given = { getData: (type: string) => (type === 'text/html' ? (html ?? '') : text) };
+  el.shadowRoot!.querySelector('.ls-grid')!.dispatchEvent(Object.assign(new Event('paste', { bubbles: true }), { clipboardData: given }));
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve));
+}
 async function paste(row: number, col: number, options?: Parameters<Y11nSpreadsheet['paste']>[0]): Promise<void> {
   await go(el, row, col);
-  await el.paste(options);
+  if (readable || options) await el.paste(options);
+  else await pasteByKeys();
   await el.updateComplete;
 }
 
@@ -70,7 +80,9 @@ const threads = (sheet = 'Sheet1') => el.getComments(sheet).map((c) => `${c.cell
 const merged = (sheet = 'Sheet1') => el.getMergedRanges(sheet).map(({ start, end }) => `${start.row}:${start.col}-${end.row}:${end.col}`);
 const veto = (name: string, when: (detail: never) => boolean = () => true) => el.addEventListener(name, (e) => when((e as CustomEvent).detail as never) && e.preventDefault());
 
-describe('locked cells', () => {
+describe.each(WAYS)('locked cells (%s)', (way) => {
+  beforeEach(() => void (readable = way === WAYS[0]));
+
   it.each(['all', 'validation'] as const)('keep their rules on a protected sheet when pasting %s', async (mode) => {
     await grid({ '0:0': free('5'), '1:0': '7', '2:0': free('6'), '0:2': free(), '1:2': 'abc', '2:2': free() });
     el.addValidation(whole(0, 0, 1, 0));
@@ -191,7 +203,9 @@ describe('locked cells', () => {
   });
 });
 
-describe('a cut', () => {
+describe.each(WAYS)('a cut (%s)', (way) => {
+  beforeEach(() => void (readable = way === WAYS[0]));
+
   /** A comment, a merge and a rule in A1:B2; it is pasted at D5 */
   beforeEach(async () => {
     await grid({ '0:0': '5', '1:0': 'Title' });
@@ -265,7 +279,9 @@ describe('a cut', () => {
   });
 });
 
-describe('the page', () => {
+describe.each(WAYS)('the page (%s)', (way) => {
+  beforeEach(() => void (readable = way === WAYS[0]));
+
   let events: string[];
   beforeEach(async () => {
     await grid({ '0:0': '5', '0:1': 'x', '4:4': 'y', '5:5': 'z' });
@@ -348,7 +364,9 @@ describe('the page', () => {
   });
 });
 
-describe('comments of others', () => {
+describe.each(WAYS)('comments of others (%s)', (way) => {
+  beforeEach(() => void (readable = way === WAYS[0]));
+
   beforeEach(async () => {
     await grid({ '0:0': '5', '1:0': '6' });
     el.addComment(at(0, 0), 'New');

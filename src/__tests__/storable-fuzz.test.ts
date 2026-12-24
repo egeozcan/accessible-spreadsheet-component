@@ -160,6 +160,13 @@ const USER = [
   step('undo', fc.constant(null), (el) => el.undo()),
 ];
 
+/** What to type into the fields of a dialog, what to choose in its lists, and which box to check */
+interface Edits {
+  texts: Array<[number, string]>;
+  choices: Array<[number, number]>;
+  check: number;
+}
+
 /** Each with what is selected, how it is opened, and the button that shows its form. */
 const DIALOGS: Array<[string, SelectionRange, (el: Grid) => unknown, string?]> = [
   ['y11n-format-dialog', range(1, 1, 2, 1), (el) => el.openFormatDialog('number')],
@@ -280,7 +287,7 @@ describe('what the grid accepts can be loaded and sent', () => {
 
   it.each(DIALOGS)('%s, with anything in its fields', async (tag, on, open, first) => {
     let taken = 0;
-    const edits = fc.record({
+    const edits: fc.Arbitrary<Edits> = fc.record({
       texts: fc.array(fc.tuple(fc.nat(12), fc.oneof(text, label, color, code, count.map(String), fc.constantFrom('A8:B9', '=A1>1', 'Sales', '=A2:A3', 'rate', '30', 'H2'))), { maxLength: 3 }),
       choices: fc.array(fc.tuple(fc.nat(6), fc.nat(9)), { minLength: 1, maxLength: 3 }),
       check: fc.nat(3),
@@ -331,9 +338,10 @@ describe('what the grid accepts can be loaded and sent', () => {
         taken += sent.length;
         check();
       }),
-      settings(10)
+      // The form as it opens and each choice alone first: some of them are complete
+      { ...settings(16), examples: Array.from({ length: 8 }, (_, i): [Edits] => [{ texts: [], choices: i === 0 ? [] : [0, 1, 2].map((select) => [select, i]), check: i }]) }
     );
-    if (!env.FC_SEED) expect(taken).toBeGreaterThan(0);
+    expect(taken).toBeGreaterThan(0);
   });
 });
 

@@ -290,6 +290,21 @@ describe('a change that would make a formula too long', () => {
   });
 });
 
+it('what the paste event brings is checked like a clipboard that can be read', async () => {
+  const denied = async () => Promise.reject(new Error('NotAllowedError'));
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { read: denied, readText: denied } });
+  const html = `<table><tr><td style="color: oklch(0.627955 0.257683 29.2339)">a</td><td style="color: var(--x)">b</td><td>${'x'.repeat(32_768)}</td></tr></table>`;
+  await go(el, 3, 0);
+  await press(el, 'v', { ctrlKey: true });
+  const clipboardData = { getData: (type: string) => (type === 'text/html' ? html : '') };
+  el.shadowRoot!.querySelector('.ls-grid')!.dispatchEvent(Object.assign(new Event('paste', { bubbles: true }), { clipboardData }));
+  await vi.waitFor(() => expect(raw(el, '3:0')).toBe('a'));
+  await el.updateComplete;
+  expect([el.getCellFormat('3:0'), el.getCellFormat('3:1'), raw(el, '3:2')]).toEqual([{ textColor: '#ff0000' }, undefined, '']);
+  expect(said(el)).toContain('A cell holds at most 32,767 characters');
+  storable();
+});
+
 it('colors of other color spaces are pasted as sRGB, and those of a page are left out', async () => {
   const cell = (style: string) => `<td style="${style}">x</td>`;
   const html = `<table><tr>${cell('color: oklch(0.627955 0.257683 29.2339); background-color: lab(100 0 0)')}${cell('color: var(--brand); font-weight: bold')}${cell('border: 1px solid color-mix(in srgb, red, blue)')}</tr></table>`;
