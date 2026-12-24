@@ -82,7 +82,7 @@ interface FileRule {
 interface Found {
   rules: FileRule[];
   /** What the extension adds to rules of the old form, by the id that ties them together */
-  bars: Map<string, XmlNode>;
+  bars: Map<string, { node: XmlNode; ranges: SelectionRange[]; used?: true }>;
 }
 
 const foundOn = new WeakMap<SheetReading, Found>();
@@ -154,10 +154,17 @@ class RuleReader {
     };
   }
 
+  /** What the extension has for a rule of the old form. */
+  private _newer(id: string | undefined): XmlNode | undefined {
+    const bar = this._bars.get(id ?? '');
+    if (bar) bar.used = true;
+    return bar?.node;
+  }
+
   private _dataBar(node: XmlNode): ConditionalFormatCondition {
     const { styles } = this._sheet.book;
     const id = descend(this._rule.node, 'extLst', 'ext', 'id')?.text.trim().toLowerCase();
-    const extended = this._rule.extended ? node : child(this._bars.get(id ?? ''), 'dataBar');
+    const extended = this._rule.extended ? node : child(this._newer(id), 'dataBar');
     const [low, high] = children(extended ?? node, 'cfvo');
     const out: Extract<ConditionalFormatCondition, { type: 'dataBar' }> = { type: 'dataBar' };
     const color = styles.color(child(node, 'color') ?? child(extended, 'fillColor'));
@@ -274,7 +281,7 @@ export const CONDITIONAL: SheetPart = {
       const ranges = parseRanges(child(block, 'sqref')?.text);
       for (const rule of children(block, 'cfRule')) {
         // Without a priority it adds to a rule of the old form
-        if (rule.attrs.priority === undefined) found.bars.set((rule.attrs.id ?? '').toLowerCase(), rule);
+        if (rule.attrs.priority === undefined) found.bars.set((rule.attrs.id ?? '').toLowerCase(), { node: rule, ranges });
         else {
           ranges.forEach((range) => sheet.claim(range));
           found.rules.push({ priority: indexAttr(rule.attrs.priority) ?? 0, ranges, node: rule, extended: true });
@@ -310,6 +317,8 @@ export const CONDITIONAL: SheetPart = {
         out.push(own);
       }
     }
+    // The newer half of a rule whose older half is gone
+    for (const { ranges, used } of bars.values()) if (!used) sheet.add('conditional-formats', ranges[0]?.start);
     if (out.length > 0) sheet.out.conditionalFormats = out;
   },
 };

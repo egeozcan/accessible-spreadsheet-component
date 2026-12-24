@@ -6,7 +6,7 @@ import { type ChartCells, type SourcedChart, sourceChart } from '../charts/sourc
 import type { ChartAxis, ChartSeriesOptions, ChartType, NumberFormatOptions, SheetChart } from '../types.js';
 import { type ChartPlaces, type SeriesPlaces, type SeriesValues, placesOf, sourceFields } from './chart-sources.js';
 import { cssToHex } from './colors.js';
-import { formatCodeOf } from './number-formats.js';
+import { writeCode } from './number-formats.js';
 import { NS } from './package.js';
 import type { SheetReading } from './reading.js';
 import { readReference, referenceText } from './references.js';
@@ -335,7 +335,7 @@ function pointsXml(points: Written['points'], first = c('ptCount', points.length
 }
 
 function numbersXml({ ref, points }: Written, format: NumberFormatOptions | null | undefined): string {
-  const code = `<c:formatCode>${escapeText(format ? formatCodeOf(format) : 'General')}</c:formatCode>${c('ptCount', points.length)}`;
+  const code = `<c:formatCode>${escapeText((format && writeCode(format)) ?? 'General')}</c:formatCode>${c('ptCount', points.length)}`;
   return ref === null ? `<c:numLit>${pointsXml(points, code)}</c:numLit>` : `<c:numRef>${f(ref)}<c:numCache>${pointsXml(points, code)}</c:numCache></c:numRef>`;
 }
 

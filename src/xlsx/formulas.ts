@@ -17,6 +17,7 @@
 import { registerPureBuiltins } from '../engine/functions.js';
 import { MAX_FORMULA_LENGTH, type Token, formatStruct, functionKey, isValidName, parseFormula, sheetPrefix, tokenizeFormula } from '../engine/parser.js';
 import { foldCase } from '../engine/values.js';
+import { type CellCoord, coordToRef } from '../types.js';
 
 const words = (text: string): ReadonlySet<string> => new Set(text.trim().split(/\s+/));
 
@@ -619,6 +620,8 @@ export function writeFormula(formula: string, names: WriteNames, table?: string,
     if (token.type === 'FUNC') {
       const source = out.source(i);
       const name = token.value;
+      // A data table is no formula in a file, and can't be part of one (`dataTableOf()`)
+      if (name === 'TABLE') return refused('unsupported');
       if (analysis.variables.has(i)) out.replaced.set(i, `_xlpm.${source}`);
       else if (names.isCustom(name) || OWN.has(name)) own.add(name);
       else if (names.hasFunction(name) || !names.hasName(source)) out.replaced.set(i, fileFunction(name));
@@ -670,6 +673,21 @@ export function writeFormula(formula: string, names: WriteNames, table?: string,
   });
   const text = out.text();
   return text.length > MAX_FORMULA_LENGTH ? refused('unsupported') : { text, array };
+}
+
+/** The input cells of a formula that is a data table and nothing else (`=TABLE(B1, B2)`), as plain references; undefined for one left out. */
+export function dataTableOf(formula: string): { row?: string; col?: string } | null {
+  if (!/^=\s*TABLE\(/i.test(formula)) return null;
+  let node;
+  try {
+    node = parseFormula(formula.replace(/^=/, ''));
+  } catch {
+    return null;
+  }
+  if (node.t !== 'call' || node.name !== 'TABLE' || node.args.length < 2 || node.args.length > 4) return null;
+  const [row, col] = node.args.slice(0, 2).map((arg) => (arg === null ? undefined : arg.t === 'ref' && arg.ref.sheet === undefined && arg.ref.kind === 'cell' ? coordToRef(arg.ref.start as CellCoord) : null));
+  if (row === null || col === null || (row ?? col) === undefined) return null;
+  return { row, col };
 }
 
 /** Where the operand that starts at `i` ends, signs in front and ranges included. */

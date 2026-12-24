@@ -1,4 +1,5 @@
 /** Colours: theme, indexed and tinted ones as `#rrggbb`, and CSS colours as the ARGB files want. */
+import { formatColor } from '../formats/colors.js';
 import { type XmlNode, boolAttr, child, children, element, numberAttr } from './xml.js';
 
 type Rgb = readonly [number, number, number];
@@ -12,13 +13,6 @@ export const ACCENTS = { blue: 4, orange: 5, grey: 6, purple: 7, green: 9 } as c
 export const THEME_NAMES: ReadonlyArray<[string, number]> = [
   ['dk1', 1], ['lt1', 0], ['dk2', 3], ['lt2', 2], ['accent1', 4], ['accent2', 5], ['accent3', 6], ['accent4', 7], ['accent5', 8], ['accent6', 9], ['hlink', 10], ['folHlink', 11],
 ];
-
-/** The palette of Excel 97 from index 8 on (0 to 7 repeat the first eight). */
-const INDEXED =
-  '000000ffffffff000000ff000000ffffff00ff00ff00ffff800000008000000080808000800080008080c0c0c0808080' +
-  '9999ff993366ffffccccffff660066ff80800066ccccccff000080ff00ffffff0000ffff800080800000008080' +
-  '0000ff00ccffccffffccffccffff9999ccffff99cccc99ffffcc993366ff33cccc99cc00ffcc00ff9900ff6600' +
-  '666699969696003366339966003300333300993300993366333399333333';
 
 /** Every CSS colour name with its value: `red` may be the colour of a cell here, but not in a file. */
 const NAMED =
@@ -107,10 +101,11 @@ export class Palette {
     if (rgb !== undefined) hex = hexOf(rgb);
     else if (theme !== undefined) hex = this._theme[Number(theme)] ?? null;
     else if (indexed !== undefined) {
+      // The palette of Excel 97 from 8 on; 0 to 7 repeat its first eight
       const i = Number(indexed);
       const at = i < 8 ? i : i - 8;
       if (this._indexed) hex = this._indexed[i] ?? null;
-      else if (Number.isInteger(at) && at >= 0 && at < 56) hex = INDEXED.slice(at * 6, at * 6 + 6) || null;
+      else hex = formatColor(`Color ${at + 1}`)?.css.slice(1) ?? null;
     }
     return hex && tinted(hex, tint);
   }

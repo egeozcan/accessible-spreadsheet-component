@@ -5,7 +5,7 @@ import { jsonEqual } from '../utils/json.js';
 import { literalFor } from '../utils/literal.js';
 import { shiftFormulaReferences } from '../utils/references.js';
 import { damaged, tooLarge } from './errors.js';
-import { type WriteNames, writeFormula } from './formulas.js';
+import { type WriteNames, dataTableOf, writeFormula } from './formulas.js';
 import type { Pace } from './pace.js';
 import { type SheetPart, type SheetReading, parseCell, parseRange } from './reading.js';
 import type { Report, ReportPlace, XlsxReportCode } from './report.js';
@@ -44,6 +44,10 @@ class CellReader {
   /** By column: down to which row a formula above puts its values, and which one */
   private readonly _covered = new Map<number, { to: number; pivot?: SheetPivot }>();
   private _coveredColumns = 0;
+  /** What-if tables, until every cell that may be in front of them is read */
+  private readonly _dataTables: Array<{ row: number; col: number; inputs: string; rows: number; cols: number }> = [];
+  /** Cells whose values come from a formula elsewhere */
+  private readonly _spilled = new Set<string>();
 
   constructor(
     private readonly _sheet: SheetReading,
@@ -57,7 +61,7 @@ class CellReader {
     let row = -1;
     for (;;) {
       const event = reader.next();
-      if (event === 'close' && reader.depth < depth) return;
+      if (event === 'close' && reader.depth < depth) return this._finishDataTables();
       if (event !== 'open') continue;
       if (reader.name !== 'row') {
         reader.skip();
@@ -130,6 +134,7 @@ class CellReader {
     const covered = this._covered.get(col);
     if (covered && row <= covered.to && !(formula && formula.attrs.t !== 'shared' && formula.text)) {
       // A value the formula above puts here; how it looks is the cell's own, unless the pivot table says so
+      if (cell.value !== null) this._spilled.add(`${row}:${col}`);
       if (sheet.keepsValues) sheet.values.set(`${row}:${col}`, this._value(cell, style, place));
       return sheet.store(row, col, '', style, withoutPivotFormat(style.format, covered.pivot));
     }
@@ -171,19 +176,38 @@ class CellReader {
     return formula;
   }
 
-  /** What-if tables: a formula of their own kind, where the engine has it. */
+  /** What-if tables are formulas of their own kind in files, and `=TABLE()` here. */
   private _dataTable(row: number, col: number, attrs: XmlAttributes): string | null {
     const sheet = this._sheet;
     const range = parseRange(attrs.ref);
     const twoInputs = attrs.dt2D === '1' || attrs.dt2D === 'true';
     const byRow = attrs.dtr === '1' || attrs.dtr === 'true';
     const inputs = twoInputs ? `${attrs.r1},${attrs.r2}` : byRow ? `${attrs.r1},` : `,${attrs.r1}`;
-    if (range && sheet.book.names.hasFunction('TABLE') && parseCell(attrs.r1) && (!twoInputs || parseCell(attrs.r2))) {
+    // An input that was deleted (`del1`) has no cell; the values are all there is then
+    const deleted = attrs.del1 === '1' || attrs.del1 === 'true' || (twoInputs && (attrs.del2 === '1' || attrs.del2 === 'true'));
+    if (range && !deleted && range.start.row === row && range.start.col === col && parseCell(attrs.r1) && (!twoInputs || parseCell(attrs.r2))) {
       this._cover(row, col, range);
-      return `=TABLE(${inputs},${range.end.row - row + 1},${range.end.col - col + 1})`;
+      this._dataTables.push({ row, col, inputs, rows: range.end.row - row + 1, cols: range.end.col - col + 1 });
+      return `=TABLE(${inputs})`;
     }
     sheet.add('data-tables', { row, col });
     return null;
+  }
+
+  /** `TABLE()` goes as far as the cells before it are filled: where that isn't what the file says, its size is given. */
+  private _finishDataTables(): void {
+    const { cells } = this._sheet.out;
+    const filled = (row: number, col: number) => this._spilled.has(`${row}:${col}`) || (cells[`${row}:${col}`]?.rawValue ?? '') !== '';
+    /** Whether exactly `count` cells are filled; more need not be looked at */
+    const runs = (count: number, at: (i: number) => boolean) => {
+      for (let i = 0; i < count; i++) if (!at(i)) return false;
+      return !at(count);
+    };
+    for (const { row, col, inputs, rows, cols } of this._dataTables) {
+      const cell = cells[`${row}:${col}`];
+      if (!cell || (runs(rows, (i) => filled(row + i, col - 1)) && runs(cols, (i) => filled(row - 1, col + i)))) continue;
+      cell.rawValue = `=TABLE(${inputs},${rows},${cols})`;
+    }
   }
 
   private _cover(row: number, col: number, range: SelectionRange): void {
@@ -245,6 +269,11 @@ export function readCells(reader: XmlReader, sheet: SheetReading, parts: readonl
 
 // ─── Writing ────────────────────────────────────────────
 
+function areaAt(row: number, col: number, rows: number, cols: number): string {
+  const start = `${colToLetter(col)}${row + 1}`;
+  return rows * cols === 1 ? start : `${start}:${colToLetter(col + cols - 1)}${row + rows}`;
+}
+
 export interface CellsToWrite {
   /** Every cell that shows something or is stored, row by row */
   rendered: readonly RenderedCell[];
@@ -291,7 +320,16 @@ export async function writeCells(cells: CellsToWrite, target: CellTarget): Promi
     const constant = typeof value === 'string' && (!raw.startsWith('=') || raw === literalFor(value, 'text'));
     let formula = '';
     const attrs: AttributeValues = {};
-    if (raw.startsWith('=') && !constant) {
+    const table = raw.startsWith('=') ? dataTableOf(raw) : null;
+    if (table) {
+      if (!cell.spill && cell.error) add('data-tables', place);
+      else {
+        const { rows, cols } = cell.spill ?? { rows: 1, cols: 1 };
+        const { row: byRow, col: byCol } = table;
+        const both = byRow !== undefined && byCol !== undefined;
+        formula = `<f${attributes({ t: 'dataTable', ref: areaAt(row, col, rows, cols), dt2D: both, dtr: byRow !== undefined, r1: byRow ?? byCol, r2: both ? byCol : undefined })}/>`;
+      }
+    } else if (raw.startsWith('=') && !constant) {
       const list = isObject(value) && 'values' in value && !cell.spill && raw.startsWith('={');
       const written = list ? null : writeFormula(raw, names, cells.tableAt(row, col), cell.spill !== undefined);
       if (written === null) add('cell-lists', place);
@@ -304,9 +342,7 @@ export async function writeCells(cells: CellsToWrite, target: CellTarget): Promi
         dynamic = true;
         attrs.cm = 1;
         const { rows, cols } = cell.spill ?? { rows: 1, cols: 1 };
-        const start = `${colToLetter(col)}${row + 1}`;
-        const ref = rows * cols === 1 ? start : `${start}:${colToLetter(col + cols - 1)}${row + rows}`;
-        formula = `<f${attributes({ t: 'array', ref })}>${escapeText(encodeXString(written.text))}</f>`;
+        formula = `<f${attributes({ t: 'array', ref: areaAt(row, col, rows, cols) })}>${escapeText(encodeXString(written.text))}</f>`;
       } else formula = `<f>${escapeText(encodeXString(written.text))}</f>`;
     }
     const v = (t: string | undefined, shown: string) => ({ attrs: { ...attrs, t }, xml: `${formula}<v>${shown}</v>` });

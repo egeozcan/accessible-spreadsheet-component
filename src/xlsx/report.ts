@@ -23,6 +23,8 @@ export interface XlsxReportEntry {
 
 const SEVERITY: Partial<Record<XlsxReportCode, XlsxSeverity>> = {
   'number-formats': 'changed',
+  borders: 'changed',
+  'font-family': 'changed',
   'font-size': 'changed',
   fills: 'changed',
   colors: 'changed',

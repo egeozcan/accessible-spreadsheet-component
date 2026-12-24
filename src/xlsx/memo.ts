@@ -9,6 +9,7 @@
 import type { ConditionalFormatRule, SheetChart, SheetPivot, SheetSparkline } from '../types.js';
 import { isRecord } from '../objects/collection.js';
 import { hasOwn } from '../utils/json.js';
+import type { FormatMemo } from './number-formats.js';
 import type { PackageReader, PackageWriter, Relation } from './package.js';
 import { XML_HEADER, element, escapeText, parseXml } from './xml.js';
 
@@ -33,6 +34,7 @@ export interface Memo {
   calcLocale?: string;
   /** The id of the sheet each defined name is relative to, by its name in the file */
   names?: Record<string, string | null>;
+  formats?: FormatMemo;
   /** By the sheet's name */
   sheets: Record<string, SheetMemo>;
 }

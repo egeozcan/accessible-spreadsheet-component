@@ -9,6 +9,7 @@ import { XlsxError, damaged, tooLarge } from './errors.js';
 import { type Memo, type SheetMemo, hashOf, readMemo, sheetMemo } from './memo.js';
 import { dynamicMetadata } from './metadata.js';
 import { BookNames, sheetNames } from './names.js';
+import type { FormatMemo } from './number-formats.js';
 import type { Pace } from './pace.js';
 import { PackageReader, type Relation } from './package.js';
 import { READERS } from './parts.js';
@@ -100,7 +101,7 @@ class BookReader {
       report,
       pace,
       limits: { ...DEFAULT_WORKBOOK_LIMITS, ...this._settings.limits },
-      styles: new StyleReader(stylesheet, new Palette(theme, stylesheet)),
+      styles: new StyleReader(stylesheet, new Palette(theme, stylesheet), isRecord(memo?.formats) ? (memo.formats as FormatMemo) : undefined),
       strings: await readStrings(strings === undefined ? null : await pkg.text(strings), pace),
       names: undefined as unknown as BookNames,
       date1904: boolAttr(child(root, 'workbookPr')?.attrs.date1904),

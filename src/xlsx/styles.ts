@@ -4,9 +4,13 @@
  * reads it and one that writes it; what a file keeps in tables of its own
  * is stored there once.
  */
-import type { CellFormat, NumberFormatOptions } from '../types.js';
+import { builtinFormatId } from '../formats/builtin.js';
+import { BORDER_STYLES } from '../formats/borders.js';
+import { MAX_INDENT, isFontFamily } from '../engine/workbook.js';
+import type { BorderEdge, BorderSide, BorderStyle, CellFormat, NumberFormatOptions } from '../types.js';
+import { hasOwn, jsonEqual } from '../utils/json.js';
 import { type Palette, blend, colorElement, cssToHex } from './colors.js';
-import { builtinCode, builtinId, formatCodeOf, optionsForCode } from './number-formats.js';
+import { type FormatMemo, codeOfId, readCode, writeCode } from './number-formats.js';
 import { NS } from './package.js';
 import type { XlsxReportCode } from './report.js';
 import { pixelsToPoints, pointsToPixels } from './units.js';
@@ -40,9 +44,19 @@ export interface CellStyle {
 const MIN_FONT = 6;
 const MAX_FONT = 96;
 
-function readNumberFormat(code: string): Read & { date: boolean } {
-  const { options, exact, date } = optionsForCode(code);
-  return { format: options ? { numberFormat: options } : {}, issues: exact ? [] : [{ code: 'number-formats', name: code }], date };
+function readNumberFormat(code: string, memo?: FormatMemo, known = true): Read & { date: boolean } {
+  const { options, exact, date } = readCode(code, memo);
+  return { format: options ? { numberFormat: options } : {}, issues: exact && known ? [] : [{ code: 'number-formats', name: code }], date };
+}
+
+/** The kinds of fonts files know, with the CSS name of the kind and a font of it, by number (18.8.18). */
+const FONT_KINDS: ReadonlyArray<readonly [generic: string, font: string]> = [['', ''], ['serif', 'Times New Roman'], ['sans-serif', 'Arial'], ['monospace', 'Courier New'], ['cursive', 'Comic Sans MS'], ['fantasy', 'Impact']];
+
+/** A font of a file as CSS has it: with its kind after it, for readers who don't have the font. */
+function fontFamilyOf(name: string, kind: number): string | null {
+  const generic = FONT_KINDS[kind]?.[0];
+  const family = (/^[A-Za-z][A-Za-z0-9-]*$/.test(name) ? name : `"${name}"`) + (generic ? `, ${generic}` : '');
+  return isFontFamily(family) ? family : null;
 }
 
 /** @param normal - The font of cells that have none, which is the grid's own font here */
@@ -73,7 +87,11 @@ function readFont(font: XmlNode | undefined, normal: XmlNode | undefined, palett
     if (format.fontSize !== px) issues.push({ code: 'font-size' });
   }
   const name = child(font, 'name')?.attrs.val ?? child(font, 'rFont')?.attrs.val;
-  if (name && normal && name !== child(normal, 'name')?.attrs.val) issues.push({ code: 'font-family', name });
+  if (name && normal && name !== child(normal, 'name')?.attrs.val) {
+    const family = fontFamilyOf(name, indexAttr(child(font, 'family')?.attrs.val) ?? 0);
+    if (family) format.fontFamily = family;
+    else issues.push({ code: 'font-family', name });
+  }
   return { format, issues };
 }
 
@@ -99,9 +117,28 @@ function readFill(fill: XmlNode | undefined, palette: Palette, differential = fa
   return { format: { backgroundColor: `#${blend(bg ?? 'ffffff', fg ?? '000000', share)}` }, issues: [{ code: 'fills' }] };
 }
 
-function readBorder(border: XmlNode | undefined): Read {
-  const drawn = border?.children.some((side) => side.attrs.style !== undefined && side.attrs.style !== 'none');
-  return { format: {}, issues: drawn ? [{ code: 'borders' }] : [] };
+/** Lines of files that we have no style for, with the nearest one. */
+const NEAR_LINES: Readonly<Record<string, BorderStyle>> = {
+  mediumDashed: 'dashed', dashDot: 'dashed', mediumDashDot: 'dashed', slantDashDot: 'dashed', dashDotDot: 'dotted', mediumDashDotDot: 'dotted',
+};
+/** `start` and `end` are what the strict form of the format calls the left and the right one. */
+const SIDES: ReadonlyArray<readonly [name: string, side: BorderSide]> = [['left', 'left'], ['start', 'left'], ['right', 'right'], ['end', 'right'], ['top', 'top'], ['bottom', 'bottom']];
+
+function readBorder(border: XmlNode | undefined, palette: Palette): Read {
+  const drawn = (node: XmlNode | undefined) => (node?.attrs.style === 'none' ? undefined : node?.attrs.style);
+  const borders: Partial<Record<BorderSide, BorderEdge>> = {};
+  let exact = !drawn(child(border, 'diagonal'));
+  for (const [name, side] of SIDES) {
+    const node = child(border, name);
+    const line = drawn(node);
+    if (line === undefined) continue;
+    const near = hasOwn(NEAR_LINES, line) ? NEAR_LINES[line] : undefined;
+    const known = BORDER_STYLES.find((style) => style === line);
+    if (!known) exact = false;
+    const color = palette.color(child(node, 'color'));
+    borders[side] = { style: known ?? near ?? 'thin', ...(color ? { color: `#${color}` } : {}) };
+  }
+  return { format: isEmpty(borders) ? {} : { borders }, issues: exact ? [] : [{ code: 'borders' }] };
 }
 
 /** @param usual - The vertical alignment every cell of the file has, which is the grid's own here */
@@ -109,7 +146,9 @@ function readAlignment(alignment: XmlNode | undefined, usual: string | undefined
   const format: CellFormat = {};
   if (!alignment) return { format, issues: [] };
   const { horizontal = 'general', vertical, wrapText, indent, textRotation, shrinkToFit, readingOrder } = alignment.attrs;
-  let simple = !Number(indent ?? 0) && !Number(textRotation ?? 0) && !Number(readingOrder ?? 0) && !boolAttr(shrinkToFit);
+  const steps = indexAttr(indent) ?? 0;
+  if (steps > 0) format.indent = Math.min(steps, MAX_INDENT);
+  let simple = steps <= MAX_INDENT && !Number(textRotation ?? 0) && !Number(readingOrder ?? 0) && !boolAttr(shrinkToFit);
   if (horizontal === 'left' || horizontal === 'center' || horizontal === 'right') format.textAlign = horizontal;
   else if (horizontal !== 'general') {
     format.textAlign = horizontal === 'centerContinuous' ? 'center' : 'left';
@@ -126,7 +165,7 @@ function readAlignment(alignment: XmlNode | undefined, usual: string | undefined
   return { format, issues: simple ? [] : [{ code: 'alignment' }] };
 }
 
-const isEmpty = (format: CellFormat) => Object.keys(format).length === 0;
+const isEmpty = (format: object) => Object.keys(format).length === 0;
 
 export class StyleReader {
   private readonly _cells: CellStyle[];
@@ -135,7 +174,8 @@ export class StyleReader {
 
   constructor(
     root: XmlNode | null,
-    private readonly _palette: Palette
+    private readonly _palette: Palette,
+    private readonly _formats?: FormatMemo
   ) {
     const sheet = root ?? undefined;
     for (const { attrs } of children(child(sheet, 'numFmts'), 'numFmt')) {
@@ -148,11 +188,15 @@ export class StyleReader {
     const vertical = child(named[0], 'alignment')?.attrs.vertical;
     const fontsRead = fonts.map((f) => readFont(f, normal, this._palette));
     const fills = children(child(sheet, 'fills'), 'fill').map((f) => readFill(f, this._palette));
-    const borders = children(child(sheet, 'borders'), 'border').map(readBorder);
+    const borders = children(child(sheet, 'borders'), 'border').map((b) => readBorder(b, this._palette));
     const numbers = new Map<number, Read & { date: boolean }>();
     const numberFormat = (id: number) => {
       let read = numbers.get(id);
-      if (!read) numbers.set(id, (read = readNumberFormat(this._codes.get(id) ?? builtinCode(id) ?? 'General')));
+      if (!read) {
+        const listed = this._codes.get(id);
+        const { code, known } = listed === undefined ? codeOfId(id) : { code: listed, known: true };
+        numbers.set(id, (read = readNumberFormat(code, this._formats, known)));
+      }
       return read;
     };
     const none: Read = { format: {}, issues: [] };
@@ -190,8 +234,8 @@ export class StyleReader {
     // A rule can only add to a cell's font: it has no size or family of its own
     delete font.format.fontSize;
     const number = child(node, 'numFmt');
-    const parts: Read[] = [font, readFill(child(node, 'fill'), this._palette, true), readBorder(child(node, 'border'))];
-    if (number) parts.push(readNumberFormat(number.attrs.formatCode ?? 'General'));
+    const parts: Read[] = [font, readFill(child(node, 'fill'), this._palette, true), readBorder(child(node, 'border'), this._palette)];
+    if (number) parts.push(readNumberFormat(number.attrs.formatCode ?? 'General', this._formats));
     return { format: Object.assign({}, ...parts.map((p) => p.format)) as CellFormat, issues: parts.flatMap((p) => p.issues) };
   }
 
@@ -254,8 +298,33 @@ function fontXml(format: CellFormat, issues: Issue[], differential = false): str
     (format.underline ? '<u/>' : '') +
     (differential ? '' : element('sz', { val: size })) +
     ((format.textColor && writeColor('color', format.textColor, issues)) || (differential ? '' : '<color theme="1"/>')) +
-    (differential ? '' : `${element('name', { val: NORMAL_FONT.name })}<family val="2"/><scheme val="minor"/>`)
+    (differential ? '' : familyXml(format.fontFamily, issues))
   );
+}
+
+/** A file has room for one font and its kind. */
+function familyXml(family: string | undefined, issues: Issue[]): string {
+  if (family === undefined) return `${element('name', { val: NORMAL_FONT.name })}<family val="2"/><scheme val="minor"/>`;
+  const names = family.split(',').map((name) => name.trim().replace(/^(["'])(.*)\1$/, '$2').trim()).filter((name) => name !== '');
+  const kindOf = (name: string | undefined) => FONT_KINDS.findIndex(([generic]) => generic !== '' && generic === name?.toLowerCase());
+  const own = kindOf(names[0]);
+  const kind = kindOf(names[names.length - 1]);
+  // A name of a kind alone (`serif`) is no font in a file
+  if (own > 0 || names.length > (kind > 0 ? 2 : 1)) issues.push({ code: 'font-family', name: family });
+  const name = own > 0 ? FONT_KINDS[own][1] : names[0] ?? NORMAL_FONT.name;
+  return element('name', { val: name.slice(0, 31) }) + (kind > 0 ? element('family', { val: kind }) : '');
+}
+
+const FILE_SIDES: readonly BorderSide[] = ['left', 'right', 'top', 'bottom'];
+
+function borderXml({ borders }: CellFormat, issues: Issue[]): string {
+  if (!borders) return NO_BORDER;
+  const side = (name: BorderSide) => {
+    const edge = borders[name];
+    if (!edge) return `<${name}/>`;
+    return element(name, { style: edge.style }, (edge.color && writeColor('color', edge.color, issues)) || '<color auto="1"/>');
+  };
+  return `<border>${FILE_SIDES.map(side).join('')}<diagonal/></border>`;
 }
 
 function fillXml(format: CellFormat, issues: Issue[]): string {
@@ -264,9 +333,9 @@ function fillXml(format: CellFormat, issues: Issue[]): string {
 }
 
 function alignmentXml(format: CellFormat): string {
-  const { textAlign, verticalAlign, wrap } = format;
-  if (!textAlign && !verticalAlign && !wrap) return '';
-  return element('alignment', { horizontal: textAlign, vertical: verticalAlign === 'middle' ? 'center' : verticalAlign, wrapText: wrap || undefined });
+  const { textAlign, verticalAlign, wrap, indent } = format;
+  if (!textAlign && !verticalAlign && !wrap && !indent) return '';
+  return element('alignment', { horizontal: textAlign, vertical: verticalAlign === 'middle' ? 'center' : verticalAlign, wrapText: wrap || undefined, indent: indent || undefined });
 }
 
 export class StyleWriter {
@@ -279,11 +348,25 @@ export class StyleWriter {
   private readonly _rules = new Table();
   private readonly _known = new Map<string, { index: number; issues: Issue[] }>();
 
+  /** What each code was written for; null when it was for several formats, which reading can't tell apart */
+  private readonly _formats = new Map<string, NumberFormatOptions | null>();
+
   private _numberFormat(options: NumberFormatOptions | undefined, issues: Issue[]): { id: number; code: string } {
     if (!options) return { id: 0, code: 'General' };
-    const code = formatCodeOf(options);
-    if (!optionsForCode(code).exact) issues.push({ code: 'number-formats', name: options.datePattern ?? code });
-    return { id: builtinId(code) ?? 164 + this._codes.add(element('numFmt', { numFmtId: 164 + this._codes.size, formatCode: code })), code };
+    const code = writeCode(options);
+    if (code === null) {
+      issues.push({ code: 'number-formats', name: options.datePattern ?? options.code });
+      return { id: 0, code: 'General' };
+    }
+    const before = this._formats.get(code);
+    this._formats.set(code, before === undefined || jsonEqual(before, options) ? options : null);
+    return { id: builtinFormatId(code) ?? 164 + this._codes.add(element('numFmt', { numFmtId: 164 + this._codes.size, formatCode: code })), code };
+  }
+
+  /** The formats that are others when their codes are read by themselves. */
+  memo(): FormatMemo | undefined {
+    const own = [...this._formats].filter((entry): entry is [string, NumberFormatOptions] => entry[1] !== null && !jsonEqual(readCode(entry[0]).options, entry[1]));
+    return own.length > 0 ? Object.fromEntries(own) : undefined;
   }
 
   /** The index of a cell's style. */
@@ -297,16 +380,18 @@ export class StyleWriter {
       const numFmtId = this._numberFormat(f.numberFormat, issues).id;
       const fontId = this._fonts.add(`<font>${fontXml(f, issues)}</font>`);
       const fillId = this._fills.add(fillXml(f, issues));
+      const borderId = this._borders.add(borderXml(f, issues));
       const alignment = alignmentXml(f);
       const attrs = {
         numFmtId,
         fontId,
         fillId,
-        borderId: 0,
+        borderId,
         xfId: 0,
         applyNumberFormat: numFmtId > 0 || undefined,
         applyFont: fontId > 0 || undefined,
         applyFill: fillId > 0 || undefined,
+        applyBorder: borderId > 0 || undefined,
         applyAlignment: alignment !== '' || undefined,
         applyProtection: unlocked || undefined,
       };
@@ -320,11 +405,11 @@ export class StyleWriter {
   rule(format: CellFormat): { index: number; xml: string; issues: Issue[] } {
     const issues: Issue[] = [];
     const font = fontXml(format, issues, true);
-    const number = format.numberFormat && formatCodeOf(format.numberFormat);
+    const number = format.numberFormat && this._numberFormat(format.numberFormat, issues);
     const color = format.backgroundColor && writeColor('bgColor', format.backgroundColor, issues);
     const xml =
       (font ? `<font>${font}</font>` : '') +
-      (number ? element('numFmt', { numFmtId: this._numberFormat(format.numberFormat, issues).id, formatCode: number }) : '') +
+      (number ? element('numFmt', { numFmtId: number.id, formatCode: number.code }) : '') +
       (color ? `<fill><patternFill patternType="solid">${color}</patternFill></fill>` : '');
     return { index: this._rules.add(`<dxf>${xml}</dxf>`), xml, issues };
   }

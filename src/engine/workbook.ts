@@ -165,7 +165,7 @@ const BOOLEAN_FORMAT_KEYS = ['bold', 'italic', 'underline', 'strikethrough', 'wr
 const COLOR = /^(#[0-9a-fA-F]{3,8}|(rgba?|hsla?)\(\s*[-+0-9.%,\s/]*\)|[a-zA-Z]{1,32})$/;
 
 /** The deepest indent of a cell, in steps, as in Excel. */
-const MAX_INDENT = 15;
+export const MAX_INDENT = 15;
 
 /** Font family names that can go into a style as they are: nothing that ends a declaration or loads anything. */
 export function isFontFamily(value: unknown): value is string {

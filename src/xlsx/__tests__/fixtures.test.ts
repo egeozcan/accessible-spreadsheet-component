@@ -16,8 +16,11 @@ function expectOurSheet(read: ReadXlsxResult): void {
   const { workbook } = read;
   const [data, charts, guarded] = workbook.sheets;
   expect(read.activeSheet).toBe('Charts');
-  expect(data.cells['0:0']).toEqual({ rawValue: 'Name', format: { bold: true, textColor: '#ff0000', fontSize: 16 } });
+  expect(data.cells['0:0']).toEqual({ rawValue: 'Name', format: { bold: true, textColor: '#ff0000', fontSize: 16, fontFamily: 'Arial' } });
   expect(data.cells['0:2'].format).toEqual({ wrap: true, textAlign: 'center', verticalAlign: 'middle' });
+  expect(data.cells['0:3'].format).toEqual({ borders: { bottom: { style: 'thin' } } });
+  expect(data.cells['0:4'].format).toMatchObject({ indent: 1 });
+  expect(data.cells['2:2'].format!.numberFormat).toMatchObject({ type: 'custom', code: expect.stringMatching(/^\[red\]0\.00;/i) });
   expect(data.cells['1:2']).toEqual({ rawValue: '120', format: { numberFormat: { type: 'currency' } } });
   expect(data.cells['1:6']).toEqual({ rawValue: '46027', format: { numberFormat: { type: 'date', datePattern: 'YYYY-MM-DD' } } });
   expect(data.cells['3:2'].unlocked).toBe(true);
@@ -40,10 +43,10 @@ function expectOurSheet(read: ReadXlsxResult): void {
 }
 
 const LOST = [
-  'Data font-family A1', 'Data borders D1', 'Data row-heights', 'Data merges I1', 'Data validations I6', 'Data hyperlinks I4', 'Data comments I5', 'Protected sheet-passwords',
+  'Data row-heights', 'Data merges I1', 'Data validations I6', 'Data hyperlinks I4', 'Data comments I5', 'Protected sheet-passwords',
 ];
 const CHANGED = [
-  '- hidden-sheets', '- name-scopes', 'Data hidden-columns', 'Data alignment E1', 'Data number-formats C3', 'Data external-links G11', 'Data unknown-functions G12', 'Data hidden-rows', 'Data conditional-details C2',
+  '- hidden-sheets', '- name-scopes', 'Data hidden-columns', 'Data alignment E1', 'Data external-links G11', 'Data unknown-functions G12', 'Data hidden-rows', 'Data conditional-details C2',
 ];
 
 describe('files of other programs', () => {

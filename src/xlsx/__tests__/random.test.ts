@@ -1,7 +1,7 @@
 /** Random workbooks: reading what was written gives the same workbook. */
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { parseWorkbook } from '../../engine/workbook.js';
+import { type Workbook, parseWorkbook } from '../../engine/workbook.js';
 import { readXlsx, writeXlsx } from '../../xlsx.js';
 import { withoutMemo } from './files.js';
 
@@ -14,8 +14,12 @@ const numberFormat = fc.oneof(
   fc.record({ type: fc.constant('number'), decimals: maybe(fc.constantFrom(0, 1, 3, 7)), thousandsSep: maybe(fc.constant(false)) }),
   fc.record({ type: fc.constant('currency'), decimals: maybe(fc.constantFrom(0, 1, 3)), currencySymbol: maybe(fc.constantFrom('€', '£', 'CHF', '₺')) }),
   fc.record({ type: fc.constantFrom('percent', 'scientific'), decimals: maybe(fc.constantFrom(0, 1, 4)) }),
+  fc.record({ type: fc.constant('custom'), code: fc.constantFrom('#,##0.00;[Red]-#,##0.00', '# ?/?', '[h]:mm:ss', '@', '0.0 "kg"', '[>=1000]0,"k";0', 'd mmm yyyy', '[$-41F]d mmmm yyyy', '##0.0E+0') }),
   fc.record({ type: fc.constant('date'), datePattern: fc.constantFrom('YYYY-MM-DD', 'DD/MM/YYYY', 'M/D/YY', 'HH:mm', 'YYYY-MM-DD HH:mm:ss') })
 ).map(defined);
+
+const edge = fc.record({ style: fc.constantFrom('hair', 'dotted', 'dashed', 'thin', 'medium', 'double', 'thick'), color: maybe(hex) }).map(defined);
+const borders = fc.record({ top: maybe(edge), right: maybe(edge), bottom: maybe(edge), left: maybe(edge) }).map(defined).filter((b) => Object.keys(b).length > 0);
 
 const on = maybe(fc.constant(true));
 const format = fc
@@ -24,6 +28,7 @@ const format = fc
     textColor: maybe(hex), backgroundColor: maybe(hex),
     textAlign: maybe(fc.constantFrom('left', 'center', 'right')), verticalAlign: maybe(fc.constantFrom('top', 'middle', 'bottom')),
     fontSize: maybe(fc.constantFrom(8, 12, 13.33, 20, 96)), numberFormat: maybe(numberFormat),
+    fontFamily: maybe(fc.constantFrom('Arial', '"Times New Roman", serif', 'Consolas, monospace', '"游ゴシック"')), indent: maybe(fc.integer({ min: 1, max: 15 })), borders: maybe(borders),
   })
   .map(defined);
 
@@ -111,6 +116,15 @@ const workbook = fc
   .record({ first: sheet('one', 'Sheet1'), second: sheet('two', 'Sheet 2'), structure: on, calcLocale: maybe(fc.constant('tr-TR')) })
   .map(({ first, second, structure, calcLocale }) => parseWorkbook(defined({ format: 'y11n-workbook', version: 2, sheets: [first, second], protection: structure ? { structure: true } : undefined, calcLocale })));
 
+/** Only we write numbers as `1.23e+3`; a file says `1.23E+03`. */
+const generic = (cells: Workbook['sheets'][0]['cells']) =>
+  Object.fromEntries(
+    Object.entries(cells).map(([key, c]) => {
+      const { type, decimals = 2 } = c.format?.numberFormat ?? {};
+      return [key, type === 'scientific' ? { ...c, format: { ...c.format, numberFormat: { type: 'custom', code: `0${decimals > 0 ? '.' : ''}${'0'.repeat(decimals)}E+00` } } } : c];
+    })
+  );
+
 const run = { numRuns: Number(process_env('FC_RUNS')) || NUM_RUNS, ...(process_env('FC_SEED') ? { seed: Number(process_env('FC_SEED')) } : {}) };
 function process_env(name: string): string | undefined {
   return (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env[name];
@@ -132,7 +146,7 @@ describe('random workbooks', () => {
     await fc.assert(
       fc.asyncProperty(workbook, async (book) => {
         const { workbook: read } = await readXlsx(await withoutMemo((await writeXlsx(book)).bytes));
-        expect(read.sheets.map((s) => s.cells)).toEqual(book.sheets.map((s) => s.cells));
+        expect(read.sheets.map((s) => s.cells)).toEqual(book.sheets.map((s) => generic(s.cells)));
         read.sheets.forEach((s, i) => {
           const wanted = book.sheets[i].conditionalFormats?.map((r, n) => ({ ...r, id: `cf${n + 1}` }));
           // References of a rule to its own sheet come back without its name

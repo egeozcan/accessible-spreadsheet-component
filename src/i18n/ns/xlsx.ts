@@ -10,7 +10,9 @@ import type { Message } from '../messages.js';
 export interface XlsxReportStrings {
   // ─── Cells ───
   'number-formats': Message;
+  /** Diagonal lines, and lines of a style there is none of */
   borders: Message;
+  /** Names that can't be used, and more fonts than a file has room for */
   'font-family': Message;
   /** Superscript, double underline and the like */
   'font-effects': Message;
@@ -19,7 +21,7 @@ export interface XlsxReportStrings {
   fills: Message;
   /** Partly transparent colours, colours a file can't have */
   colors: Message;
-  /** Indent, rotation, shrink to fit, justified text */
+  /** Rotation, shrink to fit, justified text */
   alignment: Message;
   'rich-text': Message;
   /** Text longer than a cell can hold */
@@ -124,13 +126,13 @@ export interface XlsxStrings {
 export const xlsxEn: XlsxStrings = {
   report: {
     'number-formats': { one: '{count} cell has a number format that is shown as the nearest one there is: {names}', other: '{count} cells have number formats that are shown as the nearest one there is: {names}' },
-    borders: { one: 'The borders of {count} cell were left out', other: 'The borders of {count} cells were left out' },
-    'font-family': { one: '{count} cell is shown in the font of the grid instead of its own ({names})', other: '{count} cells are shown in the font of the grid instead of their own ({names})' },
+    borders: { one: 'The borders of {count} cell were simplified: diagonal lines are left out, and some lines have the nearest style there is', other: 'The borders of {count} cells were simplified: diagonal lines are left out, and some lines have the nearest style there is' },
+    'font-family': { one: 'The font of {count} cell was replaced by the nearest one there can be ({names})', other: 'The fonts of {count} cells were replaced by the nearest ones there can be ({names})' },
     'font-effects': { one: 'A font effect of {count} cell was left out, such as superscript or a double underline', other: 'Font effects of {count} cells were left out, such as superscript or a double underline' },
     'font-size': { one: 'The font size of {count} cell was changed to the nearest one there is', other: 'The font sizes of {count} cells were changed to the nearest one there is' },
     fills: { one: 'The pattern or gradient of {count} cell became one color', other: 'The patterns or gradients of {count} cells became one color' },
     colors: { one: '{count} color was replaced, as it is transparent or has no value of its own', other: '{count} colors were replaced, as they are transparent or have no value of their own' },
-    alignment: { one: 'The alignment of {count} cell was simplified: indents, rotated or justified text and shrinking to fit are left out', other: 'The alignment of {count} cells was simplified: indents, rotated or justified text and shrinking to fit are left out' },
+    alignment: { one: 'The alignment of {count} cell was simplified: rotated or justified text and shrinking to fit are left out', other: 'The alignment of {count} cells was simplified: rotated or justified text and shrinking to fit are left out' },
     'rich-text': { one: '{count} cell has parts in different formats, which became plain text', other: '{count} cells have parts in different formats, which became plain text' },
     'long-text': { one: 'The text of {count} cell was cut, as it is too long', other: 'The texts of {count} cells were cut, as they are too long' },
     hyperlinks: { one: '{count} link was left out; its text is kept', other: '{count} links were left out; their text is kept' },
@@ -209,13 +211,13 @@ export const xlsxEn: XlsxStrings = {
 export const xlsxTr: XlsxStrings = {
   report: {
     'number-formats': '{count} hücrenin sayı biçimi, bulunan en yakın biçimle gösteriliyor: {names}',
-    borders: '{count} hücrenin kenarlıkları alınmadı',
-    'font-family': '{count} hücre kendi yazı tipi ({names}) yerine tablonun yazı tipiyle gösteriliyor',
+    borders: '{count} hücrenin kenarlıkları basitleştirildi: çapraz çizgiler alınmadı, bazı çizgiler en yakın stille gösteriliyor',
+    'font-family': '{count} hücrenin yazı tipi, kullanılabilen en yakın yazı tipiyle değiştirildi ({names})',
     'font-effects': '{count} hücrenin üst simge veya çift alt çizgi gibi yazı tipi efektleri alınmadı',
     'font-size': '{count} hücrenin yazı boyutu, izin verilen en yakın boyuta değiştirildi',
     fills: '{count} hücrenin deseni veya gradyanı tek renk oldu',
     colors: '{count} renk, saydam olduğu veya kendi değeri olmadığı için değiştirildi',
-    alignment: '{count} hücrenin hizalaması basitleştirildi: girintiler, döndürülmüş veya iki yana yaslı metin ve sığdırmak için küçültme alınmadı',
+    alignment: '{count} hücrenin hizalaması basitleştirildi: döndürülmüş veya iki yana yaslı metin ve sığdırmak için küçültme alınmadı',
     'rich-text': '{count} hücrenin farklı biçimli bölümleri düz metne dönüştü',
     'long-text': '{count} hücrenin metni çok uzun olduğu için kısaltıldı',
     hyperlinks: '{count} bağlantı alınmadı; metinleri korundu',

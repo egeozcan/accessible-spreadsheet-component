@@ -139,6 +139,7 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
   if (book.strings.size > 0) await part('xl/sharedStrings.xml', `${TYPES}.sharedStrings+xml`, 'sharedStrings', book.strings.xml());
   if (dynamic) await part('xl/metadata.xml', `${TYPES}.sheetMetadata+xml`, 'sheetMetadata', METADATA_XML);
   if (workbook.names?.length) memo.names = Object.fromEntries(workbook.names.map(({ name, sheet }) => [names.nameFor(name) ?? name, sheet]));
+  memo.formats = book.styles.memo();
   await writeMemo(pkg, BOOK, memo);
   const definedNames = names.xml(report, ownNames);
   await pkg.add(
