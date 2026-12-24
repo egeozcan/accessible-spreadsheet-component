@@ -5,6 +5,9 @@
  */
 import { type FormulaContext, dateSerialToDate, dateToSerial } from '../types.js';
 import type { LocaleDefinition } from '../locale/locale.js';
+import { parseFormatCode } from '../formats/code.js';
+import { canonicalizeFormatCode } from '../formats/localize.js';
+import { renderNumber, renderText } from '../formats/render.js';
 import { registerMathBuiltins } from './functions-math.js';
 import { registerStatsBuiltins } from './functions-stats.js';
 import { registerDistributionsBuiltins } from './functions-distributions.js';
@@ -553,35 +556,6 @@ function identityKey(v: unknown): string {
   return 's:' + foldText(String(v));
 }
 
-/**
- * A non-negative number with `decimals` places, rounded half up from its shortest decimal text
- * (`1.005` gives `1.01`), never in exponent notation: what en-US number formatting writes,
- * without depending on the runtime's locale data.
- */
-function fixedDecimal(abs: number, decimals: number): string {
-  const [mantissa, exponent = '0'] = String(abs).split('e');
-  const [whole, fraction = ''] = mantissa.split('.');
-  let digits = whole + fraction;
-  let point = whole.length + Number(exponent);
-  if (point < 0) {
-    digits = '0'.repeat(-point) + digits;
-    point = 0;
-  }
-  const keep = point + decimals;
-  digits = digits.padEnd(keep, '0');
-  if (digits.length > keep) {
-    const up = digits[keep] >= '5';
-    digits = digits.slice(0, keep);
-    if (up) {
-      const next = (BigInt(digits || '0') + 1n).toString().padStart(keep, '0');
-      point += next.length - keep;
-      digits = next;
-    }
-  }
-  const int = digits.slice(0, point).replace(/^0+(?=\d)/, '') || '0';
-  return decimals > 0 ? `${int}.${digits.slice(point)}` : int;
-}
-
 /** Pick rows (or columns) of an array by index. */
 function pickRows(arr: RangeValue, indices: number[]): RangeValue {
   const values: unknown[] = [];
@@ -711,23 +685,39 @@ function splitText(text: string, delimiters: string[], ignoreCase: boolean): str
   return out;
 }
 
-/** TEXT of a number with a canonical format code (`0`, `0.0`, `0.00`, `#,##0`, `#,##0.00`; others give the plain number). */
-function textOfNumber(num: number, fmt: string): string {
-  if (fmt === '0') {
-    // Round half away from zero to match Excel (Math.round rounds toward +Infinity)
-    return (Math.sign(num) * Math.round(Math.abs(num))).toString();
+/** A text that reads as a number, date or time, as VALUE takes it; null for any other. */
+function valueOfText(text: string): number | null {
+  const str = text.trim();
+  if (str === '') return null;
+  try {
+    return parseNumberText(str);
+  } catch {
+    // Not a number: a date or time text reads as its serial number
+    const parsed = parseDateText(str);
+    return parsed ? (parsed.date ?? 0) + (parsed.time ?? 0) : null;
   }
-  if (fmt === '0.00' || fmt === '0.0') {
-    const decimals = (fmt.split('.')[1] || '').length;
-    return num.toFixed(decimals);
-  }
-  if (fmt === '#,##0' || fmt === '#,##0.00') {
-    const decimals = fmt.includes('.') ? (fmt.split('.')[1] || '').length : 0;
-    const [intPart, frac] = fixedDecimal(Math.abs(num), decimals).split('.');
-    const sign = num < 0 || Object.is(num, -0) ? '-' : '';
-    return sign + intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (frac === undefined ? '' : '.' + frac);
-  }
-  return num.toString();
+}
+
+/**
+ * TEXT: a value shown with a number format code, written and shown in the
+ * calculation's locale (Turkish `#.##0,00`, `gg.aa.yyyy`). A code that can't
+ * be read gives the plain number.
+ */
+function textWithFormat(value: unknown, format: unknown): string {
+  // A logical value is text to a format, as in Excel
+  if (typeof value === 'boolean') value = value ? 'TRUE' : 'FALSE';
+  const number = typeof value === 'string' ? valueOfText(value) : Number(value);
+  const conventions = calcConventions();
+  const locale = conventions.canonical ? undefined : conventions.locale;
+  const code = String(format ?? '');
+  const stored = locale ? canonicalizeFormatCode(code, locale) : { code, problem: null };
+  const parsed = stored.problem ? null : parseFormatCode(stored.code);
+  if (number === null || Number.isNaN(number)) return parsed ? renderText(String(value), parsed).text : String(value);
+  if (!parsed) return locale ? localNumberText(String(number), locale) : String(number);
+  const shown = renderNumber(number, parsed, locale);
+  // A negative or too late date: #### in a cell, an error here
+  if (shown.unshowable) throw new Error('#VALUE!');
+  return shown.text;
 }
 
 export function registerPureBuiltins(reg: Registrar, now: () => number = localNowSerial): void {
@@ -1396,31 +1386,13 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     return idx + 1; // 1-indexed
   });
 
-  def('TEXT', 'nt', (_ctx, value, format) => {
-    const num = looseNumber(value);
-    const fmt = String(format);
-
-    if (isNaN(num)) return String(value);
-    const conventions = calcConventions();
-    if (conventions.canonical) return textOfNumber(num, fmt);
-    // The format code in the locale's separators (Turkish `#.##0,00`), and so is the text
-    const { locale } = conventions;
-    return localNumberText(textOfNumber(num, canonicalNumberText(fmt, locale).replace(/\u0000/g, '')), locale);
-  });
+  def('TEXT', 'nt', (_ctx, value, format) => textWithFormat(value, format));
 
   def('VALUE', 'n', (_ctx, text) => {
     if (typeof text === 'number') return text;
-    if (typeof text === 'boolean') throw new Error('#VALUE!');
-    const str = String(text).trim();
-    if (str === '') throw new Error('#VALUE!');
-    try {
-      return parseNumberText(str);
-    } catch {
-      // Not a number: a date or time text reads as its serial number
-      const parsed = parseDateText(str);
-      if (parsed) return (parsed.date ?? 0) + (parsed.time ?? 0);
-      throw new Error('#VALUE!');
-    }
+    const number = typeof text === 'boolean' ? null : valueOfText(String(text));
+    if (number === null) throw new Error('#VALUE!');
+    return number;
   });
 
   /**

@@ -1,6 +1,7 @@
-import type { LocaleDefinition } from './locale/locale.js';
 import type { Operation, Transaction } from './collab/operation-types.js';
-import { numberToText } from './engine/values.js';
+
+export { formatGeneral, formatNumber } from './formats/number.js';
+export { dateSerialToDate, dateToSerial } from './utils/date-serial.js';
 
 /**
  * A zero-indexed cell coordinate.
@@ -42,16 +43,39 @@ export interface CellFormat {
   wrap?: boolean;
   /** Font size in pixels */
   fontSize?: number;
+  /** Font family names, as in CSS: letters, digits, spaces, `-`, `,` and quotes only (`"Times New Roman", serif`) */
+  fontFamily?: string;
+  /** Indent from the edge the text is aligned to, in steps from 0 to 15 */
+  indent?: number;
+  /** Lines around the cell. A line between two cells may be set on either of them */
+  borders?: CellBorders;
   /** Numeric display format (e.g. currency, percent) */
   numberFormat?: NumberFormatOptions;
 }
 
+/** How a border line is drawn, from the lightest to the heaviest: `hair`, `dotted`, `dashed`, `thin`, `medium`, `double`, `thick`. */
+export type BorderStyle = 'thin' | 'medium' | 'thick' | 'dashed' | 'dotted' | 'double' | 'hair';
+
+/** The four sides of a cell. */
+export type BorderSide = 'top' | 'right' | 'bottom' | 'left';
+
+/** One line of a cell's borders. */
+export interface BorderEdge {
+  style: BorderStyle;
+  /** CSS color. Default: the grid's text color */
+  color?: string;
+}
+
+/** The lines around a cell; a side that is left out has none. */
+export type CellBorders = Partial<Record<BorderSide, BorderEdge>>;
+
 /**
- * Available preset number format types. `date` renders a date serial number
+ * Available number format types. `date` renders a date serial number
  * (days since 1899-12-30, as returned by `DATE()`, `TODAY()` and `NOW()`)
- * using `datePattern`.
+ * using `datePattern`; `custom` renders with a number format code in `code`,
+ * as Excel writes them (`#,##0.00;[Red]-#,##0.00`).
  */
-export type NumberFormatType = 'number' | 'currency' | 'percent' | 'scientific' | 'date';
+export type NumberFormatType = 'number' | 'currency' | 'percent' | 'scientific' | 'date' | 'custom';
 
 /** Options for number formatting */
 export interface NumberFormatOptions {
@@ -68,6 +92,12 @@ export interface NumberFormatOptions {
    * e.g. `'DD/MM/YYYY'` or `'YYYY-MM-DD HH:mm'`.
    */
   datePattern?: string;
+  /**
+   * The number format code of the 'custom' type, at most 255 characters,
+   * always in its en-US form (`0.00`, `yyyy-mm-dd`) whatever the reader's
+   * locale. A code that can't be read shows the plain number.
+   */
+  code?: string;
 }
 
 /**
@@ -1125,7 +1155,7 @@ export function keptCellFlags(cell: CellData): Pick<CellData, 'format' | 'readOn
 
 /**
  * Compare two CellFormat objects for deep equality (key-order independent).
- * Deep-compares the `numberFormat` sub-object.
+ * Deep-compares the `numberFormat` and `borders` sub-objects.
  *
  * @param a - First format (or undefined)
  * @param b - Second format (or undefined)
@@ -1141,6 +1171,7 @@ export function formatsEqual(a: CellFormat | undefined, b: CellFormat | undefine
     if (k === 'numberFormat') {
       return numberFormatEqual(a.numberFormat, b.numberFormat);
     }
+    if (k === 'borders') return bordersEqual(a.borders, b.borders);
     return a[k] === b[k];
   });
 }
@@ -1152,153 +1183,14 @@ function numberFormatEqual(a: NumberFormatOptions | undefined, b: NumberFormatOp
     && a.decimals === b.decimals
     && a.currencySymbol === b.currencySymbol
     && a.thousandsSep === b.thousandsSep
-    && a.datePattern === b.datePattern;
+    && a.datePattern === b.datePattern
+    && a.code === b.code;
 }
 
-/**
- * Format a numeric value according to the given number format options.
- *
- * @param value - The numeric value to format
- * @param opts - Formatting options (type, decimals, currency symbol, thousands separator)
- * @param locale - How the reader writes numbers (separators, percent and currency
- *   placement); without it, the canonical en-US text. Date patterns are not localised.
- * @returns The formatted string representation
- */
-export function formatNumber(value: number, opts: NumberFormatOptions, locale?: LocaleDefinition): string {
-  const decimals = clampDecimals(opts.decimals);
-  const local = (text: string) => (locale ? localizeDigits(text, locale) : text);
-  switch (opts.type) {
-    case 'percent': {
-      const text = local(stripNegZero((value * 100).toFixed(decimals)));
-      if (locale?.percent !== 'prefix') return text + '%';
-      return text.startsWith('-') ? `-%${text.slice(1)}` : `%${text}`;
-    }
-    case 'scientific': {
-      const text = value.toExponential(decimals);
-      return locale ? text.replace('.', locale.number.decimal) : text;
-    }
-    case 'currency': {
-      const symbol = opts.currencySymbol ?? '$';
-      const useSep = opts.thousandsSep !== false;
-      const abs = Math.abs(value);
-      const formatted = useSep ? addThousandsSep(abs.toFixed(decimals)) : abs.toFixed(decimals);
-      // Suppress negative sign when the formatted value rounds to zero
-      const sign = value < 0 && parseFloat(formatted) !== 0 ? '-' : '';
-      if (!locale) return `${sign}${symbol}${formatted}`;
-      const placement = /\p{L}/u.test(symbol) ? locale.currency.alphabetic : locale.currency.sign;
-      const space = placement.space ? '\u00a0' : '';
-      return placement.position === 'before'
-        ? `${sign}${symbol}${space}${local(formatted)}`
-        : `${sign}${local(formatted)}${space}${symbol}`;
-    }
-    case 'number': {
-      const useSep = opts.thousandsSep !== false;
-      const fixed = stripNegZero(value.toFixed(decimals));
-      return local(useSep ? addThousandsSep(fixed) : fixed);
-    }
-    case 'date':
-      return formatDateSerial(value, opts.datePattern ?? 'YYYY-MM-DD');
-  }
-}
-
-/**
- * Decimal places as `toFixed`/`toExponential` accept them: a whole number from
- * 0 to 20 (2 when missing or not a number), so a format from saved data can
- * never make them throw.
- */
-function clampDecimals(decimals: number | undefined): number {
-  if (typeof decimals !== 'number' || Number.isNaN(decimals)) return 2;
-  return Math.min(20, Math.max(0, Math.trunc(decimals)));
-}
-
-/** Milliseconds timestamp of the date-serial epoch (serial 0 = 1899-12-30), in UTC. */
-const DATE_SERIAL_EPOCH_MS = Date.UTC(1899, 11, 30);
-const MS_PER_DAY = 86_400_000;
-
-/**
- * Convert a date serial number (days since 1899-12-30; the fraction is the
- * time of day) to a `Date` whose UTC fields hold the wall-clock date and time.
- * Read it with `getUTCFullYear()`, `getUTCHours()`, etc.
- *
- * @param serial - Date serial number
- * @returns The corresponding date, truncated to the second
- */
-export function dateSerialToDate(serial: number): Date {
-  // Round to the millisecond to absorb float drift (0.75 → exactly 18:00),
-  // then truncate to the second so 23:59:59.9 never displays as the next day.
-  const ms = Math.round(serial * MS_PER_DAY);
-  return new Date(DATE_SERIAL_EPOCH_MS + Math.floor(ms / 1000) * 1000);
-}
-
-/**
- * Convert wall-clock date/time fields to a date serial number. Uses UTC
- * arithmetic so daylight-saving and historical timezone offsets never shift
- * the result.
- *
- * @param year - Full year (e.g. 2024; 0-99 are not remapped)
- * @param month - 0-indexed month
- * @param day - Day of month (overflow rolls into the next month)
- * @param hours - Hours (default 0)
- * @param minutes - Minutes (default 0)
- * @param seconds - Seconds (default 0)
- * @returns The date serial number
- */
-export function dateToSerial(
-  year: number,
-  month: number,
-  day: number,
-  hours = 0,
-  minutes = 0,
-  seconds = 0
-): number {
-  const d = new Date(0);
-  d.setUTCFullYear(year, month, day);
-  d.setUTCHours(hours, minutes, seconds, 0);
-  return (d.getTime() - DATE_SERIAL_EPOCH_MS) / MS_PER_DAY;
-}
-
-/** Render a date serial number with a `YYYY-MM-DD`-style pattern. */
-function formatDateSerial(serial: number, pattern: string): string {
-  if (!Number.isFinite(serial)) return String(serial);
-  const d = dateSerialToDate(serial);
-  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
-  const tokens: Record<string, string> = {
-    YYYY: pad(d.getUTCFullYear(), 4),
-    YY: pad(d.getUTCFullYear() % 100),
-    MM: pad(d.getUTCMonth() + 1),
-    M: String(d.getUTCMonth() + 1),
-    DD: pad(d.getUTCDate()),
-    D: String(d.getUTCDate()),
-    HH: pad(d.getUTCHours()),
-    H: String(d.getUTCHours()),
-    mm: pad(d.getUTCMinutes()),
-    ss: pad(d.getUTCSeconds()),
-  };
-  return pattern.replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|ss/g, (t) => tokens[t]);
-}
-
-/**
- * A number without a format as the reader writes it: the engine's canonical
- * text (`1234.5`, `1.5e-7`) with the locale's decimal separator, ungrouped.
- */
-export function formatGeneral(value: number, locale: LocaleDefinition): string {
-  return numberToText(value).replace('.', locale.number.decimal);
-}
-
-/** Canonical number text (`1,234.5`) with the locale's separators (`1.234,5`). */
-function localizeDigits(text: string, locale: LocaleDefinition): string {
-  return text.replace(/[.,]/g, (c) => (c === '.' ? locale.number.decimal : locale.number.group));
-}
-
-/** Remove negative sign from "-0", "-0.00", etc. produced by toFixed */
-function stripNegZero(s: string): string {
-  return s === '-0' || parseFloat(s) === 0 && s.startsWith('-') ? s.slice(1) : s;
-}
-
-function addThousandsSep(numStr: string): string {
-  const [intPart, decPart] = numStr.split('.');
-  const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return decPart !== undefined ? `${withCommas}.${decPart}` : withCommas;
+function bordersEqual(a: CellBorders | undefined, b: CellBorders | undefined): boolean {
+  return (['top', 'right', 'bottom', 'left'] as const).every(
+    (side) => a?.[side]?.style === b?.[side]?.style && a?.[side]?.color === b?.[side]?.color
+  );
 }
 
 /**

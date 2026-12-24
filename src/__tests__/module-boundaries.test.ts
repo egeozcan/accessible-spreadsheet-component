@@ -16,7 +16,7 @@ const SOURCES = Object.fromEntries(
 
 /** First match wins. */
 const LAYERS: Array<[number, RegExp]> = [
-  [1, /^(types\.ts|locale\/|i18n\/|utils\/|objects\/|engine\/(parser|values|calc-locale|arrays)\.ts|collab\/operation-types\.ts)/],
+  [1, /^(types\.ts|locale\/|i18n\/|utils\/|formats\/|objects\/|engine\/(parser|values|calc-locale|arrays)\.ts|collab\/operation-types\.ts)/],
   [2, /^(tables|pivot|charts)\//],
   [3, /^sheet-objects\.ts/],
   [4, /^(engine|collab)\//],
@@ -94,6 +94,10 @@ describe('module boundaries', () => {
   it('imports only from its own layer or a lower one', () => {
     const upward = EDGES.filter((e) => layerOf(e.to) > layerOf(e.from)).map((e) => `${e.from} > ${e.to}`);
     expect([...new Set(upward)].sort()).toEqual([...UPWARD]);
+  });
+
+  it('gives the number formats only the types of types.ts, whose formatNumber() is theirs', () => {
+    expect(EDGES.filter((e) => e.from.startsWith('formats/') && e.to === 'types.ts' && !e.typeOnly)).toEqual([]);
   });
 
   it('keeps tables, pivots and charts apart', () => {

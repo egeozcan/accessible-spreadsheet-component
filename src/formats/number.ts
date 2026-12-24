@@ -1,0 +1,113 @@
+/** Numbers in a `NumberFormatOptions`, and without one: what cells, chart axes and pivot tables show. */
+import { numberToText } from '../engine/values.js';
+import type { LocaleDefinition } from '../locale/locale.js';
+import type { NumberFormatOptions } from '../types.js';
+import { dateSerialToDate } from '../utils/date-serial.js';
+import { parseFormatCode } from './code.js';
+import { renderNumber } from './render.js';
+
+/**
+ * Format a numeric value according to the given number format options.
+ *
+ * @param value - The numeric value to format
+ * @param opts - Formatting options (type, decimals, currency symbol, thousands separator)
+ * @param locale - How the reader writes numbers (separators, percent and currency
+ *   placement; month and day names of a custom code); without it, the canonical
+ *   en-US text. The patterns of the 'date' type are not localised.
+ * @returns The formatted string representation
+ */
+export function formatNumber(value: number, opts: NumberFormatOptions, locale?: LocaleDefinition): string {
+  const decimals = clampDecimals(opts.decimals);
+  const local = (text: string) => (locale ? localizeDigits(text, locale) : text);
+  switch (opts.type) {
+    case 'percent': {
+      const text = local(stripNegZero((value * 100).toFixed(decimals)));
+      if (locale?.percent !== 'prefix') return text + '%';
+      return text.startsWith('-') ? `-%${text.slice(1)}` : `%${text}`;
+    }
+    case 'scientific': {
+      const text = value.toExponential(decimals);
+      return locale ? text.replace('.', locale.number.decimal) : text;
+    }
+    case 'currency': {
+      const symbol = opts.currencySymbol ?? '$';
+      const useSep = opts.thousandsSep !== false;
+      const abs = Math.abs(value);
+      const formatted = useSep ? addThousandsSep(abs.toFixed(decimals)) : abs.toFixed(decimals);
+      // Suppress negative sign when the formatted value rounds to zero
+      const sign = value < 0 && parseFloat(formatted) !== 0 ? '-' : '';
+      if (!locale) return `${sign}${symbol}${formatted}`;
+      const placement = /\p{L}/u.test(symbol) ? locale.currency.alphabetic : locale.currency.sign;
+      const space = placement.space ? '\u00a0' : '';
+      return placement.position === 'before'
+        ? `${sign}${symbol}${space}${local(formatted)}`
+        : `${sign}${local(formatted)}${space}${symbol}`;
+    }
+    case 'number': {
+      const useSep = opts.thousandsSep !== false;
+      const fixed = stripNegZero(value.toFixed(decimals));
+      return local(useSep ? addThousandsSep(fixed) : fixed);
+    }
+    case 'date':
+      return formatDateSerial(value, opts.datePattern ?? 'YYYY-MM-DD');
+    case 'custom': {
+      const parsed = parseFormatCode(opts.code ?? 'General');
+      if (parsed) return renderNumber(value, parsed, locale).text;
+      return locale ? formatGeneral(value, locale) : numberToText(value);
+    }
+  }
+}
+
+/**
+ * Decimal places as `toFixed`/`toExponential` accept them: a whole number from
+ * 0 to 20 (2 when missing or not a number), so a format from saved data can
+ * never make them throw.
+ */
+function clampDecimals(decimals: number | undefined): number {
+  if (typeof decimals !== 'number' || Number.isNaN(decimals)) return 2;
+  return Math.min(20, Math.max(0, Math.trunc(decimals)));
+}
+
+/** Render a date serial number with a `YYYY-MM-DD`-style pattern. */
+function formatDateSerial(serial: number, pattern: string): string {
+  if (!Number.isFinite(serial)) return String(serial);
+  const d = dateSerialToDate(serial);
+  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+  const tokens: Record<string, string> = {
+    YYYY: pad(d.getUTCFullYear(), 4),
+    YY: pad(d.getUTCFullYear() % 100),
+    MM: pad(d.getUTCMonth() + 1),
+    M: String(d.getUTCMonth() + 1),
+    DD: pad(d.getUTCDate()),
+    D: String(d.getUTCDate()),
+    HH: pad(d.getUTCHours()),
+    H: String(d.getUTCHours()),
+    mm: pad(d.getUTCMinutes()),
+    ss: pad(d.getUTCSeconds()),
+  };
+  return pattern.replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|ss/g, (t) => tokens[t]);
+}
+
+/**
+ * A number without a format as the reader writes it: the engine's canonical
+ * text (`1234.5`, `1.5e-7`) with the locale's decimal separator, ungrouped.
+ */
+export function formatGeneral(value: number, locale: LocaleDefinition): string {
+  return numberToText(value).replace('.', locale.number.decimal);
+}
+
+/** Canonical number text (`1,234.5`) with the locale's separators (`1.234,5`). */
+function localizeDigits(text: string, locale: LocaleDefinition): string {
+  return text.replace(/[.,]/g, (c) => (c === '.' ? locale.number.decimal : locale.number.group));
+}
+
+/** Remove negative sign from "-0", "-0.00", etc. produced by toFixed */
+function stripNegZero(s: string): string {
+  return s === '-0' || parseFloat(s) === 0 && s.startsWith('-') ? s.slice(1) : s;
+}
+
+function addThousandsSep(numStr: string): string {
+  const [intPart, decPart] = numStr.split('.');
+  const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return decPart !== undefined ? `${withCommas}.${decPart}` : withCommas;
+}

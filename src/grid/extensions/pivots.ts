@@ -15,6 +15,7 @@ import type { FormProblem } from '../../components/modal.js';
 import type { PivotDraft, PivotDraftCheck, PivotSourceColumn, PivotTools } from '../../components/y11n-pivot-dialog.js';
 import type { MessageParams } from '../../i18n/messages.js';
 import type { PivotStrings } from '../../i18n/ns/pivot.js';
+import { numberFormatKind } from '../../formats/options.js';
 import { type ArrayLayout, type LayoutGroup, type SpillFormats, layoutFormat } from '../../engine/arrays.js';
 import { localArrayItemText } from '../../engine/display.js';
 import { parseFormula, sheetPrefix } from '../../engine/parser.js';
@@ -304,7 +305,7 @@ export class PivotsExtension implements GridExtension {
       if (!shown || shown.text === '' || shown.type === 'error') continue;
       if (shown.type !== 'number') return { type: 'text', format: null };
       const format = shown.format?.numberFormat ?? null;
-      return { type: format?.type === 'date' ? 'date' : 'number', format };
+      return { type: numberFormatKind(format) === 'date' ? 'date' : 'number', format };
     }
     return { type: 'text', format: null };
   }

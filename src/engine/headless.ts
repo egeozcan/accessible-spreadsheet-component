@@ -29,7 +29,7 @@ import { resolveLocalization } from '../i18n/messages.js';
 import { engineChartCells } from './chart-cells.js';
 import { sheetSizeFor } from '../utils/cells.js';
 import { parseA1Range } from '../utils/conditional-format.js';
-import { applyDisplay, prepareCells, setPivotFormats } from './display.js';
+import { applyDisplay, displayText, hasTextFormat, prepareCells, setPivotFormats } from './display.js';
 import { filteredRows } from './filter.js';
 import { FormulaEngine } from './formula-engine.js';
 import { type SheetObjects, fitSheetObjects, objectsOf } from '../sheet-objects.js';
@@ -327,7 +327,7 @@ export class HeadlessWorkbook {
       raw: cell.rawValue,
       value: this._engine.cellValue(key, sheet.name),
       type: cell.type,
-      display: cell.displayValue,
+      display: hasTextFormat(cell) ? displayText(this._engine, key, cell, sheet.name) : cell.displayValue,
     };
     if (cell.type === 'error') rendered.error = cell.displayValue;
     if (cell.spilledFrom !== undefined) rendered.spilledFrom = cell.spilledFrom;

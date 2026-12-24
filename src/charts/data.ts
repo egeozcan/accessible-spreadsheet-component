@@ -1,4 +1,5 @@
 /** From the cells of a chart's source to its series and categories. */
+import { numberFormatKind } from '../formats/options.js';
 import type { NumberFormatOptions, SheetChart } from '../types.js';
 import { isErrorCode } from '../engine/values.js';
 import { MAX_CHART_SERIES } from './chart.js';
@@ -93,7 +94,7 @@ export function guessHeaders(source: ChartSource): { row: boolean; col: boolean 
     }
     return found;
   };
-  const isDate = (r: number, c: number) => typeof source.value(r, c) === 'number' && source.format(r, c)?.type === 'date';
+  const isDate = (r: number, c: number) => typeof source.value(r, c) === 'number' && numberFormatKind(source.format(r, c)) === 'date';
   let col = cols > 1 && named(rows - 1, (i) => source.value(i + 1, 0), (i) => isDate(i + 1, 0));
   const from = col ? 1 : 0;
   const row = rows > 1 && named(cols - from, (i) => source.value(0, i + from), (i) => isDate(0, i + from));

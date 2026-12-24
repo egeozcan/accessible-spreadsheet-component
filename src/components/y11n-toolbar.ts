@@ -1495,6 +1495,7 @@ export class Y11nToolbar extends LitElement {
             ([value, label]) =>
               html`<option value=${value} ?selected=${(this.numberFormat?.type ?? 'general') === value}>${this._t(label)}</option>`
           )}
+          ${this.numberFormat?.type === 'custom' ? html`<option value="custom" selected>${this._t('formatCustom')}</option>` : nothing}
         </select>`);
       }
       case 'decreaseDecimals':

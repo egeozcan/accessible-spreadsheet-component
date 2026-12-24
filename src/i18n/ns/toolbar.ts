@@ -84,6 +84,8 @@ export interface ToolbarStrings {
   formatPercent: Message;
   formatScientific: Message;
   formatDate: Message;
+  /** Shown in the Number format select for cells with a number format code */
+  formatCustom: Message;
   decreaseDecimals: Message;
   increaseDecimals: Message;
 
@@ -191,6 +193,7 @@ export const toolbarEn: ToolbarStrings = {
   formatPercent: 'Percent',
   formatScientific: 'Scientific',
   formatDate: 'Date',
+  formatCustom: 'Custom',
   decreaseDecimals: 'Decrease decimals',
   increaseDecimals: 'Increase decimals',
 
@@ -291,6 +294,7 @@ export const toolbarTr: ToolbarStrings = {
   formatPercent: 'Yüzde',
   formatScientific: 'Bilimsel',
   formatDate: 'Tarih',
+  formatCustom: 'Özel',
   decreaseDecimals: 'Ondalık azalt',
   increaseDecimals: 'Ondalık arttır',
 

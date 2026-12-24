@@ -105,7 +105,9 @@ import { arrayToFormula, listItemsOf, listToFormula, listToText, looksLikeList, 
 import { formatSeriesNumber, seriesFor } from './utils/series.js';
 import { EvalTimeoutError, FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
 import { arrayScalars, filterCellMatches, filteredRows } from './engine/filter.js';
-import { applyDisplay, displayText, localArrayItemText, localArrayText, numberFormatOf, plainNumber, prepareCells, setPivotFormats } from './engine/display.js';
+import { applyDisplay, displayText, hasTextFormat, localArrayItemText, localArrayText, numberFormatOf, plainNumber, prepareCells, setPivotFormats } from './engine/display.js';
+import { changeCodeDecimals } from './formats/decimals.js';
+import { editingFormat, numberFormatKind } from './formats/options.js';
 import {
   type Workbook,
   type WorkbookCell,
@@ -5324,10 +5326,22 @@ export class Y11nSpreadsheet extends LitElement {
     const changed: string[] = [];
     let shown: number | null = null;
     const activeKey = this._getActiveCellKey();
+    const push = (id: string, cell: CellData, numberFormat: NumberFormatOptions) => {
+      const { rawValue, format } = cell;
+      deltas.push({ id, before: rawValue, after: rawValue, formatBefore: format && { ...format }, formatAfter: { ...format, numberFormat } });
+      changed.push(id);
+    };
     for (const id of cellIds) {
       const cell = this._internalData.get(id);
       const current = cell?.format?.numberFormat;
       if (current?.type === 'date') continue;
+      if (current?.type === 'custom') {
+        const custom = changeCodeDecimals(current.code ?? 'General', step, 10);
+        if (!custom) continue;
+        if (id === activeKey || shown === null) shown = custom.decimals;
+        if (custom.code !== current.code) push(id, cell!, { type: 'custom', code: custom.code });
+        continue;
+      }
       let decimals: number;
       if (current) decimals = current.decimals ?? 2;
       else if (cell?.type === 'number') decimals = /\.(\d+)/.exec(cell.displayValue)?.[1].length ?? 0;
@@ -5336,14 +5350,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (id === activeKey || shown === null) shown = next;
       // Already there (0 decimals can't go lower): no format, no undo step
       if (next === decimals) continue;
-      deltas.push({
-        id,
-        before: cell!.rawValue,
-        after: cell!.rawValue,
-        formatBefore: cell!.format ? { ...cell!.format } : undefined,
-        formatAfter: { ...cell!.format, numberFormat: { ...(current ?? { type: 'number' as const }), decimals: next } },
-      });
-      changed.push(id);
+      push(id, cell!, { ...(current ?? { type: 'number' as const }), decimals: next });
     }
     if (shown === null) {
       if (locked === 0) this._modeAnnouncement = this._t('noNumbers');
@@ -6485,8 +6492,8 @@ export class Y11nSpreadsheet extends LitElement {
   private _shownText(key: string, cell: CellData | undefined, sheet?: string): string {
     if (!cell) return '';
     const locale = this._loc;
-    if (!locale || cell.displayValue === '') return cell.displayValue;
-    return displayText(this._formulaEngine, key, cell, sheet, { locale });
+    if (cell.displayValue === '' || (!locale && !hasTextFormat(cell))) return cell.displayValue;
+    return displayText(this._formulaEngine, key, cell, sheet, { locale: locale ?? undefined });
   }
 
   /** A canonical number as the reader writes it, ungrouped (`1.5` → tr `1,5`). */
@@ -9950,18 +9957,19 @@ export class Y11nSpreadsheet extends LitElement {
     const plainOk = locale
       ? !text.includes(locale.number.group) && /^[+-]?(\d+\.?\d*|\.\d+)$/.test(plain)
       : /^[+-]?(\d+\.?\d*|\.\d+)$/.test(text);
-    if (existing?.numberFormat?.type === 'percent' && plainOk) {
+    const kind = numberFormatKind(existing?.numberFormat);
+    if (kind === 'percent' && plainOk) {
       return { value: Math.abs(Number(plain)) >= 1 ? String(parseFloat(`${plain}e-2`)) : String(Number(plain)) };
     }
     if (locale) {
       const parsed = parseLocalInput(value, locale);
       if (!parsed) return { value };
-      if (!parsed.numberFormat || existing?.numberFormat?.type === parsed.numberFormat.type) return { value: parsed.value };
+      if (!parsed.numberFormat || kind === parsed.numberFormat.type) return { value: parsed.value };
       return { value: parsed.value, format: { ...existing, numberFormat: parsed.numberFormat } };
     }
     const parsed = parseInput(value);
     if (!parsed) return { value };
-    if (existing?.numberFormat?.type === parsed.numberFormat.type) return { value: parsed.value };
+    if (kind === parsed.numberFormat.type) return { value: parsed.value };
     return { value: parsed.value, format: { ...existing, numberFormat: parsed.numberFormat } };
   }
 
@@ -9997,18 +10005,26 @@ export class Y11nSpreadsheet extends LitElement {
       }
       if (!CANONICAL_NUMBER_TEXT.test(raw)) return raw;
       const local = raw.replace('.', locale.number.decimal);
-      const type = cell?.format?.numberFormat?.type;
-      if (this.rawInput || cell?.type !== 'number' || (type !== 'percent' && type !== 'date')) return local;
-      const shown = this._shownText('', cell);
+      if (this.rawInput || cell?.type !== 'number') return local;
+      const shown = this._editedNumber(cell);
+      if (shown === null) return local;
       const parsed = parseLocalInput(shown, locale);
       return parsed?.numberFormat && Math.abs(Number(parsed.value) - Number(raw)) < 1e-9 ? shown : local;
     }
-    const type = cell?.format?.numberFormat?.type;
-    if (this.rawInput || cell?.type !== 'number' || raw.startsWith('=') || (type !== 'percent' && type !== 'date')) {
-      return raw;
-    }
-    const parsed = parseInput(cell.displayValue);
-    return parsed && Math.abs(Number(parsed.value) - Number(raw)) < 1e-9 ? cell.displayValue : raw;
+    if (this.rawInput || cell?.type !== 'number' || raw.startsWith('=')) return raw;
+    const shown = this._editedNumber(cell);
+    const parsed = shown === null ? null : parseInput(shown);
+    return parsed && Math.abs(Number(parsed.value) - Number(raw)) < 1e-9 ? shown! : raw;
+  }
+
+  /** A percent or date literal as it is edited: as displayed, and with a custom code in full. Null for other numbers. */
+  private _editedNumber(cell: CellData): string | null {
+    const format = cell.format?.numberFormat;
+    if (format?.type === 'percent' || format?.type === 'date') return this._shownText('', cell);
+    if (format?.type !== 'custom') return null;
+    const locale = this._loc ?? undefined;
+    const plain = editingFormat(format, Number(cell.rawValue), locale);
+    return plain ? formatNumber(Number(cell.rawValue), plain, locale) : null;
   }
 
   private _cancelEdit(announcement?: string): void {
@@ -11942,7 +11958,7 @@ export class Y11nSpreadsheet extends LitElement {
         line.map((cell) => ({
           raw: cell?.rawValue ?? '',
           number: this._literalNumber(cell),
-          isDate: cell?.format?.numberFormat?.type === 'date',
+          isDate: numberFormatKind(cell?.format?.numberFormat) === 'date',
         })),
         // The reader's day and month names continue first (tr Pazartesi → Salı)
         this._loc ?? undefined

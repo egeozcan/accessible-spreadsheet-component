@@ -6,6 +6,7 @@ import {
   type SelectionRange,
   cellKey,
 } from '../types.js';
+import { isStorableCode } from '../formats/options.js';
 import { parseDelimited, quoteDelimitedField } from '../utils/delimited.js';
 import { shiftFormulaReferences } from '../utils/references.js';
 import { arrayToFormula } from '../utils/list.js';
@@ -730,6 +731,7 @@ export class ClipboardManager {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
     const obj = raw as Record<string, unknown>;
     const validTypes = new Set(['number', 'currency', 'percent', 'scientific', 'date']);
+    if (obj.type === 'custom') return isStorableCode(obj.code) ? { type: 'custom', code: obj.code } : undefined;
     if (typeof obj.type !== 'string' || !validTypes.has(obj.type)) return undefined;
 
     const nf: NumberFormatOptions = { type: obj.type as NumberFormatOptions['type'] };

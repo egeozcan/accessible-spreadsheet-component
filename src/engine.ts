@@ -12,7 +12,7 @@ export { FormulaEngine, EvalTimeoutError, RangeValue, RefValue, LambdaValue, isV
 export type { FormulaEngineOptions, EngineSheetInput } from './engine/formula-engine.js';
 export { HeadlessWorkbook, renderWorkbook } from './engine/headless.js';
 export type { HeadlessLoadOptions, HeadlessFunction, RenderedCell, RenderedChart, RenderedSheet, SheetCellsInput } from './engine/headless.js';
-export { displayText, plainNumber } from './engine/display.js';
+export { displayCell, displayText, plainNumber } from './engine/display.js';
 export type { DisplayOptions } from './engine/display.js';
 export { parseWorkbook, migrateWorkbook, WorkbookError, WORKBOOK_VERSION, DEFAULT_WORKBOOK_LIMITS } from './engine/workbook.js';
 export type {
@@ -86,6 +86,10 @@ export type {
   PresenceChangeDetail,
   NumberFormatType,
   NumberFormatOptions,
+  CellBorders,
+  BorderEdge,
+  BorderSide,
+  BorderStyle,
   DataChangeOperation,
   CellEditStartDetail,
   ProposedChange,
@@ -139,6 +143,16 @@ export type {
   SharedObjectKind,
 } from './types.js';
 export { cellKey, parseKey, colToLetter, letterToCol, refToCoord, coordToRef, formatsEqual, formatNumber, formatGeneral, dateToSerial, dateSerialToDate } from './types.js';
+export { MAX_FORMAT_CODE_LENGTH, formatCodeProblem, parseFormatCode } from './formats/code.js';
+export type { FormatCodeProblem, FormatCodeReason, FormatSection, FormatToken, ParsedFormat, SectionKind } from './formats/code.js';
+export { renderNumber, renderText } from './formats/render.js';
+export type { RenderedFormat } from './formats/render.js';
+export { formatCodeOf, numberFormatKind, optionsForCode } from './formats/options.js';
+export type { NumberFormatKind } from './formats/options.js';
+export { builtinFormatCode, builtinFormatId } from './formats/builtin.js';
+export { canonicalizeFormatCode, localizeFormatCode } from './formats/localize.js';
+export { BORDER_SIDES, BORDER_STYLES, borderPreset, edgeBetween, mergeBorders } from './formats/borders.js';
+export type { BorderChange, BorderPreset } from './formats/borders.js';
 export { parseDelimited, serializeDelimited, quoteDelimitedField } from './utils/delimited.js';
 export {
   adjustFormulaForStructureChange,
@@ -159,7 +173,7 @@ export type { SortValue, TextOrder } from './utils/sort.js';
 export { parseInput, parseLocalInput, canonicalLiteral } from './utils/input-parse.js';
 export type { ParsedInput, LocalParsedInput } from './utils/input-parse.js';
 export { resolveLocale, defineLocale, EN_US, TR_TR, CANONICAL_FORMULA_SYNTAX } from './locale/locale.js';
-export type { LocaleDefinition, FormulaSyntax, CurrencyPlacement } from './locale/locale.js';
+export type { LocaleDefinition, FormatCodeWords, FormulaSyntax, CurrencyPlacement } from './locale/locale.js';
 export { localizeFormula, canonicalizeFormula } from './utils/formula-locale.js';
 export type { FormulaTextProblem } from './utils/formula-locale.js';
 export { seriesFor } from './utils/series.js';

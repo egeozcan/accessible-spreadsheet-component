@@ -2,6 +2,7 @@
  * Copying cells and telling stored from computed: shared by the grid, the
  * headless workbook and the workbook JSON.
  */
+import { mergeBorders } from '../formats/borders.js';
 import { type CellData, keepsEmptyCell, keptCellFlags, parseKey } from '../types.js';
 
 /** A copy of a cell that shares no objects with it (its format included). */
@@ -12,6 +13,7 @@ export function cloneCell(cell: CellData): CellData {
     if (cell.format.numberFormat) {
       copy.format.numberFormat = { ...cell.format.numberFormat };
     }
+    if (cell.format.borders) copy.format.borders = mergeBorders(cell.format.borders, null);
   }
   return copy;
 }

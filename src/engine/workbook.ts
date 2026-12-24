@@ -5,6 +5,8 @@
  * selection, scroll position or active sheet.
  */
 import type {
+  BorderStyle,
+  CellBorders,
   CellData,
   CellFormat,
   ConditionalFormatRule,
@@ -18,6 +20,8 @@ import type {
   SheetTable,
   WorkbookCell,
 } from '../types.js';
+import { BORDER_SIDES, BORDER_STYLES } from '../formats/borders.js';
+import { MAX_FORMAT_CODE_LENGTH, formatCodeProblem } from '../formats/code.js';
 
 // Moved to types.ts; kept here so existing imports keep working
 export type { WorkbookCell };
@@ -152,13 +156,21 @@ const CELL_KEY = /^\d+:\d+$/;
 const COLUMN_KEY = /^\d+$/;
 /** A BCP-47 language tag, roughly: a language and subtags of letters and digits */
 const LANGUAGE_TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
-const NUMBER_TYPES = new Set(['number', 'currency', 'percent', 'scientific', 'date']);
+const NUMBER_TYPES = new Set(['number', 'currency', 'percent', 'scientific', 'date', 'custom']);
 const BOOLEAN_FORMAT_KEYS = ['bold', 'italic', 'underline', 'strikethrough', 'wrap'] as const;
 /**
  * Colours as CSS colour values only: hex, rgb()/hsl() with numbers, or a
  * keyword. They are set on other users' grids, so nothing else gets through.
  */
 const COLOR = /^(#[0-9a-fA-F]{3,8}|(rgba?|hsla?)\(\s*[-+0-9.%,\s/]*\)|[a-zA-Z]{1,32})$/;
+
+/** The deepest indent of a cell, in steps, as in Excel. */
+const MAX_INDENT = 15;
+
+/** Font family names that can go into a style as they are: nothing that ends a declaration or loads anything. */
+export function isFontFamily(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 128 && value.trim() !== '' && /^[\p{L}\p{M}\p{N} \-,"']+$/u.test(value) && /^[^"']*(("[^"']*"|'[^"']*')[^"']*)*$/.test(value);
+}
 
 type Json = Record<string, unknown>;
 
@@ -228,7 +240,7 @@ export function workbookValidators(lim: WorkbookLimits, problem: (path: string, 
     if (!isObject(value)) return problem(path, 'must be an object'), undefined;
     const type = own(value, 'type');
     if (typeof type !== 'string' || !NUMBER_TYPES.has(type)) {
-      return problem(`${path}.type`, 'must be number, currency, percent, scientific or date'), undefined;
+      return problem(`${path}.type`, 'must be number, currency, percent, scientific, date or custom'), undefined;
     }
     const out: NumberFormatOptions = { type: type as NumberFormatOptions['type'] };
     const decimals = own(value, 'decimals');
@@ -251,7 +263,33 @@ export function workbookValidators(lim: WorkbookLimits, problem: (path: string, 
       const s = text(pattern, `${path}.datePattern`, 64);
       if (s !== undefined) out.datePattern = s;
     }
+    if (type === 'custom') {
+      const code = text(own(value, 'code'), `${path}.code`, MAX_FORMAT_CODE_LENGTH);
+      if (code === undefined) return undefined;
+      const wrong = code === '' ? { reason: 'empty', position: 0 } : formatCodeProblem(code);
+      if (wrong) return problem(`${path}.code`, `must be a number format code (${wrong.reason}, at character ${wrong.position + 1})`), undefined;
+      out.code = code;
+    }
     return out;
+  };
+
+  /** The lines around a cell; undefined when there are none left to store. */
+  const borders = (value: unknown, path: string): CellBorders | undefined => {
+    if (!isObject(value)) return problem(path, 'must be an object'), undefined;
+    const out: CellBorders = {};
+    for (const side of BORDER_SIDES) {
+      const edge = own(value, side);
+      if (edge === undefined) continue;
+      const style = isObject(edge) ? own(edge, 'style') : undefined;
+      if (!isObject(edge) || !(BORDER_STYLES as readonly unknown[]).includes(style)) {
+        problem(`${path}.${side}`, `must have a style: ${BORDER_STYLES.join(', ')}`);
+        continue;
+      }
+      const line = own(edge, 'color');
+      const c = line === undefined ? undefined : color(line, `${path}.${side}.color`);
+      out[side] = { style: style as BorderStyle, ...(c === undefined ? {} : { color: c }) };
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
   };
 
   const cellFormat = (value: unknown, path: string): CellFormat | undefined => {
@@ -283,6 +321,21 @@ export function workbookValidators(lim: WorkbookLimits, problem: (path: string, 
     if (size !== undefined) {
       if (typeof size === 'number' && Number.isFinite(size) && size >= 6 && size <= 96) out.fontSize = size;
       else problem(`${path}.fontSize`, 'must be a number from 6 to 96');
+    }
+    const family = own(value, 'fontFamily');
+    if (family !== undefined) {
+      if (isFontFamily(family)) out.fontFamily = family;
+      else problem(`${path}.fontFamily`, 'must be font names of letters, digits, spaces, "-", "," and quotes, at most 128 characters');
+    }
+    const indent = own(value, 'indent');
+    if (indent !== undefined) {
+      if (isIndex(indent, MAX_INDENT + 1)) out.indent = indent;
+      else problem(`${path}.indent`, `must be a whole number from 0 to ${MAX_INDENT}`);
+    }
+    const lines = own(value, 'borders');
+    if (lines !== undefined) {
+      const b = borders(lines, `${path}.borders`);
+      if (b) out.borders = b;
     }
     const nf = own(value, 'numberFormat');
     if (nf !== undefined) {
@@ -364,7 +417,7 @@ export function workbookValidators(lim: WorkbookLimits, problem: (path: string, 
     return normalized;
   };
 
-  return { meta, text, color, numberFormat, cellFormat, range, cell, conditionalRule };
+  return { meta, text, color, numberFormat, borders, cellFormat, range, cell, conditionalRule };
 }
 
 /**
