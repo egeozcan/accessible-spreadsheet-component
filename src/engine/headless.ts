@@ -72,6 +72,14 @@ export interface HeadlessLoadOptions {
    * formula evaluation aborts with `EvalTimeoutError`.
    */
   deadline?: number;
+  /**
+   * About how many bytes the formulas may take, with their results. Past it
+   * loading aborts with `EvalLimitError` (an `EvalTimeoutError`): a few legal
+   * formulas can ask for more memory than there is.
+   */
+  maxBytes?: number;
+  /** How many steps computing may take in all, the same on every machine (`FormulaEngineOptions.maxSteps`) */
+  maxSteps?: number;
 }
 
 /** One cell as the grid would show it. */
@@ -244,7 +252,7 @@ export class HeadlessWorkbook {
     const hidden = new Map<string, Set<number>>();
     const byHand = new Map<string, readonly LineRange[]>();
     const engine = new FormulaEngine({
-      now: options.now, calcLocale: workbook.calcLocale, deadline: options.deadline,
+      now: options.now, calcLocale: workbook.calcLocale, deadline: options.deadline, maxBytes: options.maxBytes, maxSteps: options.maxSteps,
       filteredRows: (name) => hidden.get(name),
       hiddenRows: (name) => {
         const lines = byHand.get(name);

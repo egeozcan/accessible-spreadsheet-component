@@ -58,6 +58,7 @@ import { sameValue } from './functions-logical-info.js';
 import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, checkArraySize, power, registerPureBuiltins, transpose } from './functions.js';
 import { type ArrayLayout, RangeReader, SKIP, type SpillFormats, layoutFormat } from './arrays.js';
 import { type FormulaShape, type ShapeSources, formulaShape } from './array-shape.js';
+import { callSteps } from './steps.js';
 import { cellId, idCol, idRow, idSheet } from './cell-id.js';
 import { Overlay, type RangeTemplate, type Reach, type Replacement, type Size, type SpillReach, sameSize, spilledIds } from './overlay.js';
 import { type AggregateFunction, type GroupRequest, computeGroups, numberList, pivotCell } from './group.js';
@@ -126,6 +127,16 @@ const MAX_SPILL_CELLS = 250_000;
 
 /** Parsed formulas kept for reuse */
 const AST_CACHE_LIMIT = 20_000;
+/** And characters they have: long ones take hundreds of kB each */
+const AST_CACHE_CHARS = 4_000_000;
+/** Values of ranges kept while a pass lasts: past it all of them are read again */
+const MAX_RANGE_VALUES = MAX_ARRAY_CELLS;
+/** Bytes a spilled value takes, with its cell and what the engine notes of it, about */
+const SPILLED_VALUE = 220;
+/** And a formula with its result, each cell or range it reads, and each cell that is read */
+const FORMULA = 900;
+const EDGE = 80;
+const TARGET = 220;
 
 const MAX_LAMBDA_DEPTH = 256;
 
@@ -164,6 +175,26 @@ export class EvalTimeoutError extends Error {
     super(message);
     this.name = 'EvalTimeoutError';
   }
+}
+
+/** Thrown when formulas take more than `maxBytes` or `maxSteps`. It ends an evaluation as a deadline does. */
+export class EvalLimitError extends EvalTimeoutError {
+  constructor(
+    readonly limit: 'bytes' | 'steps',
+    readonly most: number
+  ) {
+    super(`The formulas take more than about ${most} ${limit}`);
+    this.name = 'EvalLimitError';
+  }
+}
+
+/** Bytes a result takes: spilled values, arrays in a cell, long texts. */
+function resultBytes({ value, full }: CellResult): number {
+  const bytesOf = (v: unknown, each: number): number => {
+    if (typeof v === 'string') return each + v.length;
+    return v instanceof RangeValue ? v.values.reduce<number>((sum, item) => sum + bytesOf(item, 40), each) : each;
+  };
+  return full ? full.values.reduce<number>((sum, v) => sum + bytesOf(v, SPILLED_VALUE), 0) : bytesOf(value, 0);
 }
 
 function isControlError(e: unknown): boolean {
@@ -458,6 +489,8 @@ interface Pass {
   memo: Map<number, CellResult>;
   /** Values of ranges read in this pass, grouped by sheet id for targeted spill invalidation */
   ranges: Map<number, Map<string, CachedRange>>;
+  /** How many values they have */
+  rangeValues: number;
   /** commit: cells that must be recomputed rather than read from the cache */
   stale: Set<number> | null;
   /** commit: cells computed in this pass, whose display values are written at the end */
@@ -497,6 +530,7 @@ function newPass(mode: Pass['mode'], committed: boolean, overlay: Overlay<Pass> 
     committed,
     memo: new Map(),
     ranges: new Map(),
+    rangeValues: 0,
     stale: null,
     touched: new Set(),
     changed: new Map(),
@@ -562,6 +596,21 @@ export interface FormulaEngineOptions {
    * evaluation aborts with `EvalTimeoutError`.
    */
   deadline?: number;
+  /**
+   * About how many bytes the formulas may take together, with their results
+   * (spilled values, arrays in a cell, texts) and the notes of which cells
+   * they read. Past it a recalculation aborts with `EvalLimitError`, an
+   * `EvalTimeoutError`: running out of memory can't be caught.
+   */
+  maxBytes?: number;
+  /**
+   * How much the engine may compute in all, in steps: a part of a formula, a
+   * cell that is read for a range, a value a function is given (`callSteps()`).
+   * Past it evaluation aborts with `EvalLimitError`. Where a deadline depends
+   * on the machine, this is the same everywhere: a step is something like
+   * 0.1 µs. What custom functions do is not counted.
+   */
+  maxSteps?: number;
   /** Zero-based rows excluded by the filters on the named sheet. Call `recalculateFilters` after a change. */
   filteredRows?: (sheet: string) => RowSet | undefined;
   /**
@@ -658,6 +707,7 @@ export class FormulaEngine {
 
   private _pass: Pass | null = null;
   private _asts: Map<string, Node | Error> = new Map();
+  private _astChars = 0;
   /** Number formats of pivot tables, by sheet and cell */
   private _spillFormats = new Map<number, ReadonlyMap<string, SpillFormats>>();
   /** The calculation locale's conventions, current while this engine evaluates */
@@ -666,6 +716,12 @@ export class FormulaEngine {
   private _deadlineSteps = 0;
   private _onTimeout: 'throw' | 'busy' = 'throw';
   private _timedOut = false;
+  private readonly _maxBytes: number;
+  private readonly _maxSteps: number;
+  private _steps = 0;
+  /** Bytes each formula takes, counted when there is a limit, and their sum */
+  private _bytes = new Map<number, number>();
+  private _bytesTotal = 0;
   /** Cells left #BUSY! by a recalculation that ran out of time; the next one recomputes everything */
   private _busyCells = new Set<number>();
   /** Those of them that were spilling, which keep their place among the spills */
@@ -686,6 +742,8 @@ export class FormulaEngine {
   constructor(options: FormulaEngineOptions = {}) {
     this._conventions = calcConventionsFor(options.calcLocale);
     this._deadline = options.deadline ?? null;
+    this._maxBytes = options.maxBytes ?? Infinity;
+    this._maxSteps = options.maxSteps ?? Infinity;
     this._filteredRows = options.filteredRows;
     this._hiddenRows = options.hiddenRows;
     this._active = this._createSheet('Sheet1', new Map());
@@ -731,6 +789,7 @@ export class FormulaEngine {
   }
 
   private _checkDeadline(force = false): void {
+    this._count(1);
     if (this._deadline === null) return;
     // Once passed, every check fails at once: with 'busy' the cells left are not evaluated at all
     if (this._timedOut) throw new EvalTimeoutError();
@@ -739,6 +798,10 @@ export class FormulaEngine {
       this._timedOut = true;
       throw new EvalTimeoutError();
     }
+  }
+
+  private _count(steps: number): void {
+    if ((this._steps += steps) > this._maxSteps) throw new EvalLimitError('steps', this._maxSteps);
   }
 
   /** Whether a passed deadline turns the cells left into `#BUSY!` rather than aborting. */
@@ -791,6 +854,7 @@ export class FormulaEngine {
     if (options.volatile) this._volatileNames.add(upper);
     else if (!this._builtinFunctionNames.has(upper)) this._volatileNames.delete(upper);
     this._asts.clear();
+    this._astChars = 0;
     this._shapes.clear();
     this._version++;
     // Which formulas are volatile depends on the functions
@@ -1096,6 +1160,8 @@ export class FormulaEngine {
   private _deleteResult(id: number): void {
     if (!this._results.delete(id)) return;
     this._version++;
+    this._bytesTotal -= this._bytes.get(id) ?? 0;
+    this._bytes.delete(id);
     const sid = idSheet(id);
     const set = this._sheetResults.get(sid);
     if (set) {
@@ -1130,6 +1196,8 @@ export class FormulaEngine {
     this._sheetCellDepTargets.clear();
     this._rangeNodes.clear();
     this._results.clear();
+    this._bytes.clear();
+    this._bytesTotal = 0;
     this._sheetResults.clear();
     this._volatileCells.clear();
     this._wholeReaders.clear();
@@ -1763,6 +1831,7 @@ export class FormulaEngine {
     for (let round = 0; round < MAX_SPILL_ROUNDS && stale.size > 0; round++) {
       pass.stale = stale;
       pass.ranges.clear();
+      pass.rangeValues = 0;
       for (const id of stale) pass.memo.delete(id);
       pass.shapeChanges = [];
 
@@ -2010,6 +2079,7 @@ export class FormulaEngine {
       if (owns) this._evaluating.delete(id);
     }
     if (commit) {
+      if (this._maxBytes < Infinity) this._countBytes(id, result);
       this._materialize(id, sheet, row, col, result, pass);
     } else if (result.full) {
       // Nothing is written in this pass, but the result is what the sheet would show
@@ -2021,6 +2091,15 @@ export class FormulaEngine {
     }
     this._memoize(id, result);
     return result;
+  }
+
+  /** Count what a formula and its result take in place of the last one, before the result is written anywhere. */
+  private _countBytes(id: number, result: CellResult): void {
+    const read = this._precedents.get(id);
+    const bytes = FORMULA + result.raw.length + resultBytes(result) + EDGE * (read ? read.cells.size + 4 * read.nodes.size : 0);
+    this._bytesTotal += bytes - (this._bytes.get(id) ?? 0);
+    this._bytes.set(id, bytes);
+    if (this._bytesTotal + TARGET * this._cellDependents.size > this._maxBytes) throw new EvalLimitError('bytes', this._maxBytes);
   }
 
   /** The result of the formula cell `id`, computing it if this pass has not yet. */
@@ -2052,8 +2131,12 @@ export class FormulaEngine {
       } catch (e) {
         ast = e instanceof Error ? e : new Error('#ERROR!');
       }
-      if (this._asts.size >= AST_CACHE_LIMIT) this._asts.clear();
+      if (this._asts.size >= AST_CACHE_LIMIT || this._astChars > AST_CACHE_CHARS) {
+        this._asts.clear();
+        this._astChars = 0;
+      }
       this._asts.set(raw, ast);
+      this._astChars += raw.length;
     }
     if (ast instanceof Error) throw ast;
     return ast;
@@ -3081,13 +3164,13 @@ export class FormulaEngine {
     const cacheKey = `${skip ? `s${skip}:` : ''}${top}:${left}:${bottom}:${right}`;
     const sheetCache = pass.ranges.get(sheet.id);
     const cached = sheetCache?.get(cacheKey);
-    if (cached) return cached.value;
-
     const numRows = bottom - top + 1;
     const numCols = right - left + 1;
+    if (cached) return cached.value;
     // The values are read densely: a range larger than any array may be is refused before
     // anything is allocated (the deadline is checked only once reading starts)
     if (!(numRows * numCols <= MAX_ARRAY_CELLS)) throw new RangeTooLargeError();
+    this._count(numRows * numCols);
     const overlay = pass.overlay?.known ? pass.overlay : null;
     const templates = overlay ? this._reachOf(overlay).ranges : null;
     const template = templates?.get(`${sheet.id}!${cacheKey}`);
@@ -3148,6 +3231,12 @@ export class FormulaEngine {
     }
     const range = new RangeValue(values, numRows, numCols);
     if (cacheable) {
+      // Many large ranges, each a row further down, would take memory without an end
+      if (pass.rangeValues + values.length > MAX_RANGE_VALUES) {
+        pass.ranges.clear();
+        pass.rangeValues = 0;
+      }
+      pass.rangeValues += values.length;
       let map = pass.ranges.get(sheet.id);
       if (!map) pass.ranges.set(sheet.id, (map = new Map()));
       map.set(cacheKey, { top, left, bottom, right, value: range });
@@ -3573,7 +3662,11 @@ export class FormulaEngine {
         // Even a single referenced cell has row identity, and may hold a blank or an error.
         if (kind !== 'r' && value instanceof RefValue) {
           const ref = value;
-          value = new RangeReader((skip) => this._readRange(ref, skip));
+          value = new RangeReader((skip) => {
+            const range = this._readRange(ref, skip);
+            this._count(range.values.length);
+            return range;
+          });
         }
       } else if (kind === 'v' || kind === 'x') {
         try {
@@ -3599,6 +3692,7 @@ export class FormulaEngine {
     const fn = entry.fn!;
     const fctx = this._functionContext(ctx);
     if (!lift) {
+      if (this._maxSteps < Infinity) this._count(callSteps(name, args));
       // An empty cell returned by e.g. VLOOKUP reads as 0, matching how it displays
       return fromJsArray(fn(fctx, ...args) ?? 0);
     }
@@ -3613,6 +3707,7 @@ export class FormulaEngine {
         const callArgs = values.map((v, i) =>
           v === undefined && single(i) ? (kinds[i] === 'n' ? 0 : kinds[i] === 't' ? '' : undefined) : v
         );
+        if (this._maxSteps < Infinity) this._count(callSteps(name, callArgs));
         const result = fromJsArray(fn(fctx, ...callArgs) ?? 0);
         return result instanceof RefValue ? this._deref(result) : result;
       }
@@ -3633,6 +3728,7 @@ export class FormulaEngine {
       const evaluated = this._eval(node, ctx);
       const value = this._deref(evaluated);
       if (value instanceof RangeValue) {
+        this._count(value.values.length);
         // Empty cells are skipped
         for (const v of flattenDeep(value)) {
           if (v !== undefined && counts(v)) flat.push(v);

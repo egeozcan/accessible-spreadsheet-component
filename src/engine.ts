@@ -8,7 +8,7 @@
  * library, `src/__tests__/engine-entry.test.ts` walks its imports, and
  * `scripts/check-engine-dist.mjs` loads the built file in plain Node.
  */
-export { FormulaEngine, EvalTimeoutError, RangeValue, RefValue, LambdaValue, isValidName } from './engine/formula-engine.js';
+export { FormulaEngine, EvalTimeoutError, EvalLimitError, RangeValue, RefValue, LambdaValue, isValidName } from './engine/formula-engine.js';
 export type { CellOverride, EngineCell, FormulaEngineOptions, EngineSheetInput, RowSet } from './engine/formula-engine.js';
 export { HeadlessWorkbook, renderWorkbook } from './engine/headless.js';
 export type { HeadlessCell, HeadlessGoal, HeadlessLoadOptions, HeadlessFunction, HeadlessOverride, InvalidCell, RenderedCell, RenderedChart, RenderedRow, RenderedSheet, SheetCellsInput } from './engine/headless.js';
