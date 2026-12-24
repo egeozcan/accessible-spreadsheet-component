@@ -1,5 +1,5 @@
 /** Changes to a cell's format, as commands make them. */
-import type { CellFormat } from '../types.js';
+import type { BorderEdge, CellFormat, RangeBorderChange, RangeEdge } from '../types.js';
 import { type BorderChange, mergeBorders } from './borders.js';
 
 /**
@@ -48,4 +48,22 @@ export function summarizeFormats(formats: Iterable<CellFormat | undefined>): For
   const out = shared ?? {};
   for (const key of mixed) delete out[key];
   return { shared: out, mixed };
+}
+
+/** What to do to the selected cells; what is left out stays. */
+export interface SelectionFormatChange {
+  format?: Omit<CellFormatChange, 'borders'>;
+  /** The lines around the selection and between its cells */
+  borders?: RangeBorderChange;
+  /** Whether they can be changed while the sheet is protected */
+  unlocked?: boolean;
+}
+
+/** What the selected cells have, for a dialog to start from. */
+export interface SelectionFormat extends FormatSummary {
+  borders: Record<RangeEdge, BorderEdge | 'mixed' | null>;
+  locked: boolean | 'mixed';
+  /** Visible lines selected */
+  rows: number;
+  cols: number;
 }

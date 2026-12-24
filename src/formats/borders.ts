@@ -3,7 +3,7 @@
  * have it stored, `edgeBetween()` says which one is seen, and commands
  * (`borderPreset()`) write both sides.
  */
-import type { BorderEdge, BorderSide, BorderStyle, CellBorders, SelectionRange } from '../types.js';
+import type { BorderEdge, BorderSide, BorderStyle, CellBorders, SelectionRange, RangeBorderChange, RangeEdge } from '../types.js';
 import { luminance, parseColor } from './contrast.js';
 
 export const BORDER_SIDES: readonly BorderSide[] = ['top', 'right', 'bottom', 'left'];
@@ -100,13 +100,7 @@ export function borderPreset(
   return changes;
 }
 
-/** The lines of a range, as the format dialog shows them: around it, and between its rows and columns. */
-export type RangeEdge = BorderSide | 'insideHorizontal' | 'insideVertical';
-
 export const RANGE_EDGES: readonly RangeEdge[] = ['top', 'bottom', 'left', 'right', 'insideHorizontal', 'insideVertical'];
-
-/** What a command does to the lines of a range: an edge that is left out stays, `null` removes it. */
-export type RangeBorderChange = Partial<Record<RangeEdge, BorderEdge | null>>;
 
 /** `borderPreset()` for several edges at once, each with a line of its own. */
 export function changeRangeBorders(

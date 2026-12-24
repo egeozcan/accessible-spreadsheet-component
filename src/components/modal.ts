@@ -292,7 +292,7 @@ export abstract class ModalDialog extends LitElement {
     label: string,
     value: string,
     set: (value: string) => void,
-    { hint, error = this._fault(id), number, lines, when = 'input' }: { hint?: string; error?: string; number?: boolean; lines?: number; when?: 'input' | 'change' } = {}
+    { hint, error = this._fault(id), number, lines, list, when = 'input' }: { hint?: string; error?: string; number?: boolean; lines?: number; list?: readonly string[]; when?: 'input' | 'change' } = {}
   ): TemplateResult {
     const described = [error && `${id}-error`, hint && `${id}-hint`].filter(Boolean).join(' ') || nothing;
     const read = (on: string) => (e: Event) => {
@@ -307,6 +307,7 @@ export abstract class ModalDialog extends LitElement {
             id="${id}"
             type="text"
             inputmode="${number ? 'decimal' : nothing}"
+            list="${list ? `${id}-list` : nothing}"
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
@@ -317,6 +318,7 @@ export abstract class ModalDialog extends LitElement {
             @input="${read('input')}"
             @change="${read('change')}"
           />`}
+      ${list ? html`<datalist id="${id}-list">${list.map((text) => html`<option value="${text}"></option>`)}</datalist>` : nothing}
       ${error ? html`<span id="${id}-error" class="status">${error}</span>` : nothing}
       ${hint ? html`<span class="hint" id="${id}-hint">${hint}</span>` : nothing}
     </div>`;

@@ -1,8 +1,8 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LOCALIZATION, resolveLocalization } from '../../i18n/messages.js';
-import type { BorderEdge, CellBorders, CellFormat, NumberFormatOptions } from '../../types.js';
-import { BORDER_STYLES, RANGE_EDGES, type RangeBorderChange, bordersOfRange, changeRangeBorders, mergeBorders, presetEdges } from '../borders.js';
+import type { BorderEdge, CellBorders, CellFormat, NumberFormatOptions, RangeBorderChange } from '../../types.js';
+import { BORDER_STYLES, RANGE_EDGES, bordersOfRange, changeRangeBorders, mergeBorders, presetEdges } from '../borders.js';
 import { CURRENCY_SYMBOLS, DATE_CODES, FORMAT_CATEGORIES, FRACTION_CODES, type FormatChoice, NEGATIVE_STYLES, TIME_CODES, choiceOfFormat, codeOfChoice, formatOfChoice } from '../categories.js';
 import { colorWord } from '../color-words.js';
 import { parseColor } from '../contrast.js';

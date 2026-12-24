@@ -216,7 +216,7 @@ describe('tables in the grid', () => {
       await go(el, 1, 0);
       expect(await press(el, 'F10', { shiftKey: true })).toBe(true);
       const menu = await openMenu(el);
-      expect([...menu.shadowRoot!.querySelectorAll('.item')].map((i) => i.textContent!.trim())).toEqual([
+      expect([...menu.shadowRoot!.querySelectorAll('[role="group"] .item')].map((i) => i.textContent!.trim())).toEqual([
         'Add row', 'Totals row', 'Filter buttons', 'Table options…', 'Convert to range',
       ]);
       (menu.shadowRoot!.querySelector('[data-id="table-totals"]') as HTMLElement).click();

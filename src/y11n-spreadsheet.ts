@@ -21,6 +21,7 @@ import {
   type CellEditStartDetail,
   type ProposedChange,
   type BeforeChangeDetail,
+  type BorderEdge,
   type CellValidator,
   type ValidationRule,
   type ValidationErrorDetail,
@@ -105,7 +106,6 @@ import { formatSeriesNumber } from './utils/series.js';
 import { EvalTimeoutError, FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
 import { filterCellMatches, filteredRows } from './engine/filter.js';
 import { applyDisplay, displayText, numberFormatOf, plainNumber, prepareCells, setPivotFormats } from './engine/display.js';
-import { changeCodeDecimals } from './formats/decimals.js';
 import {
   type Workbook,
   type WorkbookCell,
@@ -192,6 +192,13 @@ import {
 import { conditionalIconStyles } from './components/conditional-icons.js';
 import { remoteStructureText, selectionText, structureText } from './grid/announcements.js';
 import { describeArray } from './grid/array-text.js';
+import type { BorderPreset } from './formats/borders.js';
+import type { CellFormatChange } from './formats/merge.js';
+import type { FormatTab } from './components/y11n-format-dialog.js';
+import { type CellMenu, type CellMenuCommands, buildCellMenu, cellMenuLabel, targetOf } from './grid/cell-menu.js';
+import { FormatCommands, type FormatHost, customCodes } from './grid/format-commands.js';
+import { type CellFormatHost, FormatExtension } from './grid/extensions/format.js';
+import { shortcutOf, shortcutsAttribute } from './grid/shortcuts.js';
 import { CellProbe } from './controllers/cell-probe.js';
 import { type BorderGrid, borderGrid, edgesOf } from './grid/cell-borders.js';
 import { CellTexts, type TextHost, drawnText, saidApart, textClasses } from './grid/cell-text.js';
@@ -237,7 +244,7 @@ import {
   withoutNewer,
   writtenCells,
 } from './grid/commands.js';
-import { type HostDialog, type HostViewport, type MenuEntry, type ObjectsHost, type Step, type UserEdit, combineExtensions } from './grid/objects-host.js';
+import { type HostDialog, type HostViewport, type ObjectsHost, type Step, type UserEdit, combineExtensions } from './grid/objects-host.js';
 import type { SheetView } from './objects/command.js';
 import type { PivotModel } from './pivot/model.js';
 import { ChartsExtension, chartStyles } from './grid/extensions/charts.js';
@@ -290,6 +297,15 @@ export type { PasteMode, PasteSpecialOptions } from './grid/parts/paste-special.
 type ChangeSource = NonNullable<DataChangeDetail['source']>;
 
 /** The refusal message for inserting or deleting rows or columns. */
+function keysOf({ start, end }: SelectionRange): string[] {
+  const keys: string[] = [];
+  for (let r = start.row; r <= end.row; r++) for (let c = start.col; c <= end.col; c++) keys.push(cellKey(r, c));
+  return keys;
+}
+
+/** Whether a press is for the context menu: the right button, or on a Mac a click with Control. */
+const opensMenu = (e: PointerEvent): boolean => e.button === 2 || (e.button === 0 && e.ctrlKey && /mac/i.test(navigator.platform));
+
 function structureRefusal(kind: 'insert' | 'delete', axis: 'row' | 'col'): keyof GridStrings {
   if (kind === 'insert') return axis === 'row' ? 'cannotInsertRows' : 'cannotInsertColumns';
   return axis === 'row' ? 'cannotDeleteRows' : 'cannotDeleteColumns';
@@ -490,6 +506,7 @@ function currentTimeText(): string {
  * @fires selection-change - When the selected range changes
  * @fires history-change - When undo or redo becomes available or stops being available
  * @fires data-change - On bulk updates (paste, cut, clear, undo/redo)
+ * @fires before-format-change - Before a user changes the format of cells (cancelable)
  * @fires format-change - When cell formatting is modified
  * @fires cell-edit-start - Before the inline editor or a validation picker opens (cancelable)
  * @fires before-change - Before a user edit, paste, cut, clear or fill is applied (cancelable)
@@ -551,6 +568,15 @@ export class Y11nSpreadsheet extends LitElement {
    * said, copied, found and filtered is the whole number either way.
    */
   @property({ type: String, attribute: 'overflow-numbers' }) overflowNumbers: OverflowNumbers = 'fit';
+  /**
+   * Which cells have a menu (right click, Shift+F10, the Menu key): `all`,
+   * the default, or `objects` for those of tables and pivot tables only,
+   * with the browser's own menu on the others. A `contextmenu` event that a
+   * listener has prevented opens neither.
+   */
+  @property({ type: String, attribute: 'cell-menu' }) cellMenu: 'all' | 'objects' = 'all';
+  /** Ids of keyboard shortcuts the grid leaves alone: `formatCells` (Ctrl+1). In the attribute, separated by spaces. */
+  @property({ attribute: 'disabled-shortcuts', converter: shortcutsAttribute }) disabledShortcuts: readonly string[] = [];
   /** Accessible label for the grid. Default: 'Spreadsheet' */
   @property({ type: String, attribute: 'grid-label' }) gridLabel = 'Spreadsheet';
   /** Zero-based row containing column headings for Alt+Shift+H. */
@@ -4182,7 +4208,27 @@ export class Y11nSpreadsheet extends LitElement {
   private readonly _tables = new TablesExtension(this._createHost());
   private readonly _pivots = new PivotsExtension(this._createHost());
   private readonly _charts = new ChartsExtension(this._createHost(), () => this.renderRoot);
-  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts]);
+  private readonly _formatHost: CellFormatHost = this._createCellFormatHost();
+  private readonly _format = new FormatExtension(this._createHost(), this._formatHost);
+  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts, this._format]);
+
+  private _createCellFormatHost(): CellFormatHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
+    return {
+      get allowed() { return !grid.readOnly && grid._selectionHasUnlockedCell(); },
+      get sheetProtected() { return grid._activeState.protection !== null; },
+      refuse: () => void (grid._modeAnnouncement = grid.readOnly ? grid._t('readOnly') : grid._lockedCellMessage(grid._getActiveCellKey())),
+      selection: () => grid._formats.summary(),
+      change: (change) => grid._formats.changeSelection(change),
+      sample({ row, col }) {
+        const key = cellKey(row, col);
+        const cell = grid._internalData.get(key);
+        return { value: cell?.type === 'number' ? plainNumber(grid._formulaEngine, key, cell) : null, text: cell?.displayValue ?? '' };
+      },
+      codes: () => customCodes(grid._sheets.map((state) => grid._sheetCells(state))),
+    };
+  }
 
   /** The active cell and the one before it, for what is said on entering and leaving a table */
   private _spoken: { at: string; cell: CellCoord; from: CellCoord | null } = { at: '', cell: { row: 0, col: 0 }, from: null };
@@ -4380,20 +4426,19 @@ export class Y11nSpreadsheet extends LitElement {
     if (focus === true || (focus === 'held' && held)) this._returnFocus();
   }
 
-  private _openMenu(label: string, entries: MenuEntry[]): boolean {
-    if (entries.length === 0) return false;
-    const { row, col } = this._selection.activeCell;
-    const { top, left } = this._popupStyle({ row, col });
+  private _openMenu(label: string, sections: CellMenu, place = this._popupStyle(this._selection.activeCell)): boolean {
+    if (sections.length === 0) return false;
+    const { top, left } = place;
     void this._openObjectDialog({
       selector: 'y11n-menu',
       load: () => import('./components/y11n-menu.js'),
       render: () => html`<y11n-menu
         style=${inlineStyle({ top, left })}
         .label=${label}
-        .items=${entries}
+        .sections=${sections}
         @menu-select=${(e: CustomEvent<{ id: string }>) => {
           this._closeObjectDialog(true);
-          entries.find((entry) => entry.id === e.detail.id)?.run();
+          sections.flatMap(({ items }) => items).find((entry) => entry.id === e.detail.id)?.run();
         }}
         @dialog-close=${() => this._closeObjectDialog(true)}
       ></y11n-menu>`,
@@ -4401,17 +4446,59 @@ export class Y11nSpreadsheet extends LitElement {
     return true;
   }
 
-  /** The commands of the table or pivot table a cell is in. False when it is in none: then the browser's own menu opens. */
-  private _openCellMenu(cell: CellCoord): boolean {
-    const menu = this._isEditing ? null : this._extensions.menu(cell);
-    return menu !== null && this._openMenu(menu.label, menu.entries);
+  /** The commands for a cell and what is selected; none with `cell-menu="objects"` on a cell that is part of nothing. */
+  private _cellMenuAt(cell: CellCoord): { label: string; sections: CellMenu } {
+    const range = this._selection.range;
+    const allRows = this.rows > 1 && range.start.row === 0 && range.end.row === this.rows - 1;
+    const allCols = this.cols > 1 && range.start.col === 0 && range.end.col === this.cols - 1;
+    const whole = allRows && allCols ? 'all' : allRows ? 'cols' : allCols ? 'rows' : null;
+    const { protection, name } = this._activeState;
+    const state = {
+      cell, range, whole, readOnly: this.readOnly, protectedSheet: protection && name, editable: this._selectionHasUnlockedCell(), rows: this.rows, cols: this.cols,
+    } as const;
+    const commands: CellMenuCommands = {
+      cut: () => this.cut(),
+      copy: () => this.copy(),
+      paste: () => this.paste(),
+      pasteSpecial: () => this.openPasteSpecial(),
+      insertRows: (where) => this.insertRowsAtSelection(where),
+      insertColumns: (where) => this.insertColumnsAtSelection(where),
+      deleteRows: () => this.deleteSelectedRows(),
+      deleteColumns: () => this.deleteSelectedColumns(),
+      describe: (at) => this.describeCell(at),
+    };
+    const added = this._extensions.menu(cell, { range, whole });
+    return { label: cellMenuLabel(state, this._l10n), sections: buildCellMenu(state, this.cellMenu === 'objects' ? null : commands, added, this._l10n) };
+  }
+
+  /** Shift+F10 and the Menu key: as a right click on the active cell, so that a page's listeners see one too. */
+  private _requestCellMenu(e: KeyboardEvent): boolean {
+    const { activeCell } = this._selection;
+    if (this._cellMenuAt(activeCell).sections.length === 0) return false;
+    const target = this._grid?.querySelector(`[data-key="${cellKey(activeCell.row, activeCell.col)}"]`) ?? (e.target as Element);
+    target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, composed: true, cancelable: true }));
+    return true;
   }
 
   private _handleContextMenu(e: MouseEvent): void {
     // Shift with a right click always gives the browser's menu
     if (e.shiftKey && e.button === 2) return;
-    const el = (e.target as HTMLElement).closest('[data-row]') as HTMLElement | null;
-    if (this._objectDialog || (el && this._openCellMenu({ row: Number(el.dataset.row), col: Number(el.dataset.col) }))) e.preventDefault();
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-row], [data-header-row], [data-header-col], .ls-corner-header');
+    if (!el || this._isEditing || this._pasteInProgress) return;
+    const cell = targetOf(el.dataset, this._selection, this, () => this._dispatchSelectionChange());
+    // The page comes first: what it prevents opens nothing here either
+    const decide = (event: Event) => {
+      if (event !== e) return;
+      window.removeEventListener('contextmenu', decide);
+      if (e.defaultPrevented) return;
+      const { label, sections } = this._cellMenuAt(cell);
+      const shell = this._grid?.parentElement?.getBoundingClientRect();
+      // Without a place in it: from the keyboard
+      const place = shell && e.button === 2 ? { left: `${e.clientX - shell.left}px`, top: `${e.clientY - shell.top}px` } : undefined;
+      if (this._openMenu(label, sections, place)) e.preventDefault();
+    };
+    window.addEventListener('contextmenu', decide);
+    setTimeout(() => window.removeEventListener('contextmenu', decide));
   }
 
   /**
@@ -4419,7 +4506,7 @@ export class Y11nSpreadsheet extends LitElement {
    * pivot table, a chart, sparklines.
    */
   openInsertMenu(): boolean {
-    return this._readyForCommand() && this._openMenu(this._t('insertMenu'), this._extensions.insert());
+    return this._readyForCommand() && this._openMenu(this._t('insertMenu'), [{ items: this._extensions.insert() }].filter(({ items }) => items.length > 0));
   }
 
   /** Replace a sheet's objects. With a `source`, fires the change event of each list that changed. */
@@ -4939,10 +5026,10 @@ export class Y11nSpreadsheet extends LitElement {
    * Merges format properties into a cell. Creates the cell if it does not exist.
    *
    * @param cellId - Cell key in `"row:col"` format
-   * @param format - Format properties to merge
+   * @param format - Format properties to merge. Borders are merged side by side; `null` removes one
    */
-  setCellFormat(cellId: string, format: CellFormat): void {
-    this._applyFormat([cellId], format, 'programmatic');
+  setCellFormat(cellId: string, format: CellFormatChange): void {
+    this._formats.apply([cellId], format, 'programmatic');
   }
 
   /**
@@ -4951,14 +5038,8 @@ export class Y11nSpreadsheet extends LitElement {
    * @param range - The selection range to format
    * @param format - Format properties to apply
    */
-  setRangeFormat(range: SelectionRange, format: CellFormat): void {
-    const cellIds: string[] = [];
-    for (let r = range.start.row; r <= range.end.row; r++) {
-      for (let c = range.start.col; c <= range.end.col; c++) {
-        cellIds.push(cellKey(r, c));
-      }
-    }
-    this._applyFormat(cellIds, format, 'programmatic');
+  setRangeFormat(range: SelectionRange, format: CellFormatChange): void {
+    this._formats.apply(keysOf(range), format, 'programmatic');
   }
 
   /**
@@ -4967,7 +5048,7 @@ export class Y11nSpreadsheet extends LitElement {
    * @param cellId - Cell key in `"row:col"` format
    */
   clearCellFormat(cellId: string): void {
-    this._clearFormat([cellId], 'programmatic');
+    this._formats.clear([cellId], 'programmatic');
   }
 
   /**
@@ -4976,13 +5057,7 @@ export class Y11nSpreadsheet extends LitElement {
    * @param range - The selection range to clear formatting from
    */
   clearRangeFormat(range: SelectionRange): void {
-    const cellIds: string[] = [];
-    for (let r = range.start.row; r <= range.end.row; r++) {
-      for (let c = range.start.col; c <= range.end.col; c++) {
-        cellIds.push(cellKey(r, c));
-      }
-    }
-    this._clearFormat(cellIds, 'programmatic');
+    this._formats.clear(keysOf(range), 'programmatic');
   }
 
   /**
@@ -4993,31 +5068,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   toggleFormat(prop: 'bold' | 'italic' | 'underline' | 'strikethrough'): void {
     if (this.readOnly || this._pasteInProgress || !this._readyForCommand()) return;
-    const range = this._selection.range;
-    const cellIds: string[] = [];
-    let allHaveProp = true;
-    let locked = 0;
-
-    // Rows hidden by the filter are left alone, as by every user edit
-    for (const r of this._visibleRowsBetween(range.start.row, range.end.row)) {
-      for (let c = range.start.col; c <= range.end.col; c++) {
-        const id = cellKey(r, c);
-        if (this._isCellLocked(id)) {
-          locked++;
-          continue;
-        }
-        cellIds.push(id);
-        const cell = this._internalData.get(id);
-        if (!cell?.format?.[prop]) {
-          allHaveProp = false;
-        }
-      }
-    }
-
-    if (locked > 0) this._announceSkipped(locked, []);
-    if (cellIds.length === 0) return;
-    const format: CellFormat = { [prop]: !allHaveProp };
-    this._applyFormat(cellIds, format, 'user');
+    this._formats.toggle(prop);
   }
 
   /**
@@ -5028,50 +5079,63 @@ export class Y11nSpreadsheet extends LitElement {
    * controls; `<y11n-toolbar>` does.
    */
   getSelectionFormat(): CellFormat {
-    const { start, end } = this._selection.range;
-    const rows = this._visibleRowsBetween(start.row, end.row);
-    const area = rows.length * (end.col - start.col + 1);
-    // More cells than the sheet stores: some have no format, so nothing is shared
-    if (area > this._internalData.size) return {};
-    const formats: CellFormat[] = [];
-    for (const r of rows) {
-      for (let c = start.col; c <= end.col; c++) {
-        const format = this._internalData.get(cellKey(r, c))?.format;
-        if (!format) return {};
-        formats.push(format);
-      }
-    }
-    const shared: CellFormat = {};
-    const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
-    for (const prop of Object.keys(formats[0] ?? {}) as (keyof CellFormat)[]) {
-      const value = formats[0][prop];
-      if (value === undefined || value === false) continue;
-      if (formats.every((f) => same(f[prop], value))) {
-        (shared as Record<string, unknown>)[prop] = typeof value === 'object' ? { ...value } : value;
-      }
-    }
-    return shared;
+    return this._formats.shared();
   }
 
   /**
    * Merge format properties into the selected cells, as a user action: like
    * `toggleFormat()` it is refused in read-only mode, leaves read-only cells
-   * and rows hidden by the filter alone, goes through `before-change` and is
-   * one undo step. A property set to `undefined` is removed.
+   * and rows hidden by the filter alone, can be vetoed (`before-format-change`)
+   * and is one undo step. A property set to `undefined` is removed; borders
+   * are merged side by side.
    *
    * @param format - Format properties to merge, e.g. `{ textAlign: 'center' }`
    */
-  formatSelection(format: CellFormat): void {
+  formatSelection(format: CellFormatChange): void {
     if (this.readOnly || this._pasteInProgress || !this._readyForCommand()) return;
-    const { cellIds } = this._selectionCellsToFormat();
-    if (cellIds.length > 0) this._applyFormat(cellIds, format, 'user');
+    this._formats.applyToSelection(format);
+  }
+
+  /**
+   * Draw or remove lines around and between the selected cells, as a user
+   * action (see `formatSelection()`). The cells beside the selection share
+   * its outer lines and are changed too. The outcome is announced.
+   *
+   * @param preset - `'all'`, `'outline'`, `'inside'`, one line (`'top'`, `'insideHorizontal'`, ...), or `'none'` to remove them all
+   * @param edge - The line; null removes those of the preset. Default: thin, in the text color
+   * @returns Whether it was done
+   */
+  setSelectionBorders(preset: BorderPreset, edge: BorderEdge | null = { style: 'thin' }): boolean {
+    if (this._pasteInProgress || !this._readyForCommand()) return false;
+    if (!this._formatHost.allowed) {
+      this._formatHost.refuse();
+      return false;
+    }
+    const done = this._formats.setBorders(preset, edge);
+    const { format } = this._l10n.strings;
+    if (done?.locked === 0) {
+      const removed = preset === 'none' || edge === null;
+      this._modeAnnouncement = this._l10n.t(removed ? format.bordersRemoved : format.bordersSet, { borders: this._l10n.t(format.presetNames[preset]) });
+    }
+    return done !== null && done.count > 0;
+  }
+
+  /**
+   * Open the Format cells dialog for the selected cells (what Ctrl+1 does).
+   * What is chosen there is one undo step; locking cells is not undoable.
+   *
+   * @param tab - Default: `'number'`
+   * @returns Whether it was opened: not in read-only mode, or when all selected cells are locked
+   */
+  openFormatDialog(tab: FormatTab = 'number'): Promise<boolean> {
+    return this._readyForCommand() ? this._format.openDialog(tab) : Promise.resolve(false);
   }
 
   /** Remove all formatting from the selected cells, as a user action (see `formatSelection()`). */
   clearSelectionFormat(): void {
     if (this.readOnly || this._pasteInProgress || !this._readyForCommand()) return;
-    const { cellIds } = this._selectionCellsToFormat();
-    if (cellIds.length > 0) this._clearFormat(cellIds, 'user');
+    const { cellIds } = this._formats.selected();
+    if (cellIds.length > 0) this._formats.clear(cellIds, 'user');
   }
 
   /**
@@ -5084,68 +5148,8 @@ export class Y11nSpreadsheet extends LitElement {
    */
   changeDecimals(delta: number): void {
     if (this.readOnly || this._pasteInProgress || !this._readyForCommand()) return;
-    const step = Math.trunc(delta);
-    const { cellIds, locked } = this._selectionCellsToFormat();
-    const selection = this._snapshotSelection();
-    const deltas: CellDelta[] = [];
-    const changed: string[] = [];
-    let shown: number | null = null;
-    const activeKey = this._getActiveCellKey();
-    const push = (id: string, cell: CellData, numberFormat: NumberFormatOptions) => {
-      const { rawValue, format } = cell;
-      deltas.push({ id, before: rawValue, after: rawValue, formatBefore: format && { ...format }, formatAfter: { ...format, numberFormat } });
-      changed.push(id);
-    };
-    for (const id of cellIds) {
-      const cell = this._internalData.get(id);
-      const current = cell?.format?.numberFormat;
-      if (current?.type === 'date') continue;
-      if (current?.type === 'custom') {
-        const custom = changeCodeDecimals(current.code ?? 'General', step, 10);
-        if (!custom) continue;
-        if (id === activeKey || shown === null) shown = custom.decimals;
-        if (custom.code !== current.code) push(id, cell!, { type: 'custom', code: custom.code });
-        continue;
-      }
-      let decimals: number;
-      if (current) decimals = current.decimals ?? 2;
-      else if (cell?.type === 'number') decimals = /\.(\d+)/.exec(cell.displayValue)?.[1].length ?? 0;
-      else continue;
-      const next = Math.max(0, Math.min(10, decimals + step));
-      if (id === activeKey || shown === null) shown = next;
-      // Already there (0 decimals can't go lower): no format, no undo step
-      if (next === decimals) continue;
-      push(id, cell!, { ...(current ?? { type: 'number' as const }), decimals: next });
-    }
-    if (shown === null) {
-      if (locked === 0) this._modeAnnouncement = this._t('noNumbers');
-      return;
-    }
-    if (deltas.length > 0) {
-      this._executeUserBatch({ deltas, selectionBefore: selection, selectionAfter: selection, operation: 'format' });
-      const first = this._internalData.get(changed[0])?.format?.numberFormat;
-      this._dispatchFormatChange({ cellIds: changed, format: { numberFormat: first }, source: 'user' });
-    }
-    if (locked === 0) this._modeAnnouncement = this._t('decimalPlaces', { count: shown });
-  }
-
-  /**
-   * The cells of the selection that a user format change applies to: not the
-   * read-only ones (announced) and not those on rows hidden by the filter.
-   */
-  private _selectionCellsToFormat(): { cellIds: string[]; locked: number } {
-    const range = this._selection.range;
-    const cellIds: string[] = [];
-    let locked = 0;
-    for (const r of this._visibleRowsBetween(range.start.row, range.end.row)) {
-      for (let c = range.start.col; c <= range.end.col; c++) {
-        const id = cellKey(r, c);
-        if (this._isCellLocked(id)) locked++;
-        else cellIds.push(id);
-      }
-    }
-    if (locked > 0) this._announceSkipped(locked, []);
-    return { cellIds, locked };
+    const done = this._formats.changeDecimals(Math.trunc(delta));
+    if (done?.locked === 0) this._modeAnnouncement = done.shown === null ? this._t('noNumbers') : this._t('decimalPlaces', { count: done.shown });
   }
 
   // ─── Selection and Command API ───────────────────────
@@ -5289,7 +5293,50 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Announce the active cell with its configured headings, even when they are offscreen. */
   announceCellContext(): void {
-    const { row, col } = this._selection.activeCell;
+    this._sayAgain(this._contextText(this._selection.activeCell));
+  }
+
+  /**
+   * Announce a cell with its headings, its format in words and what else is
+   * known about it (whether it is locked, its input rule, its conditional
+   * formats): what Alt+Shift+H pressed twice and the cell menu do.
+   *
+   * @param cell - Default: the active cell
+   * @returns What is said
+   */
+  describeCell(cell: CellCoord = this._selection.activeCell): string {
+    const key = cellKey(cell.row, cell.col);
+    const locked = this._isCellLocked(key);
+    const rule = this._ruleAt(cell.row, cell.col);
+    const text = [
+      this._contextText(cell),
+      ...this._extensions.describe(cell),
+      ...(this._cf.resultFor(cell.row, cell.col)?.labels ?? []),
+      rule ? this._validationHint(rule, cell.row, cell.col) : '',
+      locked ? this._lockedCellMessage(key) : this._activeState.protection ? this._l10n.t(this._l10n.strings.format.saidUnlocked) : '',
+    ].filter(Boolean).join(', ');
+    this._sayAgain(text);
+    return text;
+  }
+
+  /** Announce something that may be what was announced last. */
+  private _sayAgain(text: string): void {
+    this._contextRequest++;
+    this.announce(text);
+  }
+
+  /** Alt+Shift+H: the headings, and pressed again on the same cell its format too. */
+  private _hearCell(): void {
+    const { at } = this._spoken;
+    if (this._headingsHeardAt === at) this.describeCell();
+    else this.announceCellContext();
+    this._headingsHeardAt = this._headingsHeardAt === at ? null : at;
+  }
+
+  private _headingsHeardAt: string | null = null;
+
+  /** A cell's reference and value, with its headings. */
+  private _contextText({ row, col }: CellCoord): string {
     const { headerRow, labelColumn } = this;
     const labels = new Set<string>();
     const value = this._saidText({ row, col });
@@ -5305,10 +5352,8 @@ export class Y11nSpreadsheet extends LitElement {
     if (!own && labelColumn !== null && Number.isInteger(labelColumn) && labelColumn >= 0 && labelColumn < this.cols && labelColumn !== col) {
       addLabel(this._getCellDisplay(row, labelColumn));
     }
-    const ref = [this._getActiveCellRef(), ...labels].join(', ');
-    // A repeated request must update the live region even if the text is unchanged.
-    this._contextRequest++;
-    this.announce(value ? this._t('cellValue', { ref, value }) : ref);
+    const ref = [coordToRef({ row, col }), ...labels].join(', ');
+    return value ? this._t('cellValue', { ref, value }) : ref;
   }
 
   /**
@@ -5595,90 +5640,29 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Format Internals ────────────────────────────────
 
-  private _applyFormat(cellIds: string[], format: CellFormat, source: FormatChangeDetail['source']): void {
-    const selection = this._snapshotSelection();
-    const batch = this._buildFormatBatch(cellIds, format, selection);
-    if (!batch) return;
+  private readonly _formats: FormatCommands = new FormatCommands(this._createFormatHost());
 
-    if (source === 'user') {
-      this._executeUserBatch(batch);
-    } else {
-      this._commitBatch(batch, source);
-    }
-
-    this._dispatchFormatChange({ cellIds, format, source });
-  }
-
-  private _clearFormat(cellIds: string[], source: FormatChangeDetail['source']): void {
-    const selection = this._snapshotSelection();
-    const deltas: CellDelta[] = [];
-
-    for (const id of cellIds) {
-      const cell = this._internalData.get(id);
-      if (cell?.format) {
-        deltas.push({
-          id,
-          before: cell.rawValue,
-          after: cell.rawValue,
-          formatBefore: { ...cell.format },
-          formatAfter: undefined,
-        });
-      }
-    }
-
-    if (deltas.length === 0) return;
-
-    const batch: CommandBatch = {
-      deltas,
-      selectionBefore: selection,
-      selectionAfter: selection,
-      operation: 'format',
-    };
-
-    if (source === 'user') {
-      this._executeUserBatch(batch);
-    } else {
-      this._commitBatch(batch, source);
-    }
-
-    this._dispatchFormatChange({ cellIds, format: {}, source });
-  }
-
-  private _buildFormatBatch(
-    cellIds: string[],
-    format: CellFormat,
-    selection: SelectionSnapshot
-  ): CommandBatch | null {
-    const deltas: CellDelta[] = [];
-
-    for (const id of cellIds) {
-      const cell = this._internalData.get(id);
-      const existingFormat = cell?.format;
-      const merged = { ...existingFormat, ...format };
-      // Clean out undefined values
-      for (const k of Object.keys(merged) as (keyof CellFormat)[]) {
-        if (merged[k] === undefined) delete merged[k];
-      }
-
-      const formatChanged = !formatsEqual(existingFormat, merged);
-      if (formatChanged) {
-        deltas.push({
-          id,
-          before: cell?.rawValue ?? '',
-          after: cell?.rawValue ?? '',
-          formatBefore: existingFormat ? { ...existingFormat } : undefined,
-          formatAfter: Object.keys(merged).length > 0 ? merged : undefined,
-        });
-      }
-    }
-
-    if (deltas.length === 0) return null;
-
+  private _createFormatHost(): FormatHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
     return {
-      deltas,
-      selectionBefore: selection,
-      selectionAfter: selection,
-      operation: 'format',
+      get cells() { return grid._internalData; },
+      get range() { return grid._selection.range; },
+      get active() { return grid._selection.activeCell; },
+      get rows() { return grid._rowAxis; },
+      get cols() { return grid._colAxis; },
+      isLocked: (key) => grid._isCellLocked(key),
+      commit(deltas, source) {
+        const selection = grid._snapshotSelection();
+        const batch: CommandBatch = { deltas, selectionBefore: selection, selectionAfter: selection, operation: 'format' };
+        if (source === 'user') grid._executeUserBatch(batch);
+        else grid._commitBatch(batch, source);
+      },
+      setUnlocked: (range, unlocked) => grid.setCellsUnlocked(range, unlocked),
+      allowed: (detail) =>
+        grid.dispatchEvent(new CustomEvent<FormatChangeDetail>('before-format-change', { detail, bubbles: true, composed: true, cancelable: true })),
+      changed: (detail) => grid._dispatchFormatChange(detail),
+      skipped: (count) => grid._announceSkipped(count, []),
     };
   }
 
@@ -6686,15 +6670,16 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /**
-   * On a protected sheet: whether the selection has a cell the user can
-   * change, leaving out rows hidden by the filter (which user changes skip).
-   * Only stored cells can be unlocked, so a selection larger than the stored
-   * cells is checked through those.
+   * Whether the selection has a cell the user can change, leaving out rows
+   * hidden by the filter (which user changes skip). Only stored cells can be
+   * unlocked, or read-only on a sheet that isn't protected, so a selection
+   * larger than the stored cells is checked through those.
    */
   private _selectionHasUnlockedCell(): boolean {
     const { start, end } = this._selection.range;
     const area = (end.row - start.row + 1) * (end.col - start.col + 1);
     if (area > this._internalData.size) {
+      if (this._activeState.protection === null) return true;
       for (const [key, cell] of this._internalData) {
         if (cell.unlocked !== true || cell.readOnly) continue;
         const { row, col } = parseKey(key);
@@ -9620,7 +9605,11 @@ export class Y11nSpreadsheet extends LitElement {
       return true;
     }
     if (alt && shift && !ctrl && e.code === 'KeyH') {
-      this.announceCellContext();
+      this._hearCell();
+      return true;
+    }
+    if (shortcutOf(e, this.disabledShortcuts) === 'formatCells') {
+      void this.openFormatDialog();
       return true;
     }
     if (alt && shift && !ctrl && e.code === 'KeyS') {
@@ -9639,8 +9628,7 @@ export class Y11nSpreadsheet extends LitElement {
       this.openInsertMenu();
       return true;
     }
-    if (shift && !ctrl && !alt && e.key === 'F10') return this._openCellMenu(this._selection.activeCell);
-    if (e.key === 'ContextMenu' && !ctrl && !alt) return this._openCellMenu(this._selection.activeCell);
+    if (!ctrl && !alt && (e.key === 'ContextMenu' || (shift && e.key === 'F10'))) return this._requestCellMenu(e);
     if (this._extensions.key(e)) return true;
     if (alt && shift && !ctrl && e.code === 'KeyP') {
       this._announcePresence();
@@ -9689,9 +9677,8 @@ export class Y11nSpreadsheet extends LitElement {
   /** Ctrl+Shift+1/3/4/5/`: set (or, with undefined, remove) the selection's number format; `announcement` says which. */
   private _applyNumberFormatToSelection(numberFormat: NumberFormatOptions | undefined, announcement: string): void {
     if (this.readOnly || this._pasteInProgress) return;
-    const { cellIds, locked } = this._selectionCellsToFormat();
-    if (cellIds.length === 0) return;
-    this._applyFormat(cellIds, { numberFormat }, 'user');
+    const { cellIds, locked } = this._formats.selected();
+    if (cellIds.length === 0 || !this._formats.apply(cellIds, { numberFormat }, 'user')) return;
     if (locked === 0) this._modeAnnouncement = announcement;
   }
 
@@ -9997,7 +9984,7 @@ export class Y11nSpreadsheet extends LitElement {
    * column (or row) but keeps its row (or column), so the view doesn't jump.
    */
   private _handleHeaderPointerDown(e: PointerEvent): void {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || opensMenu(e)) return;
     if (this._endEditElsewhere()) {
       e.preventDefault();
       e.stopPropagation();
@@ -10096,6 +10083,9 @@ export class Y11nSpreadsheet extends LitElement {
       // The edit was on another sheet, which is shown again: the click was not for it
       if (this._activeSheetId !== shown) return;
     }
+
+    // A right click selects when its `contextmenu` comes, which a drag must not do
+    if (opensMenu(e)) return;
 
     this._selection.startSelection(row, col, e.shiftKey);
     this._dispatchSelectionChange();
@@ -10920,6 +10910,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._borders = borderGrid(this._internalData, this._rowAxis, this._colAxis);
     const activeCell = this._selection.activeCell;
     const at = `${this._activeSheetId}:${cellKey(activeCell.row, activeCell.col)}`;
+    if (this._spoken.at !== at) this._headingsHeardAt = null;
     if (this._spoken.at !== at) this._spoken = { at, cell: activeCell, from: at.startsWith(`${this._spoken.at.split(':')[0]}:`) ? this._spoken.cell : null };
     // Percent and date cells show as typed (15%, 2026-01-05), like the inline editor
     const activeRawValue = this._editTextFor(this._getCell(activeCell.row, activeCell.col));

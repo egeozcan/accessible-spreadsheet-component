@@ -66,12 +66,37 @@ export interface HostViewport {
 export interface MenuEntry {
   id: string;
   label: string;
+  /** Shown small under the label: why it is disabled. The grid says it itself for a read-only grid or protected sheet */
+  description?: string;
   /** For a choice that is on or off */
   checked?: boolean;
   disabled?: boolean;
   /** Set apart from the entry before it */
   separate?: boolean;
   run(): void;
+}
+
+/**
+ * The groups of the cell menu, in their order: `object` is what the cell is
+ * part of (a table), `lines` rows and columns.
+ */
+export const MENU_GROUPS = ['clipboard', 'object', 'lines', 'merge', 'comment', 'validation', 'format', 'describe'] as const;
+export type MenuGroup = (typeof MENU_GROUPS)[number];
+
+/** Entries of the cell menu that belong together. */
+export interface MenuPart {
+  /** Default: `object` */
+  group?: MenuGroup;
+  /** Heading over them, for what is named ("Table Sales") */
+  label?: string;
+  entries: MenuEntry[];
+}
+
+/** What the commands of the cell menu are for, beside the cell. */
+export interface MenuTarget {
+  range: SelectionRange;
+  /** Whether whole rows or columns are selected, or all cells */
+  whole: 'rows' | 'cols' | 'all' | null;
 }
 
 /** What a feature may ask of the grid. */
@@ -181,8 +206,10 @@ export interface GridExtension {
   interpret?(formula: string, cell: CellCoord): string;
   /** How a picked range is written into a formula in `from`; null for a plain reference */
   reference?(range: SelectionRange, from: CellCoord | null): string | null;
-  /** Commands for a cell (right click, Shift+F10), under a name */
-  menu?(cell: CellCoord): { label: string; entries: MenuEntry[] } | null;
+  /** Commands for a cell and what is selected (right click, Shift+F10) */
+  menu?(cell: CellCoord, target: MenuTarget): MenuPart | MenuPart[] | null;
+  /** What it knows about a cell, for "Describe cell": each a phrase ("merged with B2 to C4", "2 comments") */
+  describe?(cell: CellCoord): string[];
   /** Entries of the Insert menu */
   insert?(): MenuEntry[];
   /** Said after a sheet's name when the user shows it */
@@ -201,7 +228,8 @@ export interface GridExtension {
 type Hook<K extends keyof GridExtension> = NonNullable<GridExtension[K]>;
 
 /** Several extensions as one, by fixed rules: each asked in order; merged, collected, or the first answer. */
-export function combineExtensions(all: readonly GridExtension[]): Required<Omit<GridExtension, 'key' | 'layer'>> & {
+export function combineExtensions(all: readonly GridExtension[]): Required<Omit<GridExtension, 'key' | 'layer' | 'menu'>> & {
+  menu(cell: CellCoord, target: MenuTarget): MenuPart[];
   layers(): TemplateResult[];
   key(e: KeyboardEvent): boolean;
 } {
@@ -238,10 +266,8 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
     dataRegion: (cell) => first('dataRegion', cell),
     interpret: (formula, cell) => all.reduce((text, e) => e.interpret?.(text, cell) ?? text, formula),
     reference: (range, from) => first('reference', range, from),
-    menu(cell) {
-      const menus = all.flatMap((e) => e.menu?.(cell) ?? []);
-      return menus.length === 0 ? null : { label: menus[0].label, entries: menus.flatMap((m) => m.entries) };
-    },
+    menu: (cell, target) => all.flatMap((e) => e.menu?.(cell, target) ?? []),
+    describe: (cell) => collect(all.map((e) => e.describe?.(cell))),
     insert: () => collect(all.map((e) => e.insert?.())),
     sheetShown: () => all.map((e) => e.sheetShown?.()).filter(Boolean).join('. ') || null,
     names: (ops) => all.map((e) => e.names?.(ops)).filter(Boolean).join(', ') || null,
