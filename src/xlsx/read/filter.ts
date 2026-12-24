@@ -184,9 +184,13 @@ async function computed(workbook: Workbook, functions: Iterable<string>, pace: P
   const own = Object.fromEntries([...functions].map((name) => [name, () => { throw new Error(UNKNOWN); }]));
   // The filters aren't applied yet: a formula that leaves out what they hide has all rows
   const sheets = workbook.sheets.map((sheet) => ({ ...sheet, filter: undefined, tableFilters: undefined, hiddenRows: undefined }));
+  const { budget } = pace;
+  const { left } = budget;
   try {
     return await compute({ ...workbook, sheets }, { functions: own }, pace, SHARE);
   } catch (error) {
+    // Nothing of it is kept
+    budget.release(left - budget.left);
     if (error instanceof XlsxError) return null;
     throw error;
   }

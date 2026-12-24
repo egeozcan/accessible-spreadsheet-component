@@ -149,6 +149,13 @@ describe('a filter of a sheet', () => {
     expect(await rowsOf([[f('5*2', '0'), true], [f('5*30', '0')]], more(90), { limits })).toMatchObject({ values: undefined, byHand: [[1, 1]], said: ['filter-criteria', 'filter-values'] });
   });
 
+  it('keeps nothing of what was too much to compute', async () => {
+    const rows = Array.from({ length: 3000 }, (_, i): [string] => [f(`${i}+1`, `${i + 1}`)]);
+    // Enough for the file, and not for the 400,000 numbers of C1 beside it
+    const { said } = await rowsOf(rows, more(2990), { limits: { memory: 4_000_000 } });
+    expect(said).toEqual(['filter-criteria', 'filter-values']);
+  });
+
   it('has the share for computing only: showing what cells have is not part of it', async () => {
     // With what computing leaves of its share, the texts of the column could not be made
     const long = `<numFmts><numFmt numFmtId="164" formatCode="${'0'.repeat(200)}"/></numFmts><cellXfs><xf/><xf numFmtId="164"/></cellXfs>`;

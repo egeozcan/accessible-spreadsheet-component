@@ -954,7 +954,7 @@ export class FormulaEngine {
     const upper = functionKey(name);
     const kinds = (options.args ?? []).map((k) => PUBLIC_KINDS[k] ?? 'a');
     this._functions.set(upper, {
-      fn,
+      fn: (...args) => ownArray(fn(...args)),
       kinds,
       repeat: [kinds.length ? kinds[kinds.length - 1] : 'a'],
       volatile: options.volatile,
@@ -4810,6 +4810,15 @@ function toCellValue(value: unknown): CellValue {
   if (typeof value === 'string') return isErrorCode(value) ? { error: value } : value;
   if (value instanceof RangeValue) return toCellArray(value);
   return { error: '#VALUE!' };
+}
+
+/** An array a host function returned, copied: the host may go on changing its own, and what is known of the values here is kept with them. */
+function ownArray(value: unknown): unknown {
+  if (Array.isArray(value)) return value.slice();
+  if (!(value instanceof RangeValue)) return value;
+  const copy = new RangeValue(value.values.slice(), value.rows, value.cols);
+  copy.layout = value.layout;
+  return copy;
 }
 
 /**

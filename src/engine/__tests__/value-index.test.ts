@@ -213,6 +213,28 @@ describe('lookups in a list that is asked about again', () => {
   });
 });
 
+it('sees what a host function changed in the array it returns each time', () => {
+  for (const wrap of [(live: unknown[]) => live, (live: unknown[]) => new RangeValue(live, live.length, 1)]) {
+    const live = Array.from({ length: 40 }, (_, i) => `SYM${i + 1}`);
+    const engine = new FormulaEngine();
+    engine.registerFunction('WATCHLIST', () => wrap(live), { volatile: true });
+    const data: GridData = new Map();
+    ['=MATCH("NEW",WATCHLIST(),0)', '=XLOOKUP("NEW",WATCHLIST(),WATCHLIST(),"none")', '=MATCH("SYM5",WATCHLIST(),0)'].forEach((rawValue, i) =>
+      data.set(`${i}:0`, { rawValue, displayValue: '', type: 'text' })
+    );
+    engine.setData(data);
+    const shown = () => {
+      engine.recalculate();
+      return [...data.values()].map((cell) => cell.displayValue);
+    };
+    expect(shown()).toEqual(['#N/A', 'none', '5']);
+    live[4] = 'NEW';
+    expect(shown()).toEqual(['5', 'NEW', '#N/A']);
+    live.reverse();
+    expect(shown()).toEqual(['36', 'NEW', '#N/A']);
+  }
+});
+
 describe('ValueIndex', () => {
   it('covers more of a list that grows', () => {
     const list = ['a', 1, 'b', 'A', 1, undefined, true, 'c'];

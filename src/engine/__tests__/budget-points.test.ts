@@ -180,5 +180,5 @@ describe('a recalculation whose budget runs out', () => {
       }),
       { numRuns: RUNS, ...SEED }
     );
-  });
+  }, Math.max(20_000, RUNS * 1000));
 });

@@ -1227,7 +1227,7 @@ Not reported: what a chart leaves to `'auto'` comes back as the choice that was 
 | `signal`, `onProgress` | both | An `AbortSignal` to stop it, and a function that gets how much is done, 0 to 1 |
 | `limits` | both | Bounds, as for `parseWorkbook()`, with `memory`, `work` and `time` (see below); reading adds `entries` (10,000 files in the archive), `unpackedBytes` (256 MB) and `ratio` (500) |
 | `functions` | both | Reading: the names of functions you register, which are not reported as unknown then. Writing: the functions, to compute their values |
-| `unknownFunctions` | reading | `keep` (default) keeps formulas with functions this engine doesn't have, their own or those of a name they use, showing `#NAME?`; `values` takes the file's values for them |
+| `unknownFunctions` | reading | `keep` (default) keeps formulas with functions this engine doesn't have, their own or those of a name they use, showing `#NAME?`; `values` takes the file's values for them. `HYPERLINK()` is one of them: with `keep`, a filter on a column of links leaves out rows the file shows (`filter-rows`), with `values` it doesn't |
 | `hiddenSheets` | reading | `include` (default) or `skip` |
 | `activeSheet` | writing | The sheet shown when the file is opened |
 | `keepDetails` | writing | `true` stores objects a second time, for reading the file back (see above). Default: `false` |
@@ -1239,7 +1239,7 @@ The converter works in slices of about 20 ms, so that a page stays usable, and s
 
 **Files from strangers.** A file of a few kB can say that it has a million rules on a million cells. Besides the bounds on what a workbook can have, `limits` therefore has three on what reading or writing may cost:
 
-- `memory`, in bytes (700 million), for which a program with 1 GB is enough. For smaller machines give less.
+- `memory`, in bytes (700 million), for which a JavaScript heap of 1 GB is enough. The process itself can be larger than its heap, so in a container of 1 GB, and on smaller machines, give less.
 - `work`, in steps of something like 0.1 µs (2 billion). It is generous, so that workbooks that take long to compute are not refused.
 - `time`, in milliseconds (60,000): how long the converter itself runs, without the turns it gives to others. `0` or `Infinity` switches it off. A server that opens files from strangers should set it lower: a file made for it can use all of that time.
 
