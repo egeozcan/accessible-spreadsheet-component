@@ -5,8 +5,8 @@
  */
 import { MAX_COLS } from '../../engine/parser.js';
 import { type LineRange, fitLines, linesOf, normalizeLines, removeLines } from '../../utils/line-ranges.js';
-import { DEFAULT_WIDTH } from '../sizes.js';
-import { GRID_COLUMN, GRID_ROW, pointsToPixels, widthToPixels } from '../units.js';
+import { DEFAULT_WIDTH, MAX_WIDTH, USUAL_DIGITS } from '../sizes.js';
+import { GRID_COLUMN, GRID_ROW, digitsToPixels, pointsToPixels, widthToPixels } from '../units.js';
 import type { SheetPart, SheetReading } from './sheet.js';
 import { type XmlAttributes, boolAttr, children, indexAttr, numberAttr } from './xml.js';
 
@@ -20,13 +20,15 @@ interface Sizes {
   heights: Map<number, number>;
   /** The rows the file names, where it hides all others */
   named: Set<number> | null;
+  /** The digits Excel makes columns wide for, in a sheet that doesn't say how wide they are */
+  digits: number | null;
 }
 
 const sizesOf = new WeakMap<SheetReading, Sizes>();
 
 function sizesFor(sheet: SheetReading): Sizes {
   let sizes = sizesOf.get(sheet);
-  if (!sizes) sizesOf.set(sheet, (sizes = { cols: [], heights: new Map(), named: null }));
+  if (!sizes) sizesOf.set(sheet, (sizes = { cols: [], heights: new Map(), named: null, digits: USUAL_DIGITS }));
   return sizes;
 }
 
@@ -87,10 +89,13 @@ export const SIZES: SheetPart = {
   read(node, sheet) {
     const sizes = sizesFor(sheet);
     if (node.name === 'sheetFormatPr') {
-      const { defaultColWidth, defaultRowHeight, customHeight, zeroHeight } = node.attrs;
+      const { baseColWidth, defaultColWidth, defaultRowHeight, customHeight, zeroHeight } = node.attrs;
       const width = numberAttr(defaultColWidth);
       const height = numberAttr(defaultRowHeight);
-      if (width !== undefined && width > 0 && !isDefault(width)) sheet.out.defaultColWidth = size(widthToPixels(width));
+      if (width !== undefined && width > 0) {
+        sizes.digits = null;
+        if (!isDefault(width)) sheet.out.defaultColWidth = size(widthToPixels(width));
+      } else sizes.digits = Math.min(indexAttr(baseColWidth) ?? USUAL_DIGITS, MAX_WIDTH);
       if (boolAttr(customHeight) && height !== undefined && height > 0) sheet.out.defaultRowHeight = size(pointsToPixels(height));
       if (boolAttr(zeroHeight)) sizes.named = new Set();
       return;
@@ -120,6 +125,7 @@ export const SIZES: SheetPart = {
   finish(sheet) {
     const { rows, cols } = sheet.size();
     const sizes = sizesFor(sheet);
+    if (sizes.digits !== null) sheet.out.defaultColWidth = digitsToPixels(sizes.digits);
     readColumns(sheet, sizes.cols, cols);
     readRows(sheet, sizes, rows);
   },

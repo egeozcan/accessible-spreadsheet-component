@@ -272,7 +272,7 @@ export const CONDITIONAL: SheetPart = {
     const onSheet = new Map<readonly SelectionRange[], { inside: SelectionRange[]; first: SelectionRange['start'] }>();
     const placed = (ranges: readonly SelectionRange[]) => {
       let place = onSheet.get(ranges);
-      if (!place) onSheet.set(ranges, (place = { inside: ranges.flatMap((range) => sheet.clip(range) ?? []), first: firstCell(ranges) }));
+      if (!place) onSheet.set(ranges, (place = { inside: ranges.flatMap((range) => sheet.clip(range) ?? []), first: ranges.length > 0 ? firstCell(ranges) : { row: 0, col: 0 } }));
       return place;
     };
     for (const rule of [...rules].sort((a, b) => a.priority - b.priority)) {

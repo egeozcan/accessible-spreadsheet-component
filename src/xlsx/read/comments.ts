@@ -8,7 +8,7 @@ import type { CellCoord, SheetComment } from '../../types.js';
 import { COMMENTS, MAX_COMMENT_LENGTH, isCommentTime } from '../../comments/comment.js';
 import { isRecord } from '../../objects/collection.js';
 import { isObjectId } from '../../objects/kind.js';
-import { NO_AUTHOR, THREAD_AUTHOR } from '../comments.js';
+import { THREAD_AUTHOR } from '../comments.js';
 import type { CommentMemo } from '../memo.js';
 import { type BookReading, type SheetPart, type SheetReading, parseCell } from './sheet.js';
 import { type XmlNode, boolAttr, child, children, decodeXString, indexAttr, parseXml } from './xml.js';
@@ -27,10 +27,10 @@ function readTime(text: string | undefined): string | null {
   return isCommentTime(time) ? time : null;
 }
 
-const authorOf = (name: string | undefined, id?: string): SheetComment['author'] => {
+const authorOf = ({ noAuthor }: BookReading, name: string | undefined, id?: string): SheetComment['author'] => {
   const known = decodeXString(name ?? '').slice(0, MAX_AUTHOR);
   const own = decodeXString(id ?? '').slice(0, MAX_AUTHOR);
-  return { ...(own !== '' && own !== known ? { id: own } : {}), name: known.trim() === '' ? NO_AUTHOR : known };
+  return { ...(own !== '' && own !== known ? { id: own } : {}), name: known.trim() === '' ? noAuthor : known };
 };
 
 interface BookComments {
@@ -41,11 +41,12 @@ interface BookComments {
 
 const ofBook = new WeakMap<BookReading, Promise<BookComments>>();
 
-async function readBookComments({ pkg, relations }: BookReading): Promise<BookComments> {
+async function readBookComments(book: BookReading): Promise<BookComments> {
+  const { pkg, relations } = book;
   const target = relations.find((r) => r.type === 'person' && !r.external)?.target;
   const peopleXml = target === undefined ? null : await pkg.text(target);
   const people = new Map<string, SheetComment['author']>();
-  if (peopleXml !== null) for (const { attrs } of children(parseXml(peopleXml), 'person')) people.set(attrs.id ?? '', authorOf(attrs.displayName, attrs.userId));
+  if (peopleXml !== null) for (const { attrs } of children(parseXml(peopleXml), 'person')) people.set(attrs.id ?? '', authorOf(book, attrs.displayName, attrs.userId));
   let saved = NO_TIME;
   const properties = (await pkg.relations('')).find((r) => r.type === 'core-properties' && !r.external)?.target;
   if (properties !== undefined) {
@@ -100,7 +101,7 @@ function readThreads(root: XmlNode, sheet: SheetReading, { people, saved }: Book
     const comment = into.add(
       cell,
       {
-        author: people.get(personId ?? '') ?? { name: NO_AUTHOR },
+        author: people.get(personId ?? '') ?? { name: sheet.book.noAuthor },
         text: decodeXString(child(node, 'text')?.text ?? ''),
         at: readTime(dT) ?? saved,
         ...(first ? { parent: first.id } : boolAttr(done) ? { resolved: true as const } : {}),
@@ -121,13 +122,13 @@ function readNoteText(node: XmlNode | undefined): { text: string; rich: boolean 
 }
 
 function readNotes(root: XmlNode, sheet: SheetReading, { saved }: BookComments, threaded: boolean, into: Collected): number {
-  const authors = children(child(root, 'authors'), 'author').map(({ text }) => ({ thread: text.startsWith(THREAD_AUTHOR), author: authorOf(text) }));
+  const authors = children(child(root, 'authors'), 'author').map(({ text }) => ({ thread: text.startsWith(THREAD_AUTHOR), author: authorOf(sheet.book, text) }));
   let notes = 0;
   for (const node of children(child(root, 'commentList'), 'comment')) {
     const by = authors[indexAttr(node.attrs.authorId) ?? -1];
     if (by?.thread && threaded) continue;
     const { text, rich } = readNoteText(child(node, 'text'));
-    const comment = into.add(parseCell(node.attrs.ref), { author: !by || by.thread ? authorOf('') : by.author, text, at: saved });
+    const comment = into.add(parseCell(node.attrs.ref), { author: !by || by.thread ? { name: sheet.book.noAuthor } : by.author, text, at: saved });
     if (!comment) continue;
     notes++;
     sheet.add('notes', comment.cell);

@@ -143,6 +143,24 @@ describe('cells', () => {
       expect([sheet.filter, sheet.hiddenRows]).toEqual([{ range: { start: { row: 0, col: 0 }, end: { row: 2, col: 0 } }, columns: [{ col: 0, values: ['1/5/2026'] }] }, undefined]);
       expect(said.filter((s) => s.startsWith('date'))).toEqual(expect.arrayContaining(['date-formulas A2 C2']));
     });
+
+    it('axes of days move too, and names with days are pointed out', async () => {
+      const axis = (kind: string, id: number, other: number, scaling: string, code: string) => `<c:${kind}><c:axId val="${id}"/><c:scaling>${scaling}</c:scaling><c:numFmt formatCode="${code}" sourceLinked="0"/><c:crossAx val="${other}"/></c:${kind}>`;
+      const limits = '<c:max val="44600"/><c:min val="44500"/>';
+      const series = '<c:ser><c:idx val="0"/><c:xVal><c:numRef><c:f>Sheet1!$A$1:$A$2</c:f></c:numRef></c:xVal><c:yVal><c:numRef><c:f>Sheet1!$B$1:$B$2</c:f></c:numRef></c:yVal></c:ser>';
+      const chart = `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:scatterChart>${series}<c:axId val="1"/><c:axId val="2"/></c:scatterChart>${axis('valAx', 1, 2, limits, 'd/m/yyyy')}${axis('valAx', 2, 1, limits, '0')}</c:plotArea></c:chart></c:chartSpace>`;
+      const drawing = '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:oneCellAnchor><xdr:from><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="4572000" cy="2743200"/><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="C"/></xdr:nvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame></xdr:oneCellAnchor></xdr:wsDr>';
+      const { sheet, report } = await read({
+        before,
+        styles,
+        sheets: ['<sheetData><row r="1"><c r="A1" s="1"><v>44510</v></c><c r="B1"><v>1</v></c></row><row r="2"><c r="A2" s="1"><v>44520</v></c><c r="B2"><v>2</v></c></row></sheetData><drawing r:id="rId1"/>'],
+        workbook: '<definedNames><definedName name="Rate">0.25</definedName><definedName name="Start">44500</definedName></definedNames>',
+        related: [['drawing', 'xl/drawings/drawing1.xml', drawing]],
+        parts: { 'xl/drawings/_rels/drawing1.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="/xl/charts/chart1.xml"/></Relationships>', 'xl/charts/chart1.xml': chart },
+      });
+      expect(sheet.charts![0].axes).toMatchObject({ category: { min: 45962, max: 46062 }, value: { min: 44500, max: 44600 } });
+      expect(report.find((e) => e.code === 'date-formulas')).toMatchObject({ count: 1 });
+    });
   });
 
   it('says which days before March 1900 are shown a day early', async () => {
@@ -257,6 +275,10 @@ describe('conditional formats', () => {
     const { sheet, said } = await read({ styles: dxfs, sheets: [`<sheetData/>${xml}${after}`] });
     return { rules: sheet.conditionalFormats ?? [], said };
   };
+
+  it('without a range are left out', async () => {
+    expect(await rules('<conditionalFormatting sqref=""><cfRule type="expression" priority="1"><formula>A1</formula></cfRule></conditionalFormatting><conditionalFormatting><cfRule type="blanks" priority="2"/></conditionalFormatting>')).toEqual({ rules: [], said: ['conditional-formats'] });
+  });
 
   it('keeps the order of the priorities, not of the file', async () => {
     const { rules: list } = await rules(

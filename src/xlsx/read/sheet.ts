@@ -31,6 +31,8 @@ export interface BookReading {
   readonly dynamic: ReadonlySet<number>;
   /** What to put where a formula uses functions there are none of */
   readonly unknownFunctions: 'keep' | 'values';
+  /** Who wrote a note that has no author, in the reader's language */
+  readonly noAuthor: string;
   /** What the workbook itself is related to: caches of slicers, the people who wrote comments */
   readonly relations: readonly Relation[];
   /** Names of the tables read so far, folded */

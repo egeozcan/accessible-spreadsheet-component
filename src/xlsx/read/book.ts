@@ -35,6 +35,8 @@ export interface ReadSettings {
   /** Names of functions of the host */
   functions: Iterable<string>;
   hiddenSheets: 'include' | 'skip';
+  /** What to call who wrote a note that doesn't say */
+  noAuthor: string;
 }
 
 const ZIP_LIMITS: ZipLimits = { entries: 10_000, unpackedBytes: 256 * 1024 * 1024, ratio: 500 };
@@ -116,6 +118,7 @@ class BookReader {
       date1904: boolAttr(child(root, 'workbookPr')?.attrs.date1904),
       dynamic: dynamicMetadata(await optional('sheetMetadata')),
       unknownFunctions: this._settings.unknownFunctions,
+      noAuthor: this._settings.noAuthor,
       relations,
       tableNames: new Set(),
       tableIds: Array.isArray(memo?.tables) ? memo.tables : [],

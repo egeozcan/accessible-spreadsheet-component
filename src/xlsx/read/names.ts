@@ -149,6 +149,8 @@ export class BookNames implements ReadNames {
     if (found && this._user) found.users.push(this._user);
     if (found) return !this._user && found.read.formula === null;
     const key = foldCase(name);
+    // Here every name is the whole workbook's: one of another sheet, or a new one, would be taken for it
+    if (sheet !== null && this._here.has(key)) return true;
     const index = sheet === null ? undefined : this._sheets.get(foldCase(sheet))?.index;
     return this._left.has(key) || (index !== undefined && this._left.has(`${index}!${key}`)) || (this._goneTables.has(key) && !this._tables.has(key));
   };

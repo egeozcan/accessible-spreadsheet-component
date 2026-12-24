@@ -139,9 +139,12 @@ export interface XlsxErrorStrings {
 export interface XlsxStrings {
   report: XlsxReportStrings;
   error: XlsxErrorStrings;
+  /** The author of a comment made from a note that has none, as the message about notes says */
+  noAuthor: Message;
 }
 
 export const xlsxEn: XlsxStrings = {
+  noAuthor: 'Unknown',
   report: {
     'number-formats': { one: '{count} cell has a number format that is shown as the nearest one there is: {names}', other: '{count} cells have number formats that are shown as the nearest one there is: {names}' },
     borders: { one: 'The borders of {count} cell were simplified: diagonal lines are left out, and some lines have the nearest style there is', other: 'The borders of {count} cells were simplified: diagonal lines are left out, and some lines have the nearest style there is' },
@@ -237,6 +240,7 @@ export const xlsxEn: XlsxStrings = {
 };
 
 export const xlsxTr: XlsxStrings = {
+  noAuthor: 'Bilinmiyor',
   report: {
     'number-formats': '{count} hücrenin sayı biçimi, bulunan en yakın biçimle gösteriliyor: {names}',
     borders: '{count} hücrenin kenarlıkları basitleştirildi: çapraz çizgiler alınmadı, bazı çizgiler en yakın stille gösteriliyor',
@@ -251,7 +255,7 @@ export const xlsxTr: XlsxStrings = {
     hyperlinks: '{count} bağlantı alınmadı; metinleri korundu',
     comments: '{count} açıklama veya not alınmadı',
     'comment-details': '{count} açıklama basitleştirildi: metin biçimleri, bahsetmeler ve değişiklik zamanları alınmadı, ve bir hücrede tek yazışma var',
-    notes: '{count} not açıklamaya dönüştü. Notların kendi zamanı olmadığından dosyanın son kaydedildiği zamanı taşıyorlar; yazarı olmayanlarda “Unknown” yazar',
+    notes: '{count} not açıklamaya dönüştü. Notların kendi zamanı olmadığından dosyanın son kaydedildiği zamanı taşıyorlar; yazarı olmayanlarda “Bilinmiyor” yazar',
     merges: '{count} birleştirilmiş hücre, başka biriyle veya bir tabloyla çakıştığı ya da sayısı çok fazla olduğu için ayrıldı',
     validations: '{count} veri doğrulama kuralı alınmadı',
     'validation-details': '{count} veri doğrulama kuralı basitleştirildi: iletileri, listesi, ne kadar katı olduğu veya başka bir kuralın da kapsadığı hücreler',

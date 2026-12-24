@@ -119,8 +119,10 @@ export async function readXlsx(input: ArrayBuffer | Uint8Array | BlobLike, optio
     const data = 'arrayBuffer' in input ? await input.arrayBuffer() : input;
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     const report = new Report();
+    const l10n = resolveLocalization(locale);
+    const noAuthor = l10n.t(xlsxStrings(l10n).noAuthor);
     const { readBook } = await import('./xlsx/read/book.js');
-    const { workbook, activeSheet } = await readBook(bytes, { limits, unknownFunctions, functions, hiddenSheets }, report, pace);
+    const { workbook, activeSheet } = await readBook(bytes, { limits, unknownFunctions, functions, hiddenSheets, noAuthor }, report, pace);
     return { workbook, activeSheet, report: report.entries(locale) };
   }, unreadable);
 }

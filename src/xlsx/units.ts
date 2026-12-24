@@ -12,6 +12,11 @@ export function widthToPixels(width: number): number {
   return Math.round(width * DIGIT);
 }
 
+/** A column for so many digits: with room at its sides, in steps of 8 px, as Excel makes them. */
+export function digitsToPixels(digits: number): number {
+  return Math.ceil((digits * DIGIT + 5) / 8) * 8;
+}
+
 export function pixelsToWidth(px: number): number {
   return Math.round((Math.max(1, Math.round(px)) / DIGIT) * 1e6) / 1e6;
 }
