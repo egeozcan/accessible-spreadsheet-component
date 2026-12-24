@@ -2348,7 +2348,8 @@ What was not checked for this release:
 - Excel files were not opened in Excel. The files the converter writes were read by openpyxl, and opened, computed and saved again by LibreOffice, whose file was read back. What Excel makes of them is untested, and so is reading files with everything a real Excel puts into them. The same goes for pasting between the grid and Excel, which follows the HTML Excel is known to write.
 - Number format codes follow Microsoft's description and what is known of Excel's behavior; the expected results of the tests were not computed by Excel.
 - No screen reader was run. The accessibility tree, names, announcements and axe's rules are tested in Chromium; NVDA, JAWS and VoiceOver were not tried with what is new.
-- The end-to-end tests run in Chromium only. Firefox and Safari were not tried.
+- The end-to-end tests run in Chromium only, with forced colors emulated. Firefox, Safari, contrast themes of Windows and real touch devices were not tried.
+- The Turkish texts were not read by a native speaker.
 
 What works differently from Excel, or isn't there:
 
@@ -2358,6 +2359,7 @@ What works differently from Excel, or isn't there:
 - Goal seek changes one cell; there is no Solver and no iterative calculation.
 - Merged cells can be sorted only when every row is merged alike, and tables can't have them (nor in Excel). Rows don't grow for text merged over several of them, as in Excel.
 - A slicer filters one table or pivot table, not several at once, and there are no timelines.
+- Right-to-left layout is not supported.
 - Touch keyboards have no way to start a new line in a cell.
 - Pivot tables, timelines and other parts of an Excel file that are not carried over are listed under [Excel files](#excel-files).
 
