@@ -123,6 +123,30 @@ describe('entering values', () => {
     expect(raw(el, '0:0')).toBe('5');
   });
 
+  it('goes back to the formula bar when rows of a co-editor move the cell a question is about, to the grid when its row goes', async () => {
+    el.addValidation(whole({ style: 'warning' }));
+    const rows = (kind: 'insert' | 'delete', index: number) =>
+      el.applyRemote({ id: `other:${++remote}`, sequenced: true, source: 'user', applied: true, ops: [{ type: 'structure', sheet: el.getSheetId('Sheet1'), axis: 'row', kind, index, count: 1 }] });
+    const bar = q('y11n-formula-bar')!;
+    const field = bar.shadowRoot!.querySelector<HTMLTextAreaElement>('.formula-input')!;
+    const ask = async () => {
+      field.focus();
+      field.value = '99';
+      field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true, cancelable: true }));
+      await openDialog(el, 'y11n-input-warning');
+    };
+    await go(el, 1, 0);
+    await ask();
+    rows('insert', 0);
+    await settle();
+    expect([q('y11n-input-warning'), active(), field.value, el.shadowRoot!.activeElement]).toEqual([null, { row: 2, col: 0 }, '99', bar]);
+    await ask();
+    rows('delete', 2);
+    await settle();
+    expect([q('y11n-input-warning'), field.value, el.shadowRoot!.activeElement]).toEqual([null, '', cellEl(el, '2:0')]);
+  });
+
   it('keeps a value of a rule that warns when the focus goes elsewhere, and says so', async () => {
     el.addValidation(whole({ style: 'warning' }));
     await go(el, 0, 0);

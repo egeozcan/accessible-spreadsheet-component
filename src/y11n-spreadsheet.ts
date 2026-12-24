@@ -2909,7 +2909,9 @@ export class Y11nSpreadsheet extends LitElement {
       return;
     }
     this._endRefPick?.();
+    const asked = this._validation.asking;
     this._validation.stopAsking();
+    if (asked && !this._isEditing) void this.updateComplete.then(() => (typing ? this._formulaBar?.focusFormula() : this._focusActiveCell()));
     if (!typing) {
       if (this._isEditing) this._cancelEditByRemote(ended);
       else this._formulaBar?.resetDraft();
