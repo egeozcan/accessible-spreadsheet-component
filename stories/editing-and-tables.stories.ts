@@ -1,6 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/web-components-vite';
 import { example } from './support/example.js';
 import validation from './examples/validation.js';
+import dataValidation from './examples/data-validation.js';
+import comments from './examples/comments.js';
+import severalFilters from './examples/several-filters.js';
 import findAndFill from './examples/find-and-fill.js';
 import sorting from './examples/sorting.js';
 import filter from './examples/filter.js';
@@ -12,7 +15,7 @@ const meta: Meta = {
   parameters: {
     docs: {
       description: {
-        component: `Controlling what users can enter, and the tools they get for working with a table of data: find, fill, sort and filter. Most of this needs no code at all; the examples show the properties, methods and events that let your application take part.`,
+        component: `Controlling what users can enter, and the tools they get for working with a table of data: comments, find, fill, sort and filter. Most of this needs no code at all; the examples show the properties, methods and events that let your application take part.`,
       },
     },
   },
@@ -26,10 +29,22 @@ export const Validation: StoryObj = {
   parameters: example('validation', { height: 320 }),
 };
 
+export const DataValidation: StoryObj = {
+  name: 'Data validation',
+  render: dataValidation,
+  parameters: example('data-validation'),
+};
+
 export const ProtectedSheet: StoryObj = {
   name: 'Protected sheet',
   render: protectedSheet,
   parameters: example('protected-sheet', { height: 360 }),
+};
+
+export const Comments: StoryObj = {
+  name: 'Comments',
+  render: comments,
+  parameters: example('comments', { height: 360 }),
 };
 
 export const FindAndFill: StoryObj = {
@@ -48,4 +63,10 @@ export const Filter: StoryObj = {
   name: 'Filter',
   render: filter,
   parameters: example('filter'),
+};
+
+export const SeveralFilters: StoryObj = {
+  name: 'Several filters',
+  render: severalFilters,
+  parameters: example('several-filters'),
 };

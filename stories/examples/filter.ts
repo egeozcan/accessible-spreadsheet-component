@@ -9,7 +9,7 @@
  * Try it: press Alt+Down on a header cell (or click its button) to open the
  * filter menu. The toolbar's Filter button (Ctrl+Shift+L) removes the filter
  * and Undo (Ctrl+Z) brings it back. Change a team and press Reapply filter.
- * Arrow keys, copy, paste, fill and Delete all skip the hidden rows.
+ * Arrow keys, copy, paste, fill and Delete all skip the rows a filter hides.
  */
 import 'y11n-spreadsheet';
 import { gridFromRows } from './grid-from-rows.js';

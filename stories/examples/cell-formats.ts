@@ -5,11 +5,13 @@
  * Share column holds fractions such as 0.5.
  *
  * Formats set in the data are there from the start. To change them later,
- * use `setCellFormat()` and `setRangeFormat()` (see "Format API").
+ * use `setCellFormat()` and `setRangeFormat()` (see "Format API"). For what
+ * these types can't say there are number format codes (see "Number formats").
  *
  * Try it: select some cells and use the toolbar, or press Ctrl+B, Ctrl+I or
  * Ctrl+U, Ctrl+Shift+4 for currency and Ctrl+Shift+5 for percent. The
- * toolbar shows the format of the cells you select.
+ * toolbar shows the format of the cells you select, and Ctrl+1 opens a dialog
+ * with all of it.
  */
 import 'y11n-spreadsheet';
 import { cellKey } from 'y11n-spreadsheet';
