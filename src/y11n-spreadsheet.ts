@@ -133,7 +133,7 @@ import { engineChartCells } from './engine/chart-cells.js';
 import { foldCase } from './engine/values.js';
 import { freeSheetName, nextSheetName, validateSheetName } from './utils/sheet-names.js';
 import { randomUuid } from './utils/ids.js';
-import { cloneCell, hasContent, sheetSizeFor, sortedCell, storedCell, writtenFormat } from './utils/cells.js';
+import { cloneCell, hasContent, sheetSizeFor, storedCell, writtenFormat } from './utils/cells.js';
 import { ClipboardManager, computedLiteral } from './controllers/clipboard-manager.js';
 import {
   ConditionalFormatEvaluator,
@@ -217,6 +217,7 @@ import { type CellMenu, type CellMenuCommands, buildCellMenu, cellMenuLabel, one
 import { type CommentOptions, CommentsExtension } from './grid/extensions/comments.js';
 import { FormatCommands, type FormatHost, customCodes } from './grid/format-commands.js';
 import { type CellFormatHost, FormatExtension } from './grid/extensions/format.js';
+import { incomingCells, remapSelection, sortCells, structureCells } from './grid/moved-cells.js';
 import { SHORTCUTS, shortcutOf, shortcutsAttribute } from './grid/shortcuts.js';
 import { CellProbe } from './controllers/cell-probe.js';
 import { type FitSheet, RowFitter } from './controllers/row-fitter.js';
@@ -2372,7 +2373,7 @@ export class Y11nSpreadsheet extends LitElement {
       return;
     }
     this._syncPendingData();
-    const { data: next, changedKeys } = this._incomingCells(state.data, data);
+    const { data: next, changedKeys } = incomingCells(state.data, data);
     const full = state.data.size === 0;
     state.data = next;
     const { rows, cols } = sheetSizeFor(next, state, size);
@@ -2791,7 +2792,7 @@ export class Y11nSpreadsheet extends LitElement {
           operation: 'sort',
           sort: {
             detail: { range: { start: { ...spec.range.start }, end: { ...spec.range.end } }, keys: spec.keys.map((k) => ({ ...k })), hasHeader: spec.hasHeader },
-            cells: this._computeSortCells(order, targets, spec.range.start.col, spec.range.end.col, state),
+            cells: sortCells(order, targets, spec.range.start.col, spec.range.end.col, this._sheetCells(state)),
             targets: [...targets],
             order: [...order],
           },
@@ -3067,7 +3068,7 @@ export class Y11nSpreadsheet extends LitElement {
         }
         const sort: SortBatch = {
           detail: { range, keys: op.keys, hasHeader: op.hasHeader },
-          cells: this._computeSortCells(op.order, op.targets, range.start.col, range.end.col, state),
+          cells: sortCells(op.order, op.targets, range.start.col, range.end.col, this._sheetCells(state)),
           targets: op.targets,
           order: op.order,
         };
@@ -6475,7 +6476,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _syncData(): void {
     const oldData = this._internalData;
-    const { data: newData, changedKeys } = this._incomingCells(oldData, this.data);
+    const { data: newData, changedKeys } = incomingCells(oldData, this.data);
 
     this._internalData = newData;
     this._lastSyncedDataRef = this.data;
@@ -6513,60 +6514,6 @@ export class Y11nSpreadsheet extends LitElement {
       this._formulaEngine.setData(this._internalData);
       this._recalcAll();
     }
-  }
-
-  /**
-   * A sheet's cells replaced by a host's: copies of the stored part of each,
-   * unchanged ones keeping what was computed for them, and the keys that
-   * changed (added, removed, or with another value or format).
-   */
-  private _incomingCells(oldData: GridData, incoming: GridData): { data: GridData; changedKeys: string[] } {
-    // Clone each cell so internal mutations (recalc, number formatting) never
-    // leak into the caller's objects, and caller mutations never leak in.
-    const newData: GridData = new Map();
-    for (const [key, cell] of incoming) {
-      // Spilled values are recomputed, never imported
-      const stored = storedCell(cell);
-      if (stored) newData.set(key, cloneCell(stored));
-    }
-
-    // Diff old vs new to collect changed keys for future targeted recalc
-    const changedKeys: string[] = [];
-
-    // Keys in new data that are different or absent in old data
-    for (const [key, cell] of newData) {
-      const oldCell = oldData.get(key);
-      if (
-        !oldCell ||
-        oldCell.rawValue !== cell.rawValue ||
-        !formatsEqual(oldCell.format, cell.format)
-      ) {
-        changedKeys.push(key);
-        // What the caller's copy says it spills or holds is recomputed
-        delete cell.spill;
-        delete cell.array;
-        delete cell.spilledFrom;
-      } else {
-        // Unchanged cells keep their computed values; the caller's copy may
-        // carry a placeholder displayValue (e.g. '' for formulas).
-        cell.displayValue = oldCell.displayValue;
-        cell.type = oldCell.type;
-        if (oldCell.spill) cell.spill = oldCell.spill;
-        else delete cell.spill;
-        if (oldCell.array) cell.array = oldCell.array;
-        else delete cell.array;
-        // A formatted cell that shows a spilled value still does
-        if (oldCell.spilledFrom !== undefined && cell.rawValue === '') cell.spilledFrom = oldCell.spilledFrom;
-      }
-    }
-
-    // Keys in old data that are absent in new data (deleted)
-    for (const key of oldData.keys()) {
-      if (!newData.has(key)) {
-        changedKeys.push(key);
-      }
-    }
-    return { data: newData, changedKeys };
   }
 
   /**
@@ -7700,11 +7647,11 @@ export class Y11nSpreadsheet extends LitElement {
     const batch: CommandBatch = {
       deltas: [],
       selectionBefore,
-      selectionAfter: this._remapSelection(selectionBefore, rowsBefore, colsBefore, rowsAfter, colsAfter),
+      selectionAfter: remapSelection(selectionBefore, rowsBefore, colsBefore, rowsAfter, colsAfter),
       operation: STRUCTURE_OPERATIONS[`${kind}:${axis}`],
       structure: {
         change,
-        cells: this._computeStructureCells(change, state),
+        cells: structureCells(change, this._sheetCells(state), state.name),
         rowsBefore,
         colsBefore,
         rowsAfter,
@@ -7750,84 +7697,6 @@ export class Y11nSpreadsheet extends LitElement {
       if (p >= change.index && p < change.index + change.count) return true;
     }
     return false;
-  }
-
-  /** Before/after state of every cell a row/column insertion or deletion changes. */
-  private _computeStructureCells(change: StructureChange, state: SheetState): StructureCellDelta[] {
-    const { axis, kind, index, count } = change;
-    const data = this._sheetCells(state);
-    const next: GridData = new Map();
-    for (const [key, shown] of data) {
-      // Spilled values don't move: their formula does, and spills again
-      const cell = storedCell(shown);
-      if (!cell) continue;
-      const { row, col } = parseKey(key);
-      const p = axis === 'row' ? row : col;
-      let moved = p;
-      if (kind === 'insert') {
-        if (p >= index) moved = p + count;
-      } else if (p >= index + count) {
-        moved = p - count;
-      } else if (p >= index) {
-        continue; // deleted
-      }
-      const copy = cloneCell(cell);
-      copy.rawValue = adjustFormulaForStructureChange(cell.rawValue, change, { formulaSheet: state.name });
-      next.set(axis === 'row' ? cellKey(moved, col) : cellKey(row, moved), copy);
-    }
-
-    const cells: StructureCellDelta[] = [];
-    for (const id of new Set([...data.keys(), ...next.keys()])) {
-      const before = storedCell(data.get(id));
-      const after = next.get(id);
-      if (!before && !after) continue;
-      // What a deletion destroys is recorded also where what moves there is equal: undo has to put it back
-      const { row, col } = parseKey(id);
-      const destroyed = kind === 'delete' && shiftIndex(axis === 'row' ? row : col, change) === null;
-      if (
-        !destroyed &&
-        before &&
-        after &&
-        before.rawValue === after.rawValue &&
-        formatsEqual(before.format, after.format) &&
-        !!before.readOnly === !!after.readOnly &&
-        before.unlocked === after.unlocked
-      ) {
-        continue;
-      }
-      cells.push({ id, before: before && cloneCell(before), after });
-    }
-    return cells;
-  }
-
-  /**
-   * Selection after a structure change: the same cells by position, clamped
-   * to the new size. A selection of whole rows (or columns) stays whole.
-   */
-  private _remapSelection(
-    snapshot: SelectionSnapshot,
-    rowsBefore: number,
-    colsBefore: number,
-    rowsAfter: number,
-    colsAfter: number
-  ): SelectionSnapshot {
-    const minCol = Math.min(snapshot.anchor.col, snapshot.head.col);
-    const maxCol = Math.max(snapshot.anchor.col, snapshot.head.col);
-    const minRow = Math.min(snapshot.anchor.row, snapshot.head.row);
-    const maxRow = Math.max(snapshot.anchor.row, snapshot.head.row);
-    const fullWidth = minCol === 0 && maxCol === colsBefore - 1;
-    const fullHeight = minRow === 0 && maxRow === rowsBefore - 1;
-    const remap = (c: CellCoord): CellCoord => ({
-      row: fullHeight && c.row === rowsBefore - 1 ? rowsAfter - 1 : Math.min(c.row, rowsAfter - 1),
-      col: fullWidth && c.col === colsBefore - 1 ? colsAfter - 1 : Math.min(c.col, colsAfter - 1),
-    });
-    return {
-      anchor: remap(snapshot.anchor),
-      head: remap(snapshot.head),
-      active: snapshot.active
-        ? { row: Math.min(snapshot.active.row, rowsAfter - 1), col: Math.min(snapshot.active.col, colsAfter - 1) }
-        : null,
-    };
   }
 
   private _applyStructureBatch(
@@ -8076,7 +7945,7 @@ export class Y11nSpreadsheet extends LitElement {
       const detail = { range: { start: { ...range.start }, end: { ...range.end } }, keys: spec.keys.map((k) => ({ ...k })), hasHeader };
       return this._propose({ kind: 'sort', sheet: this._activeSheetId, spec: detail, targets, order });
     }
-    const cells = this._computeSortCells(order, targets, range.start.col, range.end.col, this._activeState);
+    const cells = sortCells(order, targets, range.start.col, range.end.col, this._sheetCells(this._activeState));
     const selection = this._snapshotSelection();
     const batch: CommandBatch = {
       deltas: [],
@@ -8147,48 +8016,6 @@ export class Y11nSpreadsheet extends LitElement {
   /** The number behind a number cell, whose display may be formatted. */
   private _sortNumber(key: string, cell: CellData, sheet?: string): number {
     return numberFormatOf(this._formulaEngine, key, cell, sheet) ? plainNumber(this._formulaEngine, key, cell, sheet) : Number(cell.displayValue);
-  }
-
-  /** Before/after state of every cell in columns `c0..c1` that the sort changes. */
-  private _computeSortCells(
-    order: number[],
-    targets: number[],
-    c0: number,
-    c1: number,
-    state: SheetState
-  ): StructureCellDelta[] {
-    const data = this._sheetCells(state);
-    const cells: StructureCellDelta[] = [];
-    order.forEach((src, i) => {
-      const target = targets[i];
-      if (src === target) return;
-      for (let c = c0; c <= c1; c++) {
-        const id = cellKey(target, c);
-        const before = storedCell(data.get(id));
-        const source = storedCell(data.get(cellKey(src, c)));
-        let moved: CellData | undefined;
-        if (source) {
-          moved = cloneCell(source);
-          moved.rawValue = shiftFormula(source.rawValue, target - src, 0);
-        }
-        // Borders belong to the place, not to what is in it
-        let after = sortedCell<CellData>(moved, before, () => ({ rawValue: '', displayValue: '', type: 'text' }));
-        if (after && after.rawValue === '' && !keepsEmptyCell(after)) after = undefined;
-        if (
-          before &&
-          after &&
-          before.rawValue === after.rawValue &&
-          formatsEqual(before.format, after.format) &&
-          !!before.readOnly === !!after.readOnly &&
-          before.unlocked === after.unlocked
-        ) {
-          continue;
-        }
-        if (!before && !after) continue;
-        cells.push({ id, before: before && cloneCell(before), after });
-      }
-    });
-    return cells;
   }
 
   private _applySortBatch(
@@ -9301,7 +9128,7 @@ export class Y11nSpreadsheet extends LitElement {
         operation: 'sort',
         sort: {
           detail: { range: { start: { ...start }, end: { ...end } }, keys: detail.keys.map((k) => ({ ...k })), hasHeader: detail.hasHeader },
-          cells: this._computeSortCells(rows, targets, start.col, end.col, state),
+          cells: sortCells(rows, targets, start.col, end.col, this._sheetCells(state)),
           targets: [...targets],
           order: rows,
         },
