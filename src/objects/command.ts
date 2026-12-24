@@ -11,6 +11,7 @@ import type {
   SelectionRange,
   SheetChart,
   SheetPivot,
+  SheetScenario,
   SheetSparkline,
   SheetTable,
 } from '../types.js';
@@ -23,6 +24,7 @@ export interface SheetObjects {
   readonly pivots: readonly SheetPivot[];
   readonly charts: readonly SheetChart[];
   readonly sparklines: readonly SheetSparkline[];
+  readonly scenarios: readonly SheetScenario[];
 }
 
 /** A sheet as commands and inverses read it: stored state, one thing at a time. */

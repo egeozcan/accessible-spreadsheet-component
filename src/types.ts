@@ -562,7 +562,7 @@ export interface BeforePivotChangeDetail {
  * `getSparklines()`.
  */
 export interface ObjectsChangeDetail {
-  list: 'tables' | 'pivots' | 'charts' | 'sparklines';
+  list: 'tables' | 'pivots' | 'charts' | 'sparklines' | 'scenarios';
   /** Name of the sheet they are on */
   sheet: string;
   source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
@@ -850,7 +850,7 @@ export interface SheetScenario {
 }
 
 /** The sheet objects one writer replaces as a whole, last writer wins (`setObject`). */
-export type SharedObjectKind = 'pivots' | 'charts' | 'sparklines';
+export type SharedObjectKind = 'pivots' | 'charts' | 'sparklines' | 'scenarios';
 
 /** What the conditional-format rules give one cell, from `getConditionalFormatResult()`. */
 export interface ConditionalFormatResult {
