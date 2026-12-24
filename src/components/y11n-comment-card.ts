@@ -1,6 +1,7 @@
 import { css, html, nothing } from 'lit';
 import type { PropertyValues, TemplateResult } from 'lit';
 import { property, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import type { SheetComment } from '../types.js';
 import { type CommentThread, MAX_COMMENT_LENGTH } from '../comments/comment.js';
 import { type CommentAuthor, commentTime, excerpt, isOwn } from '../comments/words.js';
@@ -48,6 +49,8 @@ export class Y11nCommentCard extends ModalDialog {
   private _shown = '';
   /** What gets the focus once a removed comment is gone: its id, and the next one's */
   private _removed: { id: string; next: string | null } | null = null;
+  /** What had the focus before a render: a co-editor can delete the comment it is in */
+  private _held: HTMLElement | null = null;
 
   static styles = [
     ModalDialog.styles,
@@ -136,6 +139,8 @@ export class Y11nCommentCard extends ModalDialog {
 
   protected willUpdate(changed: PropertyValues): void {
     super.willUpdate(changed);
+    if (changed.has('status') && this.status) this._note = '';
+    this._held = changed.has('threads') ? (this.shadowRoot?.activeElement as HTMLElement | null) : null;
     if (!changed.has('threads') && !changed.has('place')) return;
     const ids = this.threads.map(({ first }) => first.id);
     const { _to: to } = this;
@@ -146,29 +151,43 @@ export class Y11nCommentCard extends ModalDialog {
       this._editing = this.readOnly ? null : (this._all.find((c) => this.drafts.has(`edit:${c.id}`) && isOwn(c, this.user))?.id ?? null);
       return;
     }
+    const now = new Set(this._all.map((c) => c.id));
+    const were = (changed.get('threads') as readonly CommentThread[] | undefined) ?? [];
+    // By someone else: what the user deletes the grid says
+    if (!this._removed && were.some(({ first, replies }) => [first, ...replies].some((c) => !now.has(c.id)))) this._note = this._t('deletedMeanwhile');
     // A thread began or went while something was typed: the text goes along
     if (to === null ? ids.length > 0 : !ids.includes(to)) {
-      const text = this.drafts.get(this._draftKey);
-      this.drafts.delete(this._draftKey);
+      const from = this._draftKey;
       this._to = ids[0] ?? null;
-      if (text !== undefined && !this.drafts.has(this._draftKey)) this.drafts.set(this._draftKey, text);
+      if (this._moveDraft(from) && this._note) this._note = this._t('goneMeanwhile');
     }
     const editing = this._editing;
-    if (editing !== null && !this._all.some((c) => c.id === editing)) {
+    if (editing !== null && !now.has(editing)) {
       this._editing = null;
-      const text = this.drafts.get(`edit:${editing}`);
-      this.drafts.delete(`edit:${editing}`);
-      if (text === undefined || this._removed?.id === editing) return;
-      this.drafts.set(this._draftKey, [this.drafts.get(this._draftKey), text].filter(Boolean).join('\n\n'));
-      this._note = this._t('goneMeanwhile');
-      void this.updateComplete.then(() => this.focusInitial());
+      if (this._removed?.id === editing) this.drafts.delete(`edit:${editing}`);
+      else if (this._moveDraft(`edit:${editing}`)) this._note = this._t('goneMeanwhile');
     }
+  }
+
+  /** What was typed for something that is gone goes to the field, after what is there. */
+  private _moveDraft(from: string): boolean {
+    const text = this.drafts.get(from);
+    this.drafts.delete(from);
+    if (text !== undefined) this.drafts.set(this._draftKey, [this.drafts.get(this._draftKey), text].filter(Boolean).join('\n\n'));
+    return text !== undefined;
   }
 
   protected updated(changed: PropertyValues): void {
     super.updated(changed);
+    const held = this._held;
+    this._held = null;
     const removed = this._removed;
-    if (!removed || this._all.some((c) => c.id === removed.id)) return;
+    if (!removed || this._all.some((c) => c.id === removed.id)) {
+      if (!held || this.shadowRoot?.activeElement === held) return;
+      if (held.isConnected) held.focus();
+      else this.focusInitial();
+      return;
+    }
     this._removed = null;
     const next = removed.next === null ? null : [...this.renderRoot.querySelectorAll<HTMLElement>('li')].find((li) => li.dataset.id === removed.next);
     if (next) next.focus();
@@ -289,8 +308,10 @@ export class Y11nCommentCard extends ModalDialog {
   }
 
   protected render(): TemplateResult {
-    let index = 0;
-    const items = this.threads.flatMap((thread) => [thread.first, ...thread.replies].map((comment) => this._comment(comment, thread, index++)));
+    const index = this._all.length;
+    const all = this.threads.flatMap((thread) => [thread.first, ...thread.replies].map((comment) => ({ comment, thread })));
+    // Keyed: the focus stays with its comment when one before it goes
+    const items = repeat(all, ({ comment }) => comment.id, ({ comment, thread }, i) => this._comment(comment, thread, i));
     const read = Array.from({ length: Math.min(index, READ_FIRST) }, (_, i) => index - Math.min(index, READ_FIRST) + i);
     return this._dialog(
       this._t(index > 0 ? 'cardTitle' : 'newTitle', { ref: this.ref }),

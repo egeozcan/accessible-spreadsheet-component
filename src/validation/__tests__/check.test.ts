@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import type { CellData, CellValue, SheetValidation } from '../../types.js';
 import { FormulaEngine } from '../../engine/formula-engine.js';
 import { engineValidationFormulas } from '../../engine/validation-cells.js';
+import { resolveLocalization } from '../../i18n/messages.js';
 import { isAllowed, listItems } from '../check.js';
+import { ruleText } from '../words.js';
 
 const engine = new FormulaEngine();
 engine.setData(
@@ -22,6 +24,14 @@ const full = (rule: Rule): SheetValidation => ({ id: 'r', ranges: [{ start: C1, 
 const ok = (rule: Rule, value: CellValue, row = 0) => isAllowed(full(rule), { row, col: 2 }, value, formulas);
 /** The values of `values` that are allowed */
 const allowed = <T extends CellValue>(rule: Rule, values: T[]) => values.filter((v) => ok(rule, v));
+
+describe('ruleText()', () => {
+  it('says what length a text should have as a sentence of its language', () => {
+    const said = (operator: SheetValidation['operator'], locale: string | null) => ruleText(full({ type: 'textLength', operator, formula1: '=5', formula2: '=10' }), C1, formulas, resolveLocalization(locale));
+    expect([said('lessThan', null), said('between', null)]).toEqual(['Enter text with a length less than 5', 'Enter text with a length between 5 and 10']);
+    expect([said('lessThan', 'tr'), said('between', 'tr')]).toEqual(['5 karakterden kısa bir metin girin', 'Uzunluğu 5 ile 10 karakter arasında olan bir metin girin']);
+  });
+});
 
 describe('isAllowed()', () => {
   it('compares numbers with every operator', () => {

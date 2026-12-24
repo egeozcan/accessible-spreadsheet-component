@@ -62,6 +62,7 @@ export interface CommentStrings {
   resolvedNow: Message;
   reopenedNow: Message;
   goneMeanwhile: Message;
+  deletedMeanwhile: Message;
   keptDraft: Message;
   /** A co-editor's, on the active cell */
   arrived: Message;
@@ -80,6 +81,7 @@ export interface CommentStrings {
   moreReplies: Message;
   position: Message;
   hidden: Message;
+  hiddenColumn: Message;
 }
 
 export const commentsEn: CommentStrings = {
@@ -139,6 +141,7 @@ export const commentsEn: CommentStrings = {
   resolvedNow: 'Thread resolved',
   reopenedNow: 'Thread open again',
   goneMeanwhile: 'The comment was deleted meanwhile. Your text is in the field below',
+  deletedMeanwhile: 'Someone deleted a comment here',
   keptDraft: 'Your unsent comment on {ref} is kept',
   arrived: '{name} commented on {ref}: {text}',
   named: 'comment on {ref}',
@@ -155,6 +158,7 @@ export const commentsEn: CommentStrings = {
   moreReplies: { one: '{count} more reply', other: '{count} more replies' },
   position: 'Comment {index} of {count}',
   hidden: '{ref} is in a hidden row',
+  hiddenColumn: '{ref} is in a hidden column',
 };
 
 export const commentsTr: CommentStrings = {
@@ -214,6 +218,7 @@ export const commentsTr: CommentStrings = {
   resolvedNow: 'Konu çözüldü olarak işaretlendi',
   reopenedNow: 'Konu yeniden açıldı',
   goneMeanwhile: 'Yorum bu arada silindi. Metniniz aşağıdaki alanda',
+  deletedMeanwhile: 'Buradaki bir yorum başkası tarafından silindi',
   keptDraft: '{ref} hücresi için gönderilmemiş yorumunuz saklandı',
   arrived: '{name}, {ref} hücresine yorum yazdı: {text}',
   named: '{ref} hücresindeki yorum',
@@ -230,4 +235,5 @@ export const commentsTr: CommentStrings = {
   moreReplies: { one: '{count} yanıt daha', other: '{count} yanıt daha' },
   position: 'Yorum {index} / {count}',
   hidden: '{ref} gizli bir satırda',
+  hiddenColumn: '{ref} gizli bir sütunda',
 };

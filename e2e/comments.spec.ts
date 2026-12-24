@@ -156,3 +156,18 @@ test('everything fits a narrow window and shows in forced colours', async ({ spr
     await expect(spreadsheet.cell(2, 1)).toBeFocused();
   }
 });
+
+test('the card has room at 400% zoom', async ({ spreadsheet, page }) => {
+  await page.setViewportSize({ width: 320, height: 256 });
+  await start(spreadsheet);
+  await onHost(spreadsheet, (el) => (el.style.height = '250px'));
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Shift+F2');
+  const card = spreadsheet.shadow('y11n-comment-card');
+  await expect(card).toBeVisible();
+  const [box, grid] = [(await card.boundingBox())!, (await spreadsheet.grid.boundingBox())!];
+  // As a dialog, not in what is left below the cell
+  expect(box.height).toBeGreaterThan(grid.height * 0.8);
+  await expect(card.getByLabel('Reply', { exact: true })).toBeFocused();
+  await expect(card.getByLabel('Reply', { exact: true })).toBeInViewport();
+});

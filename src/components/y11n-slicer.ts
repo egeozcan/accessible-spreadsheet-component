@@ -304,12 +304,14 @@ export class Y11nSlicer extends LitElement {
   }
 
   protected willUpdate(changed: PropertyValues): void {
+    // Its buttons and values go with what it filters
+    if (changed.has('problem') && this.hasUpdated && this.shadowRoot?.activeElement) this._refocus = true;
     if (!changed.has('items') && !changed.has('_search')) return;
     const listed = this._listed;
     if (listed.some((item) => item.key === this._active)) return;
     // The value that took the place of one that is gone, else the first selected
     const was = (changed.get('items') as readonly SlicerItem[] | undefined)?.findIndex((item) => item.key === this._active) ?? -1;
-    this._refocus = was >= 0 && this._focusedOption !== null;
+    this._refocus ||= was >= 0 && this._focusedOption !== null;
     const next = was >= 0 ? listed[Math.min(was, listed.length - 1)] : listed.find((item) => this.selected?.has(item.key));
     this._active = (next ?? listed[0])?.key ?? null;
   }
@@ -328,10 +330,10 @@ export class Y11nSlicer extends LitElement {
     return active instanceof HTMLElement && active.getAttribute('role') === 'option' ? active : null;
   }
 
-  /** Focus the list where the user left it; without one, the button that removes it. */
+  /** Focus the list where the user left it; without one, the button that removes it, or why there is none. */
   focus(): void {
     if (this._active !== null && this._listElement) void this._focusOption(this._active);
-    else (this.renderRoot.querySelector<HTMLElement>('.remove') ?? this.renderRoot.querySelector<HTMLElement>('input, button'))?.focus();
+    else (this.renderRoot.querySelector<HTMLElement>('.remove') ?? this.renderRoot.querySelector<HTMLElement>('input, button') ?? this.renderRoot.querySelector<HTMLElement>('.problem'))?.focus();
   }
 
   /** Focus the button that starts moving or sizing it. */
@@ -492,14 +494,14 @@ export class Y11nSlicer extends LitElement {
             ? nothing
             : html`${this._button('all', this._t('selectAll'), () => this._choose(null, false), { disabled: this.selected === null || this.locked })}
               ${this._button('several', this._t('several'), () => this._fire('slicer-several', { on: !this.several }), { pressed: this.several, disabled: this.locked })}`}
-          ${fixed
+          ${fixed || problem
             ? nothing
             : html`${this._button('settings', this._t('settings'), act('settings'), { apart: true })} ${this._button('move', this._t('move'), act('move'))}
               ${this._button('size', this._t('size'), act('size'))} ${this._button('delete', this._t('delete'), act('delete'))}`}
         </div>
       </div>
       ${problem
-        ? html`<p class="problem">${problem}</p>
+        ? html`<p class="problem" tabindex="-1">${problem}</p>
             ${fixed ? nothing : html`<button type="button" class="remove" @click=${act('delete')}>${this._t('delete')}</button>`}`
         : this.idle
           ? nothing

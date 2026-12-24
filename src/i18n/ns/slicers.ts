@@ -201,6 +201,6 @@ export const slicersTr: SlicersStrings = {
   sizeProblem: '{min} ile {max} arasında boyutlar yazın',
   create: 'Ekle',
   save: 'Kaydet',
-  cancel: 'Vazgeç',
+  cancel: 'İptal',
   close: 'Kapat',
 };

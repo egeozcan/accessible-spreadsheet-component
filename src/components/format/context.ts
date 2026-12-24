@@ -89,6 +89,47 @@ export function typedField(
   );
 }
 
+/** Selects the keys go through without having chosen yet */
+const stepping = new WeakSet<EventTarget>();
+
+/**
+ * A select whose options do something, and which then is on `none` again.
+ * Arrows and letters go through a closed one (on a Mac they open it), which
+ * is no choice yet: that is Enter.
+ */
+export function commandSelect(id: string, label: string, none: string, options: ReadonlyArray<readonly [string, string]>, hint: string, run: (value: string) => void): TemplateResult {
+  const choose = (select: HTMLSelectElement) => {
+    const { value } = select;
+    stepping.delete(select);
+    select.value = '';
+    if (value) run(value);
+  };
+  return html`<div class="field">
+    <label for="${id}">${label}</label>
+    <select
+      id="${id}"
+      aria-describedby="${id}-hint"
+      @keydown="${(e: KeyboardEvent) => {
+        const select = e.currentTarget as HTMLSelectElement;
+        if (e.key === 'Enter' && select.value) {
+          e.preventDefault();
+          choose(select);
+        } else if (['Enter', ' ', 'F4'].includes(e.key) || e.altKey || /mac/i.test(navigator.platform)) stepping.delete(select);
+        else stepping.add(select);
+      }}"
+      @pointerdown="${(e: Event) => void stepping.delete(e.currentTarget!)}"
+      @change="${(e: Event) => {
+        if (!stepping.has(e.currentTarget!)) choose(e.currentTarget as HTMLSelectElement);
+      }}"
+      @blur="${(e: Event) => ((e.currentTarget as HTMLSelectElement).value = '')}"
+    >
+      <option value="">${none}</option>
+      ${options.map(([value, text]) => html`<option value="${value}">${text}</option>`)}
+    </select>
+    <span class="hint" id="${id}-hint">${hint}</span>
+  </div>`;
+}
+
 /** For `<input type="color">`, which takes `#rrggbb` only. */
 const hexOf = (color: string | undefined, otherwise: string): string =>
   color === undefined ? otherwise : `#${(parseColor(color) ?? [0, 0, 0]).map((c) => c.toString(16).padStart(2, '0')).join('')}`;
@@ -98,17 +139,25 @@ export function colorField(
   tab: TabContext, id: string, label: string, color: string | undefined | typeof MIXED, change: (color: string | undefined) => void, { none, start }: { none: string; start: string }
 ): TemplateResult {
   const { l10n } = tab;
+  // Picked in the browser's dialog, the color it starts with is no change
+  const shown = hexOf(color === MIXED ? undefined : color, start);
   const name = color === MIXED ? tab.t('mixed') : color === undefined ? none : colorName(color, l10n);
   return html`<div class="field">
     <label for="${id}">${label}</label>
     <div class="row">
       <input
         type="color" id="${id}" aria-describedby="${id}-name"
-        .value="${live(hexOf(color === MIXED ? undefined : color, start))}"
+        .value="${live(shown)}"
         @input="${(e: Event) => change((e.target as HTMLInputElement).value)}"
         @change="${(e: Event) => change((e.target as HTMLInputElement).value)}"
       />
       <span id="${id}-name" class="color-name">${name}</span>
+      ${color === undefined || color === MIXED
+        ? html`<button type="button" id="${id}-start" @click="${(e: Event) => {
+            (e.currentTarget as HTMLElement).parentElement?.querySelector('input')?.focus();
+            change(shown);
+          }}">${tab.t('startColor', { color: colorName(shown, l10n) })}</button>`
+        : nothing}
       ${color === undefined
         ? nothing
         : html`<button type="button" id="${id}-remove" @click="${(e: Event) => {

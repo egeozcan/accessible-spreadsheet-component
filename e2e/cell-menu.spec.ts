@@ -149,3 +149,21 @@ test('Alt+Shift+H twice reads the format', async ({ spreadsheet, page }) => {
   await page.keyboard.press('Alt+Shift+H');
   await expect(spreadsheet.shadow('[aria-live]').filter({ hasText: /bold.*yellow fill/ }).first()).toBeAttached();
 });
+
+test('Paste says which keys to use when the browser keeps the clipboard, and they work', async ({ spreadsheet, page }) => {
+  // Something is copied without the permission to read it
+  await page.evaluate(() => {
+    const field = document.body.appendChild(document.createElement('textarea'));
+    field.value = 'from\toutside';
+    field.select();
+  });
+  await page.keyboard.press('Control+c');
+  await fill(spreadsheet);
+  await page.keyboard.press('Shift+F10');
+  await menu(page).getByRole('menuitem', { name: 'Paste', exact: true }).click();
+  await expect(spreadsheet.shadow('[role=log]')).toContainText('Press Ctrl+V to paste');
+  await expect(spreadsheet.cell(0, 0)).toBeFocused();
+  await page.keyboard.press('Control+v');
+  await spreadsheet.waitForCellText(0, 0, 'from');
+  await spreadsheet.waitForCellText(0, 1, 'outside');
+});

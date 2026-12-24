@@ -133,6 +133,44 @@ describe('Format cells', () => {
     expect(again.$('format-code').value).toBe('#.##0,00 "kg"');
   });
 
+  it('sets the color a field starts with, which picking it would not change', async () => {
+    const el = await mount({ '0:0': cell('a') });
+    const { dialog, $, click } = await open(el, 'A1', 'fill');
+    expect([$('format-fill-color').value, $('format-fill-color-start').textContent]).toEqual(['#ffffff', 'Use white']);
+    await click('format-fill-color-start');
+    expect(dialog.shadowRoot!.activeElement).toBe($('format-fill-color'));
+    await click('format-apply');
+    expect(el.getCellFormat('0:0')).toEqual({ backgroundColor: '#ffffff' });
+  });
+
+  it('goes through the codes to start from with the arrow keys, and takes one with Enter', async () => {
+    const el = await mount({ '0:0': cell('1234.5', { type: 'number' }) });
+    const { $, fill, dialog } = await open(el, 'A1', 'number');
+    const category = $<HTMLSelectElement>('format-category');
+    category.value = 'custom';
+    category.dispatchEvent(new Event('change', { bubbles: true }));
+    await dialog.updateComplete;
+    await fill('format-code', '0.0000');
+    const codes = $<HTMLSelectElement>('format-known-codes');
+    const press = async (key: string) => {
+      codes.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true }));
+      await dialog.updateComplete;
+    };
+    await press('ArrowDown');
+    codes.value = '#,##0';
+    codes.dispatchEvent(new Event('change', { bubbles: true }));
+    await dialog.updateComplete;
+    expect([$('format-code').value, codes.value]).toEqual(['0.0000', '#,##0']);
+    await press('Enter');
+    expect([$('format-code').value, codes.value]).toEqual(['#,##0', '']);
+    // With the pointer it is one choice
+    codes.dispatchEvent(new Event('pointerdown'));
+    codes.value = '0%';
+    codes.dispatchEvent(new Event('change', { bubbles: true }));
+    await dialog.updateComplete;
+    expect($('format-code').value).toBe('0%');
+  });
+
   it('draws lines around the selection on both cells of a side', async () => {
     const el = await mount();
     const { dialog, fill, click, apply } = await open(el, 'B2:C3', 'border');

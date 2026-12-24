@@ -71,7 +71,7 @@ describe('the menu of a cell', () => {
     expect(names(menu)).toEqual([
       'Cut', 'Copy', 'Paste', 'Paste special…',
       'Insert 3 rows above', 'Insert 3 rows below', 'Insert 2 columns left', 'Insert 2 columns right', 'Delete 3 rows', 'Delete 2 columns',
-      'Merge & center', 'Merge cells', 'Merge across',
+      'Merge & center', 'Merge cells', 'Merge across', 'Unmerge cells',
       'Add comment…', 'Data validation…', 'Format cells…', 'Describe cell',
     ]);
     item(menu, 'insert-rows-above').click();
@@ -126,6 +126,66 @@ describe('the menu of a cell', () => {
     expect(reasonOf(last, item(last, 'delete-rows'))).toBe('A sheet needs at least one row');
   });
 
+  it('shows a reason once for the commands of a group that have it', async () => {
+    const el = await mount({ '0:0': cell('a') });
+    el.setSheetProtection('Sheet1', {});
+    await el.updateComplete;
+    await key(el, F10);
+    const menu = await menuOf(el);
+    const shown = [...menu.shadowRoot!.querySelectorAll('.description')].map((d) => d.textContent);
+    // One each for: rows and columns, their merging, a comment, …
+    const sections = [...menu.shadowRoot!.querySelectorAll('[role="separator"]')].length + 1;
+    expect(shown.filter((text) => text === 'Sheet1 is protected').length).toBeLessThan(sections);
+    const lines = ['insert-rows-above', 'insert-rows-below', 'insert-columns-left', 'insert-columns-right', 'delete-rows', 'delete-columns'];
+    expect(new Set(lines.map((id) => item(menu, id).getAttribute('aria-describedby'))).size).toBe(1);
+    expect(lines.map((id) => reasonOf(menu, item(menu, id)))).toEqual(lines.map(() => 'Sheet1 is protected'));
+    expect(reasonOf(menu, item(menu, 'copy'))).toBeUndefined();
+  });
+
+  it('goes to an entry by its first letter in the language of the grid', async () => {
+    const el = await mount({ '0:0': cell('a') }, { locale: 'tr' });
+    el.strings = { menu: { copy: 'Isıt', paste: 'İzle' } };
+    await el.updateComplete;
+    await key(el, F10);
+    const menu = await menuOf(el);
+    const letter = async (k: string) => {
+      menu.shadowRoot!.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, composed: true, cancelable: true }));
+      await menu.updateComplete;
+      await menu.updateComplete;
+      return (menu.shadowRoot!.activeElement as HTMLElement).dataset.id;
+    };
+    for (let i = 0; i < 100 && !menu.shadowRoot!.activeElement; i++) await new Promise((r) => setTimeout(r, 5));
+    expect([await letter('ı'), await letter('i'), await letter('I'), await letter('İ')]).toEqual(['copy', 'paste', 'copy', 'paste']);
+  });
+
+  it.each(['paste', 'toolbar'])('says so when the clipboard can’t be read, with the key to use (%s)', async (from) => {
+    const denied = async () => Promise.reject(new Error('NotAllowedError'));
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { read: denied, readText: denied } });
+    try {
+      const el = await mount({ '0:0': cell('a') });
+      if (from === 'toolbar') await el.paste();
+      else {
+        await key(el, F10);
+        item(await menuOf(el), 'paste').click();
+      }
+      await vi.waitFor(() => expect(said(el)).toContain('Press Ctrl+V to paste'));
+      // The keys bring the text along
+      const grid = at(el, '.ls-grid');
+      await key(el, { key: 'v', ctrlKey: true });
+      const given = new Event('paste', { bubbles: true, composed: true });
+      Object.assign(given, { clipboardData: { getData: (type: string) => (type === 'text/plain' ? 'brought\talong' : '') } });
+      grid.dispatchEvent(given);
+      await vi.waitFor(() => expect([el.getData().get('0:0')?.rawValue, el.getData().get('0:1')?.rawValue]).toEqual(['brought', 'along']));
+      // Its table, where there is one
+      await key(el, { key: 'v', ctrlKey: true });
+      Object.assign(given, { clipboardData: { getData: (type: string) => (type === 'text/plain' ? 'text' : '<table><tr><td>a</td><td><b>table</b></td></tr></table>') } });
+      grid.dispatchEvent(given);
+      await vi.waitFor(() => expect(el.getData().get('0:1')?.rawValue).toBe('table'));
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
   it('selects the cell of a right click outside the selection, and keeps the selection for one inside', async () => {
     const el = await mount();
     el.goTo('A1:C3');
@@ -146,7 +206,7 @@ describe('the menu of a cell', () => {
     expect(menu.label).toBe('Commands for A3:F3');
     expect(names(menu)).toEqual([
       'Row height…', 'Fit to content', 'Hide row', 'Unhide rows', 'Insert row above', 'Insert row below', 'Delete row',
-      'Cut', 'Copy', 'Paste', 'Paste special…', 'Merge & center', 'Merge cells', 'Add comment…', 'Data validation…', 'Format cells…', 'Describe cell',
+      'Cut', 'Copy', 'Paste', 'Paste special…', 'Merge & center', 'Merge cells', 'Unmerge cells', 'Add comment…', 'Data validation…', 'Format cells…', 'Describe cell',
     ]);
 
     const cols = await mount();
