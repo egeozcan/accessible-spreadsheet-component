@@ -72,6 +72,9 @@ describe('write and read', () => {
       return name === 'xl/workbook.xml' ? text.replace(/(<sheet [^>]*>)(<sheet [^>]*>)(<sheet [^>]*>)/, '$2$1$3').replace('"First"', '"Renamed"') : text;
     });
     expect(await read(edited)).toEqual([['two', 'Scratch', 9, 'merge1', undefined, '5'], ['one', 'Renamed', 9, 'm-one', undefined, 'First'], ['three', 'Third', 9, 'm-three', true, undefined]]);
+    // LibreOffice gives sheets new numbers, by their order
+    const renumbered = await changed(bytes, (name, text) => (name === 'xl/workbook.xml' ? text.replace('<workbookPr', '<fileVersion appName="Calc"/><workbookPr').replace('name="First" sheetId="1"', 'name="First" sheetId="2"').replace('name="Scratch" sheetId="2"', 'name="Scratch" sheetId="1"') : text));
+    expect((await read(renumbered)).map(([id, name]) => [id, name])).toEqual([['sheet1', 'First'], ['sheet2', 'Scratch'], ['sheet3', 'Third']]);
   });
 
   it('gives the same file each time', async () => {

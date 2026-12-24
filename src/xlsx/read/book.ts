@@ -106,6 +106,8 @@ class BookReader {
     const stylesheet = await optional('styles');
     const strings = related('sharedStrings');
     const memo = await readMemo(pkg, relations);
+    // LibreOffice carries it along too, but numbers sheets and tables by where they are: it can't be known which is which
+    const numbers = ['xl', undefined].includes(child(root, 'fileVersion')?.attrs.appName);
     pace.stage(0, 0.2);
     const book: BookReading = {
       pkg,
@@ -121,7 +123,7 @@ class BookReader {
       noAuthor: this._settings.noAuthor,
       relations,
       tableNames: new Set(),
-      tableIds: Array.isArray(memo?.tables) ? memo.tables : [],
+      tableIds: numbers && Array.isArray(memo?.tables) ? memo.tables : [],
       goneTables: new Set(),
       pivots: 0,
       cells: 0,
@@ -131,7 +133,7 @@ class BookReader {
 
     const { all, kept } = await this._sheets(root, relations, book.goneTables);
     const names = sheetNames(kept.map((s) => s.name), report);
-    const memos = kept.map((s) => sheetMemo(memo, s.number));
+    const memos = kept.map((s) => (numbers ? sheetMemo(memo, s.number) : undefined));
     const ids = this._ids(memos);
     const sheets: SheetReading[] = [];
     for (const [i, { name, target }] of kept.entries()) {

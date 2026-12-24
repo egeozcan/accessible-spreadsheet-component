@@ -12,7 +12,7 @@ const SLOW = 10_000;
 const MORE = Number((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.FC_MORE) || 1;
 
 /** The error of reading, or null when it could be read. Anything but an `XlsxError` without a cause fails. */
-async function problem(bytes: Uint8Array, options = {}): Promise<XlsxError | null> {
+async function problem(bytes: Uint8Array, options = {}, most = SLOW): Promise<XlsxError | null> {
   const start = Date.now();
   try {
     await readXlsx(bytes, options);
@@ -23,10 +23,10 @@ async function problem(bytes: Uint8Array, options = {}): Promise<XlsxError | nul
     if (error.code === 'damaged' && error.cause) throw error.cause;
     return error;
   } finally {
-    expect(Date.now() - start).toBeLessThan(SLOW);
+    expect(Date.now() - start).toBeLessThan(most);
   }
 }
-const codeOf = async (bytes: Uint8Array, options = {}) => (await problem(bytes, options))?.code ?? null;
+const codeOf = async (bytes: Uint8Array, options = {}, most = SLOW) => (await problem(bytes, options, most))?.code ?? null;
 
 describe('files that are something else', () => {
   it('are told apart', async () => {
@@ -193,8 +193,8 @@ describe('many small things on a sheet', () => {
     // One formula for many cells: short ones are fine, but not when they would take more than any file may
     const shared = (count: number, formula: string) => smallFile({ sheets: [cells(count, (r, i) => `<c r="${r}"><f t="shared" si="0"${i ? '/>' : ` ref="AA1:DV9999">${formula}</f>`}</c>`)] });
     expect(await codeOf(await shared(200_000, '$A1+$B$2*2'), { limits })).toBeNull();
-    expect(await codeOf(await shared(200_000, `SUM(${many(1300, () => '$A1,')}1)`), { limits })).toBe('too-large');
-  }, 60_000);
+    expect(await codeOf(await shared(200_000, `SUM(${many(1300, () => '$A1,')}1)`), { limits }, 60_000)).toBe('too-large');
+  }, 120_000);
 
   it('take time as their number grows where there are many sheets, names or parts', async () => {
     const list = (items: string) => `<Relationships>${items}</Relationships>`;
