@@ -53,7 +53,9 @@ export function stepsAfter(undone: readonly CommandBatch[], toRedo: readonly Com
       redo.push(0);
     } else if (step === 'redo') {
       undo++;
-      redo.pop();
+      // Not one that was undone since; its own is gone when something was written since
+      const own = redo.map((n) => n <= intent.n!).lastIndexOf(true);
+      if (own >= 0) redo.splice(own, 1);
     } else if (intent.kind !== 'sheet' && intent.kind !== 'names') {
       undo++;
       redo = intent.kind === 'command' ? [] : redo.filter((n) => n > intent.n!);

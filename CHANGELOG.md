@@ -111,6 +111,7 @@ In co-editing (the first five left grids with different content and no error):
 - A dialog still loading when the user changed sheets opened on the other sheet. It is dropped, and the user hears so.
 - An edit made while an own row or column change or a sort waited for the server was undone after it, though it was made later. An edit undone meanwhile can be redone (README: Collaboration has the limits). Undoing everything gives the workbook as it was at the start.
 - `goTo()`, `goToCollaborator()` and `goToInvalidCell()` from a button of the page didn't scroll to a cell far away, and `undo()` and `redo()` from there not at all.
+- `canRedo` was `false` for an edit undone while the redo of a row or column change or a sort waited.
 - Undo waited without a word, and for good, behind a change that nobody answered. It says that it waits; turning `collaborative` off makes what waits, and a session that stopped refuses it.
 
 
