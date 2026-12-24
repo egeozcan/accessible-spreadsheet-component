@@ -78,6 +78,32 @@ export const gridStyles = css`
     pointer-events: none;
   }
 
+  /*
+   * Where text widths and cell colors are read (CellProbe). Its colors change
+   * with the theme's, which the end of their transition reports.
+   */
+  .ls-cell-probe {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: max-content;
+    visibility: hidden;
+    pointer-events: none;
+    white-space: pre;
+    background-color: var(--_cell-bg);
+    border: 0 solid var(--ls-table-band-bg, transparent);
+    transition: background-color 1ms, border-color 1ms, color 1ms;
+  }
+
+  /* Its width tells when the font changes; no text of the document */
+  .ls-cell-sample {
+    display: inline-block;
+  }
+
+  .ls-cell-sample::before {
+    content: '0123456789.,-+()%E#:/';
+  }
+
   .ls-grid {
     display: grid;
     grid-template-columns: var(--_row-header-width) repeat(var(--cols), var(--_cell-width));
@@ -370,6 +396,22 @@ export const gridStyles = css`
   .ls-cell .cell-text {
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /* Spaces of a number format line numbers up */
+  .ls-cell .cell-text.spaced {
+    white-space: pre;
+  }
+
+  /* A character fills what is left: the text goes to both ends */
+  .ls-cell .cell-text.filled {
+    display: flex;
+    flex: 1;
+  }
+  .cell-filler {
+    flex: 1;
+    overflow: hidden;
+    text-align: right;
   }
 
   /* Frozen panes: sticky (top/left set inline), opaque, above scrolled cells */
@@ -740,6 +782,11 @@ export const gridStyles = css`
   }
 
   @media (forced-colors: active) {
+    /* Borders are drawn in the text's color there, and stand out from the grid's lines */
+    .ls-cell {
+      border-color: GrayText;
+    }
+
     .ls-cell.cf-highlight::before {
       content: '';
       position: absolute;

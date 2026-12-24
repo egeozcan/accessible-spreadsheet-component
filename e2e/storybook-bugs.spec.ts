@@ -30,7 +30,10 @@ test.describe('Floating point display', () => {
     const text = await spreadsheet.getCellText(0, 2);
     // Should be a reasonable representation, not trailing garbage
     expect(text.length).toBeLessThanOrEqual(20);
-    expect(parseFloat(text)).toBeCloseTo(3.333333333333333, 10);
+    // As many decimals as the column has room for; the value itself has them all
+    expect(text).toMatch(/^3\.3{4,}$/);
+    const value = await spreadsheet.host.evaluate((el) => (el as unknown as { getData(): Map<string, { displayValue: string }> }).getData().get('0:2')!.displayValue);
+    expect(parseFloat(value)).toBeCloseTo(3.333333333333333, 10);
   });
 });
 

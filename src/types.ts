@@ -53,11 +53,23 @@ export interface CellFormat {
   numberFormat?: NumberFormatOptions;
 }
 
+/**
+ * A number too wide for its column: `fit` rounds it, or shows `####` where
+ * that could be misread, as Excel does; `clip` cuts its text off.
+ */
+export type OverflowNumbers = 'fit' | 'clip';
+
 /** How a border line is drawn, from the lightest to the heaviest: `hair`, `dotted`, `dashed`, `thin`, `medium`, `double`, `thick`. */
 export type BorderStyle = 'thin' | 'medium' | 'thick' | 'dashed' | 'dotted' | 'double' | 'hair';
 
 /** The four sides of a cell. */
 export type BorderSide = 'top' | 'right' | 'bottom' | 'left';
+
+/** The lines of a range: around it, and between its rows and columns. */
+export type RangeEdge = BorderSide | 'insideHorizontal' | 'insideVertical';
+
+/** What a command does to the lines of a range: one that is left out stays, `null` removes it. */
+export type RangeBorderChange = Partial<Record<RangeEdge, BorderEdge | null>>;
 
 /** One line of a cell's borders. */
 export interface BorderEdge {
@@ -1230,13 +1242,18 @@ export interface PresenceChangeDetail {
 }
 
 /**
- * Detail for the `format-change` event, fired when cell formatting is modified.
+ * Detail for the `format-change` event, fired when cell formatting is
+ * modified, and the cancelable `before-format-change` before a user modifies it.
  */
 export interface FormatChangeDetail {
   /** Cell keys that were affected */
   cellIds: string[];
   /** The format properties that were applied (empty object for clear) */
   format: CellFormat;
+  /** The lines drawn around and inside the selection; `cellIds` has the cells beside it too */
+  borders?: RangeBorderChange;
+  /** Whether the cells were unlocked (true) or locked for when the sheet is protected */
+  unlocked?: boolean;
   /** What triggered the format change */
   source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }

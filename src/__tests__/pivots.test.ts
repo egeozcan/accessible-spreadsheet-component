@@ -251,7 +251,7 @@ describe('pivot tables in the grid', () => {
     await go(el, 5, 2);
     await press(el, 'F10', { shiftKey: true });
     const menu = await openDialog(el, 'y11n-menu');
-    const items = () => [...menu.shadowRoot!.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
+    const items = () => [...menu.shadowRoot!.querySelectorAll<HTMLElement>('[role="group"] [role^="menuitem"]')];
     expect(items().map((i) => i.textContent!.trim())).toEqual(['Change pivot table…', 'Show details on a new sheet', 'Remove pivot table']);
     items()[2].click();
     await el.updateComplete;
