@@ -553,8 +553,8 @@ describe('scenarios', () => {
     await el.updateComplete;
     expect(el.activeSheet).toBe('Scenario summary');
     const text = [0, 1, 2, 3, 4, 5, 6, 7].map((row) => [0, 1, 2, 3].map((col) => shown(el, `${row}:${col}`)));
-    const byName = text[1].indexOf('Best');
-    const other = text[1].indexOf('2025');
+    expect(text[1]).toEqual(['', 'Current values', '2025', 'Best']);
+    const [other, byName] = [2, 3];
     expect(text[0][0]).toBe('Scenario summary');
     expect([text[4][0], text[4][1], text[4][byName], text[4][other]]).toEqual(['B2', '6.0%', '3.0%', '12.0%']);
     expect([text[7][0], text[7][1], text[7][byName], text[7][other]]).toEqual(['B4', '10600', '10150', '11200']);

@@ -101,6 +101,9 @@ test.describe('Strict Content-Security-Policy', () => {
       ['openTableDialog', 'y11n-table-dialog'],
       ['openPivotDialog', 'y11n-pivot-dialog'],
       ['openSparklineDialog', 'y11n-sparkline-dialog'],
+      ['openGoalSeek', 'y11n-goal-seek-dialog'],
+      ['openDataTableDialog', 'y11n-data-table-dialog'],
+      ['openScenarioManager', 'y11n-scenario-dialog'],
     ]) {
       await host.evaluate((el, method) => void (el as unknown as Record<string, () => unknown>)[method](), open);
       await expect(host.locator(`${tag} [role="dialog"]`)).toBeVisible();

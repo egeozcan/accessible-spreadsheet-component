@@ -26,7 +26,6 @@ export function summaryCells(rows: readonly ScenarioSummaryRow[], formatOf: (cel
       const format: CellFormat = {};
       if (kind === 'title' || kind === 'header' || kind === 'section') format.bold = true;
       if (kind === 'title') format.fontSize = 16;
-      if (kind === 'header') format.textAlign = 'right';
       if (kind === 'comment') format.wrap = true;
       if (col > 0 && numberFormat) format.numberFormat = numberFormat;
       return [{ key: cellKey(row, col), value: rawValue, ...(Object.keys(format).length > 0 ? { format } : {}) }];

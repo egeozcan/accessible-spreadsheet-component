@@ -224,8 +224,8 @@ describe('a summary as cells', () => {
     );
     expect(cells).toEqual([
       { key: '0:0', value: 'Summary', format: { bold: true, fontSize: 16 } },
-      { key: '1:1', value: 'Now', format: { bold: true, textAlign: 'right' } },
-      { key: '1:2', value: '="2025"', format: { bold: true, textAlign: 'right' } },
+      { key: '1:1', value: 'Now', format: { bold: true } },
+      { key: '1:2', value: '="2025"', format: { bold: true } },
       { key: '2:0', value: 'B2' },
       { key: '2:1', value: '0.05', format: { numberFormat: percent } },
       { key: '3:0', value: 'B4' },

@@ -525,6 +525,11 @@ export class WhatIfExtension implements GridExtension {
     return null;
   }
 
+  /** A sheet's scenarios as the user sees them: by name (they are stored by id). */
+  private _sorted(sheet: SheetView): SheetScenario[] {
+    return [...sheet.objects().scenarios].sort((a, b) => a.name.localeCompare(b.name, this._host.l10n.tag));
+  }
+
   scenarios(sheet: SheetView): SheetScenario[] {
     return sheet.objects().scenarios.map(jsonClone);
   }
@@ -652,7 +657,7 @@ export class WhatIfExtension implements GridExtension {
   private _summarize(text: string): FormProblem | null {
     const sheet = this._sheet;
     const { computed } = this._host;
-    const { scenarios } = sheet.objects();
+    const scenarios = this._sorted(sheet);
     const results = text.trim() === '' ? [] : this._cellsIn(text, MAX_RESULTS, 'summaryTooMany');
     if (typeof results === 'string') return { field: 'scenario-results', text: results };
     const names = this._names(sheet);
@@ -695,10 +700,7 @@ export class WhatIfExtension implements GridExtension {
     const tools = { fields: (cells: string, id: string | null) => this._fields(cells, id) };
     const items = (): ScenarioItem[] => {
       const names = this._names(this._sheet);
-      return this._sheet
-        .objects()
-        .scenarios.map((s) => ({ id: s.id, name: s.name, comment: s.comment ?? '', effect: this._effect(s, names) }))
-        .sort((a, b) => a.name.localeCompare(b.name, this._host.l10n.tag));
+      return this._sorted(this._sheet).map((s) => ({ id: s.id, name: s.name, comment: s.comment ?? '', effect: this._effect(s, names) }));
     };
 
     const edit = (id: string | null): void => {
