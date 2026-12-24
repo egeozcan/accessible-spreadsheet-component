@@ -15,6 +15,8 @@ const UNSEEN = 100;
 export class Pace {
   private _since = Date.now();
   private _unseen = 0;
+  /** Said to be time for a pause, which didn't come: whoever asks next is told so again */
+  private _late = false;
   private _done = 0;
   private _from = 0;
   private _to = 1;
@@ -34,9 +36,9 @@ export class Pace {
   /** Count steps of work. Whether it is time for `pause()`; cheap enough for every step of a loop. */
   step(steps = 1): boolean {
     this.budget.work(steps);
-    if ((this._unseen += steps) < UNSEEN) return false;
+    if ((this._unseen += steps) < UNSEEN) return this._late;
     this._unseen = 0;
-    return this.due;
+    return (this._late = this.due);
   }
 
   /** Go through any number of things, one after the other; `steps` is what each one costs. */
@@ -59,6 +61,7 @@ export class Pace {
     await nextTurn();
     this.check();
     this._since = Date.now();
+    this._late = false;
   }
 
   /** The share of all the work that comes next: `progress()` is about it from now on. */

@@ -43,6 +43,8 @@ export function resolvePath(from: string, target: string): string {
 export class PackageReader {
   /** Parts that were read or are known not to matter; the others are reported */
   readonly seen = new Set<string>();
+  /** Those whose relationships were gone through by `markAll()` */
+  private readonly _walked = new Set<string>();
   private readonly _relations = new Map<string, Promise<Relation[]>>();
 
   constructor(
@@ -57,8 +59,11 @@ export class PackageReader {
 
   /** Say so of a part and of what belongs to it, but for what is dealt with elsewhere. `visit` is told of each relationship first. */
   async markAll(path: string, visit?: (relation: Relation) => Promise<void>): Promise<void> {
-    const next = [path];
     this.mark(path);
+    // After the first time there is nothing left to mark, though a file can name the same part over and over
+    if (this._walked.has(path)) return;
+    this._walked.add(path);
+    const next = [path];
     // Bound: each part once, as what was marked is not asked again
     for (let part = next.pop(); part !== undefined; part = next.pop()) {
       await this.pace.each(await this.relations(part), async (relation) => {

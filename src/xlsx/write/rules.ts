@@ -41,7 +41,7 @@ export interface RuleFormula {
 export function ruleWriter({ sheet, book }: SheetWriting): (formula: string, spills?: boolean) => RuleFormula | null {
   const cells = book.computed.chartCells(sheet.id);
   return (formula, spills = false) => {
-    book.pace.step(WORK.formula * formula.length);
+    book.pace.step(WORK.cell + WORK.formula * formula.length);
     let plain = formula;
     let elsewhere = false;
     let tokens;

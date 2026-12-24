@@ -34,6 +34,9 @@ function givesCells(formula: string): boolean {
   }
 }
 
+/** Ranges asked before all others */
+const LARGEST = 8;
+
 /** The cells of each rule that no rule before it has: Excel allows one for each cell, and the first is the one that counts. */
 async function ownRanges(rules: readonly SheetValidation[], target: SheetWriting): Promise<SelectionRange[][]> {
   const { pace } = target.book;
@@ -41,26 +44,32 @@ async function ownRanges(rules: readonly SheetValidation[], target: SheetWriting
   target.spend(all.length * COST.item);
   const index = new RangeIndex(all, true);
   let at = 0;
+  /** Often one of these has all of a range, and the many small ones need not be looked at */
+  let largest: SelectionRange[] = [];
   const out: SelectionRange[][] = [];
   await pace.each(rules, async ({ ranges }) => {
     const own: SelectionRange[] = [];
     await pace.each(ranges, async (range) => {
       const taken: SelectionRange[] = [];
-      let rest = [range];
-      index.forEachIn(range, (i) => {
+      const covers = (other: SelectionRange) => rangeWithout(range, other).length === 0;
+      let rest = largest.some(covers) ? [] : [range];
+      if (rest.length > 0) index.forEachIn(range, (i) => {
         // One that covers all of it is enough
-        if (rangeWithout(range, all[i]).length === 0) rest = [];
+        if (covers(all[i])) rest = [];
         taken.push(all[i]);
         return rest.length > 0;
       });
-      pace.step(taken.length);
+      pace.step(2 * taken.length);
       for (const cut of taken) {
         if (rest.length === 0) break;
         if (pace.step(rest.length)) await pace.pause();
         rest = rest.flatMap((part) => rangeWithout(part, cut));
       }
       // What others cover together cuts nothing more off the rest
-      if (rest.length > 0) index.add(at);
+      if (rest.length > 0) {
+        index.add(at);
+        largest = [...largest, range].sort((a, b) => areaOf([b]) - areaOf([a])).slice(0, LARGEST);
+      }
       at++;
       target.spend(rest.length * COST.range);
       // Bound: counted
@@ -151,11 +160,17 @@ export async function writeValidations(target: SheetWriting): Promise<void> {
       // Files write formulas for the first cell of all ranges together. Where that is too far up or left for them, each range is a rule
       const top = firstCell(ranges);
       const has = (cell: CellCoord) => {
-        pace.step(WORK.move * length);
+        pace.step(WORK.cell + WORK.move * length);
         return shifted.every((shift, n) => formulas[n].includes('#REF!') || !shift(cell.row - first.row, cell.col - first.col).includes('#REF!'));
       };
       let { id } = rule;
-      const parts: Array<[CellCoord, SelectionRange[]]> = has(top) ? [[top, ranges]] : ranges.flatMap((r) => workable(r, has)).map((r) => [r.start, [r]]);
+      const parts: Array<[CellCoord, SelectionRange[]]> = has(top) ? [[top, ranges]] : [];
+      if (parts.length === 0) {
+        await pace.each(ranges, (range) => {
+          // Bound: twice for each time a range can be cut in half
+          for (const r of workable(range, has)) parts.push([r.start, [r]]);
+        });
+      }
       let refused = false;
       await pace.each(parts, ([cell, part]) => {
         const content = refused ? null : at(cell);

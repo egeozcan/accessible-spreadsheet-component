@@ -74,7 +74,7 @@ export const COST = {
 /** About how many steps things take */
 export const WORK = {
   /** Taking a part out of the archive, however small it is */
-  part: 3000,
+  part: 1000,
   /** A tag of XML */
   tag: 2,
   /** A cell, whatever is in it */
