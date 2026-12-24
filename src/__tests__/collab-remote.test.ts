@@ -585,6 +585,64 @@ const OBJECT_CASES: Case[] = [
     },
   },
   {
+    name: 'store, change and paste validation rules, which follow rows, sorts and names',
+    act: async (el) => {
+      const id = el.addValidation({ ranges: [at(1, 1, 5, 1)], type: 'whole', operator: 'lessThan', formula1: '=Towns!C2*9', prompt: { text: 'Sold' } });
+      el.addValidation({ ranges: [at(3, 1, 3, 2)], type: 'list', formula1: '=Towns[City]' });
+      el.updateValidation(id, { error: { style: 'warning' } });
+      setClipboard('');
+      const { clipboard } = navigator;
+      let text = '';
+      Object.assign(clipboard, { writeText: async (t: string) => void (text = t), readText: async () => text });
+      internals(el)._selection.moveTo(1, 1);
+      await el.copy();
+      internals(el)._selection.moveTo(7, 3);
+      await el.paste();
+      el.insertRows(2, 1);
+      el.renameSheet('Towns', 'Cities');
+      el.clearValidation(at(2, 1, 2, 1));
+      el.removeValidation(el.addValidation({ ranges: [at(9, 0, 9, 0)], type: 'any', prompt: { text: 'x' } }));
+    },
+  },
+  {
+    name: 'write, edit, resolve, cut and copy comments, which follow rows and columns',
+    act: async (el) => {
+      el.currentUser = { id: 'u1', name: 'Ann' };
+      const id = el.addComment({ row: 2, col: 1 }, 'Is this right?');
+      const reply = el.replyToComment(id, 'Yes')!;
+      el.updateComment(reply, 'No');
+      el.resolveComment(id);
+      el.insertRows(1, 1);
+      el.insertColumns(0, 1);
+      setClipboard('');
+      let text = '';
+      Object.assign(navigator.clipboard, { writeText: async (t: string) => void (text = t), readText: async () => text });
+      const { _selection } = internals(el);
+      _selection.moveTo(3, 2);
+      await el.copy();
+      _selection.moveTo(8, 1);
+      await el.paste();
+      _selection.moveTo(8, 1);
+      await el.cut();
+      _selection.moveTo(9, 3);
+      await el.paste();
+      el.removeComment(reply);
+    },
+  },
+  {
+    name: 'sort rows with comments, which go with them',
+    act: async (el) => {
+      await enter(el, 9, 0, '1');
+      await enter(el, 10, 0, '3');
+      await enter(el, 11, 0, '2');
+      el.replyToComment(el.addComment({ row: 10, col: 0 }, 'Largest'), 'Yes');
+      el.addComment({ row: 9, col: 1 }, 'Beside the smallest');
+      el.sort(at(9, 0, 11, 1), { col: 0, direction: 'descending' });
+      const cells = el.getComments().filter((c) => c.cell.row >= 9).map((c) => `${c.text} ${c.cell.row}:${c.cell.col}`).sort();
+      expect(cells).toEqual(['Beside the smallest 11:1', 'Largest 9:0', 'Yes 9:0']);
+    },
+  },
+  {
     name: 'insert a data table and keep a goal',
     act: (el) => {
       el.showScenario(el.addScenario({ name: 'Start', cells: [{ cell: { row: 6, col: 0 }, value: '4' }, { cell: { row: 6, col: 1 }, value: '=A7*2' }, { cell: { row: 7, col: 0 }, value: '5' }] }));

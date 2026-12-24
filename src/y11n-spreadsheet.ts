@@ -72,8 +72,10 @@ import {
   type AddTableOptions,
   type ChartChanges,
   type SheetChart,
+  type SheetComment,
   type SheetScenario,
   type SheetSlicer,
+  type SheetValidation,
   type SheetSparkline,
   type SlicerChanges,
   type TableChanges,
@@ -209,9 +211,10 @@ import type { BorderPreset } from './formats/borders.js';
 import type { CellFormatChange } from './formats/merge.js';
 import type { FormatTab } from './components/y11n-format-dialog.js';
 import { type CellMenu, type CellMenuCommands, buildCellMenu, cellMenuLabel, oneSection, targetOf } from './grid/cell-menu.js';
+import { type CommentOptions, CommentsExtension } from './grid/extensions/comments.js';
 import { FormatCommands, type FormatHost, customCodes } from './grid/format-commands.js';
 import { type CellFormatHost, FormatExtension } from './grid/extensions/format.js';
-import { shortcutOf, shortcutsAttribute } from './grid/shortcuts.js';
+import { SHORTCUTS, shortcutOf, shortcutsAttribute } from './grid/shortcuts.js';
 import { CellProbe } from './controllers/cell-probe.js';
 import { type BorderGrid, borderGrid, edgesOf } from './grid/cell-borders.js';
 import { CellTexts, type TextHost, drawnText, saidApart, textClasses } from './grid/cell-text.js';
@@ -238,7 +241,7 @@ import { ValuesCard, type ValuesCardHost } from './grid/parts/values-card.js';
 import { type SelectionSummary, summarizeSelection } from './grid/selection-summary.js';
 import { type InputCell, editText, readTyped } from './grid/typed-input.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
-import { type InputRule, choiceInput, numberInstruction, prepareRules, ruleError } from './grid/validation.js';
+import { InputCheck, choiceInput, problemText } from './grid/validation.js';
 import {
   type PresenceCache,
   buildPresenceCache,
@@ -257,14 +260,17 @@ import {
   withoutNewer,
   writtenCells,
 } from './grid/commands.js';
-import { type DataMenuSection, type HostDialog, type HostViewport, type ObjectsHost, type Step, type UserEdit, combineExtensions } from './grid/objects-host.js';
-import type { SheetView } from './objects/command.js';
+import {
+  type DataMenuSection, type HostDialog, type HostViewport, type InputProblem, type ObjectsHost, type PastedCells, type Step, type UserEdit, combineExtensions,
+} from './grid/objects-host.js';
+import type { Command, SheetView } from './objects/command.js';
 import type { PivotModel } from './pivot/model.js';
 import { FloatingLayer, floatingStyles } from './controllers/floating-layer.js';
 import { ChartsExtension, chartStyles } from './grid/extensions/charts.js';
 import { SlicersExtension, slicerStyles } from './grid/extensions/slicers.js';
 import { PivotsExtension, type PivotInfo, pivotStyles } from './grid/extensions/pivots.js';
 import { TablesExtension, tableStyles } from './grid/extensions/tables.js';
+import { type InvalidCell, type ValidationChanges, ValidationExtension, type ValidationInput } from './grid/extensions/validation.js';
 import { type GoalSeekOptions, type ScenarioChanges, type ScenarioInput, WhatIfExtension } from './grid/extensions/whatif.js';
 import type { GoalSeekResult } from './whatif/goal-seek.js';
 import { createWorkbookView } from './grid/workbook-view.js';
@@ -538,6 +544,10 @@ function currentTimeText(): string {
  * @fires freeze-change - After the frozen rows/columns change (not when the properties are set directly)
  * @fires before-conditional-format-change - Before a user changes the conditional-format rules (cancelable)
  * @fires conditional-format-change - After the conditional-format rules change (also on undo/redo)
+ * @fires before-validation-change - Before a user sets or removes stored validation rules (cancelable)
+ * @fires before-comment-change - Before a user adds, changes, resolves or deletes comments (cancelable)
+ * @fires comment-change - After the comments of a sheet change, by anyone (`source: 'remote'` for co-editors)
+ * @fires validation-change - After the stored validation rules of a sheet change (also on undo/redo)
  * @fires locale-change - After the `locale` or `strings` property changed
  * @fires presence-change - When the sheet shown, the active cell, the selection or whether a cell is edited changes
  *
@@ -593,7 +603,11 @@ export class Y11nSpreadsheet extends LitElement {
    * listener has prevented opens neither.
    */
   @property({ type: String, attribute: 'cell-menu' }) cellMenu: 'all' | 'objects' = 'all';
-  /** Ids of keyboard shortcuts the grid leaves alone: `formatCells` (Ctrl+1). In the attribute, separated by spaces. */
+  /** Who comments here: written with new comments. One's own comments can be edited and deleted. `id` is the host's for the person */
+  @property({ attribute: false }) currentUser: SheetComment['author'] | null = null;
+  /** Let users comment in a read-only grid */
+  @property({ type: Boolean, attribute: 'comments-in-read-only' }) commentsInReadOnly = false;
+  /** Ids of keyboard shortcuts the grid leaves alone: `formatCells` (Ctrl+1), `comments` (Shift+F2). In the attribute, separated by spaces. */
   @property({ attribute: 'disabled-shortcuts', converter: shortcutsAttribute }) disabledShortcuts: readonly string[] = [];
   /** Accessible label for the grid. Default: 'Spreadsheet' */
   @property({ type: String, attribute: 'grid-label' }) gridLabel = 'Spreadsheet';
@@ -618,17 +632,16 @@ export class Y11nSpreadsheet extends LitElement {
     return this._validationRules;
   }
   set validationRules(rules: readonly ValidationRule[]) {
-    this._inputRules = prepareRules(rules);
+    const lists = this._input.setRules(rules);
     this._validationRules = rules;
-    this._clipboardManager.readLabel = this._inputRules.some(rule => rule.type === 'list')
+    this._clipboardManager.readLabel = lists
       ? (key, text) => {
-          const rule = this._ruleFor(key);
+          const rule = this._input.ruleAt(parseKey(key));
           return rule?.type === 'list' ? choiceInput(rule, text) : undefined;
         }
       : null;
   }
   private _validationRules: readonly ValidationRule[] = [];
-  private _inputRules: readonly InputRule[] = [];
   /**
    * Number of rows at the top that stay in view while scrolling. At least
    * one row always scrolls. Default: 0
@@ -1836,7 +1849,7 @@ export class Y11nSpreadsheet extends LitElement {
    * every cell is locked except those marked `unlocked` (`setCellsUnlocked()`),
    * and users cannot insert or delete rows or columns or change conditional
    * formats; they can still select, copy, filter (unless `allowFilter` is
-   * false), freeze panes and resize columns. Not undoable: the sheet's undo
+   * false), comment (with `allowComments`), freeze panes and resize columns. Not undoable: the sheet's undo
    * history is dropped. Fires `protection-change`. Programmatic calls are not
    * restricted, and there is no password: a host that must enforce it does
    * so on its server.
@@ -1853,9 +1866,10 @@ export class Y11nSpreadsheet extends LitElement {
     state.protection =
       protection === null
         ? null
-        : protection.allowFilter === undefined
-          ? {}
-          : { allowFilter: protection.allowFilter !== false };
+        : {
+            ...(protection.allowFilter === undefined ? {} : { allowFilter: protection.allowFilter !== false }),
+            ...(protection.allowComments ? { allowComments: true } : {}),
+          };
     this._dropHistoryOf(state.id);
     this._afterProtectionChange(state);
     this._dispatchProtectionChange({ kind: 'sheet', sheet: state.name, protection: state.protection });
@@ -3398,6 +3412,117 @@ export class Y11nSpreadsheet extends LitElement {
     return this._readyForCommand() && this._slicers.focusSlicer(id);
   }
 
+  // ─── Comments API ───────────────────────────────────
+
+  /** The comments of a sheet (default: the one shown), replies included, in order of ids. `commentThreads()` makes threads of them. */
+  getComments(sheet?: string): SheetComment[] {
+    return jsonClone([...this._viewOf(sheet, 'getComments').objects().comments]);
+  }
+
+  /**
+   * Comment on a cell; where there is a thread, it is a reply in it. One undo step, as for the methods below.
+   *
+   * @returns The comment's id
+   * @throws {RangeError} If the text is empty or too long, the cell isn't on the sheet, or it is full
+   */
+  addComment(cell: CellCoord, text: string, { sheet, author }: CommentOptions = {}): string {
+    this._syncPendingData();
+    return this._comments.add(this._viewOf(sheet, 'addComment'), cell, text, author);
+  }
+
+  /** Reply in the thread a comment is in. Returns the reply's id, or null when there is no such comment. */
+  replyToComment(id: string, text: string, { author }: Pick<CommentOptions, 'author'> = {}): string | null {
+    return this._comments.reply(id, text, author);
+  }
+
+  /** Change a comment's text. Returns whether there is such a comment. */
+  updateComment(id: string, text: string): boolean {
+    return this._comments.update(id, text);
+  }
+
+  /** Delete a comment; with the first one of a thread, its replies. */
+  removeComment(id: string): boolean {
+    return this._comments.remove(id);
+  }
+
+  /** Resolve the thread a comment is in, or with `false` open it again. Returns whether that changed something. */
+  resolveComment(id: string, resolved = true): boolean {
+    return this._comments.resolve(id, resolved);
+  }
+
+  /** Open the comments of a cell of the sheet shown (default: the active one), as Shift+F2 does. */
+  async openComments(cell?: CellCoord): Promise<boolean> {
+    if (!this._readyForCommand()) return false;
+    if (cell) this.goTo(coordToRef(cell));
+    return this._comments.open();
+  }
+
+  /** Open the list of all comments in the workbook. */
+  async openAllComments(): Promise<boolean> {
+    return this._readyForCommand() && this._comments.openAll();
+  }
+
+  // ─── Validation API ─────────────────────────────────
+
+  /** The validation rules stored for a sheet (default: the one shown), in order of ids. `validationRules` are not among them. */
+  getValidations(sheet?: string): SheetValidation[] {
+    this._syncPendingData();
+    return this._validation.rules(this._viewOf(sheet, 'getValidations'));
+  }
+
+  /**
+   * Store a validation rule: what users may enter in some cells, the message
+   * shown with them and what happens to other values. It takes the place of
+   * other rules on these cells. Its formulas are written for the first cell
+   * of the first range. One undo step.
+   *
+   * @returns Its id
+   * @throws {RangeError} If it is not valid, or the sheet has as many as it can have
+   */
+  addValidation(rule: ValidationInput): string {
+    this._syncPendingData();
+    return this._validation.add(this._viewOf(rule.sheet, 'addValidation'), rule);
+  }
+
+  /**
+   * Change a stored rule: what is given replaces what it has, `undefined` takes it away. One undo step.
+   *
+   * @returns Whether there is such a rule
+   * @throws {RangeError} If a change is not valid
+   */
+  updateValidation(id: string, changes: ValidationChanges): boolean {
+    this._syncPendingData();
+    return this._validation.update(id, changes);
+  }
+
+  /** Remove a stored rule from all of its cells. */
+  removeValidation(id: string): boolean {
+    this._syncPendingData();
+    return this._validation.remove(id);
+  }
+
+  /** Take the stored rules out of a range. Returns whether there were any. */
+  clearValidation(range: SelectionRange, sheet?: string): boolean {
+    this._syncPendingData();
+    return this._validation.clear(this._viewOf(sheet, 'clearValidation'), range);
+  }
+
+  /** The cells whose value breaks the rule stored for them, in reading order. */
+  getInvalidCells(sheet?: string): InvalidCell[] {
+    this._syncPendingData();
+    return this._validation.invalidCells(this._viewOf(sheet, 'getInvalidCells'));
+  }
+
+  /** Select the next cell whose value breaks its rule, as the user does. Returns false when there is none. */
+  goToInvalidCell(): boolean {
+    return this._readyForCommand() && this._validation.goToInvalid();
+  }
+
+  /** Open the data validation dialog for the selected cells. */
+  async openValidationDialog(): Promise<boolean> {
+    return this._readyForCommand() && this._validation.openDialog();
+  }
+
   // ─── What-if API ────────────────────────────────────
 
   /**
@@ -4420,9 +4545,12 @@ export class Y11nSpreadsheet extends LitElement {
         !grid._pasteInProgress &&
         key === grid._getActiveCellKey() &&
         !grid._isCellLocked(key) &&
-        rule === grid._ruleFor(key),
+        rule === grid._input.choicesAt(parseKey(key))?.rule,
       storedValue: (key) => grid._internalData.get(key)?.rawValue,
-      choose: (key, value) => void grid._commitRawValue(key, value),
+      choose(key, { rawValue, numberFormat }) {
+        const format = grid._internalData.get(key)?.format;
+        grid._commitRawValue(key, rawValue, numberFormat && !format?.numberFormat ? { format: { ...format, numberFormat } } : {});
+      },
       releaseFocus() {
         if (!grid._isEditing) grid._focusCellUnlessOutside();
       },
@@ -4467,11 +4595,27 @@ export class Y11nSpreadsheet extends LitElement {
   private readonly _pivots = new PivotsExtension(this._createHost());
   private readonly _charts = new ChartsExtension(this._createHost(), this._floating);
   private readonly _slicers = new SlicersExtension(this._createHost(), this._floating);
+  private readonly _comments = new CommentsExtension(this._createHost());
+  private readonly _validation = new ValidationExtension(this._createHost());
   private readonly _whatIf = new WhatIfExtension(this._createHost());
   private readonly _formatHost: CellFormatHost = this._createCellFormatHost();
   private readonly _format = new FormatExtension(this._createHost(), this._formatHost);
   private readonly _lines = new LinesExtension(this._createHost(), { axis: (axis: Axis) => (axis === 'row' ? this._rowAxis : this._colAxis) });
-  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts, this._slicers, this._whatIf, this._floating, this._format]);
+  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts, this._slicers, this._comments, this._validation, this._whatIf, this._floating, this._format]);
+
+  /** What is asked of every value the user enters */
+  private readonly _input = this._createInputCheck();
+
+  private _createInputCheck(): InputCheck {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
+    return new InputCheck({
+      get l10n() { return grid._l10n; },
+      get sheet() { return grid._activeState.uid; },
+      get validator() { return grid.validateCell; },
+      get stored() { return grid._extensions; },
+    });
+  }
 
   private _createCellFormatHost(): CellFormatHost {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -4512,9 +4656,20 @@ export class Y11nSpreadsheet extends LitElement {
       get readOnly() {
         return grid.readOnly;
       },
+      get connected() {
+        return grid.isConnected;
+      },
       get locked() {
         return grid.readOnly || grid._activeState.protection !== null;
       },
+      get user() {
+        return grid.currentUser;
+      },
+      get mayComment() {
+        const { protection } = grid._activeState;
+        return (!grid.readOnly || grid.commentsInReadOnly) && (protection === null || protection.allowComments === true);
+      },
+      shortcut: (id) => (grid.disabledShortcuts.includes(id) ? null : SHORTCUTS[id].keys),
       get autoExpand() {
         return grid.autoExpandTables;
       },
@@ -4558,9 +4713,10 @@ export class Y11nSpreadsheet extends LitElement {
       isRowInView: (row) => !grid._grid?.clientHeight || grid._isCellInView(row, grid._selection.activeCell.col),
       run: (command, { source = 'user', ...options } = {}) => grid._runCommand({ command, source, ...options }),
       allowed: (name, detail) => grid.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true, cancelable: true })),
-      refuse() {
+      refuse(what = 'cannotChangeObjects') {
+        if (what === 'cannotChangeComments' && this.mayComment) return false;
         if (grid.readOnly) grid._modeAnnouncement = grid._t('readOnly');
-        return grid.readOnly || grid._refuseOnProtectedSheet('cannotChangeObjects');
+        return grid.readOnly || grid._refuseOnProtectedSheet(what);
       },
       insertCells: (axis, index, count, done) => grid._readyForCommand() && grid._changeStructure({ axis, kind: 'insert', index, count }, 'user', done),
       addSheet: ({ name, rows, cols }, source, done) => grid._addSheetFor({ name: freeSheetName(name, grid.sheets), rows, cols }, source, done),
@@ -4580,9 +4736,8 @@ export class Y11nSpreadsheet extends LitElement {
       select(sheet, range, active) {
         const state = stateOf(sheet);
         if (!state || !grid._activateSheet(state, 'user')) return;
-        grid._selection.setSelection(range.start, range.end, active ?? null);
-        grid._dispatchSelectionChange();
-        grid._ensureCellVisible(range.start.row, range.start.col);
+        grid._restoreSelection({ anchor: range.start, head: range.end, active: active ?? null }, undefined, false);
+        grid._ensureCellVisible(grid._selection.activeCell.row, range.start.col);
         grid.requestUpdate();
       },
       focusCells: () => grid._focusCellUnlessOutside(),
@@ -4590,6 +4745,7 @@ export class Y11nSpreadsheet extends LitElement {
       announce(text) {
         grid._modeAnnouncement = text;
       },
+      announceRemote: (text) => grid._announceRemote(text),
       openDialog: (dialog) => grid._openObjectDialog(dialog),
       closeDialog: (focus = true) => grid._closeObjectDialog(focus),
       requestUpdate: () => grid.requestUpdate(),
@@ -4687,7 +4843,7 @@ export class Y11nSpreadsheet extends LitElement {
   /** Open a feature's dialog or menu in place of any other, once its element is loaded. */
   private async _openObjectDialog(dialog: HostDialog): Promise<boolean> {
     this._syncPendingData();
-    if (this._isEditing) this._commitEdit();
+    if (this._isEditing && !this._validation.asking) this._commitEdit();
     this._closeDialogs();
     const opener = this._focusedOutside() ?? this._returningTo;
     const waiting = setTimeout(() => (this._modeAnnouncement = this._t('dialogLoading')), 500);
@@ -4813,7 +4969,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /**
    * Open the menu of what can be done with the data (what Alt+Shift+D does):
-   * goal seek, data tables, scenarios.
+   * data validation, goal seek, data tables, scenarios.
    *
    * @param section - Only a part of it: `'whatIf'` for the what-if analysis
    */
@@ -4885,6 +5041,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     this.requestUpdate();
     if (!source) return;
+    this._extensions.objectsChanged(state.uid, before, objects, source);
     for (const list of OBJECT_KEYS) {
       if (before[list] === objects[list]) continue;
       const detail: ObjectsChangeDetail = { list, sheet: state.name, source };
@@ -5311,7 +5468,8 @@ export class Y11nSpreadsheet extends LitElement {
   /**
    * Paste the clipboard at the selection, as Ctrl+V does, with Paste Special
    * options: `mode: 'values'` pastes values without formulas or formats (what
-   * Ctrl+Shift+V does), `mode: 'formats'` only the formats, and `transpose`
+   * Ctrl+Shift+V does), `mode: 'formats'` only the formats,
+   * `'validation'` and `'comments'` only those, and `transpose`
    * swaps rows and columns. Reads the system clipboard, so browsers may ask
    * for permission or require a user gesture. Undoable.
    */
@@ -5321,8 +5479,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /**
-   * Open the Paste Special dialog (what Ctrl+Alt+V does): choose All, Values
-   * or Formats, and whether to transpose. Returns false in read-only mode.
+   * Open the Paste Special dialog (what Ctrl+Alt+V does): choose All, Values,
+   * Formats, Validation or Comments, and whether to transpose. Returns false in read-only mode.
    */
   async openPasteSpecial(): Promise<boolean> {
     if (this.readOnly || !this._readyForCommand()) return false;
@@ -5675,12 +5833,11 @@ export class Y11nSpreadsheet extends LitElement {
   describeCell(cell: CellCoord = this._selection.activeCell): string {
     const key = cellKey(cell.row, cell.col);
     const locked = this._isCellLocked(key);
-    const rule = this._ruleAt(cell.row, cell.col);
     const text = [
       this._contextText(cell),
       ...this._extensions.describe(cell),
       ...(this._cf.resultFor(cell.row, cell.col)?.labels ?? []),
-      rule ? this._validationHint(rule, cell.row, cell.col) : '',
+      this._validationHint(cell),
       locked ? this._lockedCellMessage(key) : this._activeState.protection ? this._l10n.t(this._l10n.strings.format.saidUnlocked) : '',
     ].filter(Boolean).join(', ');
     this._sayAgain(text);
@@ -5752,6 +5909,9 @@ export class Y11nSpreadsheet extends LitElement {
       case 'filter':
       case 'reapplyFilter':
         return protection?.allowFilter !== false;
+      case 'comments':
+        // The list of them
+        return true;
     }
     if (this.readOnly) return false;
     switch (command) {
@@ -5765,6 +5925,7 @@ export class Y11nSpreadsheet extends LitElement {
         // It can go on a sheet of its own
         return protection === null || !this._structureProtected;
       case 'table':
+      case 'validation':
       case 'chart':
       case 'sparklines':
       case 'slicer':
@@ -6918,10 +7079,23 @@ export class Y11nSpreadsheet extends LitElement {
     }
   }
 
-  private _executeUserBatch(batch: CommandBatch): void {
+  /** `along` is made with it, as one undo step */
+  private _executeUserBatch(batch: CommandBatch, along: readonly Command[] = []): void {
     const { rest, steps } = this._divertEdit(batch);
-    if (rest) this._commitBatch(rest, 'user');
+    if (along.length > 0) this._runWithCells(rest, along);
+    else if (rest) this._commitBatch(rest, 'user');
     this._afterUserEdit(rest, steps);
+  }
+
+  /** Make commands, with checked cells of the sheet shown, in one step. */
+  private _runWithCells(batch: CommandBatch | null, along: readonly Command[], announce?: string): boolean {
+    const state = this._activeState;
+    const cells = batch ? this._cellOps(batch, 'after', state) : [];
+    const plan = (view: WorkbookView) => {
+      const ops = [...cells, ...along.flatMap((command) => command.plan(view) ?? [])];
+      return ops.length > 0 ? ops : null;
+    };
+    return this._runCommand({ command: { sheet: state.uid, plan }, source: 'user', vetted: true, announce });
   }
 
   /** Take what needs a command of its own (a table's header) out of a user's batch. */
@@ -7032,7 +7206,7 @@ export class Y11nSpreadsheet extends LitElement {
     const locked = (id: string) => this._isLockedOn(state, id);
     const allowed =
       !batch.structure &&
-      !batch.commands?.next.some((op) => op.type !== 'setCells' || op.sheet !== state.uid || op.cells.some((c) => locked(c.key))) &&
+      !batch.commands?.next.some((op) => !('list' in op && op.list === 'comments' && op.sheet === state.uid && protection.allowComments) && (op.type !== 'setCells' || op.sheet !== state.uid || op.cells.some((c) => locked(c.key)))) &&
       !batch.conditional &&
       (!batch.filter || protection.allowFilter !== false) &&
       !batch.sort?.cells.some((c) => locked(c.id)) &&
@@ -7133,39 +7307,7 @@ export class Y11nSpreadsheet extends LitElement {
     );
   }
 
-  private _ruleAt(row: number, col: number): InputRule | undefined {
-    if (!this._inputRules.length) return undefined;
-    const sheet = this._activeState.uid;
-    return this._inputRules.find(rule => {
-      const { start, end } = rule.range;
-      return rule.sheet === sheet && row >= start.row && row <= end.row && col >= start.col && col <= end.col;
-    });
-  }
-
-  private _ruleFor(key: string): InputRule | null {
-    if (!this._inputRules.length) return null;
-    const { row, col } = parseKey(key);
-    return this._ruleAt(row, col) ?? null;
-  }
-
-  /** Run the first matching range rule, then the host's validator. */
-  private _validate(cellId: string, value: string, rule = this._ruleFor(cellId)): string | null {
-    if (value === '') return null;
-    if (rule) {
-      const message = ruleError(rule, value, this._l10n);
-      if (message) return message;
-    }
-    if (!this.validateCell) return null;
-    try {
-      const result = this.validateCell(cellId, value);
-      return typeof result === 'string' && result !== '' ? result : null;
-    } catch (err) {
-      console.error('y11n-spreadsheet: validateCell threw', err);
-      return this._t('invalidValueFallback');
-    }
-  }
-
-  private _announceSkipped(locked: number, errors: ValidationErrorDetail['errors']): void {
+  private _announceSkipped(locked: number, errors: ValidationErrorDetail['errors'], kept: InputProblem[] = []): void {
     const parts: string[] = [];
     const state = this._activeState;
     if (locked > 0 && state.protection !== null) {
@@ -7178,7 +7320,15 @@ export class Y11nSpreadsheet extends LitElement {
     } else if (errors.length > 1) {
       parts.push(this._t('valuesRejected', { count: errors.length, message: errors[0].message }));
     }
+    if (kept.length > 0) parts.push(this._keptText(kept));
     if (parts.length > 0) this._modeAnnouncement = parts.join('. ');
+  }
+
+  /** What is said of values that were kept though they break a rule. */
+  private _keptText([first, ...others]: InputProblem[]): string {
+    const { validation } = this._l10n.strings;
+    const message = problemText(first, this._l10n);
+    return this._l10n.t(others.length > 0 ? validation.keptSeveral : validation.kept, { count: others.length + 1, message });
   }
 
   /**
@@ -7188,7 +7338,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _vetUserBatch(
     batch: CommandBatch,
-    options: { validate?: boolean; validatedCell?: string } = {}
+    options: { validate?: boolean; validatedCell?: string; along?: readonly Command[] } = {}
   ): CommandBatch | null {
     const { validate = true } = options;
     // Re-checked here because async operations (paste, cut) await the
@@ -7202,31 +7352,12 @@ export class Y11nSpreadsheet extends LitElement {
       this._modeAnnouncement = this._t('changeStale');
       return true;
     };
-    let locked = 0;
-    const errors: ValidationErrorDetail['errors'] = [];
-    let deltas = batch.deltas.filter((d) => {
-      if (this._isCellLocked(d.id)) {
-        locked++;
-        return false;
-      }
-      if (validate && d.id !== options.validatedCell && d.after !== '' && d.after !== d.before) {
-        const rule = this._ruleFor(d.id);
-        // An internal copy or fill can bring a plain number such as 0012.
-        // Formula-shaped values are already in storage form. Never encode them twice.
-        if (rule?.type === 'list' && !d.after.startsWith('=')) {
-          d.after = rule.literals.get(d.after) ?? d.after;
-        }
-        const message = this._validate(d.id, d.after, rule);
-        if (message) {
-          errors.push({ cellId: d.id, value: d.after, message });
-          return false;
-        }
-      }
-      return true;
-    });
+    const free = batch.deltas.filter((d) => !this._isCellLocked(d.id));
+    const { passed, errors, kept } = validate ? this._input.check(free, options.along, options.validatedCell) : { passed: free, errors: [], kept: [] };
+    let deltas = passed;
 
     if (errors.length > 0) this._dispatchValidationError({ errors, operation: batch.operation });
-    this._announceSkipped(locked, errors);
+    this._announceSkipped(batch.deltas.length - free.length, errors, kept);
     if (stale() || deltas.length === 0) return null;
 
     if (batch.operation !== 'format') {
@@ -8225,17 +8356,14 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Single-choice validation ────────────────────────────
 
-  private _validationHint(rule: InputRule, row: number, col: number): string {
-    if (rule.type === 'number') return numberInstruction(rule, this._l10n);
-    const otherPopup = this._isFilterHeader(row, col) || !!this._getCell(row, col)?.array;
-    return this._t('validationShortcut', { keys: otherPopup ? 'Alt+Shift+L' : 'Alt+Down' });
+  /** What is said of a cell's rule: its limits, or the keys that open its list. */
+  private _validationHint({ row, col }: CellCoord): string {
+    return this._input.hint({ row, col }, () => (this._isFilterHeader(row, col) || this._getCell(row, col)?.array ? 'Alt+Shift+L' : 'Alt+Down'));
   }
 
   private _activeValidationHint(): string {
-    const { row, col } = this._selection.activeCell;
-    const rule = this._ruleAt(row, col);
-    return rule && !this.readOnly && !this._isCellLocked(cellKey(row, col))
-      ? this._validationHint(rule, row, col) : '';
+    const cell = this._selection.activeCell;
+    return this.readOnly || this._isCellLocked(cellKey(cell.row, cell.col)) ? '' : this._validationHint(cell);
   }
 
   private _handleChoicePointerDown(e: PointerEvent): void {
@@ -8256,15 +8384,15 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _openChoicePicker(): void {
     const key = this._getActiveCellKey();
-    const rule = this._ruleFor(key);
+    const choices = this._input.choicesAt(parseKey(key));
     if (this.readOnly) {
       this._modeAnnouncement = this._t('readOnly');
       return;
     }
-    if (rule?.type !== 'list' || !this._canStartEdit(key)) return;
+    if (!choices || !this._canStartEdit(key)) return;
     this._filterMenu.close(false);
     this._valuesCard.close(false);
-    this._choicePicker.open(key, rule);
+    if (!this._choicePicker.open(key, choices)) this._modeAnnouncement = this._l10n.t(this._l10n.strings.validation.emptyList);
   }
 
   private _handleArrayButtonPointerDown(e: PointerEvent): void {
@@ -9191,10 +9319,16 @@ export class Y11nSpreadsheet extends LitElement {
    * Commit the inline edit. Returns false if validation rejected the
    * value: with `onInvalid: 'keep'` (keyboard commits) the editor stays open
    * and shows the message; with `'cancel'` (focus moving away) the edit is
-   * discarded and the message announced.
+   * discarded and the message announced. A value that a rule only warns of
+   * is asked about after a keyboard commit; `then` runs when it is written,
+   * now or after the answer.
    */
-  private _commitEdit(onInvalid: 'keep' | 'cancel' = 'cancel'): boolean {
-    if (!this._isEditing || !this._editingCellKey) return true;
+  private _commitEdit(onInvalid: 'keep' | 'cancel' = 'cancel', then?: () => void): boolean {
+    if (!this._isEditing || !this._editingCellKey) {
+      then?.();
+      return true;
+    }
+    if (this._validation.asking) return false;
     if (this._pasteInProgress && onInvalid === 'keep') {
       // A key that commits (Enter, Tab) keeps the editor open, as for a rejected value: the write would be refused
       this._modeAnnouncement = this._t('editWaitsForPaste');
@@ -9205,20 +9339,31 @@ export class Y11nSpreadsheet extends LitElement {
     const key = this._editingCellKey;
     const { value: newValue, format, problem } = this._interpretInput(key, this._editValue, this._editListMode);
     if (problem) return this._refuseEditText(problem, onInvalid);
-    if (!this._checkEditValue(key, newValue, onInvalid)) return false;
+    const kept = this._checkEditValue(key, newValue, onInvalid, () => this._commitEdit('keep', then));
+    if (kept === false) return false;
 
     this._isEditing = false;
     this._editingCellKey = null;
     this._validationMessage = '';
     this._modeAnnouncement = this._t('editCommitted');
 
-    this._commitRawValue(key, newValue, { validate: false, format });
+    if (this._commitRawValue(key, newValue, { validate: false, format }) && kept) this._noteKept(key, kept);
 
     // Return focus to the grid, unless the edit ended because the focus went
     // to something outside it
     this._focusCellUnlessOutside();
+    then?.();
     return true;
   }
+
+  /** Show and say what is wrong with a value that was kept. */
+  private _noteKept(key: string, problem: InputProblem): void {
+    this._validation.showNote(key, problem);
+    this._modeAnnouncement = this._keptText([problem]);
+  }
+
+  /** The value the user wants to keep, asked about already */
+  private _accepted: string | null = null;
 
   /**
    * Refuse typed text that cannot be stored as meant (a formula with the
@@ -9237,15 +9382,35 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /**
-   * Validate the value being edited in `key`. On rejection, fires
+   * Validate the value being edited in `key`. A rejected one fires
    * `validation-error` and either keeps the editor open with the message or
-   * cancels the edit. Unchanged values are not validated.
+   * cancels the edit; one a rule warns of is asked about, and `again` commits
+   * it. Unchanged values are not validated.
+   *
+   * @returns False when it isn't to be written (yet), or what is wrong with it if it is all the same
    */
-  private _checkEditValue(key: string, value: string, onInvalid: 'keep' | 'cancel'): boolean {
-    if (value === (this._internalData.get(key)?.rawValue ?? '')) return true;
-    const message = this._validate(key, value);
-    if (!message) return true;
-    this._dispatchValidationError({ errors: [{ cellId: key, value, message }], operation: 'edit' });
+  private _checkEditValue(key: string, value: string, onInvalid: 'keep' | 'cancel', again: () => void): InputProblem | null | false {
+    const accepted = this._accepted === `${key}=${value}`;
+    this._accepted = null;
+    if (value === (this._internalData.get(key)?.rawValue ?? '')) return null;
+    const problem = this._input.problem(key, value);
+    if (!problem || (accepted && problem.style !== 'stop')) return null;
+    const message = problemText(problem, this._l10n);
+    if (problem.style === 'warning' && onInvalid === 'keep') {
+      this._validation.ask(key, this._editValue, problem, {
+        keep: () => {
+          this._accepted = `${key}=${value}`;
+          again();
+        },
+        // The editor gets the focus with the next update
+        edit: () => undefined,
+        // As when the focus goes elsewhere
+        leave: (answered) => (answered ? this._cancelEdit() : void this._commitEdit()),
+      });
+      return false;
+    }
+    if (problem.style !== 'stop') return problem;
+    this._dispatchValidationError({ errors: [{ cellId: key, value, message: problem.message }], operation: 'edit' });
     if (onInvalid === 'keep') {
       this._validationMessage = message;
       this._modeAnnouncement = this._t('invalidValue', { message });
@@ -9276,7 +9441,7 @@ export class Y11nSpreadsheet extends LitElement {
   private _inputCell(key: string, cell: CellData | undefined): InputCell {
     return {
       cell,
-      rule: this._ruleFor(key),
+      rule: this._input.ruleAt(parseKey(key)),
       locale: this._loc,
       rawInput: this.rawInput,
       shownText: () => this._shownText('', cell),
@@ -9284,6 +9449,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _cancelEdit(announcement?: string): void {
+    this._validation.stopAsking();
     this._returnToEditSheet();
     this._isEditing = false;
     this._editingCellKey = null;
@@ -9616,7 +9782,7 @@ export class Y11nSpreadsheet extends LitElement {
         void this.showCellValues();
         return;
       }
-      if (this._ruleAt(row, col)?.type === 'list') {
+      if (this._input.choicesAt({ row, col })) {
         e.preventDefault();
         e.stopPropagation();
         this._openChoicePicker();
@@ -9714,6 +9880,7 @@ export class Y11nSpreadsheet extends LitElement {
       case 'Escape':
         e.preventDefault();
         this._pendingCut = null;
+        if (this._copied) this._copied = { ...this._copied, moved: false };
         this._selection.clearSelection();
         this._dispatchSelectionChange();
         break;
@@ -9912,8 +10079,9 @@ export class Y11nSpreadsheet extends LitElement {
       this._hearCell();
       return true;
     }
-    if (shortcutOf(e, this.disabledShortcuts) === 'formatCells') {
-      void this.openFormatDialog();
+    const shortcut = shortcutOf(e, this.disabledShortcuts);
+    if (shortcut) {
+      void (shortcut === 'comments' ? this.openComments() : this.openFormatDialog());
       return true;
     }
     if (alt && shift && !ctrl && e.code === 'KeyS') {
@@ -10115,8 +10283,17 @@ export class Y11nSpreadsheet extends LitElement {
     `;
   }
 
+  /** Go to the next cell after an edit. */
+  private _moveOn(rows: number, cols: number): void {
+    this._selection.move(rows, cols);
+    this._dispatchSelectionChange();
+    this.updateComplete.then(() => this._focusActiveCell());
+  }
+
   private _handleEditorKeydown(e: KeyboardEvent): void {
     e.stopPropagation();
+    // The question about what was typed is on its way
+    if (this._validation.asking && e.key !== 'Escape') return e.preventDefault();
 
     // Ctrl+; / Ctrl+Shift+;: insert today's date / the current time at the caret
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'Semicolon') {
@@ -10162,24 +10339,14 @@ export class Y11nSpreadsheet extends LitElement {
           this._commitEditToSelection();
           break;
         }
-        if (!this._commitEdit('keep')) break;
         // Enter moves down after committing, Shift+Enter moves up
-        this._selection.move(e.shiftKey ? -1 : 1, 0);
-        this._dispatchSelectionChange();
-        this.updateComplete.then(() => this._focusActiveCell());
+        this._commitEdit('keep', () => this._moveOn(e.shiftKey ? -1 : 1, 0));
         break;
 
       case 'Tab':
         e.preventDefault();
         this._exitRefMode();
-        if (!this._commitEdit('keep')) break;
-        if (e.shiftKey) {
-          this._selection.move(0, -1);
-        } else {
-          this._selection.move(0, 1);
-        }
-        this._dispatchSelectionChange();
-        this.updateComplete.then(() => this._focusActiveCell());
+        this._commitEdit('keep', () => this._moveOn(0, e.shiftKey ? -1 : 1));
         break;
 
       case 'Escape':
@@ -10450,8 +10617,12 @@ export class Y11nSpreadsheet extends LitElement {
     this._clipboardManager.readExternal = locale ? (text) => canonicalLiteral(text, locale) : null;
   }
 
+  /** What the cells copied last had on their sheet, and whether they were cut and not pasted yet */
+  private _copied: Pick<PastedCells, 'sheet' | 'objects' | 'moved'> | null = null;
+
   private async _handleCopy(): Promise<void> {
     this._pendingCut = null;
+    this._copied = { sheet: this._activeState.uid, objects: this._activeState.objects, moved: false };
     this._syncClipboardLocale();
     // Rows hidden by the filter are not copied
     const range = this._selection.range;
@@ -10476,6 +10647,7 @@ export class Y11nSpreadsheet extends LitElement {
     // one made by a change listener), undo or sheet switch cancels the move.
     const cut = { formulas: new Set<string>(), mutations: mutations + 1, claimed: false };
     this._pendingCut = cut;
+    this._copied = { sheet: this._activeState.uid, objects: this._activeState.objects, moved: true };
     const range = this._selection.range;
     this._syncClipboardLocale();
     const keysToDelete = await this._clipboardManager.cut(
@@ -10564,7 +10736,10 @@ export class Y11nSpreadsheet extends LitElement {
       await this._cutInFlight;
       if (this._pendingCut && this._pendingCut !== cut) return;
     }
+    const copied = this._copied;
+    const placed: Array<PastedCells['cells'][number]> = [];
     const updates = await this._clipboardManager.paste(row, col, this.rows, this.cols, rowFor, {
+      placed: (from, to) => void placed.push({ from, to }),
       values: options.mode === 'values',
       transpose: options.transpose,
       movedFormulas: () => {
@@ -10592,6 +10767,16 @@ export class Y11nSpreadsheet extends LitElement {
       return;
     }
 
+    const { mode } = options;
+    const along =
+      copied && placed.length > 0 && mode !== 'values' && mode !== 'formats'
+        ? this._extensions.pasted({ ...copied, moved: copied.moved && mode === 'all', mode, cells: placed })
+        : [];
+    if (mode === 'validation' || mode === 'comments') {
+      const [done, none] = mode === 'validation' ? (['pastedValidation', 'noValidationToPaste'] as const) : (['pastedComments', 'noCommentsToPaste'] as const);
+      if (!this._runWithCells(null, along, this._t(done))) this._modeAnnouncement = this._t(none);
+      return;
+    }
     const selection = this._snapshotSelection();
     let cellUpdates: CellUpdate[];
     if (options.mode === 'formats') {
@@ -10615,15 +10800,19 @@ export class Y11nSpreadsheet extends LitElement {
     const batch = this._buildCellBatch(cellUpdates, 'paste', selection);
     // Pasting onto identical cells is a completed paste. A veto can still be retried.
     if (!batch && this._pendingCut === cut) this._pendingCut = null;
-    const vetted = batch && this._vetUserBatch(batch);
+    if (!batch && along.length > 0) this._runWithCells(null, along);
+    this._modeAnnouncement = '';
+    const vetted = batch && this._vetUserBatch(batch, { along });
     if (!vetted) return;
-    // Keep the rejection announcement when some targets were skipped.
-    if (batch && vetted.deltas.length === batch.deltas.length && (options.mode !== 'all' || options.transpose)) {
+    // Not over what was said about values that were skipped or are not valid
+    if (!this._modeAnnouncement && (options.mode !== 'all' || options.transpose)) {
       const what = options.mode === 'values' ? 'Values' : options.mode === 'formats' ? 'Formats' : 'Cells';
       this._modeAnnouncement = this._t(`pasted${what}${options.transpose ? 'Transposed' : ''}` as const);
     }
     if (this._pendingCut === cut) this._pendingCut = null;
-    await this._runUserBatch(vetted);
+    if (copied?.moved && this._copied === copied) this._copied = { ...copied, moved: false };
+    if (along.length > 0) this._executeUserBatch(vetted, along);
+    else await this._runUserBatch(vetted);
   }
 
   /**
@@ -10909,7 +11098,8 @@ export class Y11nSpreadsheet extends LitElement {
     }
     // Validate the edited cell's value up front so the editor can stay open;
     // the other cells are validated individually when the batch is vetted.
-    if (!this._checkEditValue(originKey, value, 'keep')) return;
+    const kept = this._checkEditValue(originKey, value, 'keep', () => this._commitEditToSelection());
+    if (kept === false) return;
 
     this._isEditing = false;
     this._editingCellKey = null;
@@ -10922,7 +11112,7 @@ export class Y11nSpreadsheet extends LitElement {
         // A percent cell turns 13 into 13%. A choice keeps the exact label,
         // even when it looks like a reference that would otherwise move.
         const own = id === originKey ? edited : this._interpretInput(id, typed, asList);
-        const shift = typed.startsWith('=') && this._ruleAt(r, c)?.type !== 'list';
+        const shift = typed.startsWith('=') && this._input.ruleAt({ row: r, col: c })?.type !== 'list';
         const update: CellUpdate = {
           id,
           value: shift ? shiftFormula(own.value, r - origin.row, c - origin.col) : own.value,
@@ -10983,6 +11173,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _handleFormulaBarCommit(e: CustomEvent<{ value: string; cellRef: string }>): void {
+    if (this._validation.asking) return;
     if (this._pasteInProgress) {
       // The write would be refused: it waits for the paste, which applies it when done
       this._barCommitAfterPaste = { ...e.detail };
@@ -11021,11 +11212,30 @@ export class Y11nSpreadsheet extends LitElement {
       this._modeAnnouncement = problem;
       return false;
     }
-    const message = value === oldValue ? null : this._validate(targetKey, value);
-    if (message) {
-      this._dispatchValidationError({ errors: [{ cellId: targetKey, value, message }], operation: 'edit' });
-      this._modeAnnouncement = this._t('invalidValue', { message });
+    const found = value === oldValue ? null : this._input.problem(targetKey, value);
+    if (found?.style === 'stop') {
+      this._dispatchValidationError({ errors: [{ cellId: targetKey, value, message: found.message }], operation: 'edit' });
+      this._modeAnnouncement = this._t('invalidValue', { message: problemText(found, this._l10n) });
       return false;
+    }
+    const accepted = this._accepted === `${targetKey}=${value}`;
+    this._accepted = null;
+    const bar = this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar');
+    // Enter keeps the focus in the bar; when it has left, the value is kept and the problem said
+    if (found?.style === 'warning' && !accepted && bar?.matches(':focus-within')) {
+      this._validation.ask(targetKey, detail.value, found, {
+        keep: () => {
+          this._accepted = `${targetKey}=${value}`;
+          this._applyFormulaBarCommit(detail);
+          this._focusActiveCell();
+        },
+        edit: () => bar.focusFormula(),
+        leave: (answered) => {
+          bar.resetDraft();
+          if (answered) this._focusActiveCell();
+        },
+      });
+      return true;
     }
 
     if (this._isEditing) {
@@ -11035,7 +11245,9 @@ export class Y11nSpreadsheet extends LitElement {
     }
 
     // An unchanged value is a successful no-op, not a rejection
-    return this._commitRawValue(targetKey, value, { validate: false, format }) || value === oldValue;
+    const written = this._commitRawValue(targetKey, value, { validate: false, format });
+    if (written && found && !accepted) this._noteKept(targetKey, found);
+    return written || value === oldValue;
   }
 
   // ─── Event Dispatching ──────────────────────────────
@@ -11256,6 +11468,7 @@ export class Y11nSpreadsheet extends LitElement {
             @input="${this._handleEditorInput}"
             @keydown="${this._handleEditorKeydown}"
             @blur="${this._handleEditorBlur}"
+            ?readonly=${this._validation.asking}
             aria-label="${this._t('cellEditor')}"
             aria-invalid="${this._validationMessage ? 'true' : nothing}"
             aria-describedby="${this._validationMessage ? 'editor-error' : nothing}"
@@ -11447,8 +11660,8 @@ export class Y11nSpreadsheet extends LitElement {
     const cf = this._cf.resultFor(row, c);
     const filter = filterHeaderAt(this._activeState.filters, row, c);
     const filterHeader = filter !== undefined;
-    const rule = locked || this.readOnly ? undefined : this._ruleAt(row, c);
-    const choice = rule?.type === 'list';
+    const writable = !locked && !this.readOnly;
+    const choice = writable && this._input.choicesAt({ row, col: c }) !== null;
     const added = this._extensions.cell({ row, col: c }, stored);
     const format = stored?.format;
     const room = cellRoom(format, filterHeader || choice ? (filterHeader && choice ? 48 : 26) : 0);
@@ -11466,7 +11679,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (c < this._frozenColCount) styles.left = stickyLeft(this._colAxis, c);
     const filtered = filter?.criteria.has(c) === true;
     const array = stored?.array;
-    const hint = rule ? this._validationHint(rule, row, c) : '';
+    const hint = writable ? this._validationHint({ row, col: c }) : '';
     const hasPopup = filterHeader || !!array || choice;
     const expanded = (filterHeader && this._filterMenu.isOpenFor(filter, c)) ||
       this._valuesCard.state?.key === key || this._choicePicker.state?.key === key;
@@ -11481,6 +11694,7 @@ export class Y11nSpreadsheet extends LitElement {
         aria-selected="${isSelected}"
         aria-readonly="${this.readOnly || locked}"
         aria-current="${isActive ? 'true' : nothing}"
+        aria-invalid="${added?.invalid ? 'true' : nothing}"
         aria-haspopup="${hasPopup ? 'dialog' : nothing}"
         aria-expanded="${hasPopup ? String(expanded) : nothing}"
         data-row="${row}"
@@ -11640,7 +11854,7 @@ export class Y11nSpreadsheet extends LitElement {
         })
       );
     }
-    if (this._isEditing && this._editor) {
+    if (this._isEditing && this._editor && !this._validation.asking) {
       this._editor.focus();
       if (this._refMode) {
         // Place cursor after the inserted reference

@@ -3,8 +3,12 @@ import { html, nothing } from 'lit';
 import { trapTab } from '../../components/modal.js';
 import { type PartHost, Popup } from './host.js';
 
-/** What a paste brings over: everything, only values (no formulas or formats), or only formats. */
-export type PasteMode = 'all' | 'values' | 'formats';
+/**
+ * What a paste brings over: everything (validation rules and comments of
+ * cells copied in the grid too), only values (no formulas or formats), only
+ * formats, only validation rules, or only comments.
+ */
+export type PasteMode = 'all' | 'values' | 'formats' | 'validation' | 'comments';
 
 /** Options for `paste()`. */
 export interface PasteSpecialOptions {
@@ -59,6 +63,8 @@ export class PasteSpecial extends Popup<Required<PasteSpecialOptions>, PasteSpec
       ['all', t('pasteAll')],
       ['values', t('pasteValues')],
       ['formats', t('pasteFormats')],
+      ['validation', t('pasteValidation')],
+      ['comments', t('pasteComments')],
     ];
     return html`
       <div

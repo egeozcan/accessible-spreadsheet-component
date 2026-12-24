@@ -126,7 +126,7 @@ export function formulaAt(rule: SheetValidation, formula: string, cell: CellCoor
  * one. A range they can be written for (none of their references would leave
  * the sheet) comes first.
  */
-function onRanges(rule: SheetValidation, ranges: readonly SelectionRange[]): SheetValidation {
+export function onRanges(rule: SheetValidation, ranges: readonly SelectionRange[]): SheetValidation {
   for (const first of ranges) {
     const moved = withFormulas(rule, (f) => formulaAt(rule, f, first.start));
     const lost = [moved.formula1, moved.formula2].some((f, i) => f?.includes('#REF!') && ![rule.formula1, rule.formula2][i]!.includes('#REF!'));

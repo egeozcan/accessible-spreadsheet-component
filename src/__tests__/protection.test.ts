@@ -517,14 +517,14 @@ describe('sheet protection', () => {
       const allowed = () => TOOLBAR_ITEMS.filter((item) => sheet.isCommandAllowed(item));
       expect(allowed()).toEqual(TOOLBAR_ITEMS.filter((item) => item !== 'redo'));
       sheet.readOnly = true;
-      expect(allowed()).toEqual(['copy', 'autoFit', 'filter', 'reapplyFilter', 'whatIf', 'freeze', 'find', 'names']);
+      expect(allowed()).toEqual(['copy', 'autoFit', 'filter', 'reapplyFilter', 'whatIf', 'comments', 'freeze', 'find', 'names']);
     });
 
     it('on a protected sheet, allows writing to the selection only where it has an unlocked cell', async () => {
       sheet = await protectedSheet();
       const allowed = () => TOOLBAR_ITEMS.filter((item) => sheet.isCommandAllowed(item));
       // A pivot table can go on a sheet of its own
-      const viewing = ['copy', 'autoFit', 'filter', 'reapplyFilter', 'whatIf', 'pivotTable', 'freeze', 'find', 'names'];
+      const viewing = ['copy', 'autoFit', 'filter', 'reapplyFilter', 'whatIf', 'pivotTable', 'comments', 'freeze', 'find', 'names'];
       await go(sheet, 'A1:A2');
       expect(allowed()).toEqual(viewing);
       await go(sheet, 'A1:B1');
@@ -564,7 +564,7 @@ describe('sheet protection', () => {
           [...toolbar.shadowRoot!.querySelectorAll<HTMLElement>('[data-item]')]
             .filter((el) => !el.matches(':disabled'))
             .map((el) => el.getAttribute('aria-label'));
-        expect(enabled()).toEqual(['Copy', 'Fit column width', 'Filter', 'What-if analysis', 'Pivot table', 'Freeze panes', 'Find', 'Name manager']);
+        expect(enabled()).toEqual(['Copy', 'Fit column width', 'Filter', 'What-if analysis', 'Pivot table', 'Comments', 'Freeze panes', 'Find', 'Name manager']);
         sheet.setSheetProtection('Sheet1', { allowFilter: false });
         await new Promise((resolve) => setTimeout(resolve));
         await toolbar.updateComplete;

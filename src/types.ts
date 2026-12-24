@@ -652,9 +652,31 @@ export interface BeforeScenarioChangeDetail {
   name: string;
 }
 
+/** Detail for the cancelable `before-validation-change`: what the user is about to do to the rules of cells. */
+export interface BeforeValidationChangeDetail {
+  action: 'set' | 'remove';
+  /** Name of the sheet */
+  sheet: string;
+  /** The cells it is about */
+  ranges: SelectionRange[];
+  /** The rule as it will be; undefined when it is removed */
+  validation?: SheetValidation;
+}
+
+/** Detail for the cancelable `before-comment-change`: what the user is about to do to comments. */
+export interface BeforeCommentChangeDetail {
+  action: 'add' | 'edit' | 'remove' | 'resolve' | 'reopen';
+  /** Name of the sheet */
+  sheet: string;
+  /** The comments it is about, as they are; the new one for `add` (its `parent` says when it is a reply). Without the replies that go with a removed thread */
+  comments: SheetComment[];
+  /** What the text will be, for `edit` */
+  text?: string;
+}
+
 /**
  * Detail for `table-change`, `pivot-change`, `chart-change` (charts and
- * sparklines) and `scenario-change`: fired when a sheet's list of them
+ * sparklines), `validation-change`, `comment-change` and `scenario-change`: fired when a sheet's list of them
  * changed, whoever changed it. Read them with `getTables()`,
  * `getPivotTables()`, `getCharts()`, `getSparklines()` and `getScenarios()`.
  */

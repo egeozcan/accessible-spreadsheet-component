@@ -160,6 +160,8 @@ export type {
   SheetValidation,
   SheetValidationOperator,
   SheetValidationType,
+  BeforeCommentChangeDetail,
+  BeforeValidationChangeDetail,
   SheetComment,
   SheetSlicer,
   AddChartOptions,

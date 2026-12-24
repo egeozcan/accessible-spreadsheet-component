@@ -163,6 +163,11 @@ export class Y11nFormulaBar extends LitElement {
     this._nameDraft = this._nameSource();
   }
 
+  /** Go on typing in the formula field. */
+  focusFormula(): void {
+    this.renderRoot.querySelector<HTMLInputElement>('input:not(.name-box)')?.focus();
+  }
+
   /** Focus the Name Box with its text selected, ready to type a reference or a name. */
   focusNameBox(): void {
     const box = this.shadowRoot?.querySelector<HTMLInputElement>('.name-box');
