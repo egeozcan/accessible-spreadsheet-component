@@ -176,6 +176,11 @@ describe('the menu of a cell', () => {
       Object.assign(given, { clipboardData: { getData: (type: string) => (type === 'text/plain' ? 'brought\talong' : '') } });
       grid.dispatchEvent(given);
       await vi.waitFor(() => expect([el.getData().get('0:0')?.rawValue, el.getData().get('0:1')?.rawValue]).toEqual(['brought', 'along']));
+      // Its table, where there is one
+      await key(el, { key: 'v', ctrlKey: true });
+      Object.assign(given, { clipboardData: { getData: (type: string) => (type === 'text/plain' ? 'text' : '<table><tr><td>a</td><td><b>table</b></td></tr></table>') } });
+      grid.dispatchEvent(given);
+      await vi.waitFor(() => expect(el.getData().get('0:1')?.rawValue).toBe('table'));
     } finally {
       Reflect.deleteProperty(navigator, 'clipboard');
     }

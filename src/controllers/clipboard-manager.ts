@@ -361,29 +361,34 @@ export class ClipboardManager {
       this._forgetCopy();
     }
 
+    const fromHtml = (htmlText: string): PasteUpdate[] | null => {
+      const readLabel = this.readLabel;
+      // HTML parsing sees source coordinates. Text handling depends on
+      // the destination after transposition and skipping filtered rows.
+      const spans: TableSpan[] = [];
+      const parsed = this.parseHTMLTableWithFormat(
+        htmlText,
+        options.values,
+        readLabel
+          ? (r, c, text) => readLabel(cellKey(toRow(options.transpose ? c : r), targetCol + (options.transpose ? r : c)), text)
+          : undefined,
+        spans
+      );
+      if (!parsed) return null;
+      this._placeMerges(spans, toRow, targetCol, maxRows, maxCols, options);
+      const rows = options.transpose ? transposeRows(parsed, () => ({ value: '' })) : parsed;
+      return this._applyParsedRowsWithFormat(rows, targetCol, maxRows, maxCols, toRow);
+    };
+
     // Try reading HTML from clipboard first
     try {
       // As it was written, where the browser can: with Excel's style sheet and number formats. It is only parsed, never shown
-      for (const readHtml of await this._htmlSources()) {
-        const htmlText = await readHtml();
-        if (htmlText) {
-          const readLabel = this.readLabel;
-          // HTML parsing sees source coordinates. Text handling depends on
-          // the destination after transposition and skipping filtered rows.
-          const spans: TableSpan[] = [];
-          const parsed = this.parseHTMLTableWithFormat(
-            htmlText,
-            options.values,
-            readLabel
-              ? (r, c, text) => readLabel(cellKey(toRow(options.transpose ? c : r), targetCol + (options.transpose ? r : c)), text)
-              : undefined,
-            spans
-          );
-          if (parsed) {
-            this._placeMerges(spans, toRow, targetCol, maxRows, maxCols, options);
-            const rows = options.transpose ? transposeRows(parsed, () => ({ value: '' })) : parsed;
-            return this._applyParsedRowsWithFormat(rows, targetCol, maxRows, maxCols, toRow);
-          }
+      const items = await (navigator.clipboard as UnsanitizedClipboard).read({ unsanitized: ['text/html'] });
+      for (const item of items) {
+        if (item.types.includes('text/html')) {
+          const blob = await item.getType('text/html');
+          const pasted = fromHtml(await blob.text());
+          if (pasted) return pasted;
         }
       }
     } catch {
@@ -395,32 +400,18 @@ export class ClipboardManager {
     try {
       text = await navigator.clipboard.readText();
     } catch {
-      const given = await this._given();
-      if (!given) {
+      // The `paste` event comes after the key press, which a refusal can be faster than
+      if (!this.given) await new Promise((resolve) => setTimeout(resolve));
+      if (!this.given) {
         this.unreadable = true;
         return null;
       }
-      text = given.text;
+      const pasted = this.given.html && fromHtml(this.given.html);
+      if (pasted) return pasted;
+      text = this.given.text;
     }
 
     return this.parseTSV(text, targetRow, targetCol, maxRows, maxCols, toRow, options.transpose);
-  }
-
-  /** The clipboard's HTML, to be read: from the clipboard, else from the `paste` event. */
-  private async _htmlSources(): Promise<Array<() => Promise<string>>> {
-    try {
-      const items = await (navigator.clipboard as UnsanitizedClipboard).read({ unsanitized: ['text/html'] });
-      return items.filter((item) => item.types.includes('text/html')).map((item) => async () => (await item.getType('text/html')).text());
-    } catch {
-      const given = await this._given();
-      return given ? [async () => given.html] : [];
-    }
-  }
-
-  /** The `paste` event comes after the key press, which a refusal can be faster than. */
-  private async _given(): Promise<{ html: string; text: string } | null> {
-    if (!this.given) await new Promise((resolve) => setTimeout(resolve));
-    return this.given;
   }
 
   /**
