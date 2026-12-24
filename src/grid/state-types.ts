@@ -191,6 +191,8 @@ export interface CommandBatch {
   sheetId?: number;
   /** The sheet that was shown when a change of another one was made (a slicer there): undo shows it, not the one changed */
   shows?: number;
+  /** Its number in the order batches were recorded in */
+  n?: number;
   /** The transaction emitted when it was last applied (`rejectTransaction()` finds it by this) */
   txId?: string;
   deltas: CellDelta[];
@@ -208,7 +210,8 @@ export interface CommandBatch {
   /**
    * The sheet's filters before/after. On its own (no deltas, structure or
    * sort), the batch is a change of a filter; structure batches carry it when
-   * they move filters.
+   * they move filters, and those of commands when a table took its filter
+   * with it.
    */
   filter?: { before: readonly FilterState[]; after: readonly FilterState[] };
   /**

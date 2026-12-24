@@ -268,6 +268,18 @@ describe('formats of the selection', () => {
     expect(el.getData().size).toBe(0);
   });
 
+  it('records no undo step for what changes nothing', async () => {
+    const el = await mount();
+    el.goTo('A1:B2');
+    el.setSelectionBorders('none');
+    el.setRangeFormat({ start: { row: 0, col: 0 }, end: { row: 1, col: 1 } }, { borders: null });
+    el.clearCellFormat('0:0');
+    expect(el.canUndo).toBe(false);
+    el.setCellFormat('0:0', { bold: true });
+    el.undo();
+    expect(el.canUndo).toBe(false);
+  });
+
   it('is not vetoable for code, and merges borders side by side', async () => {
     const el = await mount();
     el.addEventListener('before-format-change', (e) => e.preventDefault());

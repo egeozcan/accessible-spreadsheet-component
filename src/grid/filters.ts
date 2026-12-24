@@ -153,6 +153,16 @@ export function followTables(
   return moved(filters, next);
 }
 
+/** The filters of tables that went with them: not those that stay on their range. */
+export function lostFilters(before: FilterList, now: FilterList, tables: readonly SheetTable[]): FilterList {
+  return before.filter((f) => f.table !== null && !findObject(tables, f.table) && !now.some((n) => sameRange(n.range, f.range)));
+}
+
+/** Those after rows or columns were inserted or deleted, while their tables are not there. */
+export function moveLostFilters(lost: FilterList, change: StructureChange): FilterList {
+  return lost.flatMap((filter) => moveFilters([{ ...filter, table: null }], change, [], []).map((f) => ({ ...f, table: filter.table })));
+}
+
 /**
  * The filters after a recorded change of one or more of them is made or
  * taken back: the others stay as they are. A filter whose table is gone is

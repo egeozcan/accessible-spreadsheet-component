@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BeforeChangeDetail } from '../types.js';
+import type { BeforeChangeDetail, OperationDetail } from '../types.js';
+import type { Operation } from '../collab/operations.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
 import '../y11n-spreadsheet.js';
 
@@ -219,5 +220,110 @@ describe('moving formulas with Cut', () => {
     } finally {
       warning.mockRestore();
     }
+  });
+
+  describe('while others edit', () => {
+    let n = 0;
+    const sheetId = (name = 'Sheet1') => {
+      const book = grid.getWorkbook();
+      return book.sheets.find((sheet) => sheet.name === name)!.id;
+    };
+    const remote = (...ops: Operation[]) => grid.applyRemote({ id: `bo:${++n}`, ops, sequenced: ops.some((op) => op.type !== 'setCells'), source: 'user', applied: true });
+    const write = (key: string, value: string, name?: string) => remote({ type: 'setCells', sheet: sheetId(name), cells: [{ key, value }] });
+    const rows = (kind: 'insert' | 'delete', index: number, name?: string) => remote({ type: 'structure', sheet: sheetId(name), axis: 'row', kind, index, count: 1 });
+
+    it('a write elsewhere, on this sheet or another, leaves the cut a move', async () => {
+      grid.addSheet('Other', { rows: 5, cols: 5 });
+      await grid.cut();
+      write('4:4', 'x');
+      write('0:0', 'y', 'Other');
+      grid.goTo('B2');
+      await grid.paste();
+      expect(raw('1:1')).toBe('=A1');
+    });
+
+    it('a write into the cut cells makes it a copy', async () => {
+      await grid.cut();
+      write('0:1', 'x');
+      grid.goTo('B2');
+      await grid.paste();
+      expect([raw('0:1'), raw('1:1')]).toEqual(['x', '=A2']);
+    });
+
+    it('what the formulas refer to moves, and they follow it', async () => {
+      grid.addSheet('Other', { rows: 5, cols: 5 });
+      grid.fromCSV('=A1+Other!A1', { start: { row: 0, col: 1 } });
+      await grid.cut();
+      rows('insert', 0);
+      rows('insert', 0, 'Other');
+      const sheet = sheetId('Other');
+      remote({ type: 'renameSheet', sheet, name: 'Data' }, { type: 'structure', sheet, axis: 'row', kind: 'insert', index: 0, count: 1 });
+      // The cut cell is in row 2 now: this one is not it
+      write('0:1', 'x');
+      grid.goTo('B4');
+      await grid.paste();
+      expect(raw('3:1')).toBe('=A2+Data!A3');
+    });
+
+    it('its row deleted, there is nothing left to touch', async () => {
+      await grid.cut();
+      rows('delete', 0);
+      write('0:1', 'x');
+      grid.goTo('B4');
+      await grid.paste();
+      expect(raw('3:1')).toBe('=#REF!');
+    });
+
+    it('a write while the clipboard is written does not stop the cut; one into its cells does', async () => {
+      const cut = grid.cut();
+      write('4:4', 'x');
+      await cut;
+      expect(raw('0:1')).toBe('');
+      grid.goTo('C1');
+      const second = grid.cut();
+      write('0:2', 'y');
+      await second;
+      expect(raw('0:2')).toBe('y');
+    });
+
+    it('a comment goes along with the cells it was cut with', async () => {
+      const id = grid.addComment({ row: 0, col: 1 }, 'Hm', { author: { name: 'Ann' } });
+      await grid.cut();
+      rows('insert', 0);
+      write('5:5', 'x');
+      grid.goTo('B4');
+      await grid.paste();
+      expect(grid.getComments().map((c) => [c.id, c.cell])).toEqual([[id, { row: 3, col: 1 }]]);
+    });
+
+    it('merged cells are moved, not left behind where the rows moved them', async () => {
+      grid.mergeCells({ start: { row: 1, col: 3 }, end: { row: 2, col: 4 } });
+      grid.goTo('D2');
+      await grid.cut();
+      rows('insert', 0);
+      grid.goTo('B6');
+      await grid.paste();
+      expect(grid.getMergedRanges()).toEqual([{ start: { row: 5, col: 1 }, end: { row: 6, col: 2 } }]);
+    });
+
+    it('goes on over an own insertion that is confirmed, but not over a change the user makes', async () => {
+      grid.collaborative = true;
+      let sent = '';
+      grid.addEventListener('operation', (e) => { const { transaction } = (e as CustomEvent<OperationDetail>).detail; if (!transaction.applied) sent = transaction.id; });
+      grid.goTo('A1');
+      grid.insertRowsAtSelection('above');
+      grid.goTo('B1');
+      await grid.cut();
+      grid.confirmTransaction(sent);
+      grid.goTo('B4');
+      await grid.paste();
+      expect(raw('3:1')).toBe('=A2');
+      grid.goTo('C2');
+      await grid.cut();
+      grid.fromCSV('mine', { start: { row: 6, col: 5 } });
+      grid.goTo('C3');
+      await grid.paste();
+      expect(raw('2:2')).toBe('=A3');
+    });
   });
 });

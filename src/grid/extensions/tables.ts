@@ -253,9 +253,8 @@ export class TablesExtension implements GridExtension {
     steps.push({ command: fillColumn(sheet.id, { row, col }), announce: this._t('columnFilled', { column }) });
   }
 
-  restructured(change: StructureChange): Step[] {
+  restructured(change: StructureChange, sheet: SheetView): Step[] {
     if (change.axis !== 'row' || change.kind !== 'insert') return [];
-    const sheet = this._sheet;
     return sheet
       .objects()
       .tables.filter((table) => {

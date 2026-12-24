@@ -75,6 +75,8 @@ export class Y11nFormulaBar extends LitElement {
   @property({ attribute: false }) lineBreaks = true;
 
   @state() private _draft = '';
+  /** The draft the next update leaves alone (`keepDraft()`) */
+  private _kept: string | null = null;
   @state() private _focused = false;
   @state() private _nameDraft = '';
 
@@ -183,7 +185,7 @@ export class Y11nFormulaBar extends LitElement {
       changedProps.has('rawValue') ||
       changedProps.has('displayValue')
     ) {
-      this._draft = this._sourceValue();
+      this._draft = this._kept ?? this._sourceValue();
     }
     if (changedProps.has('cellRef') || changedProps.has('selectionLabel')) {
       this._nameDraft = this._nameSource();
@@ -213,7 +215,32 @@ export class Y11nFormulaBar extends LitElement {
    * cancelled `before-change`), so the rejected text isn't committed later.
    */
   resetDraft(): void {
+    this._kept = null;
     this._draft = this._sourceValue();
+  }
+
+  /** What was typed and not committed yet, or null. */
+  get draft(): string | null {
+    return this._draft === this._sourceValue() ? null : this._draft;
+  }
+
+  /**
+   * Go on with this text although the cell shown, or what is in it, is
+   * another with the update of the grid that `updated` waits for: a
+   * co-editor's change moved the cell or wrote to it.
+   */
+  keepDraft(text: string, updated: Promise<unknown>): void {
+    const field = this._field;
+    const caret = field && text !== this._draft ? [field.value.length - field.selectionStart, field.value.length - field.selectionEnd] : null;
+    this._draft = text;
+    this._kept = text;
+    void updated
+      .then(() => this.updateComplete)
+      .then(() => {
+        this._kept = null;
+        // References before it can be longer or shorter now
+        if (caret && field) field.setSelectionRange(Math.max(0, text.length - caret[0]), Math.max(0, text.length - caret[1]));
+      });
   }
 
   /** Discard what was typed into the Name Box and show the selection again. */

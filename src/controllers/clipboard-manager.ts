@@ -51,8 +51,8 @@ export interface PasteOptions {
   values?: boolean;
   /** Swap rows and columns: the first copied row becomes the first column. */
   transpose?: boolean;
-  /** Source formulas actually cleared by Cut, checked after the async clipboard read. */
-  movedFormulas?: () => ReadonlySet<string> | undefined;
+  /** Source formulas actually cleared by Cut (a map: as they are now), checked after the async clipboard read. */
+  movedFormulas?: () => ReadonlySet<string> | ReadonlyMap<string, string> | undefined;
   /** Told for each cell of a copy made here where it goes */
   placed?: (from: CellCoord, to: CellCoord) => void;
   /** Told for each merged cell that is pasted which cells it is to be, and which one it is a copy of when it was copied here */
@@ -465,7 +465,9 @@ export class ClipboardManager {
         } else if (value.startsWith('=')) {
           if (options.values) {
             value = cell?.displayValue ?? '';
-          } else if (!moved?.has(key)) {
+          } else if (moved?.has(key)) {
+            if ('get' in moved) value = moved.get(key)!;
+          } else {
             // Each cell shifts its references by how far it actually moved,
             // which differs per row when copied or pasted rows skip hidden ones
             value = this.adjustFormulaReferences(value, newRow - r, newCol - c);

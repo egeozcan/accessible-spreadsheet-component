@@ -24,6 +24,8 @@ export interface FormatHost {
   readonly cols: AxisLayout;
   readonly merges: MergeIndex;
   isLocked(key: string): boolean;
+  /** Finish a large paste under way: what it holds back are the cells as they were */
+  finish(): void;
   /** Record and apply a change, as the user or as code */
   commit(deltas: CellDelta[], source: 'user' | 'programmatic'): void;
   /** Mark cells as locked or unlocked; not undoable */
@@ -223,13 +225,15 @@ export class FormatCommands {
   /** @param changes - By cell; null clears its format */
   private _change(changes: ReadonlyMap<string, CellFormatChange | null>, detail: FormatChangeDetail): boolean {
     const source = detail.source as 'user' | 'programmatic';
+    this._host.finish();
     if (source === 'user' && !this._host.allowed(detail)) return false;
     const deltas: CellDelta[] = [];
     for (const [id, change] of changes) {
       const cell = this._host.cells.get(id);
       const before = cell?.format;
       const after = change ? mergeFormat(before, change) : undefined;
-      if (change ? formatsEqual(before, after ?? {}) : !before) continue;
+      // None at all is the same as an empty one
+      if (change ? formatsEqual(before ?? {}, after ?? {}) : !before) continue;
       const value = cell?.rawValue ?? '';
       deltas.push({ id, before: value, after: value, formatBefore: before && { ...before }, formatAfter: after });
     }

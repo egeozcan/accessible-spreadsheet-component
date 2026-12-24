@@ -305,6 +305,18 @@ describe('co-editing what is on a sheet', () => {
     expect(sheetOf(check(w)).comments).toBeUndefined();
   });
 
+  it('a second change to a cell refused after a reload puts back what a co-editor wrote after the first', () => {
+    const { w, ana, bo } = two();
+    const write = (value: string) => [{ type: 'setCells' as const, sheet: 'm', cells: [{ key: '1:0', value }] }];
+    bo.change(write('first'));
+    w.sequencer.requestResync(w.clients[1].connection.connectionId);
+    w.sequencer.process();
+    bo.change(write('second'));
+    w.sequencer.rejectNext('DENIED', w.clients[1].connection.connectionId);
+    ana.change(write('hers'));
+    expect(sheetOf(check(w)).cells['1:0'].rawValue).toBe('hers');
+  });
+
   it('rows hidden by someone else stay hidden when one undoes hiding', () => {
     const { w, ana, bo } = two();
     ana.change([{ type: 'setHidden', sheet: 'm', axis: 'row', ranges: [[2, 3]] }]);

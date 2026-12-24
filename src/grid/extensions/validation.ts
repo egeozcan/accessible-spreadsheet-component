@@ -20,6 +20,7 @@ import { callsAny, parseFormula } from '../../engine/parser.js';
 import { brokenRules, engineValidationFormulas } from '../../engine/validation-cells.js';
 import type { MessageParams } from '../../i18n/messages.js';
 import type { ValidationStrings } from '../../i18n/ns/validation.js';
+import { MergeIndex } from '../../merges/merge.js';
 import { findObject, withObject, withoutObject } from '../../objects/collection.js';
 import type { Command, SheetView } from '../../objects/command.js';
 import { beside } from '../../utils/beside.js';
@@ -162,12 +163,14 @@ export class ValidationExtension implements GridExtension {
   private _invalid(sheet: SheetView): Array<{ cell: CellCoord; rule: SheetValidation }> | null {
     const { rules } = this._now(sheet);
     if (rules.length === 0) return [];
+    const merges = new MergeIndex(sheet.objects().merges, sheet);
     return this._host.within(() => {
       const found: Array<{ cell: CellCoord; rule: SheetValidation }> = [];
       for (const [key, data] of this._host.computed.getSheetData(sheet.name)) {
         if (!hasContent(data)) continue;
         const cell = parseKey(key);
-        const rule = ruleAt(rules, cell);
+        // Under a merged cell there is nothing to see or to put right
+        const rule = merges.isCovered(cell) ? null : ruleAt(rules, cell);
         if (rule && this._judge(sheet, rule, cell)) found.push({ cell, rule });
       }
       return found.sort((a, b) => a.cell.row - b.cell.row || a.cell.col - b.cell.col);

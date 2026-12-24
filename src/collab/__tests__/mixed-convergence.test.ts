@@ -1,0 +1,413 @@
+// @vitest-environment jsdom
+/**
+ * Convergence while the grids are in the middle of something: two or three of
+ * them, some in collaborative mode and some that apply everything at once,
+ * with edits open in the editor and the formula bar, pastes and fills applied
+ * over several frames, cut cells waiting, reloads, refusals, changes made by
+ * code and by listeners, and every kind of object on a sheet. At the end
+ * every grid stores the same workbook, the server's log replayed; and nothing
+ * the server says commits what someone is typing.
+ *
+ * `FC_SEED` / `FC_RUNS` reproduce or widen a run, `FC_REPLAY` runs one
+ * history (JSON), `FC_SHRINK` looks for a smaller one, `FC_DUMP` names a file
+ * for the workbooks and the log of the last one.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import fc from 'fast-check';
+import type { Workbook } from '../../engine/workbook.js';
+import type { CellCoord, SelectionRange } from '../../types.js';
+import type { Y11nFormulaBar } from '../../components/y11n-formula-bar.js';
+import type { Y11nSpreadsheet } from '../../y11n-spreadsheet.js';
+import { applyOperations } from '../apply.js';
+import type { Transaction } from '../operations.js';
+import { type Client, type World, shared, world } from './harness.js';
+
+declare const process: { env: Record<string, string | undefined> };
+
+const at = (row: number, col: number): CellCoord => ({ row, col });
+const area = (row: number, col: number, rows: number, cols: number): SelectionRange => ({ start: at(row, col), end: at(row + rows - 1, col + cols - 1) });
+
+const INITIAL: Workbook = {
+  format: 'y11n-workbook',
+  version: 3,
+  sheets: [
+    {
+      id: 'm',
+      name: 'Main',
+      rows: 14,
+      cols: 6,
+      cells: {
+        '0:0': { rawValue: 'Item' },
+        '0:1': { rawValue: 'Qty' },
+        '1:0': { rawValue: 'Pen', format: { borders: { top: { style: 'thin' } } } },
+        '1:1': { rawValue: '12' },
+        '2:0': { rawValue: 'Ink' },
+        '2:1': { rawValue: '30' },
+        '3:0': { rawValue: 'Cap' },
+        '3:1': { rawValue: '7' },
+        '4:1': { rawValue: '=SUM(B2:B4)' },
+        '5:2': { rawValue: '=B2*2', format: { bold: true } },
+        '7:0': { rawValue: 'City' },
+        '7:1': { rawValue: 'Sold' },
+        '8:0': { rawValue: 'Bursa' },
+        '8:1': { rawValue: '4' },
+        '9:0': { rawValue: 'Izmir' },
+        '9:1': { rawValue: '=Towns[@City]&"!"' },
+        '6:3': { rawValue: '=SUM(Towns[Sold])' },
+      },
+      tables: [{ id: 't', name: 'Towns', range: area(7, 0, 3, 2), totalsRow: false, style: { name: 'blue', bandedRows: true, bandedColumns: false, firstColumn: false, lastColumn: false } }],
+      comments: [{ id: 'n1', cell: at(2, 0), author: { name: 'Ann' }, text: 'Hi', at: '2026-01-05T14:30:00Z' }],
+      conditionalFormats: [{ id: 'cf', range: area(1, 1, 3, 1), condition: { type: 'formula', formula: '=B2>$B$5' }, format: { bold: true } }],
+    },
+    { id: 'o', name: 'Other', rows: 8, cols: 3, cells: { '0:0': { rawValue: '=Main!B3+1' }, '1:0': { rawValue: 'x' } } },
+  ],
+  names: [{ name: 'Total', refersTo: '=$B$5', sheet: 'm' }],
+};
+
+type Internals = {
+  _selection: { moveTo(row: number, col: number, extend?: boolean): void };
+  _isEditing: boolean;
+  _editValue: string;
+  _handleSheetAdd(): void;
+  _handleSheetRename(e: CustomEvent<{ id: number; name: string }>): void;
+  _handleSheetDelete?(e: CustomEvent<{ id: number }>): void;
+  _fillSelection(direction: 'down' | 'right'): void;
+  _activeSheetId: number;
+};
+const inner = (g: Y11nSpreadsheet) => g as unknown as Internals;
+
+type Made = 'text' | 'format' | 'borders' | 'width' | 'height' | 'hide' | 'unhide' | 'sizes' | 'freeze' | 'rule' | 'unrule' | 'name' | 'unname' | 'meta';
+type Object_ = 'chart' | 'unchart' | 'sparklines' | 'merge' | 'unmerge' | 'validate' | 'unvalidate' | 'comment' | 'reply' | 'uncomment' | 'slicer' | 'choose' | 'unslice' | 'scenario' | 'pivot' | 'table' | 'untable' | 'retable' | 'totals';
+type Structure = 'insertRows' | 'deleteRows' | 'insertColumns' | 'deleteColumns' | 'sort' | 'addSheet' | 'renameSheet' | 'removeSheet';
+type Doing = 'open' | 'openBar' | 'more' | 'enter' | 'escape' | 'pick' | 'paste' | 'fill' | 'cut' | 'copy' | 'pasteCells' | 'undo' | 'redo' | 'listen' | 'show';
+type Saying = 'deliver' | 'process' | 'deny' | 'stale' | 'resync' | 'frame';
+interface Step {
+  t: Made | Object_ | Structure | Doing | Saying;
+  c: number;
+  row: number;
+  col: number;
+  n: number;
+  /** Structure changes: made by code, at once */
+  code: boolean;
+}
+
+const steps = (weight: number, ...t: Step['t'][]) => ({
+  weight,
+  arbitrary: fc.record({ t: fc.constantFrom(...t), c: fc.nat(2), row: fc.nat(10), col: fc.nat(3), n: fc.nat(3), code: fc.boolean() }),
+});
+const step: fc.Arbitrary<Step> = fc.oneof(
+  steps(6, 'text', 'text', 'text', 'format', 'borders', 'width', 'height', 'hide', 'unhide', 'sizes', 'freeze', 'rule', 'unrule', 'name', 'unname', 'meta'),
+  steps(6, 'chart', 'unchart', 'sparklines', 'merge', 'unmerge', 'validate', 'unvalidate', 'comment', 'reply', 'uncomment', 'slicer', 'choose', 'unslice', 'scenario', 'pivot', 'table', 'untable', 'retable', 'totals'),
+  steps(5, 'insertRows', 'insertRows', 'deleteRows', 'insertColumns', 'deleteColumns', 'sort', 'sort', 'addSheet', 'renameSheet', 'removeSheet'),
+  steps(8, 'open', 'open', 'openBar', 'more', 'enter', 'escape', 'pick', 'paste', 'paste', 'fill', 'cut', 'copy', 'pasteCells', 'undo', 'undo', 'undo', 'redo', 'listen', 'show'),
+  steps(12, 'deliver', 'deliver', 'deliver', 'process', 'process', 'frame'),
+  steps(1, 'deny', 'stale', 'resync')
+);
+
+const setup = fc.record({ clients: fc.integer({ min: 2, max: 3 }), collaborative: fc.tuple(fc.boolean(), fc.boolean(), fc.boolean()) });
+
+let clip = '';
+let frames: FrameRequestCallback[] = [];
+const frame = () => frames.splice(0).forEach((f) => f(0));
+
+function select(g: Y11nSpreadsheet, r1: number, c1: number, r2 = r1, c2 = c1): void {
+  inner(g)._selection.moveTo(r1, c1);
+  inner(g)._selection.moveTo(r2, c2, true);
+  g.requestUpdate();
+}
+
+const bar = (g: Y11nSpreadsheet) => g.shadowRoot!.querySelector<Y11nFormulaBar>('y11n-formula-bar')!;
+const field = (g: Y11nSpreadsheet) => bar(g).shadowRoot!.querySelector<HTMLTextAreaElement>('.formula-input')!;
+const editor = (g: Y11nSpreadsheet) => g.shadowRoot!.querySelector<HTMLTextAreaElement>('#editor')!;
+const key = (on: Element, name: string) => on.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, composed: true }));
+function put(on: HTMLTextAreaElement, text: string): void {
+  on.value = text;
+  on.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+/** Every grid is on a page of its own really: one gets the focus without taking it from the field another is typed into. */
+let acting: Y11nSpreadsheet | null = null;
+const notFromOthers = (e: Event) => {
+  const to = (e as FocusEvent).relatedTarget;
+  if (acting && (!e.composedPath().includes(acting) || (to && to !== acting))) e.stopImmediatePropagation();
+};
+function turnTo(g: Y11nSpreadsheet): void {
+  acting = g;
+  if (typing(g) !== null) (inner(g)._isEditing ? editor(g) : field(g)).focus();
+}
+
+/** What is being typed in a grid, or null. */
+const typing = (g: Y11nSpreadsheet) => (inner(g)._isEditing ? inner(g)._editValue : bar(g).draft);
+
+/** What was committed in this history */
+let committed: string[] = [];
+
+const TEXTS = ['1', 'Net', '=A2&"!"', '=SUM(Towns[Sold])', '=Other!A2', '=Main!B2', '', '=Total+1'];
+
+async function act(w: World, s: Step, id: () => string): Promise<void> {
+  const client = w.clients[s.c % w.clients.length];
+  const g = client.grid;
+  const { row, col, n } = s;
+  turnTo(g);
+  switch (s.t) {
+    case 'process':
+      return void w.sequencer.process(n + 1);
+    case 'deliver':
+      return void client.connection.deliver(n + 1);
+    case 'frame':
+      return frame();
+    case 'deny':
+    case 'stale':
+      return w.sequencer.rejectNext(s.t === 'deny' ? 'DENIED' : 'STALE_BASE', client.connection.connectionId);
+    case 'resync':
+      return w.sequencer.requestResync(client.connection.connectionId);
+    case 'undo':
+      return void g.undo();
+    case 'redo':
+      return void g.redo();
+    case 'show':
+      return void g.activateSheet(g.sheets[n % g.sheets.length]);
+    case 'escape':
+      return void (typing(g) !== null && key(inner(g)._isEditing ? editor(g) : field(g), 'Escape'));
+    case 'enter':
+      // One in the formula bar during a paste waits for its end
+      if (typing(g) !== null) committed.push(typing(g)!);
+      return void (typing(g) !== null && key(inner(g)._isEditing ? editor(g) : field(g), 'Enter'));
+    case 'more':
+      return void (typing(g) !== null && put(inner(g)._isEditing ? editor(g) : field(g), typing(g) + 'x'));
+    case 'pick':
+      if (!inner(g)._isEditing) return;
+      put(editor(g), '=');
+      return void key(editor(g), n % 2 ? 'ArrowUp' : 'ArrowDown');
+    case 'listen': {
+      // A page that answers one event with a change of its own
+      const type = ['selection-change', 'data-change', 'recalculate', 'structure-change'][n];
+      return g.addEventListener(type, () => void (row < g.rows && col < g.cols && g.setCellFormat(`${row}:${col}`, { bold: true })), { once: true });
+    }
+    case 'addSheet':
+      return s.code ? void g.addSheet() : inner(g)._handleSheetAdd();
+  }
+  // Someone who types does nothing else; code goes on, and a row or column change by code commits the edit
+  if (typing(g) !== null && s.t !== 'text' && s.t !== 'format' && !(s.code && /Rows|Columns|sort/.test(s.t))) return;
+  if (row >= g.rows || col >= g.cols) return;
+  const range = area(row, col, Math.min(n + 1, g.rows - row), Math.min(2, g.cols - col));
+  const some = <T>(list: readonly T[]): T | undefined => list[n % (list.length || 1)];
+  const table = g.getTables()[0];
+  switch (s.t) {
+    case 'text':
+      return g.fromCSV(TEXTS[(row + n) % TEXTS.length] || '""', { start: at(row, col), delimiter: '\t' });
+    case 'open':
+      select(g, row, col);
+      await g.updateComplete;
+      key(g.shadowRoot!.querySelector('.ls-grid')!, 'F2');
+      await g.updateComplete;
+      return void (inner(g)._isEditing && put(editor(g), n === 0 ? `=B${row + 1}&"${id()}"` : id()));
+    case 'openBar':
+      select(g, row, col);
+      await g.updateComplete;
+      field(g).focus();
+      return put(field(g), id());
+    case 'format':
+      return g.setRangeFormat(range, { italic: n > 1, bold: n === 1 });
+    case 'borders':
+      select(g, row, col, range.end.row, range.end.col);
+      return void g.setSelectionBorders((['all', 'none', 'outline', 'bottom'] as const)[n]);
+    case 'width':
+      return g.setColumnWidths({ [col]: [60, 120, null, 90][n] });
+    case 'height':
+      return void g.setRowHeight(row, [40, 60, null, 30][n]);
+    case 'hide':
+      return void (n % 2 ? g.hideRows(row, 1) : g.hideColumns(col, 1));
+    case 'unhide':
+      return void (n % 2 ? g.unhideRows(row, 1) : g.unhideColumns(col, 1));
+    case 'sizes':
+      return void g.setDefaultSizes({ rowHeight: [30, 44, null, 50][n] });
+    case 'freeze':
+      return g.freezePanes(n, col);
+    case 'rule':
+      return void g.addConditionalFormat({ range, condition: { type: 'formula', formula: `=${n % 2 ? 'Total' : 'A1'}>1` }, format: { italic: true } });
+    case 'unrule':
+      return g.clearConditionalFormats(range);
+    case 'name':
+      return g.defineName(['Total', 'Rate', 'Half', 'Total'][n], `=$B$${row + 1}`, g.activeSheet);
+    case 'unname':
+      return void g.removeName(['Total', 'Rate', 'Half', 'Total'][n]);
+    case 'meta':
+      return g.setSheetMeta(g.activeSheet, n ? { n } : null);
+    case 'chart':
+      return void g.addChart({ source: `$A$${row + 1}:$B$${row + 2}` });
+    case 'unchart': {
+      const chart = some(g.getCharts());
+      return void (chart && (s.code ? g.removeChart(chart.id) : g.updateChart(chart.id, { title: `T${n}` })));
+    }
+    case 'sparklines':
+      return void (s.code ? g.addSparklines({ range: area(row, col, 1, 1), source: `A${row + 1}:B${row + 1}` }) : g.removeSparklines(range));
+    case 'merge':
+      return void g.mergeCells(range, s.code ? 'center' : 'across');
+    case 'unmerge':
+      return void g.unmergeCells(range);
+    case 'validate':
+      return void g.addValidation({ ranges: [range], type: 'whole', operator: 'greaterThan', formula1: '=B2', alert: { style: 'information' } } as never);
+    case 'unvalidate':
+      return void g.clearValidation(range);
+    case 'comment':
+      return void g.addComment(at(row, col), id(), { author: { name: client.name } });
+    case 'reply':
+    case 'uncomment': {
+      const comment = some(g.getComments());
+      return void (comment && (s.t === 'uncomment' ? g.removeComment(comment.id) : s.code ? g.resolveComment(comment.id) : g.replyToComment(comment.id, id(), { author: { name: client.name } })));
+    }
+    case 'slicer':
+      return void (table && g.addSlicer({ table: table.id, field: table.columns[0], cell: at(row, 4) }));
+    case 'choose':
+    case 'unslice': {
+      const slicer = some(g.getSlicers());
+      return void (slicer && (s.t === 'unslice' ? g.removeSlicer(slicer.id) : g.setSlicerSelection(slicer.id, n ? ['Bursa'] : null)));
+    }
+    case 'scenario': {
+      const scenario = some(g.getScenarios());
+      return void (scenario && !s.code ? g.removeScenario(scenario.id) : g.addScenario({ name: id(), cells: [{ cell: at(row, col), value: '9' }] }));
+    }
+    case 'pivot':
+      return void g.insertPivotTable({ source: 'Towns', rows: [{ field: 'City' }], values: [{ field: 'Sold', summary: 'sum' }] }, { cell: at(row, 4), sheet: g.activeSheet });
+    case 'table':
+      return void g.addTable(area(row, col, 2, 2));
+    case 'untable':
+      return void (table && g.removeTable(table.id));
+    case 'retable':
+      return void (table && g.updateTable(table.id, { name: ['Towns', 'Cities', 'Places', 'T9'][n] }));
+    case 'totals':
+      return void (table && g.updateTable(table.id, { totalsRow: n % 2 === 0 }));
+    case 'insertRows':
+    case 'deleteRows':
+    case 'insertColumns':
+    case 'deleteColumns': {
+      const rows = s.t.endsWith('Rows');
+      const size = rows ? g.rows : g.cols;
+      if (s.t.startsWith('delete') && size < 4) return;
+      if (s.code) return g[s.t](rows ? row : col, 1);
+      select(g, row, col);
+      if (s.t.startsWith('delete')) return void g[rows ? 'deleteSelectedRows' : 'deleteSelectedColumns']();
+      return void (rows ? g.insertRowsAtSelection(n % 2 ? 'above' : 'below') : g.insertColumnsAtSelection(n % 2 ? 'left' : 'right'));
+    }
+    case 'sort': {
+      const sorted = area(1, 0, Math.min(5, g.rows - 1), Math.min(3, g.cols));
+      const direction = n % 2 ? 'descending' : 'ascending';
+      if (s.code) return void g.sort(sorted, { col: 0, direction });
+      select(g, 1, 0, sorted.end.row, sorted.end.col);
+      return void g.sortSelection(direction);
+    }
+    case 'renameSheet': {
+      const name = g.sheets[g.sheets.length - 1];
+      const to = ['Ref', 'Notes', 'Other', 'Main'][n];
+      if (g.sheets.includes(to)) return;
+      if (s.code) return void g.renameSheet(name, to);
+      g.activateSheet(name);
+      return inner(g)._handleSheetRename(new CustomEvent('sheet-rename', { detail: { id: inner(g)._activeSheetId, name: to } }));
+    }
+    case 'removeSheet':
+      return void (g.sheets.length > 2 && g.removeSheet(g.sheets[g.sheets.length - 1]));
+    case 'fill':
+      select(g, row, col, Math.min(row + 5, g.rows - 1), Math.min(col + 1, g.cols - 1));
+      return inner(g)._fillSelection('down');
+    case 'cut':
+    case 'copy':
+      select(g, row, col, range.end.row, range.end.col);
+      return g[s.t]();
+    case 'paste':
+      // More than fits in one frame
+      clip = Array.from({ length: 4 }, () => `${id()}\t${n % 2 ? '=B1' : id()}`).join('\n');
+      select(g, row, col);
+      void g.paste();
+      break;
+    case 'pasteCells':
+      select(g, row, col);
+      void g.paste();
+      break;
+  }
+  // The clipboard is read
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+}
+
+/** The texts that were being typed when the server said something and that it must not have committed. */
+type Typed = Map<Client, string>;
+
+async function make(w: World, s: Step, id: () => string, lost: string[]): Promise<void> {
+  const before: Typed = new Map();
+  const said = s.t === 'deliver' || s.t === 'process';
+  if (said) for (const c of w.clients) if (typing(c.grid) !== null) before.set(c, typing(c.grid)!);
+  try {
+    await act(w, s, id);
+  } catch (error) {
+    // No room for it, a name that is taken, a single cell to merge, a table in the way
+    if (!(error instanceof RangeError || error instanceof TypeError)) throw error;
+    if (said) throw error;
+  }
+  for (const c of w.clients) await c.grid.updateComplete;
+  // An edit ends only with its cell; what was typed is then not written anywhere
+  for (const [c, text] of before) {
+    const now = typing(c.grid);
+    const token = /k\d+z/.exec(text)?.[0];
+    if (now === null && token && !committed.includes(text)) lost.push(token);
+    if (now !== null && token) expect(now, 'what is being typed').toContain(token);
+  }
+}
+
+afterEach(() => {
+  document.body.innerHTML = '';
+  vi.unstubAllGlobals();
+  for (const type of ['blur', 'focusout']) document.removeEventListener(type, notFromOthers, true);
+});
+
+describe('co-editing in the middle of things', () => {
+  it('ends with the same workbook everywhere, and commits nothing half-typed', async () => {
+    for (const type of ['blur', 'focusout']) document.addEventListener(type, notFromOthers, true);
+    vi.stubGlobal('requestAnimationFrame', (f: FrameRequestCallback) => frames.push(f));
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { readText: () => Promise.resolve(clip), writeText: (text: string) => Promise.resolve(void (clip = text)) },
+    });
+    const { FC_SEED, FC_RUNS, FC_REPLAY, FC_SHRINK, FC_DUMP } = process.env;
+    const examples = FC_REPLAY ? [JSON.parse(FC_REPLAY) as [{ clients: number; collaborative: [boolean, boolean, boolean] }, Step[]]] : [];
+    await fc.assert(
+      fc.asyncProperty(setup, fc.array(step, { minLength: 5, maxLength: 60, size: 'max' }), async ({ clients, collaborative }, history) => {
+        acting = null;
+        committed = [];
+        document.body.innerHTML = '';
+        frames = [];
+        clip = '';
+        const w = await world(INITIAL, ['Ana', 'Bo', 'Cy'].slice(0, clients));
+        w.clients.forEach(({ grid }, i) => {
+          grid.collaborative = collaborative[i];
+          // A few cells are a large paste
+          (grid.constructor as unknown as { PASTE_CHUNK_SIZE: number }).PASTE_CHUNK_SIZE = 3;
+        });
+        let ids = 0;
+        const id = () => `k${++ids}z`;
+        const lost: string[] = [];
+        for (const s of history) await make(w, s, id, lost);
+        const settle = async () => {
+          while (frames.length > 0) frame();
+          await w.settle();
+        };
+        await settle();
+        // What is still being typed is committed where it is now
+        for (const { grid } of w.clients) {
+          turnTo(grid);
+          if (typing(grid) !== null) key(inner(grid)._isEditing ? editor(grid) : field(grid), 'Enter');
+        }
+        await settle();
+        const log: Transaction[] = w.sequencer.log.map((t) => ({ id: `seq:${t.seq}`, ops: t.ops, sequenced: t.sequenced, source: 'remote', applied: true }));
+        const expected = shared(applyOperations(INITIAL, log));
+        if (FC_DUMP) {
+          const fs = (await import(/* @vite-ignore */ 'node:fs' as string)) as { writeFileSync(path: string, text: string): void };
+          fs.writeFileSync(FC_DUMP, JSON.stringify({ expected, log: w.sequencer.log, grids: w.clients.map((c) => shared(c.grid.getWorkbook())) }, null, 1));
+        }
+        for (const c of w.clients) expect(shared(c.grid.getWorkbook()), c.name).toEqual(expected);
+        const written = JSON.stringify(log);
+        for (const token of lost) expect(written).not.toContain(token);
+      }),
+      { seed: Number(FC_SEED ?? 20261224), numRuns: FC_REPLAY ? 1 : Number(FC_RUNS ?? 40), endOnFailure: !FC_SHRINK, examples }
+    );
+  }, 3_600_000);
+});

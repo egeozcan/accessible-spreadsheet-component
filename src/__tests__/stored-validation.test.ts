@@ -6,6 +6,7 @@ import '../components/y11n-toolbar.js';
 import type { Y11nToolbar } from '../components/y11n-toolbar.js';
 import '../y11n-spreadsheet.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
+import { HeadlessWorkbook } from '../engine/headless.js';
 import type { BeforeValidationChangeDetail, ObjectsChangeDetail, SheetValidation, ValidationErrorDetail } from '../types.js';
 import { cellEl, go, mount, openDialog, press, range, raw, said, shown, status, thereAndBack, type } from './object-helpers.js';
 
@@ -120,6 +121,30 @@ describe('entering values', () => {
     expect(cellEl(el, '0:0').getAttribute('aria-invalid')).toBe('true');
     el.undo();
     expect(raw(el, '0:0')).toBe('5');
+  });
+
+  it('goes back to the formula bar when rows of a co-editor move the cell a question is about, to the grid when its row goes', async () => {
+    el.addValidation(whole({ style: 'warning' }));
+    const rows = (kind: 'insert' | 'delete', index: number) =>
+      el.applyRemote({ id: `other:${++remote}`, sequenced: true, source: 'user', applied: true, ops: [{ type: 'structure', sheet: el.getSheetId('Sheet1'), axis: 'row', kind, index, count: 1 }] });
+    const bar = q('y11n-formula-bar')!;
+    const field = bar.shadowRoot!.querySelector<HTMLTextAreaElement>('.formula-input')!;
+    const ask = async () => {
+      field.focus();
+      field.value = '99';
+      field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true, cancelable: true }));
+      await openDialog(el, 'y11n-input-warning');
+    };
+    await go(el, 1, 0);
+    await ask();
+    rows('insert', 0);
+    await settle();
+    expect([q('y11n-input-warning'), active(), field.value, el.shadowRoot!.activeElement]).toEqual([null, { row: 2, col: 0 }, '99', bar]);
+    await ask();
+    rows('delete', 2);
+    await settle();
+    expect([q('y11n-input-warning'), field.value, el.shadowRoot!.activeElement]).toEqual([null, '', cellEl(el, '2:0')]);
   });
 
   it('keeps a value of a rule that warns when the focus goes elsewhere, and says so', async () => {
@@ -434,6 +459,19 @@ describe('messages and invalid cells', () => {
     expect([el.getInvalidCells(), el.goToInvalidCell()]).toEqual([[], false]);
     await el.updateComplete;
     expect(said(el)).toBe('No invalid cells on this sheet');
+  });
+
+  it('leaves out what is stored under a merged cell, as a workbook without a grid does', async () => {
+    el.addValidation(whole());
+    // A co-editor's merge can come over cells with values
+    const sheet = el.getWorkbook().sheets[0].id;
+    el.applyRemote({ id: 'b:1', ops: [{ type: 'setObject', sheet, list: 'merges', object: { id: 'mg', range: range(3, 0, 5, 0) } }], sequenced: false, source: 'user', applied: true });
+    const headless = HeadlessWorkbook.load(el.getWorkbook());
+    const refs = () => el.getInvalidCells().map(({ cell: { row, col } }) => `${row}:${col}`);
+    expect(refs()).toEqual(['1:0', '3:0']);
+    expect(headless.validate().map((c) => c.cell.key)).toEqual(refs());
+    el.hideRows(3, 1);
+    expect(refs()).toEqual(['1:0', '3:0']);
   });
 
   it('follows what a rule refers to', async () => {

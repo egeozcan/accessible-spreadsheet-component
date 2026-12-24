@@ -301,8 +301,8 @@ export interface GridExtension {
   divert?(edit: UserEdit): Step[];
   /** After a user's change: what follows from it, each its own undo step */
   committed?(edit: UserEdit): Step[];
-  /** After the user inserted or deleted rows or columns */
-  restructured?(change: StructureChange): Step[];
+  /** After the user inserted or deleted rows or columns of a sheet */
+  restructured?(change: StructureChange, sheet: SheetView): Step[];
   /** Why the user can't insert or delete these rows or columns, or null when they can */
   refuseStructure?(change: StructureChange): string | null;
   /** The cells, with a header row, that a sort or filter started from one cell covers */
@@ -390,7 +390,7 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
     columnHeading: (col) => first('columnHeading', col),
     divert: (edit) => collect(all.map((e) => e.divert?.(edit))),
     committed: (edit) => collect(all.map((e) => e.committed?.(edit))),
-    restructured: (change) => collect(all.map((e) => e.restructured?.(change))),
+    restructured: (change, sheet) => collect(all.map((e) => e.restructured?.(change, sheet))),
     refuseStructure: (change) => first('refuseStructure', change),
     dataRegion: (cell) => first('dataRegion', cell),
     interpret: (formula, cell) => all.reduce((text, e) => e.interpret?.(text, cell) ?? text, formula),

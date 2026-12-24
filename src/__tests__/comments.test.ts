@@ -511,6 +511,25 @@ describe('cut, copy and paste', () => {
     expect([copies.length, copies.filter((c) => c.id === id).length]).toEqual([2, 1]);
   });
 
+  it('says that comments are not allowed when only they are pasted', async () => {
+    el.addComment(at(0, 0), 'Hm');
+    await go(el, 0, 0);
+    await el.copy();
+    el.setSheetProtection('Sheet1', {});
+    await go(el, 2, 1);
+    await el.paste({ mode: 'comments' });
+    expect([stored().length, said(el)]).toEqual([1, 'Cannot change comments: Sheet1 is protected']);
+    el.locale = 'tr-TR';
+    await el.updateComplete;
+    await el.paste({ mode: 'comments' });
+    expect(said(el)).toMatch(/^Yorumlar değiştirilemez/);
+    el.locale = '';
+    el.setSheetProtection('Sheet1', { allowComments: true });
+    await go(el, 2, 1);
+    await el.paste({ mode: 'comments' });
+    expect(stored()).toHaveLength(2);
+  });
+
   it('copies threads as new comments, also alone, and leaves threads where the copied cell has none', async () => {
     const id = el.addComment(at(0, 0), 'Hm', { author: BO });
     el.replyToComment(id, 'Yes');
