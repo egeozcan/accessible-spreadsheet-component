@@ -3,10 +3,12 @@
  * Convergence while the grids are in the middle of something: two or three of
  * them, some in collaborative mode and some that apply everything at once,
  * with edits open in the editor and the formula bar, pastes and fills applied
- * over several frames, cut cells waiting, reloads, refusals, changes made by
- * code and by listeners, and every kind of object on a sheet. At the end
- * every grid stores the same workbook, the server's log replayed; and nothing
- * the server says commits what someone is typing.
+ * over several frames, cut cells waiting, dialogs open, reloads, refusals,
+ * changes made by code and by listeners, and every kind of object on a sheet.
+ * At the end every grid stores the same workbook, the server's log replayed;
+ * nothing the server says commits what someone is typing; and what is asked
+ * for or written in a dialog reaches the cells it was opened for, or is said
+ * to be lost.
  *
  * `FC_SEED` / `FC_RUNS` reproduce or widen a run, `FC_REPLAY` runs one
  * history (JSON), `FC_SHRINK` looks for a smaller one, `FC_DUMP` names a file
@@ -15,7 +17,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import type { Workbook } from '../../engine/workbook.js';
-import { type CellCoord, type SelectionRange, parseKey } from '../../types.js';
+import { type CellCoord, type SelectionRange, coordToRef, parseKey } from '../../types.js';
 import type { Y11nFormulaBar } from '../../components/y11n-formula-bar.js';
 import type { Y11nSpreadsheet } from '../../y11n-spreadsheet.js';
 import { applyOperations } from '../apply.js';
@@ -74,13 +76,18 @@ type Internals = {
   _handleSheetDelete?(e: CustomEvent<{ id: number }>): void;
   _fillSelection(direction: 'down' | 'right'): void;
   _activeSheetId: number;
+  _dialogs: { isOpen: boolean };
+  _modeAnnouncement: string;
+  _remoteAnnouncement: string;
+  _remotePending: string[];
+  _comments: { _drafts: Map<string, string> };
 };
 const inner = (g: Y11nSpreadsheet) => g as unknown as Internals;
 
 type Made = 'text' | 'format' | 'borders' | 'width' | 'height' | 'hide' | 'unhide' | 'sizes' | 'freeze' | 'rule' | 'unrule' | 'name' | 'unname' | 'meta';
 type Object_ = 'chart' | 'unchart' | 'sparklines' | 'merge' | 'unmerge' | 'validate' | 'unvalidate' | 'comment' | 'reply' | 'uncomment' | 'slicer' | 'choose' | 'unslice' | 'scenario' | 'pivot' | 'table' | 'untable' | 'retable' | 'totals';
 type Structure = 'insertRows' | 'deleteRows' | 'insertColumns' | 'deleteColumns' | 'sort' | 'addSheet' | 'renameSheet' | 'removeSheet';
-type Doing = 'open' | 'openBar' | 'more' | 'enter' | 'escape' | 'pick' | 'paste' | 'fill' | 'cut' | 'copy' | 'pasteCells' | 'undo' | 'redo' | 'listen' | 'shout' | 'show';
+type Doing = 'open' | 'openBar' | 'more' | 'enter' | 'escape' | 'pick' | 'paste' | 'fill' | 'cut' | 'copy' | 'pasteCells' | 'undo' | 'redo' | 'listen' | 'shout' | 'show' | 'ask' | 'write' | 'answer' | 'dismiss';
 type Saying = 'deliver' | 'process' | 'deny' | 'stale' | 'resync' | 'frame' | 'fetched' | 'reload' | 'older';
 interface Step {
   t: Made | Object_ | Structure | Doing | Saying;
@@ -101,6 +108,7 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   steps(6, 'chart', 'unchart', 'sparklines', 'merge', 'unmerge', 'validate', 'unvalidate', 'comment', 'reply', 'uncomment', 'slicer', 'choose', 'unslice', 'scenario', 'pivot', 'table', 'untable', 'retable', 'totals'),
   steps(5, 'insertRows', 'insertRows', 'deleteRows', 'insertColumns', 'deleteColumns', 'sort', 'sort', 'addSheet', 'renameSheet', 'removeSheet'),
   steps(8, 'open', 'open', 'openBar', 'more', 'enter', 'escape', 'pick', 'paste', 'paste', 'fill', 'cut', 'copy', 'pasteCells', 'undo', 'undo', 'undo', 'redo', 'listen', 'shout', 'show'),
+  steps(8, 'ask', 'ask', 'write', 'write', 'answer', 'dismiss'),
   steps(12, 'deliver', 'deliver', 'deliver', 'process', 'process', 'frame'),
   steps(2, 'deny', 'stale', 'resync', 'fetched', 'fetched', 'reload', 'older')
 );
@@ -145,6 +153,95 @@ let older = new Map<Client, SessionSnapshot>();
 
 /** What was committed in this history */
 let committed: string[] = [];
+
+/**
+ * What was opened for a cell. The cell gets a text of its own, by which it is
+ * found again wherever it goes; not while there are copies of it, and not
+ * once cells were cut, which something open doesn't go along with.
+ */
+interface Asked {
+  client: Client;
+  about: 'comment' | 'validation' | 'chart';
+  sheet: string;
+  mark: string;
+  /** What was written for it and not sent */
+  text: string;
+}
+let asked: Asked[] = [];
+let hasCut = false;
+/** Said to be lost, by grid */
+let lostDrafts = new Set<Client>();
+
+const DIALOGS = { comment: 'y11n-comment-card', validation: 'y11n-validation-dialog', chart: 'y11n-chart-dialog' } as const;
+type AnyDialog = HTMLElement & { _set(changes: object): void; updateComplete: Promise<unknown> };
+const dialog = (g: Y11nSpreadsheet, about: Asked['about']) => g.shadowRoot!.querySelector<AnyDialog>(DIALOGS[about]);
+const openFor = (client: Client) => [...asked].reverse().find((a) => a.client === client && dialog(client.grid, a.about));
+
+/** Where the cell something was opened for is now; null when that can't be told. */
+function markedCell({ client: { grid }, sheet, mark }: Asked): CellCoord | null {
+  const name = grid.getSheetInfo().find((s) => s.id === sheet)?.name;
+  if (hasCut || name === undefined) return null;
+  const found = [...grid.getSheetData(name)].filter(([, cell]) => cell.rawValue.toLowerCase() === mark);
+  return found.length === 1 ? parseKey(found[0][0]) : null;
+}
+
+const shownText = (g: Y11nSpreadsheet) => [inner(g)._modeAnnouncement, inner(g)._remoteAnnouncement, ...inner(g)._remotePending].join(' ');
+
+async function ask(client: Client, { row, col, n, code }: Step, id: () => string): Promise<void> {
+  const g = client.grid;
+  if (row >= g.rows || col >= g.cols) return;
+  const about = (['comment', 'comment', 'validation', 'chart'] as const)[n];
+  const mark = `m${id()}`;
+  g.fromCSV(mark, { start: at(row, col) });
+  select(g, row, col);
+  asked.push({ client, about, sheet: g.getSheetInfo().find((s) => s.name === g.activeSheet)!.id, mark, text: '' });
+  void (about === 'comment' ? g.openComments() : about === 'validation' ? g.openValidationDialog() : g.openChartDialog());
+  // Otherwise the next step comes while it is loaded
+  for (let i = 0; !code && i < 100 && !dialog(g, about); i++) await new Promise((done) => setTimeout(done));
+}
+
+/** Write into what is open, or save it. */
+async function answer(client: Client | undefined, s: Step, id: () => string): Promise<void> {
+  const open = client && openFor(client);
+  if (!open) return;
+  const g = client.grid;
+  turnTo(g);
+  const el = dialog(g, open.about)!;
+  await el.updateComplete;
+  if (s.t === 'dismiss') return void el.dispatchEvent(new CustomEvent('dialog-close'));
+  const where = markedCell(open);
+  const root = el.shadowRoot!;
+  if (open.about === 'comment') {
+    const text = root.querySelector<HTMLTextAreaElement>('#comment-text');
+    if (!text) return;
+    if (s.t === 'write') {
+      put(text, (open.text = id()));
+      return;
+    }
+    if (open.text === '' || text.value !== open.text) return;
+    root.querySelector<HTMLElement>('#comment-send')!.click();
+    const sent = g.getComments(g.activeSheet).find((c) => c.text === open.text);
+    if (sent && where) expect(sent.cell, 'the cell of a comment').toEqual(where);
+    if (sent) open.text = '';
+    return;
+  }
+  if (s.t === 'write') {
+    // About the cell itself: it says later where the dialog thinks that is
+    if (!where) return;
+    const ref = coordToRef(where);
+    open.text = 'written';
+    return el._set(open.about === 'validation' ? { type: 'custom', formula1: `=${ref}<>""` } : { source: `${ref}:${ref}` });
+  }
+  if (open.text === '') return;
+  const made = () => (open.about === 'validation' ? g.getValidations() : g.getCharts());
+  const known = new Set(made().map((o) => o.id));
+  root.querySelector('form')?.requestSubmit();
+  const now = made().find((o) => !known.has(o.id));
+  if (!now || !where) return;
+  const ref = coordToRef(where);
+  if ('ranges' in now) expect([now.ranges[0].start, now.formula1], 'the cells of a rule').toEqual([where, `=${ref}<>""`]);
+  else expect(now.source, 'the source of a chart').toBe(`=${ref}:${ref}`);
+}
 
 const TEXTS = ['1', 'Net', '=A2&"!"', '=SUM(Towns[Sold])', '=Other!A2', '=Main!B2', '', '=Total+1'];
 
@@ -204,12 +301,25 @@ async function act(w: World, s: Step, id: () => string): Promise<void> {
       const type = ['selection-change', 'data-change', 'recalculate', 'structure-change'][n];
       return g.addEventListener(type, () => void (row < g.rows && col < g.cols && g.setCellFormat(`${row}:${col}`, { bold: true })), { once: true });
     }
+    case 'write':
+    case 'answer':
+    case 'dismiss':
+      return answer(w.clients.slice(s.c).find(openFor) ?? w.clients.find(openFor), s, id);
     case 'addSheet':
       return s.code ? void g.addSheet() : inner(g)._handleSheetAdd();
   }
+  // Opening something ends an edit
+  if (s.t === 'ask' && !inner(g)._dialogs.isOpen && typing(g) !== null) {
+    committed.push(typing(g)!);
+    key(inner(g)._isEditing ? editor(g) : field(g), 'Enter');
+  }
   // Someone who types does nothing else; code goes on, and a row or column change by code commits the edit
   if (typing(g) !== null && s.t !== 'text' && s.t !== 'format' && !(s.code && /Rows|Columns|sort/.test(s.t))) return;
+  // Nor does someone in a dialog
+  if (inner(g)._dialogs.isOpen && !s.code && s.t !== 'text' && s.t !== 'format') return;
   if (row >= g.rows || col >= g.cols) return;
+  if (s.t === 'ask') return ask(client, s, id);
+  if (s.t === 'cut') hasCut = true;
   const range = area(row, col, Math.min(n + 1, g.rows - row), Math.min(2, g.cols - col));
   const some = <T>(list: readonly T[]): T | undefined => list[n % (list.length || 1)];
   const table = g.getTables()[0];
@@ -364,6 +474,7 @@ async function make(w: World, s: Step, id: () => string, lost: string[]): Promis
     if (said) throw error;
   }
   for (const c of w.clients) await c.grid.updateComplete;
+  for (const c of w.clients) if (/is lost/.test(shownText(c.grid))) lostDrafts.add(c);
   // An edit ends only with its cell; what was typed is then not written anywhere
   for (const [c, text] of before) {
     const now = typing(c.grid);
@@ -394,6 +505,9 @@ describe('co-editing in the middle of things', () => {
         acting = null;
         committed = [];
         older = new Map();
+        asked = [];
+        hasCut = false;
+        lostDrafts = new Set();
         document.body.innerHTML = '';
         frames = [];
         clip = '';
@@ -407,6 +521,11 @@ describe('co-editing in the middle of things', () => {
         const id = () => `k${++ids}z`;
         const lost: string[] = [];
         for (const s of history) await make(w, s, id, lost);
+        // What was written for a cell that is still there waits for it
+        for (const a of asked) {
+          if (a.about !== 'comment' || a.text === '' || lostDrafts.has(a.client)) continue;
+          expect([...inner(a.client.grid)._comments._drafts.values()].join('\n'), 'an unsent comment').toContain(a.text);
+        }
         const settle = async () => {
           while (frames.length > 0) frame();
           await w.settle();
