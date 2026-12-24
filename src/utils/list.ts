@@ -173,3 +173,12 @@ export function looksLikeList(text: string, separator = ',', decimal = '.'): boo
   if (text.startsWith('=') || !text.includes(separator)) return false;
   return parseListText(text, separator, decimal).length >= 2;
 }
+
+/** What a cell holds when its text is made a list, or its list text; null when it is neither. */
+export function listConversion(raw: string, toList: boolean): string | null {
+  const items = listItemsOf(raw);
+  if (!toList) return items && listToText(items);
+  if (items || raw === '' || raw.startsWith('=')) return null;
+  const parsed = parseListText(raw);
+  return parsed.length > 0 ? listToFormula(parsed) : null;
+}

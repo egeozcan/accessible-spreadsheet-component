@@ -1,0 +1,306 @@
+// @vitest-environment jsdom
+/** Nothing the grid accepts is refused when the workbook is loaded or a transaction is read: what is too long, too large or not a format is refused at once. */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '../y11n-spreadsheet.js';
+import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
+import { parseOperations } from '../collab/operations.js';
+import type { Transaction } from '../collab/operation-types.js';
+import { parseWorkbook } from '../engine/workbook.js';
+import type { CellFormat, ConditionalFormatRuleInput } from '../types.js';
+import { go, gridData, mount, press, range, raw, said, type } from './object-helpers.js';
+
+const TEXT = 'x'.repeat(32_768);
+const FORMULA = `=${'1+'.repeat(4096)}1`;
+
+let el: Y11nSpreadsheet;
+let sent: Transaction[];
+let text: string;
+beforeEach(async () => {
+  document.body.innerHTML = '';
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { readText: async () => text, read: async () => Promise.reject(new Error('no read()')), writeText: async (t: string) => void (text = t) },
+  });
+  el = await mount({ '0:0': '5', '1:0': 'a' });
+  sent = [];
+  el.addEventListener('operation', (e) => sent.push((e as CustomEvent).detail.transaction));
+});
+afterEach(() => {
+  Reflect.deleteProperty(navigator, 'clipboard');
+  vi.restoreAllMocks();
+});
+/** The workbook loads, and what was sent is read. */
+const storable = () => {
+  parseWorkbook(JSON.parse(JSON.stringify(el.getWorkbook())));
+  for (const tx of sent) parseOperations(JSON.parse(JSON.stringify(tx)));
+};
+const editor = () => el.shadowRoot!.querySelector<HTMLTextAreaElement>('#editor');
+const paste = async (row: number, col: number, given: string) => {
+  text = given;
+  await go(el, row, col);
+  await el.paste();
+  await el.updateComplete;
+};
+
+describe('text that is too long', () => {
+  it.each([
+    ['text', TEXT, 'A cell holds at most 32,767 characters'],
+    ['a formula', FORMULA, 'A formula has at most 8,192 characters'],
+  ])('is refused when it is typed, with the editor open (%s)', async (_what, typed, message) => {
+    await type(el, 0, 0, typed);
+    expect([editor()?.value === typed, raw(el, '0:0'), el.shadowRoot!.querySelector('#editor-error')?.textContent]).toEqual([true, '5', message]);
+    expect(said(el)).toContain(message);
+    storable();
+  });
+
+  it('is left out of a paste, which says so', async () => {
+    await paste(3, 0, `ok\n${TEXT}\n${FORMULA}\nend`);
+    expect([raw(el, '3:0'), raw(el, '4:0'), raw(el, '5:0'), raw(el, '6:0')]).toEqual(['ok', '', '', 'end']);
+    expect(said(el)).toContain('2 values were rejected: A cell holds at most 32,767 characters');
+    storable();
+  });
+
+  it('is left out when the page puts it into a change', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    el.addEventListener('before-change', (e) => {
+      for (const change of (e as CustomEvent).detail.changes) if (change.cellId === '3:0') change.value = TEXT;
+    });
+    await paste(3, 0, 'a\nb');
+    expect([raw(el, '3:0'), raw(el, '4:0'), logged.mock.calls.length]).toEqual(['', 'b', 1]);
+    storable();
+  });
+
+  it('is left out of a fill', async () => {
+    // As long as it can be: one row down, a reference has a character more
+    const formula = `=${'A9+'.repeat(2730)}1`;
+    el.setData(gridData({ '0:0': formula }));
+    expect(formula).toHaveLength(8192);
+    await go(el, 0, 0, 1, 0);
+    await press(el, 'd', { ctrlKey: true, code: 'KeyD' });
+    expect(raw(el, '1:0')).toBe('');
+    expect(said(el)).toContain('A formula has at most 8,192 characters');
+    storable();
+  });
+
+  it.each([
+    ['setData', () => el.setData(gridData({ '0:0': TEXT }))],
+    ['setSheetData', () => el.setSheetData('Other', gridData({ '0:0': FORMULA }))],
+    ['setSheetsData', () => el.setSheetsData({ Sheet1: gridData({ '0:0': 'new' }), Other: gridData({ '0:0': TEXT }) })],
+    ['addSheet', () => void el.addSheet('More', { data: gridData({ '0:0': TEXT }) })],
+    ['fromCSV', () => el.fromCSV(`new,${TEXT}`)],
+    ['defineName', () => el.defineName('rate', FORMULA)],
+    ['setNames', () => el.setNames([{ name: 'a', refersTo: '=1' }, { name: 'rate', refersTo: FORMULA }])],
+  ])('is refused by %s, which changes nothing', (method, call) => {
+    el.addSheet('Other');
+    const before = el.getWorkbook();
+    expect(call).toThrow(RangeError);
+    expect(call).toThrow(method);
+    expect(el.getWorkbook()).toEqual(before);
+    storable();
+  });
+
+  it('is refused by convertToList when the list would be', () => {
+    el.setData(gridData({ '0:0': 'a,'.repeat(3000) }));
+    expect(() => el.convertToList(range(0, 0, 0, 0))).toThrow(RangeError);
+    storable();
+  });
+
+  it('keeps the data property from being taken over, which the console says', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    el.data = gridData({ '0:0': 'new', '4:0': TEXT });
+    await el.updateComplete;
+    expect([raw(el, '0:0'), raw(el, '4:0')]).toEqual(['5', '']);
+    expect(logged.mock.calls[0][0]).toContain('data: the text for A5 has more than 32767 characters');
+    storable();
+    el.data = gridData({ '0:0': 'new' });
+    await el.updateComplete;
+    expect(raw(el, '0:0')).toBe('new');
+  });
+
+  it('is taken for a local sheet, whose cells are not stored', () => {
+    el.addSheet('Rows', { local: true, data: gridData({ '0:0': TEXT }) });
+    el.replaceSheetData(el.getSheetId('Rows'), gridData({ '0:0': `${TEXT}y` }));
+    expect(el.getSheetData('Rows').get('0:0')!.rawValue).toHaveLength(32_769);
+    storable();
+    expect(() => el.setSheetLocal('Rows', false)).toThrow(RangeError);
+    expect(el.getSheetInfo()[1].local).toBe(true);
+  });
+
+  it('is refused from a co-editor, as a transaction that is not valid', () => {
+    const tx = { id: 'other:1', sequenced: false, source: 'user' as const, applied: true, ops: [{ type: 'setCells' as const, sheet: el.getSheetId('Sheet1'), cells: [{ key: '0:0', value: TEXT }] }] };
+    expect(() => el.applyRemote(tx)).toThrow('must be at most 32767 characters');
+    expect(raw(el, '0:0')).toBe('5');
+  });
+});
+
+describe('formats', () => {
+  it.each([
+    [{ indent: 99 }, 'indent'],
+    [{ fontSize: 1000 }, 'fontSize'],
+    [{ numberFormat: { type: 'custom', code: '[Nope' } }, 'numberFormat.code'],
+    [{ numberFormat: { type: 'number', decimals: 30 } }, 'numberFormat.decimals'],
+    [{ textColor: 'var(--brand)' }, 'textColor'],
+    [{ borders: { top: { style: 'thin', color: 'url(x)' } } }, 'borders.top.color'],
+    [{ borders: { top: { style: 'wavy' } } }, 'borders.top'],
+    [{ textAlign: 'justify' }, 'textAlign'],
+  ] as Array<[CellFormat, string]>)('%j is refused everywhere', (format, what) => {
+    const before = el.getWorkbook();
+    for (const [method, call] of [
+      ['setCellFormat', () => el.setCellFormat('0:0', format)],
+      ['setRangeFormat', () => el.setRangeFormat(range(0, 0, 1, 1), format)],
+      ['formatSelection', () => el.formatSelection(format)],
+      ['setData', () => el.setData(gridData({ '0:0': { rawValue: '1', format } }))],
+    ] as Array<[string, () => void]>) {
+      expect(call).toThrow(RangeError);
+      expect(call).toThrow(method);
+      expect(call).toThrow(what);
+    }
+    expect(el.getWorkbook()).toEqual(before);
+  });
+
+  it('are removed with undefined and null as before', () => {
+    el.setCellFormat('0:0', { textColor: 'red', borders: { top: { style: 'thin' }, left: { style: 'thin' } } });
+    el.setCellFormat('0:0', { textColor: undefined, borders: { top: null } });
+    expect(el.getCellFormat('0:0')).toEqual({ borders: { left: { style: 'thin' } } });
+    el.setRangeFormat(range(0, 0, 0, 0), { borders: null });
+    expect(el.getCellFormat('0:0')).toBeUndefined();
+    storable();
+  });
+
+  it('are refused for cells that are not on the sheet', () => {
+    for (const key of ['20:0', '0:8', '-1:0', 'A1', '0', '1:2:3']) expect(() => el.setCellFormat(key, { bold: true })).toThrow(`setCellFormat: "${key}" is not a cell of the sheet`);
+    expect(() => el.setRangeFormat(range(0, 0, 20, 0), { bold: true })).toThrow('setRangeFormat: the range is outside the grid');
+    expect(() => el.setRangeFormat({ start: { row: 0, col: 0 }, end: { row: 0.5, col: 0 } }, { bold: true })).toThrow(RangeError);
+    el.setRangeFormat({ start: { row: 1, col: 1 }, end: { row: 0, col: 0 } }, { bold: true });
+    expect(el.getCellFormat('1:0')).toEqual({ bold: true });
+    storable();
+  });
+
+  it('of lines around the selection are refused', () => {
+    expect(() => el.setSelectionBorders('all', { style: 'thin', color: 'var(--x)' })).toThrow(RangeError);
+    storable();
+  });
+});
+
+describe('the rest of what is stored', () => {
+  it.each([
+    ['color', { condition: { type: 'cellValue', operator: 'greaterThan', value: 1 }, format: { textColor: 'var(--x)' } }],
+    ['bar color', { condition: { type: 'dataBar', color: 'oklch(0.5 0.1 20)' } }],
+    ['text', { condition: { type: 'text', operator: 'contains', text: 'x'.repeat(9000) } }],
+    ['id', { id: 'x'.repeat(200), condition: { type: 'duplicates' } }],
+  ])('a conditional format is refused for its %s', (_what, rule) => {
+    const input = { range: range(0, 0, 1, 1), ...rule } as ConditionalFormatRuleInput;
+    expect(() => el.addConditionalFormat(input)).toThrow(RangeError);
+    expect(() => el.setConditionalFormats([input])).toThrow(RangeError);
+    const id = el.addConditionalFormat({ range: range(0, 0, 1, 1), condition: { type: 'duplicates' } });
+    if (!('id' in rule)) expect(() => el.updateConditionalFormat(id, input)).toThrow(RangeError);
+    storable();
+  });
+
+  it('a sheet has at most 1,000 conditional formats', async () => {
+    const rule = (): ConditionalFormatRuleInput => ({ range: range(0, 0, 0, 0), condition: { type: 'duplicates' } });
+    expect(() => el.setConditionalFormats(Array.from({ length: 1001 }, rule))).toThrow(RangeError);
+    el.setConditionalFormats(Array.from({ length: 1000 }, rule));
+    expect(() => el.addConditionalFormat(rule())).toThrow('addConditionalFormat: a sheet has at most 1000 conditional formats');
+    expect(el.applyConditionalFormatPreset('duplicates')).toBeNull();
+    await el.updateComplete;
+    expect(said(el)).toBe('The sheet can’t have more conditional formats');
+    storable();
+  });
+
+  it('ids, sizes, names and meta are refused when a workbook could not have them', () => {
+    const big = { x: 'y'.repeat(70_000) };
+    expect(() => el.addSheet('A', { id: 'a b' })).toThrow(RangeError);
+    expect(() => el.addSheet('A', { meta: big })).toThrow(RangeError);
+    expect(() => el.addSheet('A', { rows: 2_000_000 })).toThrow(RangeError);
+    expect(() => el.setSheetMeta('Sheet1', big)).toThrow(RangeError);
+    expect(() => el.addSheet('A', { rows: 5, data: gridData({ '5:0': '1' }) })).toThrow('addSheet: "5:0" is not a cell of the sheet');
+    expect(() => el.defineName('n'.repeat(300), '=1')).toThrow(RangeError);
+    expect(() => el.insertRows(0, 1_048_570)).toThrow('insert rows: the sheet can\'t have more rows');
+    expect(() => el.setFilter(range(0, 0, 1, 0), [{ col: 0, values: [TEXT] }])).toThrow(RangeError);
+    expect(() => el.setData(new Map([['A1', { rawValue: '1', displayValue: '', type: 'text' }]]))).toThrow('setData: "A1" is not a cell of the sheet');
+    storable();
+  });
+
+  it('the number of rows and columns stays one a sheet can have', async () => {
+    el.rows = 5_000_000;
+    el.cols = NaN;
+    await el.updateComplete;
+    expect([el.rows, el.cols]).toEqual([1_048_576, 1]);
+    storable();
+  });
+
+  it('filters and conditional formats of a sheet made smaller, as far as they are on it', async () => {
+    el.setData(gridData({ '0:0': 'a', '0:1': 'b', '1:0': '1', '1:1': '2', '5:0': 'c', '6:0': '3' }));
+    el.addTable(range(5, 0, 6, 0), { name: 'T' });
+    el.setFilter(range(5, 0, 6, 0));
+    el.setFilter(range(0, 0, 3, 1));
+    el.setColumnFilter(1, ['2']);
+    const condition = { type: 'formula', formula: '=A1>0' } as const;
+    el.addConditionalFormat({ range: range(0, 0, 9, 1), condition, format: { bold: true } });
+    el.addConditionalFormat({ range: range(5, 0, 9, 1), condition, format: { bold: true } });
+    Object.assign(el, { rows: 3, cols: 1 });
+    await el.updateComplete;
+    storable();
+    const [sheet] = el.getWorkbook().sheets;
+    expect(sheet.filter).toEqual({ range: range(0, 0, 2, 0), columns: [] });
+    expect(sheet.tableFilters).toBeUndefined();
+    expect(sheet.conditionalFormats!.map((rule) => rule.range)).toEqual([range(0, 0, 2, 0)]);
+  });
+});
+
+describe('a change that would make a formula too long', () => {
+  const full = (ref: string) => {
+    const times = Math.floor(8190 / (ref.length + 1));
+    return `=${`${ref}+`.repeat(times)}1`;
+  };
+  const message = 'Nothing changed: a formula would get longer than 8,192 characters';
+
+  it.each([
+    ['insertRows', full('A9'), () => el.insertRows(2, 1)],
+    ['insertColumns', full('Z9'), () => el.insertColumns(0, 1)],
+    ['sort', full('A9'), () => void el.sort(range(0, 0, 9, 0), { col: 0, direction: 'ascending' })],
+    ['renameSheet', full('Sheet1!A9'), () => el.renameSheet('Sheet1', 'Sheet number one')],
+    ['updateTable', full('SUM(T[a])'), () => void el.updateTable(el.getTables()[0].id, { name: 'Table_of_things' })],
+  ])('is refused by %s', async (_method, formula, call) => {
+    el.setData(gridData({ '0:0': 'x', '1:0': formula, '9:0': '1', '0:2': 'a', '1:2': '1' }));
+    el.addTable(range(0, 2, 1, 2), { name: 'T' });
+    const before = el.getWorkbook();
+    expect(call).toThrow('a formula would get longer than 8192 characters');
+    expect(el.getWorkbook()).toEqual(before);
+    storable();
+  });
+
+  it('is refused to the user, who is told', async () => {
+    el.setData(gridData({ '3:0': full('A9') }));
+    el.defineName('n', '=1');
+    el.addSheet('Two');
+    await go(el, 0, 0);
+    expect(el.insertRowsAtSelection()).toBe(false);
+    await el.updateComplete;
+    expect(said(el)).toBe(message);
+    el.shadowRoot!.querySelector('y11n-sheet-tabs')!.dispatchEvent(new CustomEvent('sheet-rename', { detail: { id: 1, name: 'Other' } }));
+    expect(el.sheets).toEqual(['Other', 'Two']);
+    el.setData(gridData({ '3:0': `="${'x'.repeat(8187)}"&n` }));
+    await el.openNameManager();
+    await el.updateComplete;
+    el.shadowRoot!.querySelector('y11n-name-manager')!.dispatchEvent(new CustomEvent('name-save', { detail: { name: 'longer', refersTo: '=1', previous: 'n' } }));
+    expect(el.getNames().map((n) => n.name)).toEqual(['n']);
+    storable();
+  });
+});
+
+it('colors of other color spaces are pasted as sRGB, and those of a page are left out', async () => {
+  const cell = (style: string) => `<td style="${style}">x</td>`;
+  const html = `<table><tr>${cell('color: oklch(0.627955 0.257683 29.2339); background-color: lab(100 0 0)')}${cell('color: var(--brand); font-weight: bold')}${cell('border: 1px solid color-mix(in srgb, red, blue)')}</tr></table>`;
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { readText: async () => 'x\tx\tx', read: async () => [{ types: ['text/html'], getType: async () => ({ text: async () => html }) }] },
+  });
+  await go(el, 3, 0);
+  await el.paste();
+  expect(el.getCellFormat('3:0')).toEqual({ textColor: '#ff0000', backgroundColor: '#ffffff' });
+  expect(el.getCellFormat('3:1')).toEqual({ bold: true });
+  expect(el.getCellFormat('3:2')?.borders?.top).toEqual({ style: 'thin' });
+  storable();
+});

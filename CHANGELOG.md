@@ -53,6 +53,8 @@ What your code may notice:
 - `sort()` returns `false` and moves nothing over cells that aren't merged alike in every row, and a formula shows `#SPILL!` when its results would cover merged cells.
 - `filter-change` has `sheet` when a slicer filtered a table on another sheet than the one shown.
 - `format-change` can have `borders` and `unlocked`, and its `cellIds` then include the cells beside the selection.
+- What a workbook can't store is refused where it is set, and not only when the workbook is loaded (README: Saving and loading workbooks). 2.3 took these silently: `setCellFormat()` and `setRangeFormat()` with an `indent`, `fontSize` or `decimals` out of range, a color such as `var(--x)` or a cell outside the sheet; `setData()` and its siblings with texts over 32,767 or formulas over 8,192 characters; `addSheet()`, `setSheetMeta()`, `setNames()`, `setFilter()`, `setColumnWidths()` and conditional formats outside the limits. They throw a `RangeError` now; the `data` property logs an error and keeps the previous cells. Users are told when a text is too long.
+- A change that would make a formula longer than 8,192 characters is refused.
 - An unreadable or longer format code, a border or a font family that isn't one is refused by `parseWorkbook()`.
 - The bundle is larger, gzipped: `index.js` with everything it loads at once 391 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 191 kB (142 kB), `y11n-spreadsheet/chart` 72 kB (50 kB) and `standalone.js` 431 kB (315 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
 

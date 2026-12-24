@@ -2,7 +2,7 @@
  * Serialising `<y11n-spreadsheet>` sheets and defined names into the
  * whole-workbook JSON shape (`WorkbookSheet`, `WorkbookName`).
  */
-import { type DefinedName, keepsEmptyCell } from '../types.js';
+import { type DefinedName, type SelectionRange, keepsEmptyCell } from '../types.js';
 import { foldCase } from '../engine/values.js';
 import { storeSheetFilters } from '../engine/sheet-filters.js';
 import type { WorkbookCell, WorkbookName, WorkbookSheet } from '../engine/workbook.js';
@@ -13,6 +13,7 @@ import { fitLines } from '../utils/line-ranges.js';
 import { storeObjects } from '../sheet-objects.js';
 import { filterInfo } from './filters.js';
 import type { SheetState } from './state-types.js';
+import { sheetSize } from './storable.js';
 
 /** Convert defined names to workbook JSON, referring to sheets by stable id. */
 export function serializeWorkbookNames(
@@ -29,9 +30,18 @@ function storedSizes(sizes: ReadonlyMap<number, number>, count: number): Record<
   return own.length > 0 ? Object.fromEntries(own.map(([line, size]) => [String(line), size])) : undefined;
 }
 
+/** What of a range is on a sheet that was made smaller since, or null. */
+function fitRange({ start, end }: SelectionRange, rows: number, cols: number): SelectionRange | null {
+  if (start.row >= rows || start.col >= cols) return null;
+  return { start: { ...start }, end: { row: Math.min(end.row, rows - 1), col: Math.min(end.col, cols - 1) } };
+}
+
 /** Convert one stashed `SheetState` into its JSON-ready `WorkbookSheet`. */
 export function serializeWorkbookSheet(state: SheetState, omitCells: boolean): WorkbookSheet {
-  const sheet: WorkbookSheet = { id: state.uid, name: state.name, rows: state.rows, cols: state.cols, cells: {} };
+  // Properties of the grid may just have been set to anything
+  const rows = sheetSize(state.rows, 'rows');
+  const cols = sheetSize(state.cols, 'cols');
+  const sheet: WorkbookSheet = { id: state.uid, name: state.name, rows, cols, cells: {} };
   if (state.local) sheet.local = true;
   if (!omitCells) {
     for (const [key, cell] of state.data) {
@@ -47,8 +57,8 @@ export function serializeWorkbookSheet(state: SheetState, omitCells: boolean): W
       sheet.cells[key] = out;
     }
   }
-  if (state.frozenRows > 0) sheet.frozenRows = state.frozenRows;
-  if (state.frozenCols > 0) sheet.frozenCols = state.frozenCols;
+  if (state.frozenRows >= 1) sheet.frozenRows = Math.min(rows, Math.trunc(state.frozenRows));
+  if (state.frozenCols >= 1) sheet.frozenCols = Math.min(cols, Math.trunc(state.frozenCols));
   const widths = storedSizes(state.colWidths, state.cols);
   if (widths) sheet.colWidths = widths;
   const heights = storedSizes(state.rowHeights, state.rows);
@@ -60,9 +70,17 @@ export function serializeWorkbookSheet(state: SheetState, omitCells: boolean): W
   const hiddenCols = fitLines(state.hiddenCols, state.cols);
   if (hiddenCols.length > 0) sheet.hiddenCols = hiddenCols;
   if (state.filters.length > 0) {
-    storeSheetFilters(sheet, state.filters.map(filterInfo).map(({ table = null, range, columns }) => ({ table, range, columns })));
+    const filters = state.filters.map(filterInfo).flatMap(({ table = null, range, columns }) => {
+      const area = fitRange(range, rows, cols);
+      return area ? [{ table, range: area, columns: columns.filter(({ col }) => col <= area.end.col) }] : [];
+    });
+    storeSheetFilters(sheet, filters);
   }
-  if (state.cfRules.length > 0) sheet.conditionalFormats = state.cfRules.map(cloneConditionalRule);
+  const rules = state.cfRules.flatMap((rule) => {
+    const range = fitRange(rule.range, rows, cols);
+    return range ? [{ ...cloneConditionalRule(rule), range }] : [];
+  });
+  if (rules.length > 0) sheet.conditionalFormats = rules;
   storeObjects(sheet, state.objects);
   if (state.protection) sheet.protection = { ...state.protection };
   if (state.meta) sheet.meta = jsonClone(state.meta);

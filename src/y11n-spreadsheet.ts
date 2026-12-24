@@ -110,7 +110,7 @@ import { canonicalizeFormula, localizeFormula } from './utils/formula-locale.js'
 import { type LocaleDefinition, resolveLocale } from './locale/locale.js';
 import { type Localization, type MessageParams, resolveLocalization } from './i18n/messages.js';
 import type { CollabStrings, GridStrings, SpreadsheetStringsOverride } from './i18n/strings.js';
-import { arrayToFormula, listItemsOf, listToFormula, listToText, parseListText } from './utils/list.js';
+import { arrayToFormula, listConversion, listItemsOf } from './utils/list.js';
 import { formatSeriesNumber } from './utils/series.js';
 import { EvalTimeoutError, FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
 import { filteredRows } from './engine/filter.js';
@@ -255,7 +255,9 @@ import { ValuesCard, type ValuesCardHost } from './grid/parts/values-card.js';
 import { type SelectionSummary, summarizeSelection } from './grid/selection-summary.js';
 import { type InputCell, editText, readTyped } from './grid/typed-input.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
-import { InputCheck, choiceInput, problemText } from './grid/validation.js';
+import { InputCheck, choiceInput, lengthProblem, problemText } from './grid/validation.js';
+import { growsTooLong } from './grid/formula-growth.js';
+import { checkCells, checkedRange, checkedWidths, checkEdge, checkFilterValues, checkFormat, checkKey, checkMeta, checkNames, checkRule, checkRuleCount, checkSheet, checkText, checkWrites, isStorableData, isTooLong, sheetSize, tooManyRules } from './grid/storable.js';
 import {
   type PresenceCache,
   buildPresenceCache,
@@ -1061,14 +1063,12 @@ export class Y11nSpreadsheet extends LitElement {
     }
     let resized = false;
     if (changedProps.has('rows') || changedProps.has('cols')) {
-      this.rows = Math.max(1, Math.round(this.rows));
-      this.cols = Math.max(1, Math.round(this.cols));
+      this.rows = sheetSize(this.rows, 'rows');
+      this.cols = sheetSize(this.cols, 'cols');
       this._selection.setBounds(this.rows, this.cols);
       resized = this._syncEngineSize();
     }
-    if (changedProps.has('data') && this.data !== this._lastSyncedDataRef) {
-      this._syncData();
-    }
+    this._syncPendingData();
     if (resized) {
       // The size bounds spills and whole-column references, also for formulas on other sheets
       this._recalcAll();
@@ -1119,6 +1119,7 @@ export class Y11nSpreadsheet extends LitElement {
    * @param data - The new sparse grid data map
    */
   setData(data: GridData): void {
+    checkCells(data, 'setData', this._activeState.local);
     this.data = data;
     this._syncData();
     this.requestUpdate();
@@ -1210,11 +1211,8 @@ export class Y11nSpreadsheet extends LitElement {
         if (row < this.rows && col < this.cols) {
           if (options.literal) {
             value = literalFor(value, 'text');
-            const limit = value.startsWith('=') ? DEFAULT_WORKBOOK_LIMITS.formulaLength : DEFAULT_WORKBOOK_LIMITS.rawValueLength;
-            if (value.length > limit) {
-              throw new RangeError(`fromCSV cannot store the literal at ${coordToRef({ row, col })} within ${limit} characters`);
-            }
           }
+          checkText(value, 'fromCSV', cellKey(row, col));
           updates.push({ id: cellKey(row, col), value });
         }
       });
@@ -1410,17 +1408,7 @@ export class Y11nSpreadsheet extends LitElement {
    * @param widths - Widths in px keyed by column index
    */
   setColumnWidths(widths: Record<number, number | null>): void {
-    const changes = Object.entries(widths).map(([key, width]) => {
-      const col = Number(key);
-      if (!Number.isInteger(col) || col < 0 || col >= this.cols) {
-        throw new RangeError(`setColumnWidths: column ${key} is outside the grid (${this.cols} columns)`);
-      }
-      if (width !== null && !(typeof width === 'number' && Number.isFinite(width) && width > 0)) {
-        throw new RangeError(`setColumnWidths: the width of column ${key} must be a positive number or null`);
-      }
-      return { col, width };
-    });
-    this._resizeColumns(changes, 'programmatic');
+    this._resizeColumns(checkedWidths(widths, this.cols, 'setColumnWidths'), 'programmatic');
   }
 
   /** The height of a row in px; 0 when it is hidden. */
@@ -1636,6 +1624,7 @@ export class Y11nSpreadsheet extends LitElement {
         throw new RangeError(`setFilter: column ${column?.col} is outside the range`);
       }
       criteria.set(column.col, new Set(Array.from(column.values ?? [], String)));
+      checkFilterValues(criteria.get(column.col)!, 'setFilter');
     }
     this._syncPendingData();
     this._filterCommands.set(this._filterCommands.on(normalized, criteria));
@@ -1659,6 +1648,7 @@ export class Y11nSpreadsheet extends LitElement {
     const criteria = new Map(filter.criteria);
     if (values === null) criteria.delete(col);
     else criteria.set(col, new Set(Array.from(values, String)));
+    checkFilterValues(criteria.get(col), 'setColumnFilter');
     this._syncPendingData();
     this._filterCommands.setCriteria(filter, criteria);
   }
@@ -1830,19 +1820,7 @@ export class Y11nSpreadsheet extends LitElement {
     const sheetName = name ?? nextSheetName(this.sheets);
     const problem = validateSheetName(sheetName, this.sheets);
     if (problem) throw new RangeError(`addSheet: ${problem}`);
-    const id = options.id;
-    if (id !== undefined && (typeof id !== 'string' || id === '')) {
-      throw new TypeError('addSheet: id must be a non-empty string');
-    }
-    if (id !== undefined && this._sheets.some((s) => s.uid === id)) {
-      throw new RangeError(`addSheet: there is already a sheet with the id "${id}"`);
-    }
-    if (options.meta !== undefined && (typeof options.meta !== 'object' || options.meta === null || Array.isArray(options.meta))) {
-      throw new TypeError('addSheet: meta must be an object');
-    }
-    if (this._sheets.length >= DEFAULT_WORKBOOK_LIMITS.sheets) {
-      throw new RangeError(`addSheet: a workbook holds at most ${DEFAULT_WORKBOOK_LIMITS.sheets} sheets`);
-    }
+    checkSheet(options, { rows: this.rows, cols: this.cols }, this._sheets.map((state) => state.uid), 'addSheet');
     return this._addSheet(sheetName, options, 'programmatic');
   }
 
@@ -1870,6 +1848,7 @@ export class Y11nSpreadsheet extends LitElement {
     const state = this._requireSheet(name, 'renameSheet');
     const problem = validateSheetName(newName, this.sheets.filter((n) => n !== state.name));
     if (problem) throw new RangeError(`renameSheet: ${problem}`);
+    this._refuseGrowth({ type: 'renameSheet', sheet: state.uid, name: newName }, 'programmatic', 'renameSheet');
     this._renameSheet(state, newName, 'programmatic');
   }
 
@@ -1903,6 +1882,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   setSheetData(name: string, data: GridData): void {
     const state = this._requireSheet(name, 'setSheetData');
+    checkCells(data, 'setSheetData', state.local);
     if (state.id === this._activeSheetId) {
       this.setData(data);
       return;
@@ -2013,6 +1993,7 @@ export class Y11nSpreadsheet extends LitElement {
   setSheetsData(sheets: Record<string, GridData>): void {
     this._syncPendingData();
     const targets = Object.entries(sheets).map(([name, data]) => [this._requireSheet(name, 'setSheetsData'), data] as const);
+    for (const [{ local }, data] of targets) checkCells(data, 'setSheetsData', local);
     for (const [state, data] of targets) {
       const prepared = this._prepareSheetData(data);
       if (state.id === this._activeSheetId) {
@@ -2424,9 +2405,7 @@ export class Y11nSpreadsheet extends LitElement {
   setSheetMeta(sheet: string, meta: Record<string, unknown> | null): void {
     const state = this._sheets.find((s) => s.uid === sheet) ?? this._findSheet(sheet);
     if (!state) throw new RangeError(`setSheetMeta: there is no sheet "${sheet}"`);
-    if (meta !== null && (typeof meta !== 'object' || Array.isArray(meta))) {
-      throw new TypeError('setSheetMeta: meta must be an object or null');
-    }
+    checkMeta(meta, 'setSheetMeta', true);
     const before = state.meta;
     const next = meta === null ? undefined : jsonClone(meta);
     if (JSON.stringify(before) === JSON.stringify(next)) return;
@@ -2451,6 +2430,8 @@ export class Y11nSpreadsheet extends LitElement {
   setSheetLocal(sheet: string, local: boolean): void {
     const state = this._sheets.find((s) => s.uid === sheet) ?? this._findSheet(sheet);
     if (!state) throw new RangeError(`setSheetLocal: there is no sheet "${sheet}"`);
+    // Shared cells are stored
+    checkCells(this._sheetCells(state), 'setSheetLocal', local);
     state.local = local;
   }
 
@@ -3750,6 +3731,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._syncPendingData();
     if (!isValidName(name)) throw new RangeError(`defineName: "${name}" is not a valid name`);
     if (this._formulaEngine.findTable(name)) throw new RangeError(`defineName: "${name}" is the name of a table`);
+    checkNames([{ name, refersTo }], 'defineName');
     const scope = sheet === undefined ? this._activeState : this._requireSheet(sheet, 'defineName');
     const before = this._workbookNames();
     this._formulaEngine.defineName(name, refersTo, scope.name);
@@ -3790,6 +3772,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (!isValidName(n.name)) throw new RangeError(`setNames: "${n.name}" is not a valid name`);
       if (this._formulaEngine.findTable(n.name)) throw new RangeError(`setNames: "${n.name}" is the name of a table`);
     }
+    checkNames(names, 'setNames');
     const before = this._workbookNames();
     // A name based on a sheet that doesn't exist (as getNames() reports one whose
     // sheet was removed) stays that way; only a name without a sheet gets this one
@@ -3899,6 +3882,7 @@ export class Y11nSpreadsheet extends LitElement {
       return false;
     }
     if (this._refuseStructureChange('cannotChangeNames')) return false;
+    if (rename && this._refuseGrowth({ type: 'renameName', name: rename.from, newName: rename.to }, 'user', '')) return false;
     const event = new CustomEvent<NamesChangeDetail>('before-names-change', {
       detail: { names: next, source: 'user' },
       bubbles: true,
@@ -4247,7 +4231,7 @@ export class Y11nSpreadsheet extends LitElement {
     const state = newSheetState(this._nextSheetId++, uid, name, this._prepareSheetData(options.data), rows, cols);
     state.local = !!options.local;
     if (options.meta) state.meta = JSON.parse(JSON.stringify(options.meta)) as Record<string, unknown>;
-    const index = Math.max(0, Math.min(Math.trunc(options.index ?? this._sheets.length), this._sheets.length));
+    const index = Math.max(0, Math.min(Math.trunc(options.index ?? this._sheets.length) || 0, this._sheets.length));
     const sheets = [...this._sheets];
     sheets.splice(index, 0, state);
     this._sheets = sheets;
@@ -4463,6 +4447,17 @@ export class Y11nSpreadsheet extends LitElement {
     if (before && source !== 'remote') this._emit(this._nameOps(before, this._workbookNames(), rename), source);
     this._dispatchNamesChange(source);
     this.requestUpdate();
+  }
+
+  /** Refuse a change that would make a formula too long to be stored: said to the user, thrown for code. */
+  private _refuseGrowth(op: Operation | readonly Operation[], source: CommandSource, method: string): boolean {
+    const read = () => this._workbookSnapshot({ omitCells: this._sheets.map((s) => s.uid) });
+    const cells = this._sheets.map((s) => this._sheetCells(s));
+    if (!growsTooLong([op].flat() as Operation[], read, cells, this._formulaEngine.functionNames())) return false;
+    const max = DEFAULT_WORKBOOK_LIMITS.formulaLength;
+    if (source === 'programmatic') throw new RangeError(`${method}: a formula would get longer than ${max} characters`);
+    this._modeAnnouncement = this._t('formulaWouldBeTooLong', { max: max.toLocaleString(this._l10n.locale.tag) });
+    return true;
   }
 
   /** The operations that turn the names `before` into `after`: the rename first, if there is one. */
@@ -5329,15 +5324,20 @@ export class Y11nSpreadsheet extends LitElement {
   private _planCommand(run: CommandRun): Operation[] | null {
     const ops = run.command.plan(this._view);
     const sheet = this._view.sheet(run.command.sheet);
-    if (!ops || !sheet || run.source !== 'user') return ops;
+    if (!ops || !sheet) return ops;
+    if (run.source === 'programmatic') checkWrites(writtenCells(ops, sheet), 'y11n-spreadsheet');
+    if ((run.source === 'user' || run.source === 'programmatic') && this._refuseGrowth(ops, run.source, 'y11n-spreadsheet')) return null;
+    if (run.source !== 'user') return ops;
     const deltas = run.vetted ? [] : writtenCells(ops, sheet);
     if (deltas.length === 0) return ops;
     const state = this._sheets.find((s) => s.uid === sheet.id)!;
     if (!this._isShown(state)) {
       // The user's checks are of the cells of the sheet shown
       const locked = deltas.find((d) => this._isLockedOn(state, d.id));
+      const tooLong = deltas.map((d) => (d.after === d.before ? null : lengthProblem(d.after, this._l10n))).find(Boolean);
+      if (tooLong) this._modeAnnouncement = tooLong;
       if (locked) this._refuseOnProtectedSheet('cannotChangeObjects', state) || (this._modeAnnouncement = this._t('cellReadOnly', { ref: coordToRef(parseKey(locked.id)) }));
-      return this.readOnly || locked ? null : ops;
+      return this.readOnly || locked || tooLong ? null : ops;
     }
     const selection = this._snapshotSelection();
     const values = deltas.some((d) => d.before !== d.after);
@@ -5504,6 +5504,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._modeAnnouncement = problem;
       return;
     }
+    if (this._refuseGrowth({ type: 'renameSheet', sheet: state.uid, name: newName }, 'user', '')) return;
     const oldName = state.name;
     const sheets = this.sheets.map((n) => (n === oldName ? newName : n));
     if (!this._confirmSheetsChange({ sheets, kind: 'rename', sheet: newName, previous: oldName, source: 'user' })) return;
@@ -5706,6 +5707,8 @@ export class Y11nSpreadsheet extends LitElement {
    * @param format - Format properties to merge. Borders are merged side by side; `null` removes one
    */
   setCellFormat(cellId: string, format: CellFormatChange): void {
+    checkKey(cellId, this.rows, this.cols, 'setCellFormat');
+    checkFormat(format, 'setCellFormat');
     this._formats.apply([cellId], format, 'programmatic');
   }
 
@@ -5716,7 +5719,8 @@ export class Y11nSpreadsheet extends LitElement {
    * @param format - Format properties to apply
    */
   setRangeFormat(range: SelectionRange, format: CellFormatChange): void {
-    this._formats.apply(keysOf(range), format, 'programmatic');
+    checkFormat(format, 'setRangeFormat');
+    this._formats.apply(keysOf(this._normalizeRange(range, 'setRangeFormat')), format, 'programmatic');
   }
 
   /**
@@ -5769,6 +5773,7 @@ export class Y11nSpreadsheet extends LitElement {
    * @param format - Format properties to merge, e.g. `{ textAlign: 'center' }`
    */
   formatSelection(format: CellFormatChange): void {
+    checkFormat(format, 'formatSelection');
     if (this.readOnly || this._pasteInProgress || !this._readyForCommand()) return;
     this._formats.applyToSelection(format);
   }
@@ -5783,6 +5788,7 @@ export class Y11nSpreadsheet extends LitElement {
    * @returns Whether it was done
    */
   setSelectionBorders(preset: BorderPreset, edge: BorderEdge | null = { style: 'thin' }): boolean {
+    checkEdge(edge, 'setSelectionBorders');
     if (this._pasteInProgress || !this._readyForCommand()) return false;
     if (!this._formatHost.allowed) {
       this._formatHost.refuse();
@@ -6165,6 +6171,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (this._cfRules.some((r) => r.id === normalized.id)) {
       throw new TypeError(`addConditionalFormat: a rule with id "${normalized.id}" already exists`);
     }
+    checkRuleCount(this._cfRules.length + 1, 'addConditionalFormat');
     const next = [...this._cfRules];
     next.splice(Math.max(0, Math.min(Math.trunc(index) || 0, next.length)), 0, normalized);
     this._commitConditional(next, 'programmatic');
@@ -6220,6 +6227,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (new Set(next.map((r) => r.id)).size !== next.length) {
       throw new TypeError('setConditionalFormats: rule ids must be unique');
     }
+    checkRuleCount(next.length, 'setConditionalFormats');
     this._commitConditional(next, 'programmatic');
   }
 
@@ -6272,7 +6280,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._modeAnnouncement =
       result === 'applied'
         ? this._t('cfAdded', { range: rangeToA1(rule.range), rule: describeCondition(rule.condition, this._l10n) })
-        : this._t('cfCancelled');
+        : this._t(result === 'full' ? 'cfTooMany' : 'cfCancelled');
     return result === 'applied' ? rule.id : null;
   }
 
@@ -6383,6 +6391,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     const rule = normalizeConditionalRule(input, id);
     this._normalizeRange(rule.range, method);
+    checkRule(rule, this.rows, this.cols, method);
     return rule;
   }
 
@@ -6404,6 +6413,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (conditionalRulesEqual(before, next)) return 'unchanged';
 
     if (source === 'user') {
+      if (tooManyRules(next.length)) return 'full';
       const event = new CustomEvent<ConditionalFormatChangeDetail>('before-conditional-format-change', {
         detail: { rules: next.map(cloneConditionalRule), source },
         bubbles: true,
@@ -6576,7 +6586,9 @@ export class Y11nSpreadsheet extends LitElement {
    * made right after it works on the new data instead of overwriting it.
    */
   private _syncPendingData(): void {
-    if (this.data !== this._lastSyncedDataRef) this._syncData();
+    if (this.data === this._lastSyncedDataRef) return;
+    if (isStorableData(this.data, this._activeState.local)) this._syncData();
+    else this._lastSyncedDataRef = this.data;
   }
 
   /**
@@ -6584,7 +6596,7 @@ export class Y11nSpreadsheet extends LitElement {
    * references. Returns whether it changed.
    */
   private _syncEngineSize(): boolean {
-    const resized = this._formulaEngine.setSheetSize(Math.max(1, Math.round(this.rows)), Math.max(1, Math.round(this.cols)));
+    const resized = this._formulaEngine.setSheetSize(sheetSize(this.rows, 'rows'), sheetSize(this.cols, 'cols'));
     if (resized) this._fitObjects(this._activeState);
     return resized;
   }
@@ -7594,6 +7606,7 @@ export class Y11nSpreadsheet extends LitElement {
         const after = finalValues.get(d.id);
         if (after === undefined) return [];
         if (after === d.before && !('formatAfter' in d)) return [];
+        if (after !== d.after && isTooLong(after, d.id)) return [];
         return [{ ...d, after }];
       });
       if (deltas.length === 0) return null;
@@ -7622,10 +7635,16 @@ export class Y11nSpreadsheet extends LitElement {
     if (kind === 'delete' && count >= size) {
       throw new RangeError(`delete ${noun}s: at least one ${noun} must remain`);
     }
+    if (kind === 'insert' && sheetSize(size + count, axis === 'row' ? 'rows' : 'cols') !== size + count) {
+      if (source === 'programmatic') throw new RangeError(`insert ${noun}s: the sheet can't have more ${noun}s`);
+      this._modeAnnouncement = this._t(axis === 'row' ? 'noMoreRows' : 'noMoreColumns');
+      return false;
+    }
     if (this._pasteInProgress) return false;
     // Import a pending data assignment first, so the edit commits into it
     this._syncPendingData();
     if (this._isEditing) this._commitEdit();
+    if (this._refuseGrowth({ type: 'structure', sheet: this._activeState.uid, axis, kind, index, count }, source, `${kind} ${noun}s`)) return false;
 
     if (source === 'user') {
       if (this.readOnly) return false;
@@ -8016,6 +8035,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (source === 'user') this._modeAnnouncement = this._t('alreadySorted');
       return false;
     }
+    if (this._refuseGrowth({ type: 'sort', sheet: this._activeState.uid, range, keys: spec.keys, hasHeader, targets, order }, source, 'sort')) return false;
 
     if (source === 'user') {
       const locked = moved.some((row) => {
@@ -8306,20 +8326,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Normalize a range given to an API method; throws if it isn't inside the grid. */
   private _normalizeRange(range: SelectionRange, method: string, rows = this.rows, cols = this.cols): SelectionRange {
-    const start = range?.start;
-    const end = range?.end;
-    const isIndex = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0;
-    if (!start || !end || ![start.row, start.col, end.row, end.col].every(isIndex)) {
-      throw new RangeError(`${method}: range must have non-negative integer start and end coordinates`);
-    }
-    const normalized: SelectionRange = {
-      start: { row: Math.min(start.row, end.row), col: Math.min(start.col, end.col) },
-      end: { row: Math.max(start.row, end.row), col: Math.max(start.col, end.col) },
-    };
-    if (normalized.end.row >= rows || normalized.end.col >= cols) {
-      throw new RangeError(`${method}: the range is outside the grid (${rows} rows, ${cols} columns)`);
-    }
-    return normalized;
+    return checkedRange(range, rows, cols, method);
   }
 
   private readonly _filterCommands: FilterCommands = new FilterCommands(this._createFilterHost());
@@ -8529,16 +8536,8 @@ export class Y11nSpreadsheet extends LitElement {
     for (const r of this._unfilteredRows(range.start.row, Math.min(range.end.row, this.rows - 1))) {
       for (let c = range.start.col; c <= Math.min(range.end.col, this.cols - 1); c++) {
         const id = cellKey(r, c);
-        const raw = this._internalData.get(id)?.rawValue ?? '';
-        if (raw === '') continue;
-        const items = listItemsOf(raw);
-        if (toList) {
-          if (items || raw.startsWith('=')) continue;
-          const parsed = parseListText(raw);
-          if (parsed.length > 0) updates.push({ id, value: listToFormula(parsed) });
-        } else if (items) {
-          updates.push({ id, value: listToText(items) });
-        }
+        const value = listConversion(this._internalData.get(id)?.rawValue ?? '', toList);
+        if (value !== null) updates.push({ id, value });
       }
     }
     const selection = this._snapshotSelection();
@@ -8548,6 +8547,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (source === 'user') this._modeAnnouncement = this._t(toList ? 'noTextToList' : 'noListsToText');
       return 0;
     }
+    if (source === 'programmatic') checkWrites(batch.deltas, 'convertToList');
     if (source === 'user') this._executeUserBatch(batch);
     else this._commitBatch(batch, source);
     const count = batch.deltas.length;

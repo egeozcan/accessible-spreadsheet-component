@@ -10,7 +10,7 @@ import { describeCondition, moveRule, rangeToA1 } from '../../utils/conditional-
 import { ManagerPopup, type PartHost } from './host.js';
 
 /** What became of a change of the rules. */
-export type RulesOutcome = 'applied' | 'unchanged' | 'cancelled';
+export type RulesOutcome = 'applied' | 'unchanged' | 'cancelled' | 'full';
 
 export interface ConditionalFormatsHost extends PartHost {
   readonly rules: readonly ConditionalFormatRule[];
@@ -31,7 +31,8 @@ export class ConditionalFormatManager extends ManagerPopup<ConditionalFormatsHos
   /** Change the rules, and say in the dialog what came of it. */
   private _change(next: readonly ConditionalFormatRule[], applied: string): void {
     const result = this._host.changeRules(next);
-    this._say(result === 'applied' ? applied : this._host.t(result === 'cancelled' ? 'changeCancelled' : 'nothingChanged'));
+    const { t } = this._host;
+    this._say(result === 'applied' ? applied : t(result === 'cancelled' ? 'changeCancelled' : result === 'full' ? 'cfTooMany' : 'nothingChanged'));
   }
 
   private _describe(rule: ConditionalFormatRule): string {

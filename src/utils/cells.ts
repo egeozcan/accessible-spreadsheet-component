@@ -4,6 +4,7 @@
  */
 import { mergeBorders } from '../formats/borders.js';
 import { type CellBorders, type CellData, type CellFormat, keepsEmptyCell, keptCellFlags, parseKey } from '../types.js';
+import { MAX_COLS, MAX_ROWS } from '../engine/parser.js';
 import { jsonClone } from './json.js';
 
 /** A copy of a cell that shares no objects with it (its format included). */
@@ -101,7 +102,7 @@ export function sheetSizeFor(
   const pick = (value: number | undefined, was: number) =>
     Math.max(1, value === undefined || !Number.isFinite(value) ? was : Math.round(value));
   return {
-    rows: Math.max(extent.rows, pick(given.rows, current.rows)),
-    cols: Math.max(extent.cols, pick(given.cols, current.cols)),
+    rows: Math.min(MAX_ROWS, Math.max(extent.rows, pick(given.rows, current.rows))),
+    cols: Math.min(MAX_COLS, Math.max(extent.cols, pick(given.cols, current.cols))),
   };
 }

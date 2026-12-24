@@ -1,6 +1,8 @@
 /** Defined names as the user meets them: the Name Box's list and entries, and the name manager. */
 import { html, nothing } from 'lit';
 import '../../components/y11n-name-manager.js';
+import { MAX_NAME_LENGTH } from '../storable.js';
+import { lengthProblem } from '../validation.js';
 import type { NameGoDetail, NameRemoveDetail, NameSaveDetail } from '../../components/y11n-name-manager.js';
 import { type FormulaEngine, isValidName } from '../../engine/formula-engine.js';
 import { sheetPrefix } from '../../engine/parser.js';
@@ -108,10 +110,21 @@ export class NamesPart extends ManagerPopup<NamesHost> {
       return;
     }
     const refersTo = this._selectionReference();
+    const problem = this._tooLong(value, refersTo);
+    if (problem) {
+      this._host.announce(problem);
+      return;
+    }
     const next = [...names, { name: value, refersTo, sheet: sheetName }];
     if (!this._host.changeNames(next, () => engine.defineName(value, refersTo, sheetName))) return;
     this._host.announce(t('namedSelection', { ref: refersTo.slice(1), name: value }));
     this._host.focusCell();
+  }
+
+  /** What to say of a name that can't be stored, or null. */
+  private _tooLong(name: string, refersTo: string): string | null {
+    if (name.length > MAX_NAME_LENGTH) return this._host.t('nameTooLong', { max: MAX_NAME_LENGTH });
+    return lengthProblem(refersTo.startsWith('=') ? refersTo : `=${refersTo}`, this._host.l10n);
   }
 
   /** Save a name from the name manager: a new one, or `previous` changed. */
@@ -119,6 +132,11 @@ export class NamesPart extends ManagerPopup<NamesHost> {
     const { engine, sheets, sheetName, t } = this._host;
     if (engine.findTable(name)) {
       this._report(t('nameIsTable', { name }));
+      return;
+    }
+    const problem = this._tooLong(name, refersTo);
+    if (problem) {
+      this._report(problem);
       return;
     }
     const sheet = sheets.find((s) => same(s, scope ?? '')) ?? sheetName;

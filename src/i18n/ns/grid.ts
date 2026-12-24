@@ -129,10 +129,17 @@ export interface GridStrings {
   validationMinimum: Message;
   validationMaximum: Message;
   validationBetween: Message;
+  /** `max`: a number as the reader writes it */
+  textTooLong: Message;
+  formulaTooLong: Message;
+  /** A change that would rewrite a formula so that it is too long */
+  formulaWouldBeTooLong: Message;
 
   // ─── Sheets ───
   sheetAdded: Message;
   tooManySheets: Message;
+  noMoreRows: Message;
+  noMoreColumns: Message;
   sheetRenamed: Message;
   sheetDeleted: Message;
   /** Another sheet is shown */
@@ -167,6 +174,7 @@ export interface GridStrings {
   /** Name of the menu of things to do with the data (Alt+Shift+D) */
   dataMenu: Message;
   nameIsTable: Message;
+  nameTooLong: Message;
   nameDeleted: Message;
   nameNotCells: Message;
   /** A reference or name typed in the Name Box points outside the sheet */
@@ -210,6 +218,7 @@ export interface GridStrings {
   /** `{rule}` is the rule's description */
   cfAdded: Message;
   cfCancelled: Message;
+  cfTooMany: Message;
   cfNoneInSelection: Message;
   cfNothingCleared: Message;
   /** Whole sentence when nothing was cleared and `{kept}` (`cfKept`) explains why */
@@ -497,9 +506,14 @@ export const gridEn: GridStrings = {
   validationMinimum: 'Enter a number of at least {min}',
   validationMaximum: 'Enter a number of at most {max}',
   validationBetween: 'Enter a number from {min} to {max}',
+  textTooLong: 'A cell holds at most {max} characters',
+  formulaTooLong: 'A formula has at most {max} characters',
+  formulaWouldBeTooLong: 'Nothing changed: a formula would get longer than {max} characters',
 
   sheetAdded: 'Added {name}',
   tooManySheets: 'A workbook holds at most {max} sheets. Delete one to add another.',
+  noMoreRows: 'The sheet can’t have more rows',
+  noMoreColumns: 'The sheet can’t have more columns',
   sheetRenamed: 'Renamed {previous} to {name}',
   sheetDeleted: 'Deleted {name}',
   undone: 'Undone: {what}',
@@ -523,6 +537,7 @@ export const gridEn: GridStrings = {
   insertMenu: 'Insert',
   dataMenu: 'Data',
   nameIsTable: '{name} is the name of a table',
+  nameTooLong: 'A name has at most {max} characters',
   nameDeleted: 'Name deleted: {name}',
   nameNotCells: '{name} does not refer to cells',
   outsideSheet: '{name} is outside the sheet',
@@ -555,6 +570,7 @@ export const gridEn: GridStrings = {
 
   cfAdded: 'Conditional format added to {range}: {rule}',
   cfCancelled: 'Conditional format change cancelled',
+  cfTooMany: 'The sheet can’t have more conditional formats',
   cfNoneInSelection: 'No conditional formats in the selection',
   cfNothingCleared: 'Nothing cleared',
   cfNothingClearedWithKept: 'Nothing cleared. {kept}',
@@ -789,9 +805,14 @@ export const gridTr: GridStrings = {
   validationMinimum: '{min} veya daha büyük bir sayı girin',
   validationMaximum: '{max} veya daha küçük bir sayı girin',
   validationBetween: '{min} ile {max} arasında bir sayı girin',
+  textTooLong: 'Bir hücrede en çok {max} karakter olabilir',
+  formulaTooLong: 'Bir formülde en çok {max} karakter olabilir',
+  formulaWouldBeTooLong: 'Hiçbir şey değişmedi: bir formül {max} karakterden uzun olurdu',
 
   sheetAdded: '{name} eklendi',
   tooManySheets: 'Bir çalışma kitabında en çok {max} sayfa olabilir. Yeni bir sayfa eklemek için birini silin.',
+  noMoreRows: 'Sayfaya daha fazla satır eklenemez',
+  noMoreColumns: 'Sayfaya daha fazla sütun eklenemez',
   sheetRenamed: '{previous} sayfasının adı {name} olarak değiştirildi',
   sheetDeleted: '{name} silindi',
   undone: 'Geri alındı: {what}',
@@ -815,6 +836,7 @@ export const gridTr: GridStrings = {
   insertMenu: 'Ekle',
   dataMenu: 'Veri',
   nameIsTable: '{name} bir tablonun adı',
+  nameTooLong: 'Bir ad en çok {max} karakter olabilir',
   nameDeleted: 'Ad silindi: {name}',
   nameNotCells: '{name} hücrelere başvurmuyor',
   outsideSheet: '{name} sayfanın dışında',
@@ -847,6 +869,7 @@ export const gridTr: GridStrings = {
 
   cfAdded: '{range} aralığına koşullu biçim eklendi: {rule}',
   cfCancelled: 'Koşullu biçim değişikliği iptal edildi',
+  cfTooMany: 'Sayfaya daha fazla koşullu biçim eklenemez',
   cfNoneInSelection: 'Seçimde koşullu biçim yok',
   cfNothingCleared: 'Hiçbir şey temizlenmedi',
   cfNothingClearedWithKept: 'Hiçbir şey temizlenmedi. {kept}',

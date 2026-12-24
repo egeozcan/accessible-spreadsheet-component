@@ -1,12 +1,12 @@
 import { type CellCoord, type CellValidator, type ValidationErrorDetail, type ValidationRule, parseKey } from '../types.js';
 import type { Localization } from '../i18n/messages.js';
 import { localArrayItemText } from '../engine/display.js';
-import { DEFAULT_WORKBOOK_LIMITS } from '../engine/workbook.js';
 import { CANONICAL_NUMBER } from '../utils/input-parse.js';
 import { literalFor } from '../utils/literal.js';
 import type { Command } from '../objects/command.js';
 import type { Choices, InputProblem, InputWrite } from './objects-host.js';
 import type { CellDelta } from './state-types.js';
+import { exceededLimit } from './storable.js';
 
 export type ChoiceRule = Extract<ValidationRule, { type: 'list' }> & {
   /** Text labels and the exact literals that will give those labels back. */
@@ -41,8 +41,8 @@ export function prepareRules(rules: readonly ValidationRule[]): InputRule[] {
           throw new RangeError('validationRules: choices must be non-blank strings');
         }
         const literal = literalFor(value, 'text');
-        const limit = literal.startsWith('=') ? DEFAULT_WORKBOOK_LIMITS.formulaLength : DEFAULT_WORKBOOK_LIMITS.rawValueLength;
-        if (literal.length > limit) {
+        const limit = exceededLimit(literal);
+        if (limit !== null) {
           throw new RangeError(`validationRules: a stored choice may contain at most ${limit} characters`);
         }
         literals.set(value, literal);
@@ -92,6 +92,14 @@ export function ruleError(rule: InputRule, value: string, l10n: Localization): s
   return valid ? null : numberInstruction(rule, l10n);
 }
 
+/** What to say of a value that is too long to be stored, or null. */
+export function lengthProblem(value: string, l10n: Localization): string | null {
+  const limit = exceededLimit(value);
+  if (limit === null) return null;
+  const { formulaTooLong, textTooLong } = l10n.strings.grid;
+  return l10n.t(value.startsWith('=') ? formulaTooLong : textTooLong, { max: limit.toLocaleString(l10n.locale.tag) });
+}
+
 /** What the check of entered values needs of the grid. */
 export interface InputCheckHost {
   readonly l10n: Localization;
@@ -115,7 +123,7 @@ export interface CheckedInput {
 }
 
 /**
- * The one check of what the user enters: the host's rule for the cell
+ * The one check of what the user enters: its length, the host's rule for the cell
  * (`validationRules`), then the workbook's, then the host's `validateCell`.
  * A refusal wins over a warning, whoever refuses.
  */
@@ -171,7 +179,9 @@ export class InputCheck {
     const checked = (d: CellDelta) => d.id !== validated && d.after !== '' && d.after !== d.before;
     const refused = new Map<CellDelta, string>();
     for (const d of deltas) {
-      const rule = checked(d) ? this.ruleAt(parseKey(d.id)) : null;
+      const tooLong = checked(d) ? lengthProblem(d.after, l10n) : null;
+      if (tooLong) refused.set(d, tooLong);
+      const rule = checked(d) && !tooLong ? this.ruleAt(parseKey(d.id)) : null;
       if (!rule) continue;
       // An internal copy or fill can bring a plain number such as 0012.
       // Formula-shaped values are already in storage form. Never encode them twice.
