@@ -1239,7 +1239,7 @@ The converter works in slices of about 20 ms, so that a page stays usable, and s
 
 - `memory`, in bytes (700 million), for which a program with 1 GB is enough. For smaller machines give less.
 - `work`, in steps of something like 0.1 µs (2 billion). It is generous, so that workbooks that take long to compute are not refused.
-- `time`, in milliseconds (60,000): how long the converter itself runs, without the turns it gives to others. `0` or `Infinity` switches it off.
+- `time`, in milliseconds (60,000): how long the converter itself runs, without the turns it gives to others. `0` or `Infinity` switches it off. A server that opens files from strangers should set it lower: a file made for it can use all of that time.
 
 The first two are counted alike on every machine, the third depends on its speed: a file near it can be read on one and not on another. A file over one of them is `too-large`. Writing takes about 1 kB for each formula, so a workbook with more than some 300,000 formulas needs more `memory` than the default, and a program that has it.
 
