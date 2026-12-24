@@ -49,3 +49,15 @@ export function dateToSerial(
   d.setUTCHours(hours, minutes, seconds, 0);
   return (d.getTime() - DATE_SERIAL_EPOCH_MS) / MS_PER_DAY;
 }
+
+let read = { minute: NaN, serial: 0 };
+
+/** Today as a date serial number. Asked for each cell with a conditional format, so it is worked out once a minute. */
+export function todaySerial(): number {
+  const minute = Math.floor(Date.now() / 60_000);
+  if (minute !== read.minute) {
+    const d = new Date();
+    read = { minute, serial: dateToSerial(d.getFullYear(), d.getMonth(), d.getDate()) };
+  }
+  return read.serial;
+}

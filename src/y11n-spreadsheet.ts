@@ -85,7 +85,6 @@ import {
   cellKey,
   colToLetter,
   coordToRef,
-  dateToSerial,
   formatNumber,
   formatsEqual,
   keepsEmptyCell,
@@ -94,6 +93,7 @@ import {
   refToCoord,
 } from './types.js';
 import { SelectionManager, findDataEdge } from './controllers/selection-manager.js';
+import { todaySerial } from './utils/date-serial.js';
 import { parseDelimited, serializeDelimited } from './utils/delimited.js';
 import { literalFor } from './utils/literal.js';
 import {
@@ -520,12 +520,6 @@ function todayText(locale?: LocaleDefinition | null): string {
   if (locale) return formatNumber(todaySerial(), { type: 'date', datePattern: locale.date.pattern });
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-/** Today's date as a date serial number, for conditional-format date rules. */
-function todaySerial(): number {
-  const d = new Date();
-  return dateToSerial(d.getFullYear(), d.getMonth(), d.getDate());
 }
 
 /** The current time as `HH:mm`, which typed input reads back as a time (Ctrl+Shift+;). */
