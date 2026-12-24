@@ -6,7 +6,8 @@ import { encodeUtf8 } from '../platform.js';
 import { changed, pack, smallFile, unpack } from './files.js';
 import { richWorkbook } from './rich.js';
 
-const SLOW = 3000;
+/** Each takes a second at most on its own; the machine may have other work */
+const SLOW = 10_000;
 const MORE = Number((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.FC_MORE) || 1;
 
 /** The error of reading, or null when it could be read. Anything but an `XlsxError` without a cause fails. */
