@@ -4,8 +4,7 @@ import { contrastRatio, parseColor } from '../../formats/contrast.js';
 import { formatNumber } from '../../formats/number.js';
 import { type TabContext, choiceField, colorField, formatOf, setFormat, toggleField, typedField } from './context.js';
 import { MIXED } from './draft.js';
-
-const FONTS: readonly string[] = ['Arial', 'Calibri', 'Cambria', 'Courier New', 'Georgia', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana', 'monospace', 'sans-serif', 'serif'];
+import { FONTS } from './pickers.js';
 
 export function alignmentTab(tab: TabContext): TemplateResult {
   const horizontal = formatOf(tab, 'textAlign');

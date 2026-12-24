@@ -56,6 +56,9 @@ export interface ToolbarStrings {
   underlineGlyph: Message;
   /** The letter shown on the Strikethrough button */
   strikethroughGlyph: Message;
+  fontFamily: Message;
+  /** In the Font select: no font of its own */
+  defaultFont: Message;
   fontSize: Message;
   /** The font color picker */
   textColor: Message;
@@ -77,6 +80,11 @@ export interface ToolbarStrings {
   wrapText: Message;
 
   /** The Number format select */
+  /** The Borders menu button */
+  borders: Message;
+  /** The button beside it, which draws the borders used last: `{borders}` is "Bottom border" */
+  applyBorders: Message;
+  moreBorders: Message;
   numberFormat: Message;
   formatGeneral: Message;
   formatNumber: Message;
@@ -86,6 +94,8 @@ export interface ToolbarStrings {
   formatDate: Message;
   /** Shown in the Number format select for cells with a number format code */
   formatCustom: Message;
+  /** Opens the Format cells dialog */
+  moreFormats: Message;
   decreaseDecimals: Message;
   increaseDecimals: Message;
 
@@ -171,6 +181,8 @@ export const toolbarEn: ToolbarStrings = {
   italicGlyph: 'I',
   underlineGlyph: 'U',
   strikethroughGlyph: 'S',
+  fontFamily: 'Font',
+  defaultFont: 'Default font',
   fontSize: 'Font size',
   textColor: 'Text color',
   textColorGlyph: 'A',
@@ -186,6 +198,9 @@ export const toolbarEn: ToolbarStrings = {
   alignBottom: 'Align bottom',
   wrapText: 'Wrap text',
 
+  borders: 'Borders',
+  applyBorders: 'Apply borders: {borders}',
+  moreBorders: 'More borders…',
   numberFormat: 'Number format',
   formatGeneral: 'General',
   formatNumber: 'Number',
@@ -194,6 +209,7 @@ export const toolbarEn: ToolbarStrings = {
   formatScientific: 'Scientific',
   formatDate: 'Date',
   formatCustom: 'Custom',
+  moreFormats: 'More formats…',
   decreaseDecimals: 'Decrease decimals',
   increaseDecimals: 'Increase decimals',
 
@@ -272,6 +288,8 @@ export const toolbarTr: ToolbarStrings = {
   italicGlyph: 'T',
   underlineGlyph: 'A',
   strikethroughGlyph: 'Ü',
+  fontFamily: 'Yazı tipi',
+  defaultFont: 'Varsayılan yazı tipi',
   fontSize: 'Yazı tipi boyutu',
   textColor: 'Yazı tipi rengi',
   textColorGlyph: 'A',
@@ -287,6 +305,9 @@ export const toolbarTr: ToolbarStrings = {
   alignBottom: 'Alta hizala',
   wrapText: 'Metni kaydır',
 
+  borders: 'Kenarlıklar',
+  applyBorders: 'Kenarlık uygula: {borders}',
+  moreBorders: 'Diğer kenarlıklar…',
   numberFormat: 'Sayı biçimi',
   formatGeneral: 'Genel',
   formatNumber: 'Sayı',
@@ -295,6 +316,7 @@ export const toolbarTr: ToolbarStrings = {
   formatScientific: 'Bilimsel',
   formatDate: 'Tarih',
   formatCustom: 'Özel',
+  moreFormats: 'Diğer biçimler…',
   decreaseDecimals: 'Ondalık azalt',
   increaseDecimals: 'Ondalık arttır',
 

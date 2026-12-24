@@ -168,12 +168,12 @@ describe('Y11nToolbar', () => {
       }
     });
 
-    it('disables both selects when readOnly is true', async () => {
+    it('disables the selects when readOnly is true', async () => {
       toolbar.readOnly = true;
       await toolbar.updateComplete;
 
       const selects = toolbar.shadowRoot!.querySelectorAll('select');
-      expect(selects.length).toBe(2);
+      expect(selects.length).toBe(3);
       for (const select of selects) expect(select.disabled).toBe(true);
     });
 
@@ -341,8 +341,8 @@ describe('Y11nToolbar', () => {
     const separators = () => toolbar.shadowRoot!.querySelectorAll('.toolbar > [role="separator"]').length;
 
     it('shows every item in group order by default', () => {
-      expect(TOOLBAR_ITEMS.length).toBe(37);
-      expect(new Set(TOOLBAR_ITEMS).size).toBe(37);
+      expect(TOOLBAR_ITEMS.length).toBe(39);
+      expect(new Set(TOOLBAR_ITEMS).size).toBe(39);
       expect(labels().slice(0, 3)).toEqual(['Undo', 'Redo', 'Cut']);
       expect(labels().pop()).toBe('Name manager');
       expect(separators()).toBe(Object.keys(TOOLBAR_GROUPS).length - 1);
@@ -370,7 +370,7 @@ describe('Y11nToolbar', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       toolbar.items = 'bold font nope | | bold';
       await toolbar.updateComplete;
-      expect(labels()).toEqual(['Bold', 'Italic', 'Underline', 'Strikethrough', 'Font size', 'Text color', 'Background color']);
+      expect(labels()).toEqual(['Bold', 'Italic', 'Underline', 'Strikethrough', 'Font', 'Font size', 'Text color', 'Background color', 'Apply borders: Bottom border', 'Borders']);
       expect(warn).toHaveBeenCalledOnce();
       expect(warn.mock.calls[0][0]).toContain('"nope"');
       warn.mockRestore();
@@ -487,6 +487,75 @@ describe('Y11nToolbar', () => {
         { action: 'numberFormat', value: { type: 'percent', decimals: 0 } },
         { action: 'numberFormat', value: undefined },
       ]);
+    });
+  });
+
+  describe('fonts, borders and the Format cells dialog', () => {
+    const at = <T extends HTMLElement = HTMLButtonElement>(item: string) => toolbar.shadowRoot!.querySelector<T>(`[data-item="${item}"]`)!;
+    const formats = () => {
+      const details: FormatActionDetail[] = [];
+      toolbar.addEventListener('format-action', (e) => details.push((e as CustomEvent<FormatActionDetail>).detail));
+      return details;
+    };
+    const actions = () => {
+      const details: ToolbarActionDetail[] = [];
+      toolbar.addEventListener('toolbar-action', (e) => details.push((e as CustomEvent<ToolbarActionDetail>).detail));
+      return details;
+    };
+
+    it('chooses a font, and shows one that is not among its own', async () => {
+      const seen = formats();
+      const select = at<HTMLSelectElement>('fontFamily');
+      select.value = 'Georgia';
+      select.dispatchEvent(new Event('change'));
+      select.value = '';
+      select.dispatchEvent(new Event('change'));
+      expect(seen).toEqual([{ action: 'fontFamily', value: 'Georgia' }, { action: 'fontFamily', value: undefined }]);
+      toolbar.fontFamily = 'Futura';
+      await toolbar.updateComplete;
+      expect(select.value).toBe('Futura');
+    });
+
+    it('draws the borders of its menu, and the button beside it repeats the last ones', async () => {
+      const seen = formats();
+      at('borders').click();
+      at('borders-menu').click();
+      await toolbar.updateComplete;
+      const menu = toolbar.shadowRoot!.querySelector('.menu')!;
+      expect(menu.getAttribute('aria-label')).toBe('Borders');
+      expect([...menu.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent)).toEqual([
+        'Bottom border', 'Top border', 'Left border', 'Right border', 'No border', 'All borders', 'Outline', 'Inside borders', 'More borders…',
+      ]);
+      menu.querySelector<HTMLElement>('[data-action="all"]')!.click();
+      await toolbar.updateComplete;
+      expect(at('borders').getAttribute('aria-label')).toBe('Apply borders: All borders');
+      at('borders').click();
+      expect(seen).toEqual(['bottom', 'all', 'all'].map((value) => ({ action: 'borders', value })));
+    });
+
+    it('asks for the Format cells dialog at the tab that goes with the control', async () => {
+      const seen = actions();
+      at('borders-menu').click();
+      await toolbar.updateComplete;
+      toolbar.shadowRoot!.querySelector<HTMLElement>('[data-action="more"]')!.click();
+      const select = at<HTMLSelectElement>('numberFormat');
+      select.value = 'more';
+      select.dispatchEvent(new Event('change'));
+      expect(seen).toEqual([{ action: 'formatCells', tab: 'border' }, { action: 'formatCells', tab: 'number' }]);
+      await toolbar.updateComplete;
+      expect(select.value).toBe('general');
+    });
+
+    it('stepping through the closed select does not open the dialog before Enter', () => {
+      const seen = actions();
+      const select = at<HTMLSelectElement>('numberFormat');
+      const key = (name: string) => select.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+      key('ArrowDown');
+      select.value = 'more';
+      select.dispatchEvent(new Event('change'));
+      expect(seen).toEqual([]);
+      key('Enter');
+      expect(seen).toEqual([{ action: 'formatCells', tab: 'number' }]);
     });
   });
 
