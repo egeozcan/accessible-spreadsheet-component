@@ -218,6 +218,7 @@ describe('the rest of what is stored', () => {
     expect(() => el.addSheet('A', { id: 'a b' })).toThrow(RangeError);
     expect(() => el.addSheet('A', { meta: big })).toThrow(RangeError);
     expect(() => el.addSheet('A', { rows: 2_000_000 })).toThrow(RangeError);
+    expect(() => el.addSheet('A', { cols: NaN })).toThrow(RangeError);
     expect(() => el.setSheetMeta('Sheet1', big)).toThrow(RangeError);
     expect(() => el.addSheet('A', { rows: 5, data: gridData({ '5:0': '1' }) })).toThrow('addSheet: "5:0" is not a cell of the sheet');
     expect(() => el.defineName('n'.repeat(300), '=1')).toThrow(RangeError);

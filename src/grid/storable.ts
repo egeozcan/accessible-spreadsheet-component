@@ -163,7 +163,7 @@ export function checkSheet(options: AddSheetOptions, size: { rows: number; cols:
   if (id !== undefined && !isSheetId(id)) refuse(`${method}: the id must be 1 to 64 letters, digits, "_" or "-"`);
   if (id !== undefined && sheets.includes(id)) refuse(`${method}: there is already a sheet with the id "${id}"`);
   if (sheets.length >= LIMITS.sheets) refuse(`${method}: a workbook holds at most ${LIMITS.sheets} sheets`);
-  if (Math.round(rows) > LIMITS.rows || Math.round(cols) > LIMITS.cols) refuse(`${method}: a sheet has at most ${LIMITS.rows} rows and ${LIMITS.cols} columns`);
+  if (!(Math.round(rows) <= LIMITS.rows && Math.round(cols) <= LIMITS.cols)) refuse(`${method}: a sheet has at most ${LIMITS.rows} rows and ${LIMITS.cols} columns`);
   if (meta !== undefined) checkMeta(meta, method);
   checkCells(data, method, local);
   if (!local) for (const key of data?.keys() ?? []) checkKey(key, sheetSize(rows, 'rows'), sheetSize(cols, 'cols'), method);
