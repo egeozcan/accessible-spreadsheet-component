@@ -10,24 +10,34 @@ An accessible spreadsheet web component built with [Lit 3.0](https://lit.dev). I
 - Typed input like `15%`, `$1,200`, `1,234.5`, `2026-01-05` or `14:30` is stored as a number with the matching format
 - Status bar with the Sum, Average and Count of the selection (Alt+Shift+S reads them out)
 - AutoSum (Alt+=), today's date / the time (Ctrl+; / Ctrl+Shift+;), quick number formats (Ctrl+Shift+1 / 3 / 4 / 5 / `)
-- Paste values (Ctrl+Shift+V) and an accessible Paste Special dialog (Ctrl+Alt+V) with Values, Formats and Transpose
+- Paste values (Ctrl+Shift+V) and an accessible Paste Special dialog (Ctrl+Alt+V) with Values, Formats, Validation, Comments and Transpose
+- A menu of commands on every cell (right click, Shift+F10 or the Menu key)
 - Insert and delete rows/columns, with formula references rewritten to follow their cells
 - Frozen panes: keep header rows and columns in view while scrolling (`frozen-rows` / `frozen-cols`, Alt+Shift+F)
 - Resizable columns: drag a header border, double-click it to fit the content, or use Alt+Shift+Left / Right and Alt+Shift+0
+- Rows that are as tall as their wrapped or large text, or as tall as you make them; rows and columns that can be hidden
+<!-- 2.4: merged cells -->
+<!-- 2.4: slicers -->
+<!-- 2.4: line breaks in cells -->
 - Sort a range or the table around the active cell (Alt+Shift+Up / Down), by one or more columns, with header detection
-- Filter a table by the values in its columns, from an accessible header menu (Alt+Down) or the API; edits, fills and pastes skip the hidden rows
+- Filter a table by the values in its columns, from an accessible header menu (Alt+Down) or the API; edits, fills and pastes skip the hidden rows. Every table on a sheet can have its own filter
+- Excel's number format codes (`#,##0.00;[Red](#,##0.00)`, `[h]:mm`, `# ?/?`), borders, fonts and indents, with a Format cells dialog (Ctrl+1). A number that doesn't fit its column is rounded or shown as `####`, never cut off
 - Tables as in Excel: they have a name, grow while you type below them, fill a column's formula down, and have a totals row. Formulas use them by name (`=SUM(Sales[Amount])`, `=[@Units]*[@Price]`)
 - Pivot tables that are always up to date: a dialog with labelled fields (nothing to drag) writes a `GROUPBY` or `PIVOTBY` formula. Subtotals, grouping of dates and numbers, filters, shares, and the rows behind a number on a new sheet
 - Charts (column, bar, line, area, pie, doughnut, scatter, combo) and sparklines. Every chart has a description in words, a table of its values and points the keyboard moves through; series differ by pattern, dash and marker, not only by color
 - Conditional formatting: highlight rules (values, text, dates, duplicates, top/bottom, averages, formulas), color scales, data bars and icon sets, with a rule manager dialog (Alt+Shift+C). Every rule has a label that is announced with its cells, so color never carries the meaning alone
 - Find (Ctrl+F) with match count and next/previous navigation
 - An optional toolbar element with buttons for all of the above, which wires itself to a grid and shows only the controls you choose
-- Per-cell read-only flag, value validation, and cancelable `cell-edit-start` / `before-change` events
+- Data validation as in Excel, stored in the workbook: lists, numbers, dates, text lengths and formulas, with input messages and three kinds of alert
+- Comments on cells, with replies and threads that can be resolved
+- What-if analysis: goal seek, data tables (`=TABLE()`) and scenarios
+- Per-cell read-only flag, validation by your own code, and cancelable `cell-edit-start` / `before-change` events
 - Sheet protection as in Excel (locked cells except those marked unlocked, optional filtering) and workbook structure protection
+- Reading and writing Excel files (`y11n-spreadsheet/xlsx`), with a report of what a file or a workbook has that the other can't hold
 - CSV/TSV import and export
 - Copy/cut/paste with HTML and TSV clipboard formats
 - Undo/redo with Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y)
-- Formula engine with more than 100 built-in functions and custom function support
+- Formula engine with more than 350 built-in functions and custom function support
 - Dynamic arrays: a formula whose result is an array spills into the cells below and to the right of it (`=A1:A3*2`, `FILTER`, `SORT`, `UNIQUE`, `SEQUENCE`), with `#SPILL!`, `A1#` and `@`
 - Lists and arrays in cells: several values in one cell (Ctrl+J), a popup that shows them (Alt+Down), filtering by item, and `HAS` / `HASANY` / `HASALL` / `FLATTEN`
 - Multiple sheets with accessible sheet tabs and cross-sheet references (`=Sheet2!A1`, `=SUM(Data!A:A)`)
@@ -100,8 +110,15 @@ sheet.setData(data);
 | `frozenCols` | `frozen-cols` | `number` | `0` | Columns at the left that stay in view while scrolling |
 | `autoExpandTables` | - | `boolean` | `true` | A [table](#tables) grows when the user types or pastes right below or beside it, and a formula entered in an empty column of a table fills the column |
 | `validateCell` | - | `(cellId, value) => string \| null \| undefined` | - | Validates user-entered values; return a message to reject one (see [Validation and edit control](#validation-and-edit-control)) |
-| `validationRules` | - | `readonly ValidationRule[]` | `[]` | [Single-choice dropdowns and numeric limits](#validation-and-edit-control) on sheet ranges |
+| `validationRules` | - | `readonly ValidationRule[]` | `[]` | [Single-choice dropdowns and numeric limits](#validation-and-edit-control) set by your code, not stored in the workbook. For rules that users can change and that are saved, see [Data validation](#data-validation) |
 | `rawInput` | `raw-input` | `boolean` | `false` | Store typed values exactly as entered, without recognising percentages, currency, dates and times (see [Typed input](#typed-input)) |
+| `overflowNumbers` | `overflow-numbers` | `'fit' \| 'clip'` | `'fit'` | A number too wide for its column is rounded, or shown as `####` when it has a number format (see [Numbers that don't fit](#cell-formats)). `clip` cuts its text off, as before 2.4 |
+| `autoFitRows` | `auto-fit-rows` | `boolean` | `true` | Rows are as tall as their wrapped text and large fonts need (see [Row heights](#row-heights)). `auto-fit-rows="false"` keeps them at the default height, as before 2.4 |
+| `cellMenu` | `cell-menu` | `'all' \| 'objects'` | `'all'` | Which cells open the [menu of commands](#cell-menu) on a right click, Shift+F10 or the Menu key: every cell, or, as before 2.4, those of tables and pivot tables |
+| `disabledShortcuts` | `disabled-shortcuts` | `string[]` | `[]` | [Shortcuts](#keyboard-shortcuts) to leave to the page or the browser: `formatCells` (Ctrl+1), `hideRows` (Ctrl+9), `unhideRows` (Ctrl+Shift+9), `comments` (Shift+F2). In the attribute, separate them with spaces or commas |
+| `currentUser` | - | `{ id?, name } \| null` | `null` | Who writes the [comments](#comments) made here. Without it the author is "Author" |
+| `commentsInReadOnly` | `comments-in-read-only` | `boolean` | `false` | Lets the user comment in a read-only grid |
+| `gridLabel` | `grid-label` | `string` | `'Spreadsheet'` | The grid's accessible name. Give each grid its own when a page has several |
 | `hideStatusBar` | `hide-status-bar` | `boolean` | `false` | Hide the status bar under the grid |
 | `locale` | `locale` | `string` | unset | The reader's locale (BCP-47; built in: `en-US`, `tr-TR`): how numbers, dates and formulas are shown and typed, and the language of the grid's text. Unset: exactly as without localisation (see [Localisation](#localisation)) |
 | `strings` | - | `SpreadsheetStringsOverride` | - | Messages to replace, by part, over the locale's own |
@@ -139,6 +156,7 @@ sheet.toCanonicalFormula('=SUM(A1;1,5)') // '=SUM(A1,1.5)'
 sheet.setCellFormat('0:0', { bold: true, verticalAlign: 'top', wrap: true })
 sheet.setRangeFormat({ start: { row: 1, col: 1 }, end: { row: 9, col: 1 } },
   { numberFormat: { type: 'date', datePattern: 'DD/MM/YYYY' } })
+sheet.setCellFormat('0:1', { borders: { bottom: { style: 'double' }, top: null } }) // side by side: null removes one, the others stay
 
 // The selection, and what a user does to it. These back your own buttons (the toolbar uses them).
 // Each does what its keyboard shortcut does: those that change cells are refused in read-only mode,
@@ -149,6 +167,8 @@ sheet.getSelectionFormat()            // the format all selected cells share, e.
 sheet.formatSelection({ textAlign: 'center' })
 sheet.toggleFormat('bold')            // what Ctrl+B does; also 'italic', 'underline', 'strikethrough'
 sheet.clearSelectionFormat()
+sheet.setSelectionBorders('outline', { style: 'medium' }) // 'all', 'inside', 'bottom', ..., 'none'; no line given: thin
+sheet.openFormatDialog('border')      // the Format cells dialog (Ctrl+1), on a tab
 sheet.changeDecimals(1)               // one more decimal place in each number's own format; -1 for one fewer
 sheet.insertRowsAtSelection('above')  // as many rows as the selection spans; or 'below'
 sheet.insertColumnsAtSelection('left') // or 'right'
@@ -177,6 +197,7 @@ sheet.announce('Saved')
 sheet.headerRow = 0     // column headings in the first row
 sheet.labelColumn = 0   // row labels in column A
 sheet.announceCellContext() // e.g. "D42, Total, Widget A: $59.90"
+sheet.describeCell()    // the same with the cell's format in words, its input rule and whether it is locked; returns the text
 
 // Move the keyboard focus to the active cell (or to the editor while a cell is being edited)
 sheet.focus()
@@ -209,6 +230,25 @@ sheet.getColumnWidth(1)               // 60
 sheet.getColumnWidths()               // { 0: 180, 1: 60 }: custom widths only, to save and restore
 sheet.autoFitColumns([0, 1])          // fit to the widest value, as a border double-click does
 
+// Row heights (undoable; px, clamped to 12–2000), see Row heights
+sheet.setRowHeight(0, 40)             // row 1; null: as tall as its content needs again
+sheet.setRowHeights({ 1: 60, 2: null })
+sheet.getRowHeight(1)                 // 60; 0 for a hidden row
+sheet.getRowHeights()                 // { 0: 40, 1: 60 }: those set by hand, to save and restore
+sheet.fitRowsToContent(1, 3)          // rows 2–4 as tall as their content again; no argument: every row
+sheet.setDefaultSizes({ rowHeight: 32, colWidth: 120 }) // of rows and columns without their own size; null: as styled
+sheet.getDefaultSizes()               // { rowHeight: 32, colWidth: 120 }
+sheet.openSizeDialog('row')           // the dialog for the selected rows' height; 'col': the columns' width
+
+// Hidden rows and columns (undoable), see Hidden rows and columns
+sheet.hideRows(4, 2)                  // hide rows 5–6; false when no row would be left to see
+sheet.unhideRows(4, 2)                // no argument: all of them
+sheet.hideColumns(3)
+sheet.unhideColumns()
+sheet.isRowHidden(4)                  // by hand or by a filter
+sheet.isColumnHidden(3)
+sheet.hideSelectedRows()              // as the user: also hideSelectedColumns(), unhideSelectedRows(), unhideSelectedColumns()
+
 // Frozen panes (a view setting: not undoable)
 sheet.freezePanes(1, 1)   // freeze row 1 and column A
 sheet.freezePanes(1)      // freeze row 1 only
@@ -222,8 +262,9 @@ sheet.setFilter(people, [{ col: 1, values: ['Sales', 'Support'] }]) // keep rows
 sheet.setColumnFilter(2, ['Oslo', ''])                      // and whose C is Oslo or blank
 sheet.setColumnFilter(2, null)                              // clear column C's criteria
 sheet.reapplyFilter()                                       // re-filter after edits
-sheet.getFilter()        // { range, columns: [{ col, values }], hiddenRows: [...] } or null
-sheet.isRowHidden(5)
+sheet.getFilter()        // { range, columns: [{ col, values }], hiddenRows: [...], table? } or null
+sheet.getFilters()       // all of them: the one on a plain range, then those of tables
+sheet.setColumnFilter(2, ['Oslo'], { table: 'Sales' }) // which one, when there are several; { table: null } is the one on a plain range
 sheet.removeFilter()
 sheet.toggleFilter()     // what Ctrl+Shift+L does: remove the filter, or add one to the table around the active cell
 sheet.openFilterMenu(1)  // open column B's filter menu (Alt+Down on its header)
@@ -283,6 +324,7 @@ sheet.goToCollaborator('u1')                  // show Ana's sheet and make her c
 sheet.setCellsUnlocked({ start: { row: 1, col: 2 }, end: { row: 9, col: 2 } }, true) // C2:C10 stay editable
 sheet.setSheetProtection('Sheet1', {})                // every other cell is locked
 sheet.setSheetProtection('Rates', { allowFilter: false }) // no filtering either
+sheet.setSheetProtection('Review', { allowComments: true }) // users can comment
 sheet.getSheetProtection('Sheet1')                    // {} (null when not protected)
 sheet.setSheetProtection('Sheet1', null)              // unprotect
 sheet.structureProtected = true                       // no adding, renaming, moving or deleting sheets, no name changes
@@ -332,7 +374,38 @@ sheet.addSparklines({ range: trend, source: 'B2:G2', type: 'line' }) // one per 
 sheet.getSparklines()
 sheet.removeSparklines(trend)                 // no argument: the selection
 sheet.openSparklineDialog()
-sheet.openInsertMenu()                        // the menu of all four (Alt+Shift+N)
+sheet.openInsertMenu()                        // the menu of all that can be inserted (Alt+Shift+N)
+
+// Data validation (see Data validation; undoable)
+const rule = sheet.addValidation({ ranges: [{ start: { row: 1, col: 2 }, end: { row: 60, col: 2 } }], type: 'list', values: ['Open', 'Done'] })
+sheet.updateValidation(rule, { values: ['Open', 'Waiting', 'Done'] })
+sheet.removeValidation(rule)
+sheet.clearValidation(range)                  // take rules away from cells
+sheet.getValidations()                        // the rules of a sheet
+sheet.getInvalidCells()                       // [{ cell, rule, message }], rule: its id
+sheet.goToInvalidCell()                       // as the user: select the next one
+sheet.openValidationDialog()
+
+// Comments (see Comments; undoable)
+const comment = sheet.addComment({ row: 3, col: 1 }, 'Is this net or gross?') // on a cell with a thread: a reply
+sheet.replyToComment(comment, 'Net.', { author: { id: 'u2', name: 'Bo' } })
+sheet.updateComment(comment, 'Net or gross?')
+sheet.resolveComment(comment)                 // resolveComment(id, false) opens it again
+sheet.removeComment(comment)                  // the first of a thread takes its replies along
+sheet.getComments()                           // SheetComment[]; commentThreads(list) puts them into threads
+sheet.openComments()                          // the card of the active cell (Shift+F2)
+sheet.openAllComments()                       // the list of all comments
+
+// What-if analysis (see What-if analysis)
+await sheet.goalSeek({ cell: { row: 3, col: 1 }, value: 1500, changing: { row: 2, col: 1 }, apply: true })
+sheet.insertDataTable(range, { row: { row: 0, col: 1 }, col: { row: 1, col: 1 } })
+sheet.addScenario({ name: 'Best case', cells: [{ cell: { row: 0, col: 1 }, value: '0.03' }] }) // returns its id
+sheet.showScenario(id)                        // write its values into the cells
+sheet.updateScenario(id, { comment: 'If rates fall' })
+sheet.removeScenario(id)
+sheet.getScenarios()
+sheet.openGoalSeek()                          // also openDataTableDialog(), openScenarioManager()
+sheet.openDataMenu()                          // the menu of all this and of validation (Alt+Shift+D)
 
 // Lists and arrays in cells
 const owners = { start: { row: 1, col: 1 }, end: { row: 9, col: 1 } };
@@ -352,10 +425,12 @@ sheet.closeFind()
 // Paste (reads the system clipboard; undoable)
 sheet.paste()                                 // what Ctrl+V does
 sheet.paste({ mode: 'values' })               // values only, no formulas or formats (Ctrl+Shift+V)
-sheet.paste({ mode: 'formats' })              // formats only
+sheet.paste({ mode: 'formats' })              // formats only; also 'validation' and 'comments'
 sheet.paste({ transpose: true })              // rows become columns
 sheet.openPasteSpecial()                      // the Paste Special dialog (Ctrl+Alt+V)
 ```
+
+<!-- 2.4: merged cells and slicers: their methods go into the block above -->
 
 `fromCSV` drops fields outside `rows` × `cols` by default. With `{ strict: true }`, it checks every row before writing and throws `CSVOverflowError` (a `RangeError` exported by the package) on overflow. `requiredRows` and `requiredCols` include the starting offset. `droppedFields` counts actual fields outside the grid, including empty fields. A negative or non-integer start always throws `RangeError`.
 
@@ -367,7 +442,7 @@ Sorting reorders the rows of a range; cells outside it don't move. Ascending ord
 
 `sortSelection()` sorts the selection, trimmed to its last filled row and column, by the active cell's column. When a single cell is selected, or a single column of a wider table (which would split its records apart), it sorts the block of data around the active cell instead, like Excel's current region. It keeps the first row in place when it looks like a header: all text, above columns with numbers or other non-text values, or bold above a row that isn't. It refuses to move read-only cells, fires `before-sort`, and announces the result.
 
-Column widths are presentation, not data: they can be changed in read-only mode, `setData()` keeps them, and they aren't part of `getData()`. Save them with `getColumnWidths()` (for example on `column-resize`) and restore them with `setColumnWidths()`. Widths move with their columns when columns are inserted or deleted, and `column-resize` reports the columns whose width changed, so saving on `column-resize` keeps the layout in step. Auto-fit measures the displayed values of every row, including rows that aren't rendered; an empty column goes back to the default width.
+Column widths are presentation, not data: they can be changed in read-only mode, `setData()` keeps them, and they aren't part of `getData()` (they are part of `getWorkbook()`). Save them with `getColumnWidths()` (for example on `column-resize`) and restore them with `setColumnWidths()`. Widths move with their columns when columns are inserted or deleted, and `column-resize` reports the columns whose width changed, so saving on `column-resize` keeps the layout in step. Auto-fit measures the displayed values of every row, including rows that aren't rendered; an empty column goes back to the default width.
 
 ### Typed input
 
@@ -399,7 +474,7 @@ Only year-first dates are recognised, since `1/5/2026` could be January or May. 
 - Clipboard: copies carry the shown text (so Turkish Excel reads the numbers) with the canonical value in `data-raw` where they differ; text pasted from outside is read in the locale (Excel's `x:num` is used when present).
 - User sorts and the filter menu order text with the reader's collator; conditional formats compare text the same way for everyone.
 
-`calcLocale` is different: it is the **workbook's** calculation locale, stored in `getWorkbook()` (`calcLocale`, omitted for `en-US`) and honoured by `HeadlessWorkbook`, never taken from the reader. Text inside formulas is data and is not translated at the edit boundary, yet it holds numbers and dates; with `calcLocale: 'tr-TR'` the engine reads and writes them the Turkish way, as Turkish Excel does, identically for every reader and the server: `VALUE("1,5")` and `COUNTIF(A:A;">1,5")` see 1.5, `="Toplam: "&1,5` is `Toplam: 1,5`, `TEXT(A1;"#.##0,00")` uses Turkish format codes, `DATEVALUE("30 Kasım 2026")` works, `UPPER("istanbul")` is `İSTANBUL`, `"IŞIK"="ışık"`, and SORT orders text with a Turkish collator (details under [Localisation primitives](#localisation-primitives)). With the default `en-US` nothing changes.
+`calcLocale` is different: it is the **workbook's** calculation locale, stored in `getWorkbook()` (`calcLocale`, omitted for `en-US`) and honoured by `HeadlessWorkbook`, never taken from the reader. Text inside formulas is data and is not translated at the edit boundary, yet it holds numbers and dates; with `calcLocale: 'tr-TR'` the engine reads and writes them the Turkish way, as Turkish Excel does, identically for every reader and the server: `VALUE("1,5")` and `COUNTIF(A:A;">1,5")` see 1.5, `="Toplam: "&1,5` is `Toplam: 1,5`, `TEXT(A1;"#.##0,00")` and `TEXT(A1;"gg.aa.yyyy")` use Turkish format codes, `DATEVALUE("30 Kasım 2026")` works, `UPPER("istanbul")` is `İSTANBUL`, `"IŞIK"="ışık"`, and SORT orders text with a Turkish collator (details under [Localisation primitives](#localisation-primitives)). With the default `en-US` nothing changes.
 
 `strings` replaces messages over the locale's table, by part: `sheet.strings = { grid: { … }, toolbar: { … } }`. `enStrings` and `trStrings` are exported (both typed `SpreadsheetStrings`) to start from. A message is text with `{name}` placeholders, or plural forms `{ one, other }` chosen with `Intl.PluralRules`. `<y11n-toolbar>` follows its target grid's `locale` and `strings` (re-read on the grid's `locale-change` event) unless it has its own. A locale added with `defineLocale()` gets English messages unless `strings` gives others.
 
@@ -442,13 +517,13 @@ canonicalizeFormula('=IF(A1>0,1,2)', tr)   // problems: a comma that cannot be a
 **Calculation locale.** Text inside formulas is data, so it cannot be converted at the edges: `VALUE("1,5")`, `="Toplam: "&A1` and `COUNTIF(A:A, ">1,5")` mean what the workbook's calculation locale says. It is workbook data (`calcLocale` in the workbook JSON, left out for en-US), the same for every viewer and the server, never the viewer's locale: `new FormulaEngine({ calcLocale: 'tr-TR' })`, `engine.setCalcLocale(tag)` (then `recalculate()`), `engine.calcLocale`. In tr-TR:
 
 - text reads as Turkish numbers in arithmetic, functions and criteria (`"1,5"*2` is 3, `"1.234,5"` is 1234.5; `"1.5"` is text, as when typed); as in Excel in every locale, aggregates read only arguments given directly that way (`SUM("1,5")` is 1.5), never text in a range or reference (`SUM(A1:A3)` skips a cell holding the text `1,5`), and VALUE also takes `%15`, `₺1.200` and `1.200 TL`; NUMBERVALUE keeps its explicit separators
-- numbers become Turkish text in `&` and text functions (`"Toplam: "&1.5` is `Toplam: 1,5`); TEXT takes Turkish format codes (`TEXT(1234.5, "#.##0,00")` is `1.234,50`); FIXED and DOLLAR write `1.234,50` and `₺1.234,50`
+- numbers become Turkish text in `&` and text functions (`"Toplam: "&1.5` is `Toplam: 1,5`); TEXT takes Turkish format codes, for numbers (`TEXT(1234.5, "#.##0,00")` is `1.234,50`) and for dates and times (`gg.aa.yyyy`, `ss:dd`; see below); FIXED and DOLLAR write `1.234,50` and `₺1.234,50`
 - DATEVALUE and date text read `30.11.2026`, `30/11/26` and `30 Kasım 2026` instead of US dates
 - UPPER, LOWER and PROPER use Turkish casing (`UPPER("istanbul")` is `İSTANBUL`), and SORT and SORTBY the Turkish alphabet (`ç` after `c`, `ı` before `i`)
 - text compares with Turkish case folding in `=`, lookups, criteria and wildcards (`"IŞIK"="ışık"` is TRUE; `I` is the capital of `ı`, `İ` of `i`); sheet and defined names fold the same in every workbook
 - ARRAYTOTEXT and arrays joined with `&` separate values with `; `, and ARRAYTOTEXT's strict form uses `{1\2;3\4}`
 
-Not yet: TEXT's date and percent codes stay the English ones (`YYYY`, `MM`, `0%`) in tr; Turkish Excel's `GG.AA.YYYY` codes are a later addition. AM/PM markers are not translated.
+**Number format codes** are stored in their en-US form and shown and typed as the reader's Excel writes them: `dd.mm.yyyy hh:mm;[Red]#,##0.00` is `gg.aa.yyyy ss:dd;[Kırmızı]#.##0,00` in tr-TR, where `g`, `a`, `y` are day, month and year, `s`, `d`, `n` hour, minute and second, and `Genel` is `General`. The Format cells dialog does this for its reader, and TEXT for a workbook whose `calcLocale` is tr-TR: there `TEXT(A1;"dd.mm.yyyy")` no longer means a date, as in Turkish Excel. `localizeFormatCode(code, locale)` and `canonicalizeFormatCode(text, locale)` convert codes, `LocaleDefinition.formatCode` holds the letters and words of a locale, and `date.dayPeriods` what `AM/PM` shows (`ÖÖ` / `ÖS`; asked from `Intl` when a locale leaves it out).
 
 Stored values, display values and the formulas themselves stay canonical; only text that formulas build or read changes.
 
@@ -462,7 +537,15 @@ Cut a formula and paste it once on the same sheet with Ctrl+V or `paste()` to ke
 
 Only formulas that Cut cleared count as moved. Locked cells and cells the host kept through `before-change` paste as copies. A successful paste (including Paste Special), Escape, a data edit or switching sheets ends the move. Later pastes shift references as copies do. The grid discards its saved formulas when it detects a clipboard replacement. With text-only clipboard access, identical text is indistinguishable.
 
-Ctrl+Shift+V pastes values: formulas copied in this grid paste as the values they had when copied, and the target cells keep their formats. Ctrl+Alt+V opens the Paste Special dialog, a modal dialog with All / Values / Formats radio buttons and a Transpose checkbox (arrow keys pick the mode, Space toggles Transpose, Enter pastes, Escape closes). Formats pastes only the copied cells' formats; the targets keep their values. Transpose turns copied rows into columns; formulas shift their relative references by how far each cell moved. All of this is also available through `paste(options)`.
+Ctrl+Shift+V pastes values: formulas copied in this grid paste as the values they had when copied, and the target cells keep their formats. Ctrl+Alt+V opens the Paste Special dialog, a modal dialog with All / Values / Formats / Validation / Comments radio buttons and a Transpose checkbox (arrow keys pick the mode, Space toggles Transpose, Enter pastes, Escape closes). Formats pastes only the copied cells' formats; the targets keep their values. Validation pastes only their [rules](#data-validation), and Comments copies of their [comments](#comments); both need cells copied in this grid. Transpose turns copied rows into columns; formulas shift their relative references by how far each cell moved. All of this is also available through `paste(options)`.
+
+Formats travel as HTML too. A copy carries fonts, colors, alignment, indents, borders and the number format code (`mso-number-format`), and a paste from Excel or Google Sheets reads the same from their HTML, class rules of Excel's style sheet included. What a page's HTML can't say (validation, comments, tables) is only pasted within this component.
+
+### Cell menu
+
+A right click on a cell, Shift+F10 or the Menu key opens a menu of what can be done with it: Cut, Copy, Paste and Paste special; the commands of the table, pivot table or data table it is in; inserting and deleting rows and columns; its comment; Data validation and, when the sheet has some, Next invalid cell; Format cells; and Describe cell, which reads the cell with its headings, its format in words, its input rule and whether it is locked (Alt+Shift+H pressed twice does the same). With whole rows or columns selected it starts with their height or width, Fit to content, Hide and Unhide.
+
+Entries that can't be used now stay in the menu, disabled, with the reason under them, and the arrow keys reach them. A right click outside the selection moves it to that cell first. Shift with a right click opens the browser's own menu, and so does the grid when a listener of the `contextmenu` event called `preventDefault()` before it. `cell-menu="objects"` opens the menu only on cells of tables, pivot tables and data tables, as releases before 2.4 did.
 
 ### Frozen panes
 
@@ -470,17 +553,41 @@ Ctrl+Shift+V pastes values: formulas copied in this grid paste as the values the
 
 `freeze-change` (`{ rows, cols, source }`) fires when the frozen area changes through `freezePanes()`, `unfreezePanes()`, Alt+Shift+F or an insert/delete, not when you set the properties yourself. Frozen cells need an opaque background: set `--ls-cell-bg` to your grid's background color if it isn't white. Keep the frozen area smaller than the visible grid: cells below or right of a frozen area that fills the view can't be scrolled into sight (Alt+Shift+F refuses to freeze that much; the API and attributes don't check).
 
+### Row heights
+
+A row is as tall as its cells need: text that wraps (`format.wrap`) and large fonts make it taller than the default. This fitting is measured in each reader's browser, with their fonts and text spacing, and is never stored or sent to co-editors, so two readers can see a row at slightly different heights. Rows are measured when they are first drawn and count as the default until then, which can move the scroll bar a little in a long sheet of wrapped text. `auto-fit-rows="false"` turns it off.
+
+A height can also be set by hand, and then holds whatever the row contains. Users drag the lower border of a row header (Escape cancels), or select whole rows and choose Row height… in the [cell menu](#cell-menu), which takes a number of pixels; a double-click on the border or Fit to content goes back to fitting. From code: `setRowHeight()`, `setRowHeights()` and `fitRowsToContent()`. Heights are stored in the workbook, sent to co-editors and undoable. A user sets at most 10,000 rows in one step, except for the whole sheet at once.
+
+`setDefaultSizes({ rowHeight, colWidth })` gives the rows and columns of a sheet without a size of their own another default than `--ls-cell-height` and `--ls-cell-width`; with all cells selected, the size dialogs do the same.
+
+`row-resize` (`{ rows: [{ row, height }], defaultHeight?, source }`, a height of `null` for a row that fits its content again) fires after every change, `column-resize` with `defaultWidth` for a default column width. A user's change fires the cancelable `before-row-resize` first. In a read-only grid and on a protected sheet users can't change heights.
+
+### Hidden rows and columns
+
+Rows and columns can be hidden by hand, beside those a [filter](#filters) hides. Users select whole ones and choose Hide in the cell menu, or press Ctrl+9 for the rows of the selection; Ctrl+Shift+9 or Unhide shows those within or next to the selection. No key hides columns, since Ctrl+0 resets the zoom of the browser. A double line in the headers marks a gap; it is a button that shows what is hidden there. One row and one column always stay visible.
+
+They differ from rows a filter hides in what happens to them. The keyboard steps over both, but copying, filling, clearing and formatting a range include its cells that were hidden by hand, as in Excel, and the announcement says how many ("Cleared 12 cells, 4 of them hidden"). `SUBTOTAL` with the codes 101 to 111 leaves them out, and with 1 to 11 counts them.
+
+**Accessibility.** Headers beside a gap say so ("rows 5 to 8 hidden above"), and moving across one announces it. `aria-rowindex` and `aria-colindex` keep the real numbers.
+
+Hiding is stored in the workbook, shared with co-editors and undoable. `visibility-change` (`{ axis, hidden, source }`, with `hidden` all ranges of that axis as `[from, to]` pairs) fires after every change, and the cancelable `before-visibility-change` before a user's.
+
+<!-- 2.4: merged cells: "### Merged cells" goes here, with its line in stories/reference/FeatureDetails.mdx -->
+
 ### Filters
 
 A filter hides the rows of a table whose cells don't match. The table's first row is its header row: it is never hidden, and each of its cells gets a filter button. For each filtered column, a row stays visible only if the column displays one of the column's values, compared as shown on screen (number formats included; `''` matches blank cells). A cell that holds [several values](#lists-and-arrays-in-cells) matches when one of its items is among them. Filtered columns show a funnel icon and the table's row numbers turn blue.
 
 On a header cell, Alt+Down (or a click on its button) opens the filter menu, a dialog with Sort A to Z / Z to A, Clear filter, a search box and a checklist of the column's values. The list holds the values of the rows that pass the other columns' filters, sorted like `sort()` with (Blanks) last. Arrow keys move through it, Space checks a value, and Enter applies (OK). Searching checks every match, and OK then keeps only the checked matches, as in Excel. Escape or a click outside closes the menu without changes. Ctrl+Shift+L adds a filter to the selection, or to the table around the active cell (removing it if there is one), and Ctrl+Alt+L reapplies it.
 
-Filters are a view, like column widths: they work in read-only mode, survive `setData()`, and aren't part of `getData()`. Every change is undoable, though. Rows don't hide or reappear as cells are edited (that would move rows out from under the cursor): the filter is evaluated when it is set, changed or reapplied. When the user changes or reapplies a filter, it first grows over rows of data added right below the table. The filter moves with inserted and deleted rows and columns; deleting its header row removes it.
+**Several filters.** Every [table](#tables) of a sheet can have its own filter, beside one on a plain range. `setFilter()` on exactly the header and data of a table sets that table's; on any other range it replaces the one on a plain range. A row is hidden when any filter hides it. `getFilters()` returns all of them. `getFilter()`, `setColumnFilter()`, `removeFilter()`, `reapplyFilter()`, `toggleFilter()` and `openFilterMenu()` mean the filter the active cell is in, or else the only one; with several and neither, `getFilter()` returns `null`, the methods that change a filter throw a `RangeError`, and what a user does is refused with an announcement. A last argument `{ table: 'Sales' }` (a name or an id, `null` for the one on a plain range) says which one. Ctrl+Alt+L reapplies all of them.
+
+Filters are a view, like column widths: they work in read-only mode, survive `setData()`, and aren't part of `getData()`. They are part of `getWorkbook()`. Every change is undoable. Rows don't hide or reappear as cells are edited (that would move rows out from under the cursor): the filter is evaluated when it is set, changed or reapplied. When the user changes or reapplies a filter, it first grows over rows of data added right below the table. The filter moves with inserted and deleted rows and columns; deleting its header row removes it.
 
 While rows are hidden, the user's actions skip them: arrow keys, Ctrl+Arrow, Page Up/Down and Ctrl+End step over them, and copy, cut, paste, Delete, fill (Ctrl+D, Ctrl+Alt+D, the fill handle), Ctrl+Enter and Ctrl+B/I/U only touch the visible rows. A paste goes to the visible rows from the anchor down, and copied formulas shift by how far each row actually moved. Sorting (from the menu, Alt+Shift+Up/Down or `sort()`) reorders only the visible rows; the hidden ones stay where they are. Deleting selected rows is refused while some of them are hidden. The find bar skips hidden cells, while `findCells()`, `toCSV()` and the other API methods see every row. Screen readers hear the real row numbers, since hidden rows keep their place in `aria-rowindex`.
 
-`filter-change` fires after every change (`{ range, columns, hiddenRows, source }`, with `range: null` once the filter is removed), including undo/redo and inserts or deletes that move the filter. User changes fire the cancelable `before-filter` first, with the same detail describing the result.
+`filter-change` fires after every change (`{ range, columns, hiddenRows, table?, source }`, with `range: null` once the filter is removed and `table` the id of the table it belongs to), once for each filter that changed, including undo/redo and inserts or deletes that move the filter. User changes fire the cancelable `before-filter` first, with the same detail describing the result.
 
 ### Conditional formatting
 
@@ -554,7 +661,7 @@ While the user works in a table:
 - Typing or pasting right below its last row, or right of its last column, makes the table grow. It takes on the formats, the formulas, and the conditional formats and sparklines of the last row. That is an undo step of its own, so undoing it keeps what was typed.
 - A formula entered in an otherwise empty column fills the column.
 - Changing a column's header renames the column in every formula that uses it. Names are always there and always different: an emptied header gets one (`Column3`), a repeated one a number (`Amount2`). A column inserted into a table gets its header at once. (A header written by `setSheetData()` or another API call renames the column without rewriting formulas.)
-- Shift+F10, the Menu key or a right click on a cell of the table opens a menu with Add row, Totals row, Filter buttons, Table options and Convert to range. On other cells the browser's own menu opens; Shift with a right click always gives that one.
+- The [menu of its cells](#cell-menu) (Shift+F10, the Menu key or a right click) has Add row, Totals row, Filter buttons, Table options and Convert to range.
 - The totals row has a function per column (Sum, Average, Count, Count numbers, Max, Min, StdDev, Var), written as `SUBTOTAL`, so it counts only the rows a [filter](#filters) shows. It is chosen in the table's dialog or in the menu of a cell of the totals row. Sorting never moves it.
 - A formula being written gets `Sales[Amount]` when the user points at all of a column's data, and `Sales[@Amount]` for a cell on the same row.
 - When the header row is scrolled out of view, the column letters show the column names.
@@ -563,7 +670,7 @@ While the user works in a table:
 
 The styles are `plain`, `blue`, `green`, `orange`, `purple` and `grey`, with banded rows or columns and a bold first or last column (`style: { name, bandedRows, bandedColumns, firstColumn, lastColumn }`).
 
-Limits and differences from Excel: a sheet has one filter, so turning on the filter buttons of a second table moves it there (and says so); a table cannot hold the results of a formula that spills; adding a row inserts a whole sheet row when something is below the table; filling a structured reference sideways does not move it to the next column. Deleting the header row or all data rows, but not the whole table, is refused for the user; from code, the table goes.
+Limits and differences from Excel: a table cannot hold the results of a formula that spills; adding a row inserts a whole sheet row when something is below the table; filling a structured reference sideways does not move it to the next column. Deleting the header row or all data rows, but not the whole table, is refused for the user; from code, the table goes.
 
 **Accessibility.** Entering a table is announced with its name and size ("Sales table, 12 rows, 5 columns"), and so is leaving it. Moving across, the name of the column comes first when it changes ("Amount, C5, 120"), and header and totals cells say that they are ("Amount, column header, Sales table"). Alt+Shift+H reads the table's own headings. Everything the table does on its own (growing, filling, renaming) is announced. In forced-colors mode lines, not fills, mark the header, the totals and the edge.
 
@@ -594,7 +701,7 @@ The summaries are `sum`, `average`, `count`, `countNumbers`, `max`, `min`, `prod
 - **`GETPIVOTDATA`**`("Sum of Amount", F1, "Region", "North")` reads a number out of a pivot table, wherever it stands in it. The first argument is the value's heading as the pivot table shows it.
 - **By hand.** A `GROUPBY` or `PIVOTBY` formula that was typed is a pivot table too, without the styling. When a formula says something the dialog has no field for, the dialog shows the formula and does not change it unless you start again.
 
-A new sheet made for a pivot table or its details is not undoable, like any added sheet. Not supported: slicers, collapsing groups, calculated fields (add a column to the table instead), and column fields without row fields.
+A new sheet made for a pivot table or its details is not undoable, like any added sheet. <!-- 2.4: slicers --> Not supported: collapsing groups, calculated fields (add a column to the table instead), and column fields without row fields.
 
 **Accessibility.** Entering a pivot table is announced with its name and size. Inside, only what changed is said: "South, Q2, Sum of Amount, 390", "Grand Total". Header and total cells carry the same words for browse mode. Totals stand out by weight and lines, not only by fill.
 
@@ -662,6 +769,8 @@ chart.style.height = '320px';
 ```
 
 It also has `locale` and `strings` (see [Localisation](#localisation)), `heading-level` (default 3), `show-description` (show the description, which is otherwise only for screen readers), `view` (`'chart'` or `'table'`), `actions` (more buttons: `[{ id, label, icon }]`, reported by `chart-action`) and `point-select`: Enter on a point then fires `chart-point-select` with `{ series, point }`. `chart-leave` is fired by Escape in the plot.
+
+<!-- 2.4: slicers: "### Slicers" goes here, with its line in stories/reference/FeatureDetails.mdx -->
 
 ### Dynamic arrays
 
@@ -827,7 +936,7 @@ sheet.setCellsUnlocked({ start: { row: 1, col: 2 }, end: { row: 9, col: 2 } }, t
 sheet.setSheetProtection('Sheet1', {});
 ```
 
-On a protected sheet users can't edit, clear, paste into, fill or format a locked cell, empty cells included; the formula bar is read-only on one, the fill handle is hidden there, and the cell has `aria-readonly="true"`. A paste, fill, clear or format over locked and unlocked cells changes the unlocked ones and announces the rest ("3 locked cells were not changed: Sheet1 is protected"). Users also can't insert or delete rows or columns ("Cannot insert rows: Sheet1 is protected") or change conditional formats (the rule manager opens read-only), and a sort goes ahead only when every cell it moves is unlocked. Undo and redo of a step that would change a locked cell, rows or columns, or the rules are refused; the step stays, and can be undone once the cell is unlocked again. Filtering stays allowed unless the protection says `{ allowFilter: false }`; freezing panes, resizing columns, selecting, copying and find work as on any sheet. When no cell of a protected sheet is unlocked, the grid itself is `aria-readonly`.
+On a protected sheet users can't edit, clear, paste into, fill or format a locked cell, empty cells included; the formula bar is read-only on one, the fill handle is hidden there, and the cell has `aria-readonly="true"`. A paste, fill, clear or format over locked and unlocked cells changes the unlocked ones and announces the rest ("3 locked cells were not changed: Sheet1 is protected"). Users also can't insert, delete, hide or show rows or columns ("Cannot insert rows: Sheet1 is protected"), set row heights, or change conditional formats (the rule manager opens read-only), data validation, tables, pivot tables, charts, sparklines and scenarios, and a sort goes ahead only when every cell it moves is unlocked. Undo and redo of a step that would change a locked cell, rows or columns, or the rules are refused; the step stays, and can be undone once the cell is unlocked again. Filtering stays allowed unless the protection says `{ allowFilter: false }`, and commenting is not allowed unless it says `{ allowComments: true }`; freezing panes, resizing columns, selecting, copying and find work as on any sheet. When no cell of a protected sheet is unlocked, the grid itself is `aria-readonly`.
 
 The sheet's tab shows a lock and its accessible name ends in ", protected", which is also announced when a user switches to the sheet. `--ls-unlocked-cell-bg` tints the unlocked cells of a protected sheet, to show where users can type.
 
@@ -837,7 +946,78 @@ The sheet's tab shows a lock and its accessible name ends in ", protected", whic
 
 `setSheetProtection(name, protection | null)`, `setCellsUnlocked()` and setting `structureProtected` are not undoable and fire `protection-change` (`{ kind: 'sheet' | 'cells' | 'structure', sheet, protection, structureProtected, range?, unlocked? }`); `setSheetProtection()` also drops that sheet's undo history, whose steps were taken under other rules. Programmatic calls (`setData()`, `setCellFormat()`, `insertRows()`, `sort()`, `setFilter()`, `addSheet()`, `defineName()`, ...) are not restricted. There is no password: protection is part of the user interface, and a host that must enforce it does so where the data is saved.
 
-`isCommandAllowed(command)` says whether a user command would be allowed now (read-only mode, the protection, the selection and the step on top of the undo stack decide), for a toolbar item or action name such as `'bold'`, `'insertRowAbove'` or `'filter'`. `<y11n-toolbar>` uses it to disable what is not.
+`isCommandAllowed(command)` says whether a user command would be allowed now (read-only mode, the protection, the selection and the step on top of the undo stack decide), for a toolbar item or action name such as `'bold'`, `'insertRowAbove'` or `'filter'`, or one of `rowHeight`, `columnWidth`, `hideRows`, `unhideRows`, `hideColumns` and `unhideColumns`. `<y11n-toolbar>` uses it to disable what is not.
+
+### Data validation
+
+A validation rule says which values cells take. Users make one with Data validation… in the toolbar, the [cell menu](#cell-menu) or the Data menu (Alt+Shift+D); your code with `addValidation()`:
+
+```js
+sheet.addValidation({
+  ranges: [{ start: { row: 1, col: 2 }, end: { row: 60, col: 2 } }],
+  type: 'whole', operator: 'between', formula1: '=1', formula2: '=$H$1',
+  prompt: { title: 'Quantity', text: 'Whole boxes only' },
+  error: { style: 'warning', text: 'More than we have in stock' },
+});
+```
+
+| Field | Values |
+|-------|--------|
+| `ranges` | Where it applies. A cell has one rule: a new rule takes its cells out of the ones they had |
+| `type` | `any` (only an input message), `list`, `whole`, `decimal`, `date`, `time`, `textLength`, `custom` |
+| `operator` | `between` (default), `notBetween`, `equal`, `notEqual`, `greaterThan`, `lessThan`, `greaterThanOrEqual`, `lessThanOrEqual`. For a number, date, time or text length |
+| `formula1`, `formula2` | With their `=`: the limits; the condition of `custom`, which has to be TRUE; or where a list has its values (`=$H$1:$H$9`, a defined name, `=Products[Name]`). They are written for the first cell of the first range and move along for the others, as in a conditional format |
+| `values` | The values of a list, in place of `formula1`: at most 1,000, of up to 1,024 characters each |
+| `ignoreBlank` | Let blank cells through, and every value while the source is blank (default true) |
+| `dropdown` | Offer the list in the cell, with an arrow and Alt+Down (default true) |
+| `prompt` | `{ title?, text }`, shown beside the cell while it is active and read out with it |
+| `error` | `{ style, title?, text? }`. `stop` (default) refuses the value and keeps the editor open, `warning` asks whether to keep it, `information` keeps it and shows the message |
+
+What is checked is the value the cell would have, so a formula is checked by its result, and a rule can look at the cell it is on: `=COUNTIF($A$2:$A$99,A2)=1` allows no value twice. A list written in the rule is compared exactly, a list from cells ignoring case, as in Excel. A rule that is an error, or takes too long to compute, lets the value through. Clearing a cell is never refused.
+
+A paste, fill or Ctrl+Enter is checked too: values a `stop` rule refuses are skipped and counted in the announcement. (Excel checks only what is typed.) Copying cells in the grid takes their rules along; Paste Special pastes only the rules. Calls from your code, undo and co-editors' changes are not checked, so cells can hold values their rule doesn't allow. Such a cell has a mark in its corner and `aria-invalid`, "not valid" and the reason are part of its name, `getInvalidCells()` lists them and `goToInvalidCell()` (Next invalid cell in the menus) goes from one to the next.
+
+Rules stay in place when cells are sorted, move with inserted and deleted rows and columns, and are stored in the workbook, shared with co-editors and undoable. A sheet has at most 1,000. `validation-change` (`{ list: 'validations', sheet, source }`) fires after every change, and the cancelable `before-validation-change` (`{ action: 'set' | 'remove', sheet, ranges, validation? }`) before a user's. Refused values are reported by `validation-error`, as those of [your own checks](#validation-and-edit-control), which come first: a cell with one of your `validationRules` uses that one instead of a stored rule.
+
+### Comments
+
+A cell can have a thread of comments. Shift+F2, or Add comment… in the [cell menu](#cell-menu) and the Insert menu, opens a card beside the cell to read them, reply, change or delete one's own, and resolve or reopen the thread; Ctrl+Enter sends. Text that was not sent is kept when the card closes. Resting the pointer on a cell with comments shows them. All comments… (in the Insert menu and the toolbar) lists the sheet's threads, open or resolved, and goes to them.
+
+```js
+sheet.currentUser = { id: 'u1', name: 'Ana' };          // who writes here
+const id = sheet.addComment({ row: 3, col: 1 }, 'Is this net or gross?');
+sheet.replyToComment(id, 'Net.', { author: { id: 'u2', name: 'Bo' } });
+sheet.getComments();  // [{ id, cell, author, text, at, edited?, parent?, resolved? }]
+```
+
+Comments are plain text of at most 32,767 characters, 10,000 to a sheet, with their time in UTC. Users change and delete only their own: those with the `id` of `currentUser`, or the same name where neither has an id. Set `currentUser` when several people work on a workbook, or everyone is "Author". Your code can change any. As with [protection](#sheet-protection), a host that must enforce who wrote what does so where the data is saved.
+
+A comment goes with its cell when rows and columns are inserted or deleted, when cells are sorted and when they are cut and pasted; copying makes new ones. Commenting is refused in a read-only grid unless `comments-in-read-only` is set, and on a protected sheet unless its protection has `allowComments: true`. Comments are stored in the workbook, shared with co-editors and undoable, and one that a co-editor writes on the active cell is announced.
+
+`comment-change` (`{ list: 'comments', sheet, source }`) fires after every change, and the cancelable `before-comment-change` (`{ action, sheet, comments, text? }`, with `action` `add`, `edit`, `remove`, `resolve` or `reopen`) before a user's. A cell with comments has a mark in its corner and says so in its name ("has 2 comments, Shift+F2 opens them").
+
+### What-if analysis
+
+What if the rate were 5%? The Data menu (Alt+Shift+D) and the toolbar's What-if menu have three ways to ask.
+
+**Goal seek** finds the value of a cell that makes a formula give a number. The dialog shows what it found and changes the cell only with Keep it. From code:
+
+```js
+const { found, x, value, steps } = await sheet.goalSeek({
+  cell: { row: 3, col: 1 },       // B4, the formula: =-PMT(B1/12, B2*12, B3)
+  value: 1500,                    // what it should give
+  changing: { row: 2, col: 1 },   // B3
+  apply: true,                    // write x into it; default: only return it
+});
+```
+
+It is a numeric search of at most 100 steps (`maxSteps`) that ends when the result is within a billionth of the size of the goal (`tolerance`): it can find another solution than the one you expect, or none, and then `found` is false and `x` the closest.
+
+**Data tables** give a formula's result for a list of values, or for two. The values are in a row, a column or both, and the formula where they meet; a table with values in a column only has its formulas in the row above. The results are one formula, `=TABLE(row_input, column_input)`, that [spills](#dynamic-arrays): it computes the sheet again with each value in the input cell. `insertDataTable(range, { row, col })` writes it. The input cells have to be on the table's own sheet and outside it.
+
+**Scenarios** are named sets of values for up to 32 cells, such as a best and a worst case. The manager (Scenarios…) adds, changes and deletes them, Show writes one's values into the cells as one undo step, and Summary makes a new sheet that compares them with what up to 32 result cells give in each. The summary holds values, not formulas, so it does not follow later changes. A sheet has at most 251 scenarios; they are stored in the workbook and shared with co-editors.
+
+`scenario-change` (`{ list: 'scenarios', sheet, source }`) and the cancelable `before-scenario-change` (`{ action: 'create' | 'change' | 'remove', sheet, id?, name }`) report changes to scenarios. The cells a goal seek, a data table or a scenario fills are reported like any others.
 
 ### Saving and loading workbooks
 
@@ -849,9 +1029,19 @@ const saved = JSON.stringify(sheet.getWorkbook());
 sheet.loadWorkbook(JSON.parse(saved));
 ```
 
-A workbook (`Workbook`) is `{ format: 'y11n-workbook', version, sheets, names?, protection?, calcLocale?, meta? }` (`calcLocale`: the [calculation locale](#localisation-primitives), absent for en-US). Each sheet (`WorkbookSheet`) has its `id` (the stable sheet id), `name`, `rows`, `cols`, `cells` and, when set, `frozenRows`, `frozenCols`, `colWidths` (px by column index), `filter` (`{ range, columns }`), `conditionalFormats`, `protection`, `local` and `meta`. `cells` holds what was typed or set, by `"row:col"` key: `{ rawValue, format?, readOnly?, unlocked? }`. Names refer to sheets by id (`{ name, refersTo, sheet }`, `sheet: null` for a name based on no sheet), so they survive renames. Computed values are never stored: no `displayValue`, no spilled values, no `spill` or `array`. Neither are the selection, scroll positions, which sheet is shown, or which rows a filter hides (worked out again on load). `meta`, on the workbook and on each sheet, is yours: any JSON object up to 64 KB, saved and loaded as it is.
+A workbook (`Workbook`) is `{ format: 'y11n-workbook', version, sheets, names?, protection?, calcLocale?, meta? }` (`calcLocale`: the [calculation locale](#localisation-primitives), absent for en-US). Each sheet (`WorkbookSheet`) has its `id` (the stable sheet id), `name`, `rows`, `cols`, `cells` and, when set, `frozenRows`, `frozenCols`, `colWidths` and `rowHeights` (px by index; only heights set by hand), `defaultColWidth`, `defaultRowHeight`, `hiddenRows`, `hiddenCols` (lists of `[from, to]`), `filter` (`{ range, columns }`), `conditionalFormats`, `protection`, `local` and `meta`. `cells` holds what was typed or set, by `"row:col"` key: `{ rawValue, format?, readOnly?, unlocked? }`. Names refer to sheets by id (`{ name, refersTo, sheet }`, `sheet: null` for a name based on no sheet), so they survive renames. Computed values are never stored: no `displayValue`, no spilled values, no `spill` or `array`. Neither are the selection, scroll positions, which sheet is shown, which rows a filter hides (worked out again on load), or how tall wrapped text makes a row. `meta`, on the workbook and on each sheet, is yours: any JSON object up to 64 KB, saved and loaded as it is.
 
-A sheet can also have `tables`, `pivots`, `charts` and `sparklines`: lists of what `getTables()` (without the column names, which are the header cells), `getCharts()` and `getSparklines()` give, and per pivot table its cell, name, formats and style (its formula is in `cells`). `version` is 2 for a workbook that has any of them and 1 for all others, which are stored exactly as release 2.2 did. Release 2.2 and older refuse a version 2 workbook instead of losing its tables.
+A sheet can also have `tables`, `pivots`, `charts`, `sparklines`, `validations`, `comments` and `scenarios`: lists of what `getTables()` (without the column names, which are the header cells), `getCharts()` and the other getters give, and per pivot table its cell, name, formats and style (its formula is in `cells`). With more than one filter on a sheet, those of tables are in `tableFilters` (`[{ table, columns }]`). <!-- 2.4: merged cells and slicers: the lists `merges` and `slicers` -->
+
+**Versions.** `version` is the oldest one that can hold what the workbook has, so a workbook that uses nothing new is stored as before and older releases can read it:
+
+| `version` | Release | For |
+|-----------|---------|-----|
+| 1 | 2.0 | Everything not listed below |
+| 2 | 2.3 | Tables, pivot tables, charts, sparklines |
+| 3 | 2.4 | Data validation, comments, scenarios, row heights, default sizes, hidden rows and columns, `tableFilters`, borders, fonts, indents, number format codes, `allowComments` |
+
+A release refuses a workbook of a newer version instead of losing part of it. Where several releases share stored workbooks, update them all before users make use of what is new.
 
 **Loading** checks the workbook first (`parseWorkbook()`, below) and throws a `WorkbookError` without changing anything when it isn't valid. Then an edit in progress is discarded, open dialogs close, every sheet is replaced, formulas are computed once, filters hide their rows again, the first sheet is shown and the undo history starts afresh. It fires `workbook-load` (`{ sheets, activeSheet }`). It returns `false`, and does nothing, while a paste is in progress. Options:
 
@@ -864,7 +1054,7 @@ A sheet can also have `tables`, `pivots`, `charts` and `sparklines`: lists of wh
 
 **Local sheets** hold data your app fetches for each viewer (rows from your own database, say): add one with `addSheet(name, { local: true })` (or `local: true` in the workbook). `getWorkbook()` never stores its cells, so the saved workbook has the sheet, its formats and its `meta` (where you can keep what to fetch) but not the rows; give them to `loadWorkbook(workbook, { sheetCells: { [id]: data } })`, or later to `replaceSheetData(id, data)`. Their content is never sent to co-editors. `getWorkbook({ omitCells: [id, ...] })` leaves out the cells of further sheets.
 
-**Checking untrusted workbooks.** `parseWorkbook(json, limits?)` (also in `y11n-spreadsheet/engine`) returns a clean copy of a workbook from anywhere: unknown fields are dropped, every known one is checked, and anything wrong throws a `WorkbookError` whose `problems` list each one with its path (`sheets[0].cells["4:2"].format.decimals`). Sheet names follow the [sheet name rules](#multiple-sheets), ids are 1 to 64 letters, digits, `_` and `-`, colours must be CSS colour values (`#rgb`, `#rrggbb`, `rgb()`, `hsl()` or a name), `decimals` 0 to 20, `fontSize` 6 to 96, a currency symbol at most 8 characters, a date pattern at most 64, and conditional formats are checked like `addConditionalFormat()` does. Default limits (`DEFAULT_WORKBOOK_LIMITS`, each can be changed through `limits`): 64 sheets, sizes up to 1,048,576 rows and 16,384 columns, 250,000 stored cells per sheet and 1,000,000 in all, 32,767 characters per value and 8,192 per formula, 10,000 names, 1,000 conditional formats per sheet, 64 KB of `meta`. A workbook of a newer `version` than this release reads is refused; older ones are brought up to date by `migrateWorkbook()`.
+**Checking untrusted workbooks.** `parseWorkbook(json, limits?)` (also in `y11n-spreadsheet/engine`) returns a clean copy of a workbook from anywhere: unknown fields are dropped, every known one is checked, and anything wrong throws a `WorkbookError` whose `problems` list each one with its path (`sheets[0].cells["4:2"].format.decimals`). Sheet names follow the [sheet name rules](#multiple-sheets), ids are 1 to 64 letters, digits, `_` and `-`, colours must be CSS colour values (`#rgb`, `#rrggbb`, `rgb()`, `hsl()` or a name), `decimals` 0 to 20, `fontSize` 6 to 96, `indent` 0 to 15, a font family at most 128 characters of letters, digits, spaces, `-`, `,` and quotes, a number format code one that can be read and has at most 255 characters, a currency symbol at most 8 characters, a date pattern at most 64, and conditional formats are checked like `addConditionalFormat()` does. Default limits (`DEFAULT_WORKBOOK_LIMITS`, each can be changed through `limits`): 64 sheets, sizes up to 1,048,576 rows and 16,384 columns, 250,000 stored cells per sheet and 1,000,000 in all, 32,767 characters per value and 8,192 per formula, 10,000 names, 1,000 conditional formats per sheet, 40,000 of each kind of object per sheet, 64 KB of `meta`. A workbook of a newer `version` than this release reads is refused; older ones are brought up to date by `migrateWorkbook()`.
 
 A sheet's `protection`, its cells' `unlocked` and the workbook's `protection.structure` are loaded into the grid and saved from it: loading protects those sheets (see [Sheet protection](#sheet-protection)) and sets `structureProtected`.
 
@@ -874,11 +1064,64 @@ A workbook has at most 64 sheets, the limit `parseWorkbook()` checks: `addSheet(
 
 A host that saves the workbook while the user edits it (a document that autosaves):
 
-- **What changed.** Listen to `operation` (every change to what `getWorkbook()` stores: edits, paste, fill, formats, rows and columns, sorts, widths, frozen panes, conditional formats, sheets, names, undo and redo), `filter-change` and `protection-change` (stored too, but not operations). Skip `source: 'programmatic'` (`transaction.source` for `operation`): those are your own calls.
+- **What changed.** Listen to `operation` (every change to what `getWorkbook()` stores: edits, paste, fill, formats, rows and columns, sorts, sizes, hidden rows and columns, frozen panes, conditional formats, tables, charts, validation, comments, sheets, names, undo and redo), `filter-change` and `protection-change` (stored too, but not operations). Skip `source: 'programmatic'` (`transaction.source` for `operation`): those are your own calls.
 - **When to read it.** A paste whose clipboard read has not resolved, a cut whose clipboard write has not, and a paste, fill or clear of more than 500 cells applied over several frames are not finished: `busy` is true, and `getWorkbook()` can hold half of the change. `await sheet.settle()` before each `getWorkbook()`; it resolves once `busy` is false and the grid has fired the change's events. Where you cannot wait (`pagehide`), skip the save while `busy`.
 - **Formula batches.** New formulas run during recalculation after the batch is in place. A multi-frame paste or fill containing formulas keeps the previous values visible until its final frame. The `recalculate` event can include newly written formula cells and fires before the batch’s `selection-change`. Both listeners see the final selection and results.
 - **Before making it read-only.** Setting `readOnly` discards an open edit. A blur commits one (or discards a value the cell rejects), except while the user is picking a reference with the pointer or on another sheet. Call `commitEdit()` first: it ends the pick and commits as a blur would. While a large paste is still being applied it leaves the edit open instead (the write would be refused), so the order is `commitEdit()`, `await settle()`, `commitEdit()` again, then `readOnly`. (A formula bar draft is committed when the bar loses the focus, which a click on your button already caused. One left while a large paste is still being applied is refused, as any write then is, and the bar shows the cell's value again.) `cancelGestures()` ends a drag still in progress (a column resize commits on `pointerup`, which may come after your read-only switch). Filters and column widths still work in read-only mode.
 - **Untrusted workbooks.** Set `calc-budget` (`1000` is a good start) when the workbook comes from someone other than the reader. A load or recalculation that runs out of it finishes with `#BUSY!` in every formula it had not finished, announces it, and computes those again with the next change; conditional-format formulas get one budget per render, and a rule that runs out of it does not apply to the cells left (they are evaluated again in the next render). The same budget applies when pasting costly formulas. The budget is checked before every cell and inside formulas, not inside one built-in call, so a single cell can overrun it by one call. What a budget leaves unfinished is provisional until the next change recomputes everything: a formula reading a `#BUSY!` cell sees an error (`ISERROR` is TRUE), and a filter loaded with the workbook hid its rows by those values (reapply it). Independently of the budget, a range read larger than 10 million cells is `#NUM!` (as a `SEQUENCE` that large is; a whole-column input that large counts as growing without end, `#SPILL!`, even where `TAKE` would have cut it short), an array that would spill over more than 250,000 cells is `#SPILL!` (every spilled cell is written into the sheet, which no deadline can interrupt), frozen rows and columns past the viewport are not rendered, and filters are evaluated in time bounded by the rows plus the stored cells (a filter over a full-height sheet costs some tens of milliseconds to load, so a workbook of many such sheets can take seconds).
+
+### Excel files
+
+`y11n-spreadsheet/xlsx` turns `.xlsx` files into workbooks and back. It is an entry of its own, so only a page that uses it loads it; reading and writing are each loaded when first called.
+
+```js
+import { readXlsx, writeXlsx, XlsxError } from 'y11n-spreadsheet/xlsx';
+
+// Open: input is a File, an ArrayBuffer or a Uint8Array
+try {
+  const { workbook, activeSheet, report } = await readXlsx(input.files[0], { locale: sheet.locale });
+  sheet.loadWorkbook(workbook);
+  sheet.activeSheet = activeSheet;
+  showList(report.filter((entry) => entry.severity !== 'info').map((entry) => entry.message));
+} catch (error) {
+  if (!(error instanceof XlsxError)) throw error;
+  showError(error.message);        // "This file is protected with a password. Remove the password in Excel first"
+}
+
+// Save
+const { bytes, report } = await writeXlsx(sheet.getWorkbook(), { activeSheet: sheet.activeSheet });
+const file = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+```
+
+**What is carried** both ways: values and formulas, custom number formats, fonts, fills, borders, alignment, column widths and row heights, hidden rows and columns, frozen panes, tables with their styles and totals, filters, conditional formats, data validation, comments, charts, sparklines, defined names, protection, data tables and scenarios. <!-- 2.4: merged cells, slicers: carried by the converter; list them once the grid has them -->
+
+**What is not** is listed in `report`, for the person who chose the file. Each entry is `{ code, severity, sheet?, cells?, count, message }`: `severity` is `lost`, `changed` or `info`, `cells` the first hundred, and `message` a sentence in the language of `locale`. Among what a file loses here:
+
+- images, shapes, text boxes, form controls, macros, data connections and the data model; print setup, headers and footers; zoom and other view options; the document's title and author
+- links (their text stays), text with parts in different formats (it becomes plain), rotated and justified text, diagonal borders, gradients
+- formulas that read other files, which become their last values, and array formulas over a fixed range, which spill
+- pivot tables, which become their values, and groups of rows and columns
+- passwords of protected sheets (what they protect is protected without one), and what the protection allows other than filtering and comments
+- names that belong to one sheet, which belong to the workbook, and hidden sheets, which are shown (`hiddenSheets: 'skip'` leaves them out)
+
+In the other direction, cells with several values become text, formulas with functions Excel doesn't have (`HAS`, `FLATTEN`, your own) become their values, pivot tables too, and `meta` and the cells of local sheets are not written.
+
+<!-- 2.4: xlsx private part: what the converter keeps in the file for itself, and the final reports, go here -->
+
+| Option | For | |
+|--------|-----|---|
+| `locale` | both | The language of the report and of errors |
+| `signal`, `onProgress` | both | An `AbortSignal` to stop it, and a function that gets how much is done, 0 to 1 |
+| `limits` | both | Bounds, as for `parseWorkbook()`; reading adds `entries` (10,000 files in the archive), `unpackedBytes` (256 MB) and `ratio` (500) |
+| `functions` | both | Reading: the names of functions you register, which are not reported as unknown then. Writing: the functions, to compute their values |
+| `unknownFunctions` | reading | `keep` (default) keeps formulas with functions this engine doesn't have, showing `#NAME?`; `values` takes the file's values for them |
+| `hiddenSheets` | reading | `include` (default) or `skip` |
+| `activeSheet` | writing | The sheet shown when the file is opened |
+| `sheetCells`, `now`, `deadline` | writing | As for `HeadlessWorkbook.load()`: the workbook is computed first, so that programs that don't calculate show its values |
+
+An `XlsxError` has a `code`: `not-a-zip`, `not-xlsx`, `xls`, `xlsb`, `encrypted`, `damaged`, `too-large` or `invalid-workbook`. The converter works in slices of 20 ms so that a page stays usable; unpacking one part of the file, checking the workbook and computing it are each one step. It needs no DOM: for files of many thousand cells use a worker, and on a server a worker with a timeout.
+
+Files were checked with openpyxl and LibreOffice, not with Excel itself (see [Known limits](#known-limits)).
 
 ### Cell formats
 
@@ -888,11 +1131,37 @@ A host that saves the workbook while the user edits it (a document that autosave
 | `textColor`, `backgroundColor` | `string` | CSS colors |
 | `textAlign` | `'left' \| 'center' \| 'right'` | Horizontal alignment |
 | `verticalAlign` | `'top' \| 'middle' \| 'bottom'` | Vertical alignment (default middle) |
-| `wrap` | `boolean` | Wrap text instead of truncating. Rows keep their fixed height, so only the lines that fit are shown |
-| `fontSize` | `number` | Font size in px |
-| `numberFormat` | `NumberFormatOptions` | `{ type: 'number' \| 'currency' \| 'percent' \| 'scientific' \| 'date', decimals?, currencySymbol?, thousandsSep?, datePattern? }` |
+| `wrap` | `boolean` | Wrap text instead of truncating it. The row grows with it (see [Row heights](#row-heights)) |
+| `indent` | `number` | Steps from the edge the text is aligned to, 0 to 15 |
+| `fontFamily` | `string` | Font names, as in CSS (`"Times New Roman", serif`). A font a reader's device doesn't have is replaced |
+| `fontSize` | `number` | Font size in px, 6 to 96 |
+| `borders` | `CellBorders` | `{ top?, right?, bottom?, left? }`, each `{ style, color? }` with `style` one of `thin`, `medium`, `thick`, `dashed`, `dotted`, `double`, `hair` |
+| `numberFormat` | `NumberFormatOptions` | `{ type: 'number' \| 'currency' \| 'percent' \| 'scientific' \| 'date' \| 'custom', decimals?, currencySymbol?, thousandsSep?, datePattern?, code? }` |
 
 The `date` type renders date serial numbers (as returned by `DATE`, `TODAY`, `NOW`) using `datePattern` (default `YYYY-MM-DD`; tokens `YYYY YY MM M DD D HH H mm ss`).
+
+**Number format codes.** The `custom` type takes a code as Excel writes it, in its en-US form and at most 255 characters:
+
+| Code | Value | Shown |
+|------|-------|-------|
+| `#,##0.00;[Red](#,##0.00)` | `-1234.5` | `(1,234.50)`, in red |
+| `0.0,,"M"` | `1234567` | `1.2M` |
+| `[h]:mm` | `1.5` | `36:00` |
+| `h:mm AM/PM` | `0.75` | `6:00 PM` |
+| `# ?/?` | `2.25` | `2 1/4` |
+| `[<10]"low";0` | `5` | `low` |
+
+Supported are up to four sections (positive, negative, zero, text), conditions, the eight color names and `[Color 1]` to `[Color 56]`, thousands separators and scaling, percent, scientific notation, fractions, dates and times with elapsed hours, minutes and seconds, text in quotes, `_x` and `*x`. `[$€-407]` shows the symbol; month and day names are in the section's language when that locale is registered (`tr-TR`, or one added with `defineLocale()`), else in the reader's. A code that can't be read shows the plain number; `formatCodeProblem(code)` says what is wrong and where. TEXT uses the same codes.
+
+A color in a code wins over the cell's text color and is darkened or lightened until it has a contrast of 4.5:1 with the cell's background. A negative number whose code shows it only by color or brackets is read as "minus 5" by screen readers.
+
+**Numbers that don't fit.** A number without a number format is rounded to its column's width, then shown in scientific notation, and one with a number format becomes `####`, as in Excel. Screen readers, the cell's tooltip, the formula bar and copies have the whole number. `overflow-numbers="clip"` cuts its text off instead.
+
+**Borders.** A line between two cells belongs to both. Either may have it; where they differ, the heavier line is drawn, then the darker one. `setCellFormat()` and `setRangeFormat()` change borders side by side, and `null` removes one. `setSelectionBorders()` draws what users choose from the toolbar's Borders menu, on both sides of each line. When cells are sorted their other formats move with them and the borders stay.
+
+**The Format cells dialog.** Ctrl+1, More formats… in the toolbar's number formats, or Format cells… in the [cell menu](#cell-menu) opens a dialog with the tabs Number (with a sample of the active cell and a field for the code), Alignment, Font, Border, Fill and Protection. It starts with what the selected cells have in common and changes only what was touched, as one undo step; locking and unlocking cells is not undoable. The Font and Fill tabs show the contrast of text and background.
+
+Changes a user makes to formats fire the cancelable `before-format-change` first, with the detail of `format-change` (`borders` and `unlocked` are there when they are part of the change).
 
 ### Toolbar
 
@@ -923,13 +1192,13 @@ toolbar.items = TOOLBAR_ITEMS.filter((item) => item !== 'paste'); // everything 
 |-------|-------|
 | `history` | `undo`, `redo` |
 | `clipboard` | `cut`, `copy`, `paste`, `pasteSpecial` |
-| `font` | `bold`, `italic`, `underline`, `strikethrough`, `fontSize`, `textColor`, `backgroundColor` |
+| `font` | `bold`, `italic`, `underline`, `strikethrough`, `fontFamily`, `fontSize`, `textColor`, `backgroundColor`, `borders` (a button that draws the last borders again, and a menu of the others) |
 | `alignment` | `textAlign` (left, center, right), `verticalAlign` (top, middle, bottom), `wrap` |
-| `number` | `numberFormat` (General, Number, Currency, Percent, Scientific, Date), `decreaseDecimals`, `increaseDecimals` |
+| `number` | `numberFormat` (General, Number, Currency, Percent, Scientific, Date, and More formats…, which opens the Format cells dialog), `decreaseDecimals`, `increaseDecimals` |
 | `styles` | `conditionalFormat` (a menu), `clearFormat` |
 | `cells` | `insert` (a menu: row above / below, column left / right), `delete` (a menu: row, column), `autoFit` |
-| `data` | `sortAscending`, `sortDescending`, `filter`, `reapplyFilter`, `list`, `autoSum` |
-| `objects` | `table`, `pivotTable`, `chart`, `sparklines` (each opens its dialog: to insert one, or to change the one the active cell is in) |
+| `data` | `sortAscending`, `sortDescending`, `filter`, `reapplyFilter`, `list`, `autoSum`, `validation` (its dialog), `whatIf` (a menu: goal seek, data table, scenarios) |
+| `objects` | `table`, `pivotTable`, `chart`, `sparklines` (each opens its dialog: to insert one, or to change the one the active cell is in), `comments` (the list of all comments) <!-- 2.4: merged cells and slicers: their items --> |
 | `view` | `freeze` (a menu: up to the active cell, first row, first column, unfreeze), `find`, `names` |
 
 A group name is a group of its own, with a separator on each side. An unknown name is skipped with a console warning. `TOOLBAR_GROUPS` and `TOOLBAR_ITEMS` hold these names.
@@ -942,15 +1211,15 @@ A group name is a group of its own, with a separator on each side. An unknown na
 | `label` | `label` | `string` | `'Spreadsheet toolbar'` | The toolbar's accessible name. Give each toolbar its own when a page has several |
 | `readOnly` | `read-only` | `boolean` | `false` | Disables the controls that change cells |
 
-With a target, the toolbar sets the properties below itself. Without one it shows what they say, so it can be wired by hand: `bold`, `italic`, `underline`, `strikethrough`, `textColor`, `backgroundColor`, `textAlign`, `verticalAlign`, `wrap`, `fontSize`, `numberFormat` (as in a [cell format](#cell-formats)), `canUndo`, `canRedo` (both default to true), `filtered` and `frozen`.
+With a target, the toolbar sets the properties below itself. Without one it shows what they say, so it can be wired by hand: `bold`, `italic`, `underline`, `strikethrough`, `textColor`, `backgroundColor`, `textAlign`, `verticalAlign`, `wrap`, `fontFamily`, `fontSize`, `numberFormat` (as in a [cell format](#cell-formats)), `canUndo`, `canRedo` (both default to true), `filtered` and `frozen`.
 
 **Events.** Every control fires an event before it acts, and `preventDefault()` stops it, so your code can step in. Without a target the events are all the toolbar does.
 
 | Event | Detail | Fired by |
 |-------|--------|----------|
-| `format-action` | `{ action, value }` | The formatting controls (the color controls when a color is chosen, not while the picker is dragged). `action` is `bold`, `italic`, `underline`, `strikethrough` (`value`: the new state), `textColor`, `backgroundColor`, `textAlign`, `verticalAlign`, `wrap`, `fontSize`, `numberFormat` (`value`: the new value, so `{ [action]: value }` is a cell format; no `numberFormat` value means General) or `clearFormat` |
+| `format-action` | `{ action, value }` | The formatting controls (the color controls when a color is chosen, not while the picker is dragged). `action` is `bold`, `italic`, `underline`, `strikethrough` (`value`: the new state), `textColor`, `backgroundColor`, `textAlign`, `verticalAlign`, `wrap`, `fontFamily`, `fontSize`, `numberFormat` (`value`: the new value, so `{ [action]: value }` is a cell format; no `numberFormat` value means General), `borders` (`value`: a preset, as for `setSelectionBorders()`) or `clearFormat` |
 | `conditional-format-action` | `{ action }` | The Conditional formatting menu: `duplicates`, `unique`, `aboveAverage`, `belowAverage`, `top10`, `bottom10`, `colorScale`, `dataBar`, `iconSet`, `clear` or `manage` |
-| `toolbar-action` | `{ action }` | Everything else: `undo`, `redo`, `cut`, `copy`, `paste`, `pasteSpecial`, `decreaseDecimals`, `increaseDecimals`, `insertRowAbove`, `insertRowBelow`, `insertColumnLeft`, `insertColumnRight`, `deleteRow`, `deleteColumn`, `autoFit`, `sortAscending`, `sortDescending`, `filter`, `reapplyFilter`, `list`, `autoSum`, `table`, `pivotTable`, `chart`, `sparklines`, `freeze`, `freezeFirstRow`, `freezeFirstColumn`, `unfreeze`, `find` or `names` |
+| `toolbar-action` | `{ action, tab? }` | Everything else: `undo`, `redo`, `cut`, `copy`, `paste`, `pasteSpecial`, `decreaseDecimals`, `increaseDecimals`, `insertRowAbove`, `insertRowBelow`, `insertColumnLeft`, `insertColumnRight`, `deleteRow`, `deleteColumn`, `autoFit`, `sortAscending`, `sortDescending`, `filter`, `reapplyFilter`, `list`, `autoSum`, `validation`, `whatIf`, `table`, `pivotTable`, `chart`, `sparklines`, `comments`, `formatCells` (`tab`: the tab of the dialog), `freeze`, `freezeFirstRow`, `freezeFirstColumn`, `unfreeze`, `find` or `names` |
 
 ```js
 // Paste values only, whatever was copied
@@ -961,9 +1230,9 @@ toolbar.addEventListener('toolbar-action', (e) => {
 });
 ```
 
-What the toolbar does with a target is all public API: `toggleFormat()`, `formatSelection()` and `clearSelectionFormat()` for `format-action`; `applyConditionalFormatPreset()`, `clearSelectionConditionalFormats()` and `openConditionalFormatManager()` for `conditional-format-action`; and for `toolbar-action` the methods listed under "The selection, and what a user does to it" in [Methods](#methods), plus `sortSelection()`, `toggleFilter()`, `paste()`, `openPasteSpecial()`, `openFind()` and `openNameManager()`. So a toolbar button does exactly what the keyboard shortcut in its tooltip does, with the same checks, cancelable events and announcements. It reads the grid's state with `getSelectionFormat()`, `canUndo`, `canRedo`, `getFilter()`, `frozenRows`, `frozenCols`, `readOnly` and `isCommandAllowed()`.
+What the toolbar does with a target is all public API: `toggleFormat()`, `formatSelection()`, `setSelectionBorders()` and `clearSelectionFormat()` for `format-action`; `applyConditionalFormatPreset()`, `clearSelectionConditionalFormats()` and `openConditionalFormatManager()` for `conditional-format-action`; and for `toolbar-action` the methods listed under "The selection, and what a user does to it" in [Methods](#methods), plus `sortSelection()`, `toggleFilter()`, `paste()`, `openPasteSpecial()`, `openFormatDialog()`, `openValidationDialog()`, `openAllComments()`, `openDataMenu('whatIf')`, `openFind()` and `openNameManager()`. So a toolbar button does exactly what the keyboard shortcut in its tooltip does, with the same checks, cancelable events and announcements. It reads the grid's state with `getSelectionFormat()`, `canUndo`, `canRedo`, `getFilter()`, `frozenRows`, `frozenCols`, `readOnly` and `isCommandAllowed()`.
 
-**Read-only.** In read-only mode the controls that change cells are disabled. Copy, Fit column width, Filter, Reapply filter, Freeze panes, Find and the name manager stay available, as they do in a read-only grid. On a [protected sheet](#sheet-protection) the toolbar disables what the grid's `isCommandAllowed()` refuses: Insert, Delete and Conditional formatting always, the controls that change cells while the selection has no unlocked cell, Filter when the protection does not allow it, and Undo or Redo when the step is refused.
+**Read-only.** In read-only mode the controls that change cells are disabled. Copy, Fit column width, Filter, Reapply filter, What-if, Comments, Freeze panes, Find and the name manager stay available, as they do in a read-only grid. On a [protected sheet](#sheet-protection) the toolbar disables what the grid's `isCommandAllowed()` refuses: Insert, Delete and Conditional formatting always, the controls that change cells while the selection has no unlocked cell, Filter when the protection does not allow it, and Undo or Redo when the step is refused.
 
 **Keyboard.** The toolbar is one Tab stop. Left and Right move between its controls (wrapping around), Home and End go to the first and last. Tab leaves it, and Shift+Tab comes back to the control it was left on. Down or Up on a menu button opens its menu at the first or last item; in a menu, Up and Down move, Enter chooses, Escape closes it and returns to the button. The buttons' tooltips name the grid's keyboard shortcut for the same action. A control used from the keyboard (or by a screen reader) keeps the focus after it acts, so Bold and then Italic, or Undo several times, work; a control that becomes disabled while it has the focus (Undo after the last step) hands it to its neighbor, and a dialog opened this way returns the focus to its button when it closes.
 
@@ -1006,9 +1275,19 @@ sheet.addEventListener('column-resize', (e) => {
   localStorage.setItem('widths', JSON.stringify(sheet.getColumnWidths()));
 });
 
-// The filter changed (also on undo/redo; range is null once it was removed)
+// Row heights set by hand or the default height changed; null: the row fits its content again
+sheet.addEventListener('row-resize', (e) => {
+  const { rows, defaultHeight, source } = e.detail; // rows: [{ row, height }]
+});
+
+// Rows or columns were hidden or shown by hand
+sheet.addEventListener('visibility-change', (e) => {
+  const { axis, hidden, source } = e.detail; // axis: 'row' | 'col'; hidden: every hidden range of it, [[from, to], ...]
+});
+
+// A filter changed (also on undo/redo; range is null once it was removed; table: the id of the table it is on)
 sheet.addEventListener('filter-change', (e) => {
-  const { range, columns, hiddenRows, source } = e.detail; // columns: [{ col, values }]
+  const { range, columns, hiddenRows, table, source } = e.detail; // columns: [{ col, values }]
 });
 
 // A range was sorted (also on undo/redo; on undo the detail describes the sort that was undone)
@@ -1022,10 +1301,10 @@ sheet.addEventListener('conditional-format-change', (e) => {
   localStorage.setItem('rules', JSON.stringify(rules));
 });
 
-// Tables, pivot tables, charts or sparklines changed (also on undo/redo, and when rows/columns move them)
-for (const type of ['table-change', 'pivot-change', 'chart-change']) {
+// What is on a sheet beside its cells changed (also on undo/redo, and when rows/columns move it)
+for (const type of ['table-change', 'pivot-change', 'chart-change', 'validation-change', 'comment-change', 'scenario-change']) {
   sheet.addEventListener(type, (e) => {
-    const { list, sheet: name, source } = e.detail; // list: 'tables' | 'pivots' | 'charts' | 'sparklines'
+    const { list, sheet: name, source } = e.detail; // list: 'tables' | 'pivots' | 'charts' | 'sparklines' | 'validations' | 'comments' | 'scenarios'
   });
 }
 
@@ -1077,9 +1356,13 @@ sheet.addEventListener('locale-change', (e) => {
 });
 ```
 
+<!-- 2.4: merged cells and slicers: `merge-change` and `slicer-change`, with their before- events -->
+
 Events about changes carry a `source`: `'user'`, `'undo'`, `'redo'`, `'programmatic'`, or `'remote'` for a change `applyRemote()` applied.
 
 ### Validation and edit control
+
+Rules that users make and that are stored with the workbook are described under [Data validation](#data-validation). This section is about control by your code, which nobody can change in the grid.
 
 Use `validationRules` to offer a fixed set of choices or limit a number. For example, this grid accepts one status in A2:A100 and a quantity from 0.5 through 100 in B2:B100.
 
@@ -1108,7 +1391,7 @@ The status bar and the active cell's announcement give the limits or the shortcu
 - A `number` rule needs a finite `min`, `max` or both. Bounds are inclusive and apply to the stored number, so `15%` typed with automatic formatting is checked as `0.15`. With `locale="tr-TR"`, type `1,5` for `1.5`. Formulas fail this check even if they return numbers.
 - Rules use stable sheet IDs and fixed, zero-based addresses. They follow a sheet through renames and moves. Inserting or deleting rows and columns leaves the addresses unchanged. Assign a new array to change the rules or `[]` to remove them. Rules belong to the host and stay out of workbook JSON, undo history and collaboration transactions.
 
-The grid skips locked cells first. For a changed, nonempty input, the **first matching rule** in array order runs before `validateCell`. Only inputs that pass reach the callback. Either can reject a value and trigger `validation-error`. The remaining changes go to `before-change`. Clearing a cell bypasses both validation steps. Programmatic writes, remote changes and undo/redo also bypass them.
+The grid skips locked cells first. For a changed, nonempty input, the **first matching rule** in array order runs before `validateCell`. A cell without one is checked by the [rule stored](#data-validation) for it instead. Only inputs that pass reach the callback; a warning that asks the user comes last, after everything that may refuse. Each can reject a value and trigger `validation-error`. The remaining changes go to `before-change`. Clearing a cell bypasses both validation steps. Programmatic writes, remote changes and undo/redo also bypass them.
 
 Opening the inline editor or a dropdown fires the cancelable `cell-edit-start` event. Accepting a choice makes one undoable edit.
 
@@ -1145,6 +1428,16 @@ sheet.addEventListener('before-structure-change', (e) => {
 // Veto a user resize (border drag, Alt+Shift+Left/Right, auto-fit); same detail as column-resize
 sheet.addEventListener('before-column-resize', (e) => {
   if (e.detail.columns.some(({ width }) => width < 40)) e.preventDefault();
+});
+
+// Veto a change of row heights, or of which rows and columns are hidden; same details as row-resize and visibility-change
+sheet.addEventListener('before-visibility-change', (e) => {
+  if (e.detail.axis === 'col') e.preventDefault();
+});
+
+// Veto a user's format change; same detail as format-change
+sheet.addEventListener('before-format-change', (e) => {
+  if (e.detail.borders) e.preventDefault();
 });
 
 // Veto a user sort (Alt+Shift+Up/Down or sortSelection()); same detail as sort-change
@@ -1201,9 +1494,9 @@ The functions take their arguments in Excel's order. Omitted arguments use their
 
 Text that is compared ignoring case (`=` and `<>`, lookups, criteria, wildcards, `SEARCH`, `UNIQUE`, `SORT`, `SWITCH`, conditional formats, and sheet and name lookups) is compared the same way in every browser locale, and Turkish `İ` counts as `i`: `="İSTANBUL"="istanbul"` is `TRUE`, and `"İst*"` matches `istanbul`. The dotless `ı` is a letter of its own, so `"ISTANBUL"="ıstanbul"` is `FALSE`. `EXACT` and `FIND` stay case-sensitive, and `LOWER` and `UPPER` don't depend on the locale either (`LOWER("İ")` is `i` with a combining dot). The fold is exported as `foldCase(text)`.
 
-**Filtered totals.** `SUBTOTAL` skips rows hidden by a [filter](#filters) on the referenced sheet and cells whose formulas call `SUBTOTAL`. With 10, 20 and 30 in B2:B4, put `=SUBTOTAL(9,B2:B4)` in B5 and `=SUBTOTAL(109,B2:B5)` in B6. Both show 60, then 40 when you filter out 20. `=SUM(B2:B4)` stays at 60. Codes 1–11 and 101–111 behave alike because the grid only hides rows through filters.
+**Filtered totals.** `SUBTOTAL` skips rows hidden by a [filter](#filters) on the referenced sheet and cells whose formulas call `SUBTOTAL`. With 10, 20 and 30 in B2:B4, put `=SUBTOTAL(9,B2:B4)` in B5 and `=SUBTOTAL(109,B2:B5)` in B6. Both show 60, then 40 when you filter out 20. `=SUM(B2:B4)` stays at 60. Rows [hidden by hand](#hidden-rows-and-columns) are counted by the codes 1 to 11 and left out by 101 to 111, as in Excel; `AGGREGATE` tells them apart by its options.
 
-Each co-editor sees totals for their own filter. Changing, reapplying, undoing or removing a filter updates dependent formulas without sending a collaboration transaction. `HeadlessWorkbook.load()` and `renderWorkbook()` apply the saved criteria to the formatted values on load. With no saved filter, every row counts. Like grid edits, `setSheetCells()` keeps that row visibility until the next load. For a standalone `FormulaEngine`, supply `filteredRows(sheetName)` as an option returning a set of zero-based hidden row indices, then call `engine.recalculateFilters(['Data'])` when the filter on Data changes.
+Each co-editor sees totals for their own filter. Changing, reapplying, undoing or removing a filter updates dependent formulas without sending a collaboration transaction. `HeadlessWorkbook.load()` and `renderWorkbook()` apply the saved criteria to the formatted values on load. With no saved filter, every row counts. Like grid edits, `setSheetCells()` keeps that row visibility until the next load. For a standalone `FormulaEngine`, supply `filteredRows(sheetName)` as an option returning a set of zero-based hidden row indices, then call `engine.recalculateFilters(['Data'])` when the filter on Data changes. The option `hiddenRows(sheetName)` does the same for rows hidden by hand.
 
 **Arrays.** Operators and single-value functions work element by element on ranges and arrays, and a result that is an array spills (see [Dynamic arrays](#dynamic-arrays)): `=A1:A3*2`, `=IF(A1:A3>1, "yes", "no")`, `=SUMPRODUCT((A1:A3>1)*A1:A3)`. `HAS`, `HASANY`, `HASALL` and `FLATTEN` are described under [Lists and arrays in cells](#lists-and-arrays-in-cells).
 
@@ -1292,8 +1585,8 @@ y11n-spreadsheet {
 | `--ls-font-family` | `system-ui` | Font family |
 | `--ls-font-size` | `13px` | Base font size |
 | `--ls-text-color` | `#333` | Cell text color |
-| `--ls-cell-width` | `100px` | Column width (any CSS length, e.g. `7rem`) |
-| `--ls-cell-height` | `28px` | Row height (any CSS length) |
+| `--ls-cell-width` | `100px` | Column width (any CSS length, e.g. `7rem`), unless the sheet has its own default |
+| `--ls-cell-height` | `28px` | Row height (any CSS length), unless the sheet has its own default. Rows with wrapped or large text are taller |
 | `--ls-header-bg` | `#f3f3f3` | Header background |
 | `--ls-border-color` | `#e0e0e0` | Cell border color |
 | `--ls-selection-border` | `2px solid #1a73e8` | Selection outline |
@@ -1317,6 +1610,9 @@ y11n-spreadsheet {
 | `--ls-fill-preview-bg` | `rgba(26, 115, 232, 0.08)` | Cells a fill-handle drag will fill |
 | `--ls-fill-preview-border` | `#1a73e8` | Dashed outline of those cells |
 | `--ls-validation-bg` / `--ls-validation-color` / `--ls-validation-border` | `#fdecea` / `#8a1c12` / `#d93025` | Validation message |
+| `--ls-comment-mark` | `#b3480f` | Mark of a cell with comments |
+| `--ls-input-message-bg` / `--ls-input-message-color` / `--ls-input-message-border` | `#fffbe6` / `#333` / `#8a6d00` | Input message of a data validation rule |
+| `--ls-hidden-line-color` | `#5f6368` | Double line where rows or columns are hidden |
 | `--ls-filter-button-color` / `--ls-filter-button-bg` | `#555` / `#fff` | Filter button in a header cell |
 | `--ls-filter-active-color` | `#1a73e8` | Filter button of a filtered column, and the menu's OK button |
 | `--ls-filtered-row-header-color` | `#1a73e8` | Row numbers of a filtered table |
@@ -1328,7 +1624,7 @@ y11n-spreadsheet {
 | `--ls-chart-1` … `--ls-chart-8` | see `SERIES_COLORS` in `src/charts/palette.ts` | Colors of chart series and slices, in order (also on `<y11n-chart>`) |
 | `--ls-chart-pattern` | `#fff` | Lines of the patterns on bars, areas and slices |
 | `--ls-chart-border` / `--ls-chart-accent` | `#767676` / `#1a73e8` | Border of a chart in the grid, and of the one in use |
-| `--ls-dialog-control-border` | text color | Borders of the fields and buttons in the dialogs for tables, pivot tables, charts and names |
+| `--ls-dialog-control-border` | text color | Borders of the fields and buttons in the dialogs |
 | `--ls-spill-border` | `#1a73e8` | Outline of the spill range the active cell is in |
 | `--ls-array-icon-color` / `--ls-array-icon-hover-bg` | `#5f6368` / `rgba(0, 0, 0, 0.08)` | Icon of a cell that holds several values, and its background when hovered |
 | `--ls-sheet-bar-bg` / `--ls-sheet-bar-height` | `--ls-header-bg` / `30px` | Sheet tab bar |
@@ -1345,7 +1641,7 @@ y11n-spreadsheet {
 | `--ls-toolbar-bg` | `#f8fafc` | Toolbar background (set the `--ls-toolbar-*` properties on `<y11n-toolbar>`) |
 | `--ls-toolbar-hover-bg` | `#e8eaed` | Hovered toolbar button |
 | `--ls-toolbar-active-bg` / `--ls-toolbar-active-border` | `#d3e3fd` / `#a8c7fa` | Pressed toolbar button (Bold on a bold cell) |
-| `--ls-toolbar-input-bg` | `#fff` | Background of the toolbar's Font size and Number format selects |
+| `--ls-toolbar-input-bg` | `#fff` | Background of the toolbar's Font, Font size and Number format fields |
 
 </details>
 
@@ -1379,7 +1675,9 @@ y11n-spreadsheet::part(editor) {
 | Ctrl + ; / Ctrl + Shift + ; | Enter today's date / the current time (inserted at the caret while editing) |
 | Ctrl + ' / Ctrl + Shift + ' | Edit with the formula / the value of the cell above |
 | Ctrl + Shift + 1 / 3 / 4 / 5 / ` | Number (2 decimals, separators) / date / currency / percent / general format |
-| Alt + Shift + H | Read the active cell with the headings from `headerRow` and `labelColumn`. The grid uses the same optional row and column indexes on every sheet. Empty or repeated labels are skipped. Normal navigation stays concise. |
+| Alt + Shift + H | Read the active cell with the headings from `headerRow` and `labelColumn`; pressed again, also its format, its input rule and whether it is locked. The grid uses the same optional row and column indexes on every sheet. Empty or repeated labels are skipped. Normal navigation stays concise. |
+| Ctrl + 1 | Open the Format cells dialog* |
+| Ctrl + 9 / Ctrl + Shift + 9 | Hide the rows of the selection / show the hidden rows in or next to it* |
 | Alt + Shift + S | Announce the Sum, Average and Count of the selection |
 | Ctrl/Cmd + D | Fill down (copy the top row of the selection into the rest) |
 | Ctrl/Cmd + R | Fill right (copy the left column of the selection into the rest) |
@@ -1405,13 +1703,20 @@ y11n-spreadsheet::part(editor) {
 | Ctrl/Cmd + F | Find. In the find bar: Enter / Shift+Enter (or F3 / Shift+F3) next / previous match, Escape closes |
 | Ctrl+C / X / V | Copy / Cut / Paste |
 | Ctrl + Shift + V | Paste values only |
-| Ctrl + Alt + V | Paste Special: values, formats, transpose (on macOS use Ctrl+Option) |
+| Ctrl + Alt + V | Paste Special: values, formats, validation, comments, transpose (on macOS use Ctrl+Option) |
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z / Ctrl+Y | Redo |
 | Any printable character | Start editing with that character |
-| Alt + Shift + N | Open the Insert menu: table, pivot table, chart, sparklines, and the charts of the sheet |
-| Shift + F10, Menu key | On a cell of a table or pivot table: open its commands |
+| Shift + F2 | Read or write the comments of the active cell*. In the card: Ctrl/Cmd+Enter sends, Escape closes it and keeps what was not sent |
+| Alt + Shift + N | Open the Insert menu: table, pivot table, chart, sparklines, comment, and the charts and comments of the sheet |
+| Alt + Shift + D | Open the Data menu: data validation, next invalid cell, goal seek, data table, scenarios |
+| Shift + F10, Menu key | Open the [menu of commands](#cell-menu) for the cell and the selection |
 | Alt + Shift + J | Go to the next chart of the sheet |
+
+\* These can be left to the page or the browser with `disabledShortcuts` (see [Properties](#properties)). They are Control on macOS too, not Cmd.
+
+<!-- 2.4: line breaks in cells: Alt+Enter goes into the table above, and "Row heights" says that a line break makes a row taller -->
+<!-- 2.4: merged cells and slicers: their keys -->
 
 In a chart:
 
@@ -1441,7 +1746,7 @@ On a sheet tab:
 
 A sheet tab can also be dragged to another position; Escape during the drag puts it back.
 
-Drag the right border of a column header to resize the column (Escape during the drag cancels it); with whole columns selected, all of them get the new width. Double-click the border to fit the column to its content.
+Drag the right border of a column header, or the lower border of a row header, to resize the column or row (Escape during the drag cancels it); with whole columns selected, all of them get the new width. Double-click the border to fit it to its content. Without a pointer, Row height… and Column width… in the [cell menu](#cell-menu) take a number.
 
 With the mouse, drag the square at the bottom-right corner of the selection (the fill handle) to fill adjacent cells. A run of two or more numbers continues its linear trend (`1, 2` → `3, 4, 5`; `10, 20` → `30, 40`), a single date steps by a day, day and month names continue and wrap (`Mon` → `Tue`, `Nov, Dec` → `Jan`, keeping their case), and text ending in a number counts up (`Item 1` → `Item 2`, `Q09` → `Q10`; `Row 1, Row 3` → `Row 5`). Other text, formulas and single numbers repeat, with relative references shifted. Double-click the fill handle to fill down as far as the column to the left (or right) has data, stopping above any filled cell. From the keyboard, select the cells to continue plus the empty cells after them and press Ctrl+Alt+D (down) or Ctrl+Alt+R (right); Ctrl+D / Ctrl+R copy instead of continuing a series.
 
@@ -1464,7 +1769,20 @@ book.render();                     // every sheet: { id, name, rows, cols, cells
 renderWorkbook(workbook, options); // the same in one call
 ```
 
-`load()` checks the workbook with `parseWorkbook()` first (pass `limits` to change its bounds), so it can take a request body as it is. A rendered cell (`RenderedCell`) is `{ key, ref, raw, value, type, display, error?, spilledFrom?, spill? }`: `display` is the text the grid shows, number format applied, and `value` the value with full precision (`FormulaEngine.cellValue()`: a number, text, a boolean, `CellArray`, `{ error }` or `null`). Blank cells are left out.
+`load()` checks the workbook with `parseWorkbook()` first (pass `limits` to change its bounds), so it can take a request body as it is. A rendered cell (`RenderedCell`) is `{ key, ref, raw, value, type, display, error?, spilledFrom?, spill?, borders? }`: `display` is the text the grid shows, number format applied, and `value` the value with full precision (`FormulaEngine.cellValue()`: a number, text, a boolean, `CellArray`, `{ error }` or `null`). Blank cells are left out. A rendered sheet also has what decides its layout, when it is set: `rowHeights` (`[{ row, height? }]`, with `fit: true` in place of a height for a row whose wrapped or large text needs measuring), `colWidths`, `defaultRowHeight`, `defaultColWidth`, `hiddenRows` and `hiddenCols` (`[from, to]` pairs, a filter's rows included). <!-- 2.4: merged cells: `merges` of a sheet, `rowSpan` and `colSpan` of a cell -->
+
+```js
+// What a cell would be if others held something else; the workbook stays as it is
+book.evaluateWith([{ sheet: sheetId, cell: 'B1', value: 0.06 }], { sheet: sheetId, cell: 'B4' }); // 1110.21
+book.goalSeek({ cell: { sheet: sheetId, cell: 'B4' }, goal: 1500, changing: { sheet: sheetId, cell: 'B3' } });
+                                   // { found: true, x: 141422.03, value: 1500, steps: 4 } (rounded here)
+book.validate();                   // cells whose value breaks its validation rule: [{ sheet, cell: RenderedCell, rule }]
+book.hiddenRows(sheetId);          // the rows not shown, as a Set
+book.numberFormat(sheetId, 'B4');  // the number format of a cell
+book.functionNames();              // every function its formulas can call
+```
+
+`evaluateWith()` takes a list of targets too and then returns a list; an override is a `value`, or a `rawValue` to be read as if typed into the workbook's JSON. `validate(sheetId)` checks one sheet: run it where workbooks are saved, since the grid checks only what users enter.
 
 Checking a workbook does not bound the work of computing it: `=SEQUENCE(1000000, 10)` is a valid formula. Compute workbooks you don't trust in a `worker_threads` Worker with a timeout and `resourceLimits`, and terminate it when it runs out. The entry resolves with `import.meta.resolve('y11n-spreadsheet/engine')`, for a Worker started from source.
 
@@ -1490,14 +1808,14 @@ A **transaction** (`Transaction`) is what one action did: `{ id: 'clientId:n', o
 
 | Last writer wins (by coordinates) | Sequenced (applied in order, at the head of the log) |
 |---|---|
-| `setCells { sheet, cells: [{ key, value?, format? }] }`: `value` is the raw value (`''` empties the cell), `format` the whole format (`null` removes it); a write without one of them leaves it as it is | `structure { sheet, axis, kind, index, count }`: rows or columns inserted or deleted |
-| `setColumnWidths { sheet, columns: [{ col, width \| null }] }` | `sort { sheet, range, keys, hasHeader, targets, order }`: the permutation the sort made (`order[i]` moved to `targets[i]`), not the spec, whose outcome depends on the locale and the viewer's filter |
+| `setCells { sheet, cells: [{ key, value?, format?, borders? }] }`: `value` is the raw value (`''` empties the cell), `format` the whole format without its borders (`null` removes it), `borders` all of the cell's borders (`null` removes them); a write without one of them leaves it as it is | `structure { sheet, axis, kind, index, count }`: rows or columns inserted or deleted |
+| `setColumnWidths { sheet, columns: [{ col, width \| null }] }`, `setRowHeights { sheet, rows: [{ row, height \| null }] }`, `setDefaultSizes { sheet, rowHeight?, colWidth? }`, `setHidden { sheet, axis, ranges }` (every hidden range of that axis) | `sort { sheet, range, keys, hasHeader, targets, order }`: the permutation the sort made (`order[i]` moved to `targets[i]`), not the spec, whose outcome depends on the locale and the viewer's filter |
 | `setFrozen { sheet, rows, cols }` | `addSheet { sheet, name, index, rows, cols, local?, meta?, cells? }`, `removeSheet { sheet }`, `renameSheet { sheet, name }`, `moveSheet { sheet, index }` |
 | `setConditionalFormats { sheet, rules }` | `setName { name, refersTo, sheet }` (sheet id or `null`), `removeName { name }`, `renameName { name, newName }` |
 | `setSheetMeta { sheet, meta \| null }` | `setTable { sheet, table }`, `removeTable { sheet, table, was }`, `renameTable { sheet, table, from, to }`, `renameTableColumn { sheet, table, tableName, range, column, from, to }` (`column` counts from the table's first) |
-| `setObject { sheet, list, object }`, `removeObject { sheet, list, id }`, with `list` `pivots`, `charts` or `sparklines`: one object as a whole | |
+| `setObject { sheet, list, object }`, `removeObject { sheet, list, id }`, with `list` `pivots`, `charts`, `sparklines`, `validations`, `comments` or `scenarios`: one object as a whole <!-- 2.4: merged cells and slicers: `merges`, `slicers` --> | |
 
-Release 2.3 added the operations for tables, pivot tables, charts and sparklines. 2.2 refuses a transaction that has one, so upgrade the server first and then the clients; `OPERATIONS_VERSION` (2) is there for a server to compare when a client connects.
+`OPERATIONS_VERSION` is 3. Version 2 (release 2.3) added the operations for tables, pivot tables, charts and sparklines; version 3 (2.4) those for row heights, default sizes, hidden lines, validation, comments and scenarios, and the `borders` of a write. An older release refuses a transaction that has something newer, so upgrade the server first and then the clients. The constant is there for a server to compare when a client connects: one that still runs an older version should be told to reload before it edits.
 
 Every operation has a `type` field with its name. `isSequenced(op)` tells the kinds apart; a transaction with any sequenced operation has `sequenced: true`.
 
@@ -1515,7 +1833,7 @@ const undo = invertOperation(op, sheetBeforeOp);      // the operation that writ
 - `transformOperation(op, over, context)` moves a last-writer-wins operation made before the sequenced operation `over` so that it applies after it: writes follow their cells through inserted and deleted rows and columns and through a sort, formulas in them are rewritten like stored ones, writes to deleted cells and operations on a removed sheet are dropped (it returns `null` when nothing is left). `context` gives the sheet names as they were before `over` (`transformContext(workbook)`). Sequenced operations are replayed, not transformed.
 - `invertOperation(op, before)` gives the last-writer-wins operation that undoes `op`, from `before`: the operation's sheet (`WorkbookSheet`) as it was just before `op` applied.
 
-**In the grid.** Every change to what `getWorkbook()` stores fires `operation` with `{ transaction, inverse? }`: user edits, pastes, fills, formats, rows and columns, sorts, widths, frozen panes, conditional formats, sheets, names and `setSheetMeta()`, by the user, undo, redo or code (`source`). `transaction.id` is `clientId:n` (`clientId` is a random UUID per element). A sort is sent as the permutation it made; a reset column width as `null`; a row/column change, a sort and their undo and redo as the structural operation followed by whatever replaying it would not give the same way (the cells, formulas and widths an undone deletion brings back), so a grid or `applyOperations()` that replays the log stores exactly what this grid stores. `inverse` (for a transaction of last-writer-wins operations only) writes back what it overwrote. Not emitted: loads (`setData()`, `setSheetData()`, `setSheetsData()`, `replaceSheetData()`, `loadWorkbook()`), protection, filters (each viewer's own), the selection and view, property assignments (`rows`, `frozenRows`, …), read-only and unlocked flags, the content of local sheets (their add, rename, move, removal and meta are sent), and `applyRemote()` itself.
+**In the grid.** Every change to what `getWorkbook()` stores fires `operation` with `{ transaction, inverse? }`: user edits, pastes, fills, formats, rows and columns, sorts, sizes, hidden lines, frozen panes, conditional formats, tables and the other objects, sheets, names and `setSheetMeta()`, by the user, undo, redo or code (`source`). `transaction.id` is `clientId:n` (`clientId` is a random UUID per element). A sort is sent as the permutation it made; a reset column width as `null`; a row/column change, a sort and their undo and redo as the structural operation followed by whatever replaying it would not give the same way (the cells, formulas and widths an undone deletion brings back), so a grid or `applyOperations()` that replays the log stores exactly what this grid stores. `inverse` (for a transaction of last-writer-wins operations only) writes back what it overwrote. Not emitted: loads (`setData()`, `setSheetData()`, `setSheetsData()`, `replaceSheetData()`, `loadWorkbook()`), protection, filters (each viewer's own), the selection and view, property assignments (`rows`, `frozenRows`, …), read-only and unlocked flags, the content of local sheets (their add, rename, move, removal and meta are sent), and `applyRemote()` itself.
 
 ```js
 // The wire: a server orders transactions and relays them to the other clients
@@ -1599,11 +1917,11 @@ import type {
   SelectionInfo,         // { range, activeCell }: what getSelection() returns
   HistoryChangeDetail,   // { canUndo, canRedo }
   ToolbarItem,           // 'undo' | 'bold' | 'filter' | ...: a control of <y11n-toolbar>
-  ToolbarGroup,          // 'history' | 'clipboard' | 'font' | 'alignment' | 'number' | 'styles' | 'cells' | 'data' | 'view'
+  ToolbarGroup,          // 'history' | 'clipboard' | 'font' | 'alignment' | 'number' | 'styles' | 'cells' | 'data' | 'objects' | 'view'
   ToolbarItemSpec,       // ToolbarItem | ToolbarGroup | '|'
   FormatActionDetail,    // { action, value? }
   ConditionalFormatActionDetail, // { action }
-  ToolbarActionDetail,   // { action: ToolbarAction }
+  ToolbarActionDetail,   // { action: ToolbarAction, tab? }
   DataChangeDetail,
   BeforeChangeDetail,    // { changes: ProposedChange[], operation }
   CellEditStartDetail,   // { cellId, value }
@@ -1613,11 +1931,36 @@ import type {
   SortKey,               // { col, direction? }
   SortOptions,           // { hasHeader? }
   SortDirection,         // 'ascending' | 'descending'
-  ColumnResizeDetail,    // { columns: [{ col, width }], source }
+  ColumnResizeDetail,    // { columns: [{ col, width }], defaultWidth?, source }
+  RowResizeDetail,       // { rows: [{ row, height | null }], defaultHeight?, source }
+  VisibilityChangeDetail, // { axis, hidden: [[from, to]], source }
+  CellFormat,            // see Cell formats
+  NumberFormatOptions,   // { type, decimals?, currencySymbol?, thousandsSep?, datePattern?, code? }
+  CellBorders,           // { top?, right?, bottom?, left? }: BorderEdge each
+  BorderEdge,            // { style: BorderStyle, color? }
+  BorderPreset,          // 'none' | 'all' | 'outline' | 'inside' | 'insideHorizontal' | 'insideVertical' | BorderSide
+  CellFormatChange,      // a CellFormat whose borders may be null: setCellFormat(), setRangeFormat()
+  FormatChangeDetail,    // { cellIds, format, borders?, unlocked?, source }
+  FormatTab,             // 'number' | 'alignment' | 'font' | 'border' | 'fill' | 'protection'
+  OverflowNumbers,       // 'fit' | 'clip'
+  ShortcutId,            // 'formatCells' | 'hideRows' | 'unhideRows' | 'comments'
+  LineCommand,           // 'rowHeight' | 'columnWidth' | 'hideRows' | ...: isCommandAllowed()
   FreezeChangeDetail,    // { rows, cols, source }
   FilterColumn,          // { col, values }
-  FilterInfo,            // { range, columns, hiddenRows }
-  FilterChangeDetail,    // { range | null, columns, hiddenRows, source }
+  FilterInfo,            // { range, columns, hiddenRows, table? }
+  FilterTarget,          // { table?: name | id | null }: which of several filters
+  FilterChangeDetail,    // { range | null, columns, hiddenRows, table?, source }
+  SheetValidation,       // { id, ranges, type, operator?, formula1?, formula2?, values?, ignoreBlank?, dropdown?, prompt?, error? }
+  ValidationInput,       // the same with an optional id: addValidation()
+  InvalidCell,           // { cell, rule: id, message }: getInvalidCells(). In y11n-spreadsheet/engine: { sheet, cell, rule }, of HeadlessWorkbook.validate()
+  BeforeValidationChangeDetail, // { action, sheet, ranges, validation? }
+  SheetComment,          // { id, cell, author: { id?, name }, text, at, edited?, parent?, resolved? }
+  CommentThread,         // what commentThreads(comments) gives
+  BeforeCommentChangeDetail, // { action, sheet, comments, text? }
+  GoalSeekOptions,       // { cell, value, changing, apply?, maxSteps?, tolerance? }
+  SheetScenario,         // { id, name, comment?, cells: [{ cell, value }] }
+  BeforeScenarioChangeDetail, // { action, sheet, id?, name }
+  ObjectsChangeDetail,   // { list, sheet, source }: table-change, validation-change, comment-change, ...
   ConditionalFormatRule,        // { id, range, condition, format?, stopIfTrue?, label? }
   ConditionalFormatRuleInput,   // the same, with an optional id
   ConditionalFormatCondition,   // { type: 'cellValue' | 'text' | ... | 'iconSet', ... }
@@ -1631,11 +1974,11 @@ import type {
   AddSheetOptions,       // { data?, rows?, cols?, index?, activate?, id?, local?, meta? }
   SheetSizeOptions,      // { rows?, cols? }: replaceSheetData() and HeadlessWorkbook.setSheetCells()
   SheetInfo,             // { id, name, local? }
-  Workbook,              // { format: 'y11n-workbook', version: 1, sheets, names?, protection?, meta? }
-  WorkbookSheet,         // { id, name, rows, cols, cells, local?, frozenRows?, frozenCols?, colWidths?, filter?, conditionalFormats?, protection?, meta? }
+  Workbook,              // { format: 'y11n-workbook', version: 1 | 2 | 3, sheets, names?, protection?, calcLocale?, meta? }
+  WorkbookSheet,         // { id, name, rows, cols, cells, local?, frozenRows?, frozenCols?, colWidths?, filter?, conditionalFormats?, protection?, meta?, ... }: see Saving and loading workbooks
   WorkbookCell,          // { rawValue, format?, readOnly?, unlocked? }
   WorkbookName,          // { name, refersTo, sheet: sheet id | null }
-  WorkbookLimits,        // { sheets, rows, cols, cellsPerSheet, cells, rawValueLength, formulaLength, names, conditionalFormatsPerSheet, metaBytes }
+  WorkbookLimits,        // { sheets, rows, cols, cellsPerSheet, cells, rawValueLength, formulaLength, names, conditionalFormatsPerSheet, objectsPerSheet, metaBytes }
   WorkbookProblem,       // { path, message }: one entry of WorkbookError.problems
   WorkbookLoadDetail,    // { sheets: SheetInfo[], activeSheet }
   ResolvedName,          // { sheetId, sheet, start, end }: resolveName()
@@ -1644,10 +1987,10 @@ import type {
   LoadWorkbookOptions,   // { sheetCells?, preserveView?, preserveHistory?, limits? }
   GetWorkbookOptions,    // { omitCells? }
   CellValue,             // number | string | boolean | null | CellArray | { error }: FormulaEngine.cellValue()
-  RenderedCell,          // { key, ref, raw, value, type, display, error?, spilledFrom?, spill? }
-  RenderedSheet,         // { id, name, rows, cols, cells: RenderedCell[] }
+  RenderedCell,          // { key, ref, raw, value, type, display, error?, spilledFrom?, spill?, borders? }
+  RenderedSheet,         // { id, name, rows, cols, cells: RenderedCell[], rowHeights?, colWidths?, hiddenRows?, hiddenCols?, ... }
   HeadlessLoadOptions,   // { functions?, now?, sheetCells?, limits?, deadline? }
-  FormulaEngineOptions,  // { now?, calcLocale?, deadline? }
+  FormulaEngineOptions,  // { now?, calcLocale?, deadline?, filteredRows?, hiddenRows? }
   EvalTimeoutError,      // thrown when evaluation passes `deadline`
   LiteralValue,          // string | number | boolean | Date | null | undefined
   SheetChangeDetail,     // { sheet, previous, source }
@@ -1658,7 +2001,7 @@ import type {
   ApplyRemoteOptions,    // { author?, onSkip? }: applyRemote()
   Collaborator,          // { id, name, color?, sheet, activeCell, range?, editing? }: collaborators
   PresenceChangeDetail,  // { sheet, activeCell, range, editing }: the presence-change event
-  SheetProtection,       // { allowFilter? }: setSheetProtection()
+  SheetProtection,       // { allowFilter?, allowComments? }: setSheetProtection()
   ProtectionChangeDetail, // { kind: 'sheet' | 'cells' | 'structure', sheet, protection, structureProtected, range?, unlocked? }
   ListConversionDetail,  // { cellIds, toList, source }
   ListItem,              // string | number | boolean
@@ -1696,6 +2039,22 @@ adjustFormulaForStructureChange('=SUM(Data!A1:A3)+A2', { axis: 'row', kind: 'ins
 // '=SUM(Data!A1:A4)+A2'
 ```
 
+Helpers for number format codes and borders:
+
+```ts
+import { formatNumber, formatCodeProblem, formatCodeOf, optionsForCode, numberFormatKind, borderPreset, mergeFormat } from 'y11n-spreadsheet';
+
+formatNumber(-1234.5, { type: 'custom', code: '#,##0.00;(#,##0.00)' }) // '(1,234.50)'
+formatCodeProblem('0.00"x')               // { reason: 'quote', position: 4 }; null for a code that can be read
+formatCodeOf({ type: 'percent', decimals: 1 }) // '0.0%': the code of any number format
+optionsForCode('0.00%')                   // { type: 'percent', decimals: 2 }: the simplest format that says the same
+numberFormatKind({ type: 'custom', code: 'd mmm' }) // 'date'
+borderPreset(range, 'outline', { style: 'thin' }) // Map of cell key → { top?, right?, bottom?, left? }, the cells around the range included
+mergeFormat({ bold: true }, { borders: { top: { style: 'thin' } } }) // a format with a change made to it
+```
+
+`parseFormatCode()`, `renderNumber()` and `renderText()` give the text together with the color and whether a minus sign is missing from it, and `builtinFormatCode(id)` / `builtinFormatId(code)` the formats Excel files refer to by number.
+
 Helpers for lists, sheet names and formula text:
 
 ```ts
@@ -1724,7 +2083,7 @@ mapFormulaReferences('=Data!A1+B2', (ref, text) => text.sheet + '$' + formatRefe
 
 ## Exports
 
-The package has four entries. `y11n-spreadsheet` registers the custom elements and exports everything. `y11n-spreadsheet/standalone` is the same as one file with Lit bundled into it, for a page that loads the grid lazily from a bundle with its own copy of Lit (a shared `lit` import there would make the bundler import the page's entry chunk a second time); it imports nothing, so it is about 320 KB gzipped. `y11n-spreadsheet/engine` exports only what works without a browser (no custom elements, no Lit, no DOM): the formula engine, `HeadlessWorkbook` and `renderWorkbook`, `parseWorkbook`, `migrateWorkbook`, `WorkbookError`, `DEFAULT_WORKBOOK_LIMITS`, `literalCell`, `displayText`, `plainNumber`, the [operations](#collaboration-operations) functions, the types and every helper below except `SelectionManager`, `ClipboardManager` and `findDataEdge`. See [Using the engine on a server](#using-the-engine-on-a-server). `y11n-spreadsheet/chart` is `<y11n-chart>` alone (see [Charts](#charts)). The main entry loads the dialogs for tables, pivot tables and charts, and the drawing of charts, when they are first used.
+The package has five entries. `y11n-spreadsheet` registers the custom elements and exports everything. `y11n-spreadsheet/standalone` is the same as one file with Lit bundled into it, for a page that loads the grid lazily from a bundle with its own copy of Lit (a shared `lit` import there would make the bundler import the page's entry chunk a second time); it imports nothing, so it is about 430 KB gzipped. `y11n-spreadsheet/engine` exports only what works without a browser (no custom elements, no Lit, no DOM): the formula engine, `HeadlessWorkbook` and `renderWorkbook`, `parseWorkbook`, `migrateWorkbook`, `WorkbookError`, `DEFAULT_WORKBOOK_LIMITS`, `literalCell`, `displayText`, `plainNumber`, the [operations](#collaboration-operations) functions, the types and every helper below except `SelectionManager`, `ClipboardManager` and `findDataEdge`. See [Using the engine on a server](#using-the-engine-on-a-server). `y11n-spreadsheet/chart` is `<y11n-chart>` alone (see [Charts](#charts)). `y11n-spreadsheet/xlsx` reads and writes Excel files (see [Excel files](#excel-files)) and also works without a browser. The main entry loads the dialogs, the comment card and the drawing of charts when they are first used.
 
 The package also exports internal modules if you need them standalone:
 
@@ -1782,6 +2141,25 @@ engine.replaceSheets([{ name: 'A', data, rows: 100, cols: 26 }], [{ name: 'tax',
 
 The Name Box is part of `<y11n-formula-bar>`: set `selectionLabel` to show a name instead of `cellRef`, and `names` for its suggestions. It fires `name-box-commit` (`NameBoxCommitDetail`: `{ value }`) on Enter and `name-box-cancel` on Escape; `resetNameBox()` shows the selection again and `focusNameBox()` focuses the box. In the formula bar's shadow root the Name Box is `input.name-box` and the formula input is `input.formula-input`.
 
+## Known limits
+
+What was not checked for this release:
+
+- Excel files were not opened in Excel. The files the converter writes were read by openpyxl, and opened, computed and saved again by LibreOffice, whose file was read back. What Excel makes of them is untested, and so is reading files with everything a real Excel puts into them. The same goes for pasting between the grid and Excel, which follows the HTML Excel is known to write.
+- Number format codes follow Microsoft's description and what is known of Excel's behavior; the expected results of the tests were not computed by Excel.
+- No screen reader was run. The accessibility tree, names, announcements and axe's rules are tested in Chromium; NVDA, JAWS and VoiceOver were not tried with what is new.
+- The end-to-end tests run in Chromium only. Firefox and Safari were not tried.
+
+What works differently from Excel, or isn't there:
+
+- Validation also checks pastes and fills. Rows fit their content on each reader's device, so heights can differ a little between readers.
+- A cell has one thread of comments, and comments are plain text, without mentions.
+- Rows and columns can't be grouped, sheets can't be hidden, and there are no images, links, rich text within a cell, or print layout.
+- Goal seek changes one cell; there is no Solver and no iterative calculation.
+- Pivot tables, slicers and other parts of an Excel file that are not carried over are listed under [Excel files](#excel-files).
+
+<!-- 2.4: merged cells, slicers, line breaks in cells: their limits go into the list above -->
+
 ---
 
 ## Contributing
@@ -1815,7 +2193,11 @@ To add an example, write `stories/examples/<name>.ts`: a default-exported functi
 
 ### Testing
 
-Automated tests cannot run a screen reader. Before a release that touches them, check by hand with NVDA and JAWS (Windows) and VoiceOver (macOS): entering and leaving a table and a pivot table; a table growing while you type below it; reading a chart in browse mode, moving through its points (each should be read once, with its position) and leaving with Escape; and the four insert dialogs.
+Automated tests cannot run a screen reader. Before a release that touches them, check by hand with NVDA and JAWS (Windows) and VoiceOver (macOS): entering and leaving a table and a pivot table; a table growing while you type below it; reading a chart in browse mode, moving through its points (each should be read once, with its position) and leaving with Escape; the insert dialogs; the Format cells dialog and its tabs; the cell menu with entries that are disabled and say why; moving over hidden rows; a cell with a validation rule, its input message and a refused value; the comment card, a reply and a co-editor's comment arriving; and goal seek while it searches. None of this was done for 2.4 (see [Known limits](#known-limits)).
+
+Check by hand in Excel too, since it can't run here: a workbook with every feature written with `writeXlsx()`, opened and saved there, and read back.
+
+<!-- 2.4: merged cells, slicers, line breaks in cells: what to check by hand -->
 
 ```bash
 npm test                 # Unit tests (Vitest)
@@ -1824,60 +2206,39 @@ npm run test:e2e         # E2E tests headless (Playwright)
 npm run test:e2e:headed  # E2E tests in visible browser
 npm run test:e2e:ui      # E2E tests with Playwright UI
 npm run typecheck        # TypeScript type checking
+npm run check:xlsx-interop # after a build: opens files of the converter in LibreOffice and openpyxl (needs both; not part of CI)
 ```
 
 ### Project structure
 
 ```
 src/
-  index.ts                          # Barrel exports: engine.ts plus the components
-  engine.ts                         # The DOM-free entry, y11n-spreadsheet/engine
+  index.ts                          # y11n-spreadsheet: engine.ts plus the components
+  engine.ts                         # y11n-spreadsheet/engine: what works without a DOM
+  xlsx.ts                           # y11n-spreadsheet/xlsx: readXlsx(), writeXlsx()
+  chart.ts                          # y11n-spreadsheet/chart: <y11n-chart> alone
   types.ts                          # Types & coordinate utilities
-  y11n-spreadsheet.ts               # Main component
-  components/
-    y11n-formula-bar.ts             # Formula bar sub-component (Name Box, raw / formatted input)
-    y11n-toolbar.ts                 # Toolbar: configurable items, wires itself to a grid (target / for)
-    y11n-conditional-format-dialog.ts # Rule manager dialog
-    conditional-icons.ts            # Icon-set icons (SVG)
-    y11n-sheet-tabs.ts              # Sheet tab bar (switch, add, rename, delete, reorder)
-    y11n-chart.ts                   # <y11n-chart>: a chart, its description and its table; works without a grid
-    y11n-{table,pivot,chart,sparkline}-dialog.ts # Dialogs, loaded when first opened; hold no workbook state
-    y11n-menu.ts                    # Menu of commands (Insert menu, menu of a table's cell)
-    modal.ts                        # What the dialogs share: focus trap, Escape, form styles
-    y11n-name-manager.ts            # Name manager dialog; holds no names, fires name-save/name-remove/name-go/name-close
+  y11n-spreadsheet.ts               # Main component: state, history, wiring
+  grid/                             # What the component is made of
+    axis-layout.ts, window.ts       # Sizes and hidden lines of an axis; scrolling and what is in view
+    styles.ts, cell-look.ts, cell-text.ts, cell-borders.ts # How cells look
+    parts/                          # Popups and panels inside the grid: find bar, filter menu, pickers, managers
+    objects-host.ts                 # What an extension may ask of the grid, and the grid of it
+    extensions/                     # Tables, pivots, charts, formats, sizes, validation, comments, what-if in the grid
   objects/                          # What every kind of sheet object needs: storage, order, commands
-  tables/  pivot/  charts/          # The three features without a DOM; none imports another
+  tables/ pivot/ charts/ validation/ comments/ whatif/ lines/ # Features without a DOM; none imports another
+  merges/ slicers/                  # The same for merged cells and slicers
   sheet-objects.ts                  # The list of object kinds
-  grid/extensions/                  # What each feature adds to the grid, through ObjectsHost
-  directives/
-    inline-style.ts                 # inlineStyle: styleMap that never writes a style attribute (strict CSP)
-  controllers/
-    selection-manager.ts            # Selection state (Lit ReactiveController)
-    clipboard-manager.ts            # Clipboard operations (TSV + HTML formats)
-  engine/
-    formula-engine.ts               # Formula evaluator: arrays and spilling, sheets, names, dependency tracking
-    parser.ts                       # Formula tokenizer and parser (text to syntax tree)
-    values.ts                       # Value types (RangeValue, RefValue, LambdaValue) and coercions
-    functions.ts                    # Built-in functions
-    display.ts                      # What a cell shows: number formats applied, for the grid and headless alike
-    workbook.ts                     # The workbook JSON format: types, parseWorkbook, migrateWorkbook
-    headless.ts                     # HeadlessWorkbook / renderWorkbook: a workbook computed without a grid
-  collab/
-    operations.ts                   # Operations and transactions: types, parseOperations, transformOperation, invertOperation
-    apply.ts                        # applyOperations: transactions replayed on a workbook's JSON
-    cell-grid.ts                    # A sheet's cells while applyOperations changes them (copy on write)
-  utils/
-    cells.ts                        # Copying cells, stored versus computed (storedCell, cloneCell)
-    literal.ts                      # literalCell: values written so they read back exactly
-    delimited.ts                    # CSV/TSV parsing and serialization
-    references.ts                   # Formula reference rewriting for row/column insert/delete, sheet renames
-    structure.ts                    # Frozen panes, column widths and the filter after row/column insert/delete
-    list.ts                         # Lists in cells: conversion between items, list text and the stored formula
-    sheet-names.ts                  # Sheet name rules
-    conditional-format.ts           # Conditional-format rule validation and evaluation
-    input-parse.ts                  # Recognises typed percentages, currency, dates and times
-    series.ts                       # Fill-handle series (numbers, dates, day/month names, numbered text)
-  __tests__/                        # Unit tests colocated with source
+  formats/                          # Number format codes, borders, contrast, formats in words
+  engine/                           # Parser, functions, formula engine, workbook format, HeadlessWorkbook
+  xlsx/                             # The Excel converter: zip, XML, and read/ and write/, loaded separately
+  collab/                           # Operations, applying and transforming them, CollabSession
+  components/                       # Toolbar, formula bar, sheet tabs, menu, chart and dialogs (loaded when opened)
+  controllers/                      # Selection, clipboard, row fitting, drag to resize, what floats over the grid
+  directives/inline-style.ts        # styleMap that never writes a style attribute (strict CSP)
+  locale/  i18n/                    # Locales; the grid's text, one file per part in English and Turkish
+  utils/                            # References, sorting, series, typed input, delimited text, ...
+  **/__tests__/                     # Unit tests beside the source
 e2e/                                # Playwright E2E tests (e2e/csp/: the page csp.spec.ts serves under a strict CSP)
 stories/
   guides/                           # Getting Started pages (MDX)
@@ -1893,7 +2254,7 @@ stories/
 npm run build  # Outputs ES module to dist/
 ```
 
-The build externalizes `lit` as a peer dependency and produces `dist/index.js`, `dist/engine.js` and `dist/chart.js` (code they share is in `dist/chunks/`) with TypeScript declarations, then `dist/standalone.js` in a separate single-entry build with Lit bundled (`vite.standalone.config.ts`, which refuses a chunk that imports anything; `node scripts/check-standalone-dist.mjs` checks the result). `node scripts/check-engine-dist.mjs` then loads `y11n-spreadsheet/engine` from `dist/` in plain Node and fails if it reaches Lit or defines elements; `npm run typecheck` also compiles `src/engine.ts` without the DOM library (`tsconfig.engine.json`).
+The build externalizes `lit` as a peer dependency and produces `dist/index.js`, `dist/engine.js`, `dist/chart.js` and `dist/xlsx.js` (code they share is in `dist/chunks/`) with TypeScript declarations, then `dist/standalone.js` in a separate single-entry build with Lit bundled (`vite.standalone.config.ts`, which refuses a chunk that imports anything; `node scripts/check-standalone-dist.mjs` checks the result). `node scripts/check-engine-dist.mjs` then loads `y11n-spreadsheet/engine` from `dist/` in plain Node and fails if it reaches Lit or defines elements; `npm run typecheck` also compiles `src/engine.ts` without the DOM library (`tsconfig.engine.json`), and `src/xlsx.ts` likewise (`tsconfig.xlsx.json`). `node scripts/check-xlsx-dist.mjs` checks that the converter runs in plain Node and stays within its size.
 
 ## License
 
