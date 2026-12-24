@@ -209,6 +209,25 @@ describe('an edit open while an own change is confirmed', () => {
     converged(w, INITIAL);
   });
 
+  it('has its references moved while it is only half a formula', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const [a, b] = w.clients;
+    await startTyping(a.grid, 6, 3, '=B3&Other!A1&"');
+    editor(a.grid).setSelectionRange(3, 3);
+    b.grid.insertRows(1);
+    b.grid.renameSheet('Other', 'Prices');
+    await w.settle();
+    await settled(a.grid);
+    expect(inner(a.grid)._editValue).toBe('=B4&Prices!A1&"');
+    expect(editor(a.grid).selectionStart).toBe(3);
+    editor(a.grid).value += 'x"';
+    editor(a.grid).dispatchEvent(new Event('input', { bubbles: true }));
+    await press(a.grid, 'Enter');
+    await w.settle();
+    expect(raw(w, 1, '7:3')).toBe('=B4&Prices!A1&"x"');
+    converged(w, INITIAL);
+  });
+
   it('keeps what is typed in the formula bar, for the cell it was typed for', async () => {
     const w = await world(INITIAL, ['Ana', 'Bo']);
     const [a, b] = w.clients;

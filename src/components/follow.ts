@@ -2,11 +2,13 @@
 import type { SelectionRange } from '../types.js';
 
 /**
- * What a text in a field is: `cells` a reference or a list of them, `value` a
- * number, date or text that can also be a reference or start with `=`,
- * `formula` a formula with or without its `=`, `sheet` the name of a sheet.
+ * What a text in a field is, by how the dialog reads it when it is saved:
+ * `cells` a reference or a list of them, `formula` a formula, both also
+ * without a `=`; `text` text or a number unless it starts with `=` (`Q4` is
+ * no cell there); `sheet` the name of a sheet. Names, titles, comments and
+ * choices are none of these: they are never passed.
  */
-export type TextKind = 'cells' | 'value' | 'formula' | 'sheet';
+export type TextKind = 'cells' | 'formula' | 'text' | 'sheet';
 
 /**
  * A text with its references where their cells are now.

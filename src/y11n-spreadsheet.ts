@@ -157,6 +157,7 @@ import {
   type Operation,
   type RemoveNameOperation,
   type RenameNameOperation,
+  type RenameSheetOperation,
   type SetCellsOperation,
   type SetNameOperation,
   type Transaction,
@@ -2856,8 +2857,8 @@ export class Y11nSpreadsheet extends LitElement {
     return { sheet, key: this._editingCellKey, text: this._editValue, marks: [this._refInsertStart, this._refInsertEnd, selectionStart, selectionEnd] };
   }
 
-  /** What is being typed follows a row or column change or a sort that comes from outside. */
-  private _moveOpenText(over: StructureOperation | SortOperation): void {
+  /** What is being typed follows a row or column change, a sort or a sheet's new name that comes from outside. */
+  private _moveOpenText(over: StructureOperation | SortOperation | RenameSheetOperation): void {
     const served = this._served;
     if (!served?.typing) return;
     const { key } = served.typing;
@@ -4318,7 +4319,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (oldName === newName) return;
     this.flush();
     this._syncPendingData();
-    // One that comes from outside leaves an open edit alone (its text is not rewritten)
+    // One that comes from outside ends no edit
     if (this._isEditing && !this._served) {
       this._exitRefMode();
       this._commitEdit();
@@ -4326,6 +4327,7 @@ export class Y11nSpreadsheet extends LitElement {
     const namesBefore = JSON.stringify(this.getNames());
     // Rewrites the formulas of every sheet, and the defined names
     this._formulaEngine.renameSheet(oldName, newName);
+    this._moveOpenText({ type: 'renameSheet', sheet: state.uid, name: newName });
     state.name = newName;
 
     this._rewriteStoredFormulas((formula) => renameSheetInFormula(formula, oldName, newName));

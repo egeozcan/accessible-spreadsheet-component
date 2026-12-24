@@ -6,7 +6,8 @@ import type { ValidationStrings } from '../i18n/ns/validation.js';
 import type { SheetValidationOperator, SheetValidationType } from '../types.js';
 import { parseA1Range } from '../utils/conditional-format.js';
 import { VALIDATION_OPERATORS, VALIDATION_TYPES, hasLimits, takesTwo } from '../validation/rule.js';
-import type { MoveText } from './follow.js';
+import { readLimit, readerLocale } from '../validation/words.js';
+import type { MoveText, TextKind } from './follow.js';
 import { ModalDialog } from './modal.js';
 
 type ErrorStyle = 'stop' | 'warning' | 'information';
@@ -137,8 +138,11 @@ export class Y11nValidationDialog extends ModalDialog {
   protected _follow(move: MoveText): void {
     const { type, source, formula1, formula2 } = this._draft;
     const of = { at: parseA1Range(this.cells) };
-    const kind = type === 'custom' ? 'formula' : type === 'list' && source === 'cells' ? 'cells' : 'value';
-    this._set({ formula1: move(formula1, kind, of), formula2: move(formula2, kind, of) });
+    const locale = readerLocale(this.l10n);
+    // A limit is a number, a date or a time (`10:3` is on its way to one), or else names cells, also without a `=`
+    const limit = (text: string): TextKind => (/^\s*\d/.test(text) || readLimit(text, locale) !== null ? 'text' : 'cells');
+    const kind = (text: string): TextKind => (type === 'custom' ? 'formula' : type === 'list' && source === 'cells' ? 'cells' : limit(text));
+    this._set({ formula1: move(formula1, kind(formula1), of), formula2: move(formula2, kind(formula2), of) });
     // The grid says so too, but not before the next change when several come at once
     this.cells = move(this.cells, 'cells');
   }

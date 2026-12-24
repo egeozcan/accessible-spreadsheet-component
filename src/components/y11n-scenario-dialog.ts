@@ -221,7 +221,7 @@ export class Y11nScenarioDialog extends ModalDialog {
     if (this.view.kind !== 'edit') return;
     const { cells, values } = this._draft;
     // What was typed goes with the cell it is for
-    const kept = Object.entries(values).map(([ref, text]) => [move(ref, 'cells'), text.startsWith('=') ? move(text, 'formula') : text]);
+    const kept = Object.entries(values).map(([ref, text]) => [move(ref, 'cells'), move(text, 'text')]);
     this._set({ cells: move(cells, 'cells'), values: Object.fromEntries(kept) });
     this._readFields();
   }
