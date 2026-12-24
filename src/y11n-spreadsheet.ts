@@ -235,6 +235,7 @@ import {
 import { type HostDialog, type HostViewport, type MenuEntry, type ObjectsHost, type Step, type UserEdit, combineExtensions } from './grid/objects-host.js';
 import type { SheetView } from './objects/command.js';
 import type { PivotModel } from './pivot/model.js';
+import { FloatingLayer, floatingStyles } from './controllers/floating-layer.js';
 import { ChartsExtension, chartStyles } from './grid/extensions/charts.js';
 import { PivotsExtension, type PivotInfo, pivotStyles } from './grid/extensions/pivots.js';
 import { TablesExtension, tableStyles } from './grid/extensions/tables.js';
@@ -4160,10 +4161,11 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** The features on the grid. Each reaches it only through `ObjectsHost`. */
+  private readonly _floating = new FloatingLayer(this._createHost(), () => this.renderRoot, () => this._l10n.t(this._l10n.strings.charts.noCharts));
   private readonly _tables = new TablesExtension(this._createHost());
   private readonly _pivots = new PivotsExtension(this._createHost());
-  private readonly _charts = new ChartsExtension(this._createHost(), () => this.renderRoot);
-  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts]);
+  private readonly _charts = new ChartsExtension(this._createHost(), this._floating);
+  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts, this._floating]);
 
   /** The active cell and the one before it, for what is said on entering and leaving a table */
   private _spoken: { at: string; cell: CellCoord; from: CellCoord | null } = { at: '', cell: { row: 0, col: 0 }, from: null };
@@ -10905,7 +10907,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Render ─────────────────────────────────────────
 
-  static styles = [conditionalIconStyles, gridStyles, tableStyles, pivotStyles, chartStyles];
+  static styles = [conditionalIconStyles, gridStyles, tableStyles, pivotStyles, floatingStyles, chartStyles];
 
   protected render() {
     // Conditional formats evaluate formulas for the cells about to be drawn: within the budget
