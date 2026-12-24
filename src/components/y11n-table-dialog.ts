@@ -15,7 +15,7 @@ export interface TableDialogSaveDetail {
   range: SelectionRange;
   /** For a new table: its first row holds the column names */
   hasHeaders: boolean;
-  /** The sheet's filter is on this table */
+  /** The table has a filter */
   filter: boolean;
   totalsRow: boolean;
   /** Totals that were changed, by column */
@@ -38,10 +38,10 @@ export class Y11nTableDialog extends ModalDialog {
   /** The table to change; null to create one */
   @property({ attribute: false }) table: SheetTable | null = null;
   /** What a new table starts with */
-  @property({ attribute: false }) suggestion: { name: string; range: SelectionRange; filter: boolean } | null = null;
+  @property({ attribute: false }) suggestion: { name: string; range: SelectionRange } | null = null;
   /** The table's columns and their totals */
   @property({ attribute: false }) columns: Array<{ column: string; total: TableTotal | 'custom' }> = [];
-  /** Whether the sheet's filter is on this table */
+  /** Whether the table has a filter */
   @property({ type: Boolean }) filtered = false;
 
   @state() private _name = '';
@@ -81,7 +81,7 @@ export class Y11nTableDialog extends ModalDialog {
     this._name = table?.name ?? suggestion?.name ?? '';
     const range = table?.range ?? suggestion?.range;
     this._range = range ? rangeToA1(range) : '';
-    this._filter = table ? this.filtered : (suggestion?.filter ?? false);
+    this._filter = table ? this.filtered : suggestion !== null;
     this._totalsRow = table?.totalsRow ?? false;
     this._style = { ...(table?.style ?? DEFAULT_TABLE_STYLE) };
   }

@@ -17,6 +17,8 @@ export interface SheetFilter {
   table: string | null;
   range: SelectionRange;
   columns: FilterColumn[];
+  /** The rows it hides, where they are kept (in the grid): they move with their rows */
+  hidden?: ReadonlySet<number>;
 }
 
 type FilteredSheet = Pick<WorkbookSheet, 'filter' | 'tableFilters' | 'tables'>;
@@ -49,11 +51,20 @@ export function storeSheetFilters(sheet: FilteredSheet, filters: readonly SheetF
   else delete sheet.tableFilters;
 }
 
-/** A filter whose table is no more is one on a plain range, when there is no other; else it goes with the table. */
+/**
+ * A filter whose table is no more is one on a plain range, when there is no
+ * other; else it goes with the table. One on exactly the header and data of
+ * a table without a filter becomes the table's, as when it is stored.
+ */
 function settled(filters: SheetFilter[], tables: readonly SheetTable[]): SheetFilter[] {
   const out: SheetFilter[] = [];
-  let free = filters.some((f) => f.table === null);
-  for (const filter of filters) {
+  const own = filters.map((filter) => {
+    if (filter.table !== null) return filter;
+    const table = tables.find((t) => sameRange(headerAndData(t), filter.range));
+    return table && !filters.some((f) => f.table === table.id) ? { ...filter, table: table.id } : filter;
+  });
+  let free = own.some((f) => f.table === null);
+  for (const filter of own) {
     if (filter.table === null || findObject(tables, filter.table)) out.push(filter);
     else if (!free) {
       free = true;
@@ -86,7 +97,7 @@ export function filtersAfterStructureChange(
 ): SheetFilter[] {
   const moved = filters.flatMap((filter): SheetFilter[] => {
     const next = filterAfterStructureChange(
-      { range: filter.range, criteria: new Map(filter.columns.map((c) => [c.col, c.values])), hidden: new Set<number>() },
+      { range: filter.range, criteria: new Map(filter.columns.map((c) => [c.col, c.values])), hidden: filter.hidden ?? new Set<number>() },
       change
     );
     if (!next) return [];
@@ -95,6 +106,7 @@ export function filtersAfterStructureChange(
         table: filter.table,
         range: filterOnTable(filter.range, before, after) ?? next.range,
         columns: [...next.criteria].sort((a, b) => a[0] - b[0]).map(([col, values]) => ({ col, values })),
+        ...(filter.hidden ? { hidden: next.hidden } : {}),
       },
     ];
   });

@@ -344,8 +344,7 @@ export class TablesExtension implements GridExtension {
   }
 
   private _isFiltered(table: SheetTable): boolean {
-    const filter = this._sheet.filter();
-    return filter !== null && sameRange(filter, headerAndData(table));
+    return this._sheet.isFiltered(table.id);
   }
 
   private _find(id: string): { sheet: SheetView; table: SheetTable } | null {
@@ -499,10 +498,7 @@ export class TablesExtension implements GridExtension {
   private _setFilterButtons(id: string, on: boolean): boolean {
     const table = findObject(this._sheet.objects().tables, id);
     if (!table || this._isFiltered(table) === on) return false;
-    const elsewhere = on && this._sheet.filter() !== null;
-    const set = this._host.setFilter(on ? headerAndData(table) : null);
-    if (set && elsewhere) this._host.announce(this._t('filterMoved', { name: table.name }));
-    return set;
+    return this._host.filterTable(id, on);
   }
 
   // ─── Dialog ───────────────────────────────────────────
@@ -537,7 +533,7 @@ export class TablesExtension implements GridExtension {
         return html`<y11n-table-dialog
           .l10n=${this._host.l10n}
           .table=${table ?? null}
-          .suggestion=${{ name, range, filter: sheet.filter() === null }}
+          .suggestion=${{ name, range }}
           .columns=${totals}
           .filtered=${table ? this._isFiltered(table) : false}
           .readOnly=${this._host.locked}
@@ -587,10 +583,7 @@ export class TablesExtension implements GridExtension {
         done: () => {
           // One sentence for all of it: each part would replace the one before
           const parts = [this._t('created', { name, ref: rangeToA1(cells) })];
-          if (filter) {
-            const moved = this._sheet.filter() !== null;
-            if (this._setFilterButtons(id, true) && moved) parts.push(this._t('filterMoved', { name }));
-          }
+          if (filter) this._setFilterButtons(id, true);
           if (totalsRow && this._toggleTotals(id)) parts.push(this._t('totalsOn', { name }));
           this._host.announce(parts.join('. '));
           this._host.select(sheet.id, { start: cells.start, end: cells.start });

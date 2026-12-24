@@ -436,7 +436,36 @@ export interface SortDetail {
 export interface ColumnResizeDetail {
   /** The columns whose width changes, with their new width in px */
   columns: Array<{ col: number; width: number }>;
+  /** The new width of the columns that have none of their own, when that is what changes */
+  defaultWidth?: number;
   /** What triggered the resize */
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
+}
+
+/**
+ * Detail for `row-resize` (after row heights changed, also on undo/redo) and
+ * the cancelable `before-row-resize` (before a user's resize). Rows that only
+ * became as tall as their text needs are not reported: that is each reader's own.
+ */
+export interface RowResizeDetail {
+  /** The rows whose height changes, with the height set in px, or null for one that fits its content again */
+  rows: Array<{ row: number; height: number | null }>;
+  /** The new height of the rows that have none of their own, when that is what changes */
+  defaultHeight?: number;
+  /** What triggered the resize */
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
+}
+
+/**
+ * Detail for `visibility-change` (after rows or columns were hidden or shown
+ * by hand, also on undo/redo) and the cancelable `before-visibility-change`
+ * (before the user does). Filters fire `filter-change` instead.
+ */
+export interface VisibilityChangeDetail {
+  axis: 'row' | 'col';
+  /** All rows (or columns) hidden by hand after the change, as `[from, to]` pairs, both ends included */
+  hidden: Array<[from: number, to: number]>;
+  /** What triggered the change */
   source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }
 
@@ -470,6 +499,17 @@ export interface FilterInfo {
   columns: FilterColumn[];
   /** Rows the filter hides, ascending */
   hiddenRows: number[];
+  /** Id of the table it filters; left out for a filter on a plain range */
+  table?: string;
+}
+
+/** Which filter of a sheet with several is meant (`getFilter()`, `removeFilter()`, ...). */
+export interface FilterTarget {
+  /**
+   * Name or id of a table: its filter. `null`: the one on a plain range.
+   * Left out: the filter the active cell is in, else the only one on the sheet.
+   */
+  table?: string | null;
 }
 
 /** A table as `getTables()` gives it. */
@@ -601,8 +641,10 @@ export interface FilterChangeDetail {
   range: SelectionRange | null;
   /** Columns with criteria, in column order */
   columns: FilterColumn[];
-  /** Rows the filter hides, ascending */
+  /** Rows this filter hides, ascending. Another filter of the sheet, or the user, may hide more */
   hiddenRows: number[];
+  /** Id of the table it filters; left out for a filter on a plain range */
+  table?: string;
   /** What triggered the change */
   source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }

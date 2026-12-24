@@ -1,5 +1,5 @@
 /** `WorkbookView` over the grid's sheets: what commands and extensions read. */
-import type { ConditionalFormatRule, GridData, SelectionRange } from '../types.js';
+import type { ConditionalFormatRule, GridData } from '../types.js';
 import { displayText } from '../engine/display.js';
 import type { FormulaEngine } from '../engine/formula-engine.js';
 import { foldCase } from '../engine/values.js';
@@ -18,7 +18,6 @@ export interface ViewSource {
   widths(state: SheetState): Map<number, number>;
   frozen(state: SheetState): { rows: number; cols: number };
   rules(state: SheetState): readonly ConditionalFormatRule[];
-  filterRange(state: SheetState): SelectionRange | null;
 }
 
 function sheetView(state: SheetState, source: ViewSource): SheetView {
@@ -42,15 +41,18 @@ function sheetView(state: SheetState, source: ViewSource): SheetView {
         return stored ? [{ key, cell: stored }] : [];
       }),
     columnWidth: (col) => source.widths(state).get(col) ?? null,
-    // The grid doesn't hold these yet: as a sheet without any
-    rowHeight: () => null,
-    defaultSizes: () => ({ rowHeight: null, colWidth: null }),
-    hidden: () => [],
+    rowHeight: (row) => state.rowHeights.get(row) ?? null,
+    sizedLines(axis) {
+      const [sizes, count] = axis === 'row' ? [state.rowHeights, source.rows(state)] : [source.widths(state), source.cols(state)];
+      return [...sizes.keys()].filter((line) => line < count).sort((a, b) => a - b);
+    },
+    defaultSizes: () => ({ rowHeight: state.defaultRowHeight, colWidth: state.defaultColWidth }),
+    hidden: (axis) => (axis === 'row' ? state.hiddenRows : state.hiddenCols),
     frozen: () => source.frozen(state),
     rules: () => source.rules(state),
     meta: () => state.meta,
     objects: () => state.objects,
-    filter: () => source.filterRange(state),
+    isFiltered: (table) => state.filters.some((f) => f.table === table),
   };
 }
 

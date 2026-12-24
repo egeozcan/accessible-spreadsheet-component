@@ -21,17 +21,20 @@ export interface ColumnValues {
 
 export interface FilterMenuHost extends PartHost {
   readonly readOnly: boolean;
-  readonly filter: FilterState | null;
-  columnValues(col: number): ColumnValues;
+  /** The filter of a table, or (null) the one on a plain range */
+  filterOf(table: string | null): FilterState | undefined;
+  columnValues(filter: FilterState, col: number): ColumnValues;
   /** What a cell shows */
   cellText(cell: CellCoord): string;
   /** Filter a column to the values in `keep`, or stop filtering it (null) */
-  filterColumn(col: number, keep: ReadonlySet<string> | null): void;
+  filterColumn(filter: FilterState, col: number, keep: ReadonlySet<string> | null): void;
   /** Sort the filter's range by a column */
-  sortByColumn(col: number, direction: SortDirection): void;
+  sortByColumn(filter: FilterState, col: number, direction: SortDirection): void;
 }
 
 interface MenuState extends ColumnValues {
+  /** The table whose filter it is for, or null for the one on a plain range */
+  table: string | null;
   col: number;
   /** Values that are checked */
   checked: ReadonlySet<string>;
@@ -98,15 +101,20 @@ export class FilterMenu extends Popup<MenuState, FilterMenuHost> {
     super(host, '.ls-filter-menu');
   }
 
-  /** The column it is open for, or null when it is closed. */
-  get column(): number | null {
-    return this.state?.col ?? null;
+  /** Whether it is open for a column of a filter. */
+  isOpenFor({ table }: FilterState, col: number): boolean {
+    return this.state?.table === table && this.state.col === col;
   }
 
-  async open(col: number): Promise<void> {
-    const found = this._host.columnValues(col);
-    const checked = checkedValues(found.values, this._host.filter?.criteria.get(col));
-    this._show({ ...found, col, checked, search: '', focus: 0 });
+  /** The filter it is open for, as it is now. */
+  private get _filter(): FilterState | undefined {
+    return this.state ? this._host.filterOf(this.state.table) : undefined;
+  }
+
+  async open(filter: FilterState, col: number): Promise<void> {
+    const found = this._host.columnValues(filter, col);
+    const checked = checkedValues(found.values, filter.criteria.get(col));
+    this._show({ ...found, table: filter.table, col, checked, search: '', focus: 0 });
     this._host.announce('');
     await this._focus('#filter-search');
   }
@@ -130,26 +138,27 @@ export class FilterMenu extends Popup<MenuState, FilterMenuHost> {
   /** OK: filter the column to the checked values (with a search, only the checked matches). */
   private readonly _apply = (): void => {
     const menu = this.state;
-    if (!menu || !this._host.filter) return;
+    const filter = this._filter;
+    if (!menu || !filter) return;
     const keep = this._matches(menu, menu.search).filter((v) => menu.checked.has(v));
     if (keep.length === 0) return;
     const all = !menu.search.trim() && keep.length === menu.values.length;
     this.close(true);
-    this._host.filterColumn(menu.col, all ? null : new Set(keep));
+    this._host.filterColumn(filter, menu.col, all ? null : new Set(keep));
   };
 
   private readonly _clear = (): void => {
-    const { column } = this;
-    if (column === null || !this._host.filter) return;
+    const { state, _filter: filter } = this;
+    if (!state || !filter) return;
     this.close(true);
-    this._host.filterColumn(column, null);
+    this._host.filterColumn(filter, state.col, null);
   };
 
   private _sort(direction: SortDirection): void {
-    const { column } = this;
-    if (column === null || !this._host.filter || this._host.readOnly) return;
+    const { state, _filter: filter } = this;
+    if (!state || !filter || this._host.readOnly) return;
     this.close(true);
-    this._host.sortByColumn(column, direction);
+    this._host.sortByColumn(filter, state.col, direction);
   }
 
   private readonly _handleSearch = (e: Event): void => {
@@ -159,7 +168,7 @@ export class FilterMenu extends Popup<MenuState, FilterMenuHost> {
     // As in Excel: searching checks every match; clearing the search goes back to the criteria
     const checked = search.trim()
       ? new Set(this._matches(menu, search))
-      : checkedValues(menu.values, this._host.filter?.criteria.get(menu.col));
+      : checkedValues(menu.values, this._filter?.criteria.get(menu.col));
     this._change({ search, checked, focus: 0 });
   };
 
@@ -223,8 +232,8 @@ export class FilterMenu extends Popup<MenuState, FilterMenuHost> {
   };
 
   render(): unknown {
-    const menu = this.state;
-    const { filter, t } = this._host;
+    const { state: menu, _filter: filter } = this;
+    const { t } = this._host;
     if (!menu || !filter) return nothing;
     const { col } = menu;
     const headerCell = { row: filter.range.start.row, col };

@@ -11,6 +11,8 @@ export const gridStyles = css`
     color: var(--ls-text-color, #333);
     --_cell-width: var(--ls-cell-width, 100px);
     --_cell-height: var(--ls-cell-height, 28px);
+    /* A sheet can have another default height; the headers above it keep this one */
+    --_header-height: var(--ls-cell-height, 28px);
     --_header-bg: var(--ls-header-bg, #f3f3f3);
     --_border-color: var(--ls-border-color, #e0e0e0);
     --_selection-border: var(--ls-selection-border, 2px solid #1a73e8);
@@ -137,7 +139,7 @@ export const gridStyles = css`
     display: flex;
     align-items: center;
     justify-content: center;
-    height: var(--_cell-height);
+    height: var(--_header-height);
     background: var(--_header-bg);
     border-right: 1px solid var(--_border-color);
     border-bottom: 2px solid var(--_border-color);

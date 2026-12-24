@@ -3,6 +3,7 @@ import type { CellCoord } from '../../types.js';
 import { applyOperations } from '../../collab/apply.js';
 import { sheetReader } from '../../collab/operations.js';
 import type { Workbook, WorkbookSheet } from '../../engine/workbook.js';
+import { sheetFilters } from '../../engine/sheet-filters.js';
 import { entriesIn } from '../collection.js';
 import type { Command, SheetView, WorkbookView } from '../command.js';
 
@@ -13,7 +14,8 @@ export function sheetView(sheet: WorkbookSheet): SheetView {
     rows: sheet.rows,
     cols: sheet.cols,
     cellsIn: (range) => entriesIn(Object.entries(sheet.cells), range),
-    filter: () => sheet.filter?.range ?? null,
+    sizedLines: (axis) => Object.keys((axis === 'row' ? sheet.rowHeights : sheet.colWidths) ?? {}).map(Number),
+    isFiltered: (table) => sheetFilters(sheet).some((f) => f.table === table),
   };
 }
 

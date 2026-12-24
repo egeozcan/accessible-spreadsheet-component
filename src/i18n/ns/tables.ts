@@ -52,7 +52,6 @@ export interface TablesStrings {
   restyled: Message;
   columnRenamed: Message;
   converted: Message;
-  filterMoved: Message;
   cannotAddRow: Message;
   cannotDeletePart: Message;
   notChanged: Message;
@@ -127,7 +126,6 @@ export const tablesEn: TablesStrings = {
   restyled: 'Style of {name} changed',
   columnRenamed: 'Column {previous} renamed to {name}',
   converted: '{name} is no longer a table; its cells are unchanged',
-  filterMoved: 'Filter moved to {name}; the rows it hid elsewhere are shown',
   cannotAddRow: 'A row can’t be inserted here: it would go through the table {name} beside it',
   cannotDeletePart: 'This would delete the header or all rows of the table {name}. Select the whole table, or convert it to a range first',
   notChanged: 'The table was not changed',
@@ -218,7 +216,6 @@ export const tablesTr: TablesStrings = {
   restyled: '{name} tablosunun stili değişti',
   columnRenamed: '{previous} sütununun adı {name} oldu',
   converted: '{name} artık bir tablo değil; hücreleri değişmedi',
-  filterMoved: 'Filtre {name} tablosuna taşındı; başka yerde gizlediği satırlar gösteriliyor',
   cannotAddRow: 'Buraya satır eklenemez: yandaki {name} tablosunun içinden geçer',
   cannotDeletePart: 'Bu işlem {name} tablosunun başlığını ya da bütün satırlarını siler. Tablonun tamamını seçin ya da önce aralığa dönüştürün',
   notChanged: 'Tablo değiştirilmedi',

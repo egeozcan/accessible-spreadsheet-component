@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 /**
- * Random histories of tables, formulas, rules, charts and rows and columns:
+ * Random histories of tables, formulas, rules, charts, rows and columns with
+ * their heights, hidden lines, borders and sorts:
  * undoing all of one gives the workbook it began with, redoing all of it the
  * one it ended with. `FC_SEED` and `FC_RUNS` as for the convergence test.
  */
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
-import { mount, range, type } from './object-helpers.js';
+import { go, mount, range, type } from './object-helpers.js';
 
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
 
@@ -31,6 +32,12 @@ const step = fc.oneof(
   { weight: 1, arbitrary: fc.record({ t: fc.constant('convert' as const) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('rule' as const) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('chart' as const) }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('height' as const), row, height: fc.constantFrom(40, 60, null) }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('hide' as const), axis, at: col, count: fc.integer({ min: 1, max: 3 }) }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('unhide' as const), axis, at: col }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('sizes' as const), size: fc.constantFrom(30, 44, null) }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('borders' as const), row, col }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('sort' as const), row, descending: fc.boolean() }) },
   { weight: 2, arbitrary: fc.record({ t: fc.constant('insert' as const), axis, at: col }) },
   { weight: 2, arbitrary: fc.record({ t: fc.constant('delete' as const), axis, at: col }) }
 );
@@ -44,6 +51,19 @@ async function make(el: Y11nSpreadsheet, s: Step): Promise<void> {
     case 'insert':
     case 'delete':
       return void el[`${s.t}${s.axis}`](s.at, 1);
+    case 'height':
+      return void el.setRowHeight(s.row, s.height);
+    case 'hide':
+      return void el[`hide${s.axis}`](s.at, s.count);
+    case 'unhide':
+      return void el[`unhide${s.axis}`](s.at);
+    case 'sizes':
+      return void el.setDefaultSizes({ rowHeight: s.size, colWidth: s.size && s.size * 3 });
+    case 'borders':
+      await go(el, s.row, s.col, s.row + 1, s.col + 1);
+      return void el.setSelectionBorders('outline');
+    case 'sort':
+      return void el.sort(range(s.row, 0, s.row + 4, 2), { col: 1, direction: s.descending ? 'descending' : 'ascending' });
     case 'rule':
       return void el.addConditionalFormat({ range: range(1, 1, 3, 1), condition: { type: 'formula', formula: '=B2>SUM(Sales[Amount])/3' }, format: { bold: true } });
     case 'convert':
@@ -71,6 +91,9 @@ describe('a random history', () => {
       fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 12 }), async (steps) => {
         document.body.innerHTML = '';
         const el = await mount(CELLS);
+        const book = el.getWorkbook();
+        book.sheets[0].comments = [{ id: 'c', cell: { row: 2, col: 1 }, author: { name: 'Ann' }, text: 'Hi', at: '2026-01-05T14:30:00Z' }];
+        el.loadWorkbook(book);
         const start = el.getWorkbook();
         for (const s of steps) await make(el, s);
         const end = el.getWorkbook();

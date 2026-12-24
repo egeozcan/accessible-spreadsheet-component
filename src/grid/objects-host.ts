@@ -154,8 +154,8 @@ export interface ObjectsHost {
   insertCells(axis: 'row' | 'col', index: number, count: number, done: () => void): boolean;
   /** Add a sheet after the others and show it; `done` once it is there, with its id. `name` gets a number when it is taken */
   addSheet(sheet: { name: string; rows: number; cols: number }, source: 'user' | 'programmatic', done: (id: string) => void): boolean;
-  /** Set or remove the filter of the sheet shown, as the user does */
-  setFilter(range: SelectionRange | null): boolean;
+  /** Give a table of the sheet shown a filter, or take it away, as the user does */
+  filterTable(table: string, on: boolean): boolean;
 
   select(sheet: string, range: SelectionRange, active?: CellCoord): void;
   /** Put the focus on the active cell, scrolled into view */

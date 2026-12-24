@@ -4,7 +4,7 @@
  */
 import type { Y11nSpreadsheet } from '../../y11n-spreadsheet.js';
 import '../../y11n-spreadsheet.js';
-import type { Workbook } from '../../engine/workbook.js';
+import { type Workbook, requiredVersion } from '../../engine/workbook.js';
 import { CollabSession } from '../session.js';
 import { type MemoryConnection, type MemorySequencer, createMemorySequencer } from '../memory-sequencer.js';
 
@@ -77,6 +77,7 @@ export function shared(workbook: Workbook): Workbook {
   const copy = JSON.parse(JSON.stringify(workbook)) as Workbook;
   for (const sheet of copy.sheets) {
     delete sheet.filter;
+    delete sheet.tableFilters;
     delete sheet.protection;
     for (const cell of Object.values(sheet.cells)) {
       delete (cell as { readOnly?: boolean }).readOnly;
@@ -84,5 +85,7 @@ export function shared(workbook: Workbook): Workbook {
     }
   }
   delete (copy as { protection?: unknown }).protection;
+  // Which may be all that took a newer version
+  copy.version = requiredVersion(copy.sheets);
   return copy;
 }

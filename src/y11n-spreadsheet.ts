@@ -34,6 +34,8 @@ import {
   type FreezeChangeDetail,
   type FilterColumn,
   type FilterInfo,
+  type FilterTarget,
+  type SheetTable,
   type FilterChangeDetail,
   type NumberFormatOptions,
   type ConditionalFormatChangeDetail,
@@ -105,7 +107,8 @@ import type { CollabStrings, GridStrings, SpreadsheetStringsOverride } from './i
 import { arrayToFormula, listItemsOf, listToFormula, listToText, parseListText } from './utils/list.js';
 import { formatSeriesNumber } from './utils/series.js';
 import { EvalTimeoutError, FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
-import { filterCellMatches, filteredRows } from './engine/filter.js';
+import { filteredRows } from './engine/filter.js';
+import { sheetFilters } from './engine/sheet-filters.js';
 import { applyDisplay, displayText, numberFormatOf, plainNumber, prepareCells, setPivotFormats } from './engine/display.js';
 import {
   type Workbook,
@@ -124,7 +127,7 @@ import { engineChartCells } from './engine/chart-cells.js';
 import { foldCase } from './engine/values.js';
 import { freeSheetName, nextSheetName, validateSheetName } from './utils/sheet-names.js';
 import { randomUuid } from './utils/ids.js';
-import { cloneCell, hasContent, sheetSizeFor, storedCell } from './utils/cells.js';
+import { cloneCell, hasContent, sheetSizeFor, sortedCell, storedCell, writtenFormat } from './utils/cells.js';
 import { ClipboardManager, computedLiteral } from './controllers/clipboard-manager.js';
 import {
   ConditionalFormatEvaluator,
@@ -139,7 +142,7 @@ import {
   normalizeConditionalRule,
   rangeToA1,
 } from './utils/conditional-format.js';
-import { filterAfterStructureChange, frozenAfterStructureChange, widthsAfterStructureChange } from './utils/structure.js';
+import { frozenAfterStructureChange, widthsAfterStructureChange } from './utils/structure.js';
 import {
   type AddSheetOperation,
   type CellWrite,
@@ -173,6 +176,12 @@ import {
   type WidthDelta,
   newSheetState,
 } from './grid/state-types.js';
+import { FilterCommands, type FilterHost } from './grid/filter-commands.js';
+import { type FilterList, asCriteria, filterAt, filterChanges, filterDetail, filterHeaderAt, filterInfo, filterOf, followTables, hiddenByFilters, moveFilters, sameFilters, stepFilters } from './grid/filters.js';
+import { type SheetLines, fittedLines, lineChanges, movedLines, restoreLines, storedLines, writtenLines } from './grid/sheet-lines.js';
+import { addLines, effectiveLines, hasLine, lineSet, linesOf } from './utils/line-ranges.js';
+import { LinesExtension } from './grid/extensions/lines.js';
+import { type Axis, lineSize } from './lines/commands.js';
 import { gridStyles } from './grid/styles.js';
 import { AxisLayout, type AxisLines, AxisMemo } from './grid/axis-layout.js';
 import {
@@ -264,27 +273,27 @@ import {
   rewriteBatch,
   writtenFields,
 } from './collab/batch.js';
-import type { RemoveObjectOperation, SetObjectOperation, TableOperation } from './collab/operation-types.js';
-import { findObject, withObject, withoutObject } from './objects/collection.js';
+import type { TableOperation } from './collab/operation-types.js';
+import { type ObjectOperation, eachRun, objectsAfterRun } from './collab/object-runs.js';
+import { findObject } from './objects/collection.js';
 import {
   NO_OBJECTS,
-  type ObjectKey,
-  type SheetObject,
   type SheetObjects,
   OBJECT_EVENTS,
   OBJECT_KEYS,
   adjustSheetObjects,
   fitSheetObjects,
   mapSheetObjectFormulas,
-  objectKind,
   objectsOf,
+  permuteSheetObjects,
   withList,
 } from './sheet-objects.js';
-import { type FormulaRewrite, applyTableOperation, filterOnTable, formulaRewrite, insertedHeaders, tableSheet, usesNamesOf } from './tables/operations.js';
+import { type FormulaRewrite, applyTableOperation, formulaRewrite, insertedHeaders, tableSheet, usesNamesOf } from './tables/operations.js';
 import type { FormulaCell } from './tables/rewrite.js';
 import {
   type StaleSummary,
   formatStaleMessage,
+  formatWrite,
   restoreOverCells,
   rewriteBatchFormulas,
   staleCheckedBatch,
@@ -727,9 +736,15 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Controllers / Managers ─────────────────────────
 
-  private _selection = new SelectionManager(this, this.rows, this.cols, (row) => this._isRowHidden(row));
+  private _selection = new SelectionManager(this, this.rows, this.cols, (row) => this._isRowHidden(row), (col) => this._colAxis.isHidden(col));
   private _formulaEngine = new FormulaEngine({
-    filteredRows: (name) => this._hiddenRowsOf(name),
+    filteredRows: (name) => this._filteredRowsOf(name),
+    hiddenRows: (name) => {
+      const state = this._findSheet(name);
+      if (!state || state.hiddenRows.length === 0) return undefined;
+      const lines = effectiveLines(state.hiddenRows, this._sheetRows(state));
+      return { has: (row) => hasLine(lines, row) };
+    },
   });
   private _clipboardManager = new ClipboardManager();
   /** Only formulas actually cleared by the last cut can move on the next paste. */
@@ -854,22 +869,22 @@ export class Y11nSpreadsheet extends LitElement {
   private _colWidthsRevision = 0;
   private readonly _rowMemo = new AxisMemo();
   private readonly _colMemo = new AxisMemo();
+  private readonly _dataRowMemo = new AxisMemo();
+  private readonly _dataColMemo = new AxisMemo();
   private readonly _probe = new CellProbe(
     () => this.renderRoot?.querySelector<HTMLElement>('.ls-cell-probe') ?? null,
     () => this.requestUpdate()
   );
   private readonly _texts: CellTexts = new CellTexts(this._createTextHost());
 
-  /** The filter, if any (see `FilterState`) */
-  private _filter: FilterState | null = null;
-  /** Bumped whenever the filter changes, so stale async work can tell */
+  /** Bumped whenever a filter of the sheet shown changes, so stale async work can tell */
   private _filterRevision = 0;
   /** Bumped when any sheet's values or formats may have changed */
   private _contentRevision = 0;
 
   /**
    * Conditional-format rules in priority order. Treated as immutable like
-   * `_filter`: every change builds a new array, so undo can hold on to old ones.
+   * the filters: every change builds a new array, so undo can hold on to old ones.
    */
   private _cfRules: readonly ConditionalFormatRule[] = [];
   /** Bumped whenever the rules change, to detect a reentrant change during `before-conditional-format-change` */
@@ -946,8 +961,6 @@ export class Y11nSpreadsheet extends LitElement {
     return this.calcBudget !== null && Number.isFinite(budget) && budget > 0 ? budget : null;
   }
 
-  private static readonly MIN_COL_WIDTH = 20;
-  private static readonly MAX_COL_WIDTH = 2000;
   /** Alt+Shift+Left/Right step, in px */
   private static readonly COL_RESIZE_STEP = 8;
   /** The `_cellSize` object the last render used */
@@ -1272,17 +1285,10 @@ export class Y11nSpreadsheet extends LitElement {
     const single = selected.start.row === selected.end.row && selected.start.col === selected.end.col;
     const region = single ? this._extensions.dataRegion(active) : null;
     if (region) return this._sortRange({ range: region, keys: [{ col: active.col, direction }], hasHeader: true }, 'user');
-    const filterRange = this._filter?.range;
-    if (
-      single &&
-      filterRange &&
-      active.row >= filterRange.start.row &&
-      active.row <= filterRange.end.row &&
-      active.col >= filterRange.start.col &&
-      active.col <= filterRange.end.col
-    ) {
+    const filter = single ? filterAt(this._activeState.filters, active.row, active.col) : undefined;
+    if (filter) {
       // Inside a filter: sort its table, below its header row
-      return this._sortRange({ range: filterRange, keys: [{ col: active.col, direction }], hasHeader: true }, 'user');
+      return this._sortRange({ range: filter.range, keys: [{ col: active.col, direction }], hasHeader: true }, 'user');
     }
     let range = single ? this._currentRegion(active.row, active.col) : this._clipToData(selected, active);
     // Sorting one column of a wider table would split its records apart, so
@@ -1363,6 +1369,89 @@ export class Y11nSpreadsheet extends LitElement {
     this._resizeColumns(changes, 'programmatic');
   }
 
+  /** The height of a row in px; 0 when it is hidden. */
+  getRowHeight(row: number): number {
+    return this._rowAxis.size(row);
+  }
+
+  /**
+   * The row heights set by hand, keyed by 0-based row index. Pass the result
+   * to `setRowHeights()` to restore a saved layout.
+   */
+  getRowHeights(): Record<number, number> {
+    return Object.fromEntries([...this._activeState.rowHeights].filter(([row]) => row < this.rows).sort((a, b) => a[0] - b[0]));
+  }
+
+  /**
+   * Set the height of a row in px, or `null` to let it fit its content
+   * again. Heights are rounded and clamped to 12–2000px. Undoable; fires
+   * `row-resize`.
+   *
+   * @param row - 0-based row index
+   */
+  setRowHeight(row: number, height: number | null): boolean {
+    return this.setRowHeights({ [row]: height });
+  }
+
+  /**
+   * Set several row heights at once (one undo step), keyed by 0-based row
+   * index. Throws a RangeError for a row outside the grid or a height that
+   * isn't a positive number or null.
+   *
+   * @returns Whether anything changed
+   */
+  setRowHeights(heights: Record<number, number | null>): boolean {
+    return this._lines.setRowHeights(heights);
+  }
+
+  /** The size in px of rows and columns without one of their own. */
+  getDefaultSizes(): { rowHeight: number; colWidth: number } {
+    const { height, width } = this._lineSize;
+    return { rowHeight: height, colWidth: width };
+  }
+
+  /**
+   * Set the size of the rows or columns of the sheet that have none of their
+   * own, in px; `null` for that of the style sheet (`--ls-cell-height`,
+   * `--ls-cell-width`). Undoable; fires `row-resize` or `column-resize`.
+   *
+   * @returns Whether anything changed
+   */
+  setDefaultSizes(sizes: { rowHeight?: number | null; colWidth?: number | null }): boolean {
+    return this._lines.setDefaultSizes(sizes);
+  }
+
+  /**
+   * Hide rows, beside those a filter hides. Undoable; fires
+   * `visibility-change`.
+   *
+   * @param index - 0-based index of the first one
+   * @returns Whether anything changed; false too when no row would be left to see
+   */
+  hideRows(index: number, count = 1): boolean {
+    return this._lines.changeHidden('hideRows', 'row', 'hide', index, count);
+  }
+
+  /** Show rows that were hidden by hand: `count` rows from `index`, or all of the sheet. */
+  unhideRows(index?: number, count = 1): boolean {
+    return this._lines.changeHidden('unhideRows', 'row', 'unhide', index ?? 0, index === undefined ? this.rows : count);
+  }
+
+  /** Hide columns. As `hideRows()`. */
+  hideColumns(index: number, count = 1): boolean {
+    return this._lines.changeHidden('hideColumns', 'col', 'hide', index, count);
+  }
+
+  /** Show columns that were hidden: `count` columns from `index`, or all of the sheet. */
+  unhideColumns(index?: number, count = 1): boolean {
+    return this._lines.changeHidden('unhideColumns', 'col', 'unhide', index ?? 0, index === undefined ? this.cols : count);
+  }
+
+  /** Whether a column is hidden. */
+  isColumnHidden(col: number): boolean {
+    return this._colAxis.isHidden(col);
+  }
+
   /**
    * Fit columns to their widest value, as a double-click on a header border
    * does. Empty columns go back to the default width. Undoable; fires
@@ -1435,9 +1524,13 @@ export class Y11nSpreadsheet extends LitElement {
    * Filter `range`: its first row is the header row (never hidden), and each
    * row below it stays visible only if, in every column of `columns`, it
    * displays one of that column's `values` (`''` matches blank cells).
-   * Values are compared as displayed, number formats included. Replaces any
-   * existing filter; with no `columns`, adds filter buttons without hiding
-   * rows. Rows don't re-filter as cells are edited: call `reapplyFilter()`.
+   * Values are compared as displayed, number formats included. With no
+   * `columns`, adds filter buttons without hiding rows. Rows don't re-filter
+   * as cells are edited: call `reapplyFilter()`.
+   *
+   * A sheet can have a filter on each of its tables and one on a plain
+   * range. On exactly the header and data of a table, this sets the table's;
+   * elsewhere it replaces the one on a plain range.
    *
    * One undoable step; fires `filter-change` (not `before-filter`). Throws a
    * RangeError for a range outside the grid or a column outside the range.
@@ -1455,19 +1548,20 @@ export class Y11nSpreadsheet extends LitElement {
       criteria.set(column.col, new Set(Array.from(column.values ?? [], String)));
     }
     this._syncPendingData();
-    this._commitFilter(this._evaluateFilter(normalized, criteria), 'programmatic');
+    this._filterCommands.set(this._filterCommands.on(normalized, criteria));
   }
 
   /**
-   * Set (or, with `null`, clear) one column's criteria in the current filter
-   * and re-filter the rows. See `setFilter()`. Throws if there is no filter
-   * or `col` is outside its range.
+   * Set (or, with `null`, clear) one column's criteria in a filter and
+   * re-filter the rows. See `setFilter()`. Throws if there is no filter or
+   * `col` is outside its range.
    *
    * @param col - 0-based column inside the filter range
    * @param values - Displayed values to keep (`''` keeps blanks), or null for all
+   * @param target - Which filter, on a sheet with several (`{ table: 'Sales' }`)
    */
-  setColumnFilter(col: number, values: string[] | null): void {
-    const filter = this._filter;
+  setColumnFilter(col: number, values: string[] | null, target?: FilterTarget): void {
+    const filter = this._filterCommands.require('setColumnFilter', target);
     if (!filter) throw new RangeError('setColumnFilter: there is no filter; call setFilter() first');
     if (!Number.isInteger(col) || col < filter.range.start.col || col > filter.range.end.col) {
       throw new RangeError(`setColumnFilter: column ${col} is outside the filter range`);
@@ -1476,29 +1570,48 @@ export class Y11nSpreadsheet extends LitElement {
     if (values === null) criteria.delete(col);
     else criteria.set(col, new Set(Array.from(values, String)));
     this._syncPendingData();
-    this._commitFilter(this._evaluateFilter(filter.range, criteria), 'programmatic');
-  }
-
-  /** Re-filter the rows with the current criteria (after cells were edited). Undoable. */
-  reapplyFilter(): void {
-    const filter = this._filter;
-    if (!filter) return;
-    this._syncPendingData();
-    this._commitFilter(this._evaluateFilter(filter.range, filter.criteria), 'programmatic');
-  }
-
-  /** Remove the filter, showing every row. Undoable; fires `filter-change`. */
-  removeFilter(): void {
-    this._commitFilter(null, 'programmatic');
-  }
-
-  /** The current filter, or null. */
-  getFilter(): FilterInfo | null {
-    return this._filter ? this._filterInfo(this._filter) : null;
+    this._filterCommands.setCriteria(filter, criteria);
   }
 
   /**
-   * Whether the filter hides a row.
+   * Re-filter the rows with the current criteria (after cells were edited). Undoable.
+   *
+   * @param target - Which filter, on a sheet with several
+   */
+  reapplyFilter(target?: FilterTarget): void {
+    const filter = this._filterCommands.require('reapplyFilter', target);
+    if (!filter) return;
+    this._syncPendingData();
+    this._filterCommands.setCriteria(filter, filter.criteria);
+  }
+
+  /**
+   * Remove a filter, showing every row it hides. Undoable; fires `filter-change`.
+   *
+   * @param target - Which filter, on a sheet with several
+   */
+  removeFilter(target?: FilterTarget): void {
+    this._filterCommands.remove(this._filterCommands.require('removeFilter', target));
+  }
+
+  /**
+   * The current filter, or null. On a sheet with several, the one the active
+   * cell is in, or null when it is in none; `getFilters()` lists them all.
+   *
+   * @param target - Which filter (`{ table: 'Sales' }`)
+   */
+  getFilter(target?: FilterTarget): FilterInfo | null {
+    const filter = this._filterCommands.find('getFilter', target);
+    return filter ? filterInfo(filter) : null;
+  }
+
+  /** Every filter of the sheet shown: the one on a plain range first, then those of tables. */
+  getFilters(): FilterInfo[] {
+    return this._activeState.filters.map(filterInfo);
+  }
+
+  /**
+   * Whether a row is hidden, by a filter or by hand.
    *
    * @param row - 0-based row index
    */
@@ -1507,45 +1620,30 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /**
-   * Reapply the filter as a user action, as Ctrl+Alt+L does, to back a
+   * Reapply the filters as a user action, as Ctrl+Alt+L does, to back a
    * button: unlike `reapplyFilter()` it takes in rows added under the table,
    * fires the cancelable `before-filter`, and announces how many rows are
    * shown. Allowed in read-only mode.
+   *
+   * @param target - Only one of them, on a sheet with several
    */
-  reapplyFilterAsUser(): void {
-    if (!this._readyForCommand()) return;
-    this._reapplyUserFilter();
+  reapplyFilterAsUser(target?: FilterTarget): void {
+    if (this._readyForCommand()) this._filterCommands.reapply(target);
   }
 
   /**
    * Add or remove a filter as the user would with Ctrl+Shift+L: removes the
    * filter if there is one, otherwise filters the selection, or the block of
    * data around the active cell when a single cell is selected, using its
-   * first row as the header. Allowed in read-only mode, fires the cancelable
+   * first row as the header. In a table it is the table's own filter that is
+   * added or removed. Allowed in read-only mode, fires the cancelable
    * `before-filter`, and announces the outcome. Use this to back a "Filter" button.
    *
+   * @param target - Only this table's filter (`{ table: 'Sales' }`)
    * @returns Whether the filter was added or removed
    */
-  toggleFilter(): boolean {
-    if (this._pasteInProgress || !this._readyForCommand()) return false;
-    if (this._filter) {
-      return this._announceFilterCommit(this._commitFilter(null, 'user'), this._t('filterRemoved'));
-    }
-    const active = this._selection.activeCell;
-    const selected = this._selection.range;
-    const single = selected.start.row === selected.end.row && selected.start.col === selected.end.col;
-    const range = single
-      ? (this._extensions.dataRegion(active) ?? this._currentRegion(active.row, active.col))
-      : this._clipToData(selected, active);
-    if (!range) {
-      this._modeAnnouncement = this._t('nothingToFilter');
-      return false;
-    }
-    const ref = `${coordToRef(range.start)}:${coordToRef(range.end)}`;
-    return this._announceFilterCommit(
-      this._commitFilter(this._evaluateFilter(range, new Map()), 'user'),
-      this._t('filterAdded', { range: ref })
-    );
+  toggleFilter(target?: FilterTarget): boolean {
+    return !this._pasteInProgress && this._readyForCommand() && this._filterCommands.toggle(target);
   }
 
   /**
@@ -1554,11 +1652,15 @@ export class Y11nSpreadsheet extends LitElement {
    * header and focusing the menu's search box.
    *
    * @param col - 0-based column inside the filter range
+   * @param target - Which filter, on a sheet with several
    * @returns Whether the menu opened (false without a filter or outside its columns)
    */
-  async openFilterMenu(col?: number): Promise<boolean> {
-    const filter = this._filter;
-    if (!filter) return false;
+  async openFilterMenu(col?: number, target?: FilterTarget): Promise<boolean> {
+    const filter = this._filterCommands.find('openFilterMenu', target);
+    if (!filter) {
+      if (this._activeState.filters.length > 1) this._modeAnnouncement = this._t('whichFilter');
+      return false;
+    }
     const c = col ?? this._selection.activeCell.col;
     if (c < filter.range.start.col || c > filter.range.end.col) return false;
     if (this._refuseFilter()) return false;
@@ -1572,7 +1674,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     this._ensureCellVisible(headerRow, c);
     this.closeConditionalFormatManager(false);
-    await this._filterMenu.open(c);
+    await this._filterMenu.open(filter, c);
     return true;
   }
 
@@ -1996,6 +2098,7 @@ export class Y11nSpreadsheet extends LitElement {
       state.frozenRows = sheet.frozenRows ?? 0;
       state.frozenCols = sheet.frozenCols ?? 0;
       for (const [col, width] of Object.entries(sheet.colWidths ?? {})) state.colWidths.set(Number(col), this._clampWidth(width));
+      Object.assign(state, storedLines(sheet));
       state.cfRules = sheet.conditionalFormats ?? [];
       state.objects = objectsOf(sheet);
       state.local = !!sheet.local;
@@ -2019,6 +2122,7 @@ export class Y11nSpreadsheet extends LitElement {
 
     for (const s of states) {
       this._formulaEngine.setTables(s.objects.tables, s.name);
+      this._formulaEngine.setMerges(s.objects.merges, s.name);
       setPivotFormats(this._formulaEngine, s.objects.pivots, s.name, []);
     }
 
@@ -2045,19 +2149,15 @@ export class Y11nSpreadsheet extends LitElement {
       // Evaluate all saved filters against the same snapshot of formatted values.
       const filtered: string[] = [];
       wb.sheets.forEach((sheet, i) => {
-        if (!sheet.filter) return;
         const state = states[i];
-        const criteria = new Map(sheet.filter.columns.map((c) => [c.col, new Set(c.values)]));
-        const filter = this._evaluateFilter(sheet.filter.range, criteria, state.data, state.rows);
-        this._setSheetFilter(state, filter);
-        if (filter.hidden.size) filtered.push(state.name);
+        state.filters = sheetFilters(sheet).map(({ table, range, columns }): FilterState => {
+          const criteria = asCriteria(columns);
+          return { table, range, criteria, hidden: filteredRows(state.data, state.rows, range, criteria) };
+        });
+        if (hiddenByFilters(state.filters)) filtered.push(state.name);
       });
       this._filterRevision++;
-      const cell = this._selection.activeCell;
-      if (this._isRowHidden(cell.row)) {
-        const visible = { row: this._rowAxis.nearest(cell.row), col: cell.col };
-        this._selection.setSelection(visible, visible, null);
-      }
+      this._leaveHidden();
       this._summaryCache = null;
       return filtered;
     });
@@ -2089,7 +2189,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** A sheet as `getWorkbook()` stores it (call `_stashSheet()` for the shown sheet first). */
   private _workbookSheet(state: SheetState, omitCells: boolean): WorkbookSheet {
-    return serializeWorkbookSheet(state, omitCells, (filter) => this._filterInfo(filter));
+    return serializeWorkbookSheet(state, omitCells);
   }
 
   // ─── Collaboration API ───────────────────────────────
@@ -2515,7 +2615,7 @@ export class Y11nSpreadsheet extends LitElement {
           // The rows moved: sort again what is there now (only on the sheet shown, whose filter is known)
           if (!this._isShown(state)) return null;
           const first = range.start.row + (hasHeader ? 1 : 0);
-          intent.targets = this._visibleRowsBetween(first, range.end.row);
+          intent.targets = this._rowAxis.visibleBetween(first, range.end.row);
           intent.order = this._computeSortOrder(intent.targets, keys);
           intent.recompute = false;
           if (intent.order.every((src, i) => src === intent.targets[i])) return null;
@@ -2724,7 +2824,7 @@ export class Y11nSpreadsheet extends LitElement {
     const shown = this._activeSheetId;
     const selection = JSON.stringify(this._snapshotSelection());
     const ctx: RemoteContext = { source: 'remote', author: options.author, skip: (op, reason) => options.onSkip?.(op, reason), quiet };
-    for (const op of tx.ops) this._applyRemoteOp(op, ctx);
+    this._applyOps(tx.ops, ctx);
     this.requestUpdate();
     // The active cell moved with its content: so does the focus, if the grid had it
     if (hadFocus && shown === this._activeSheetId && JSON.stringify(this._snapshotSelection()) !== selection) {
@@ -2742,8 +2842,12 @@ export class Y11nSpreadsheet extends LitElement {
     }
   }
 
+  private _applyOps(ops: readonly Operation[], ctx: RemoteContext): void {
+    eachRun(ops, (op) => this._applyRemoteOp(op, ctx), (run) => this._applyObjectRun(run, ctx));
+  }
+
   /** One remote operation, as `applyOperations()` applies it (see `applyRemote()`). */
-  private _applyRemoteOp(op: Operation, ctx: RemoteContext): void {
+  private _applyRemoteOp(op: Exclude<Operation, ObjectOperation>, ctx: RemoteContext): void {
     if (op.type === 'setName' || op.type === 'removeName' || op.type === 'renameName') {
       this._applyRemoteName(op, ctx);
       return;
@@ -2788,10 +2892,6 @@ export class Y11nSpreadsheet extends LitElement {
     if (state.local && ctx.source === 'remote') return ctx.skip(op, 'the sheet is local: its content is not shared');
     const selection = this._sheetSelection(state);
     switch (op.type) {
-      case 'setObject':
-      case 'removeObject':
-        this._applyObjectOperation(state, op, ctx);
-        return;
       case 'setTable':
       case 'removeTable':
       case 'renameTable':
@@ -2818,6 +2918,11 @@ export class Y11nSpreadsheet extends LitElement {
         );
         return;
       }
+      case 'setRowHeights':
+      case 'setHidden':
+      case 'setDefaultSizes':
+        this._setSheetLines(state, writtenLines(state, op, this._sheetSize(state), ctx.skip), ctx.source);
+        return;
       case 'setFrozen':
         this._setFrozen(op.rows, op.cols, ctx.source, state);
         return;
@@ -2856,9 +2961,10 @@ export class Y11nSpreadsheet extends LitElement {
         // Coordinates on this sheet went stale: a paste waiting for the clipboard is dropped
         this._bumpGeneration(state.id);
         const rulesBefore = this._sheetRules(state);
+        const { tables } = state.objects;
         this._applyStructureBatch(this._structureBatch(change, state, selection), 'after', 'remote', state);
         // The user's own history on the sheet follows the cells (or goes, where it cannot)
-        this._transformHistory(state, { change }, rulesBefore);
+        this._transformHistory(state, { change }, rulesBefore, tables);
         this._transformProposals(state, { change });
         if (scroll) this._followScroll(scroll, change);
         if (shown) this._announceRemote(message);
@@ -2907,8 +3013,8 @@ export class Y11nSpreadsheet extends LitElement {
         this._applyRawValueByString(write.key, write.value, state);
         values++;
       }
-      if (write.format !== undefined) {
-        this._applyCellFormat(write.key, write.format ? { ...write.format } : undefined, state);
+      if (write.format !== undefined || write.borders !== undefined) {
+        this._applyCellFormat(write.key, writtenFormat(this._sheetCells(state).get(write.key)?.format, write), state);
         formatted.push(write.key);
       }
       written.push(write.key);
@@ -3601,7 +3707,6 @@ export class Y11nSpreadsheet extends LitElement {
     state.frozenRows = this.frozenRows;
     state.frozenCols = this.frozenCols;
     state.colWidths = this._colWidths;
-    state.filter = this._filter;
     state.cfRules = this._cfRules;
     state.selection = this._snapshotSelection();
     state.scrollTop = this._scrollTop;
@@ -3617,7 +3722,6 @@ export class Y11nSpreadsheet extends LitElement {
     this._colWidths = state.colWidths;
     this._colWidthsRevision++;
     this._resizePreview = null;
-    this._filter = state.filter;
     this._filterRevision++;
     this._formulaEngine.setActiveSheet(state.name);
     this._syncEngineSize();
@@ -3748,8 +3852,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   // ─── Per-sheet state ────────────────────────────────
-  // A sheet's size, frozen panes, widths, filter and rules: the component's
-  // own fields for the sheet being shown, the `SheetState` for the others.
+  // A sheet's size, frozen panes, widths and rules: the component's own
+  // fields for the sheet being shown, the `SheetState` for the others.
 
   private _isShown(state: SheetState): boolean {
     return state.id === this._activeSheetId;
@@ -3805,17 +3909,13 @@ export class Y11nSpreadsheet extends LitElement {
     }
   }
 
-  private _sheetFilter(state: SheetState): FilterState | null {
-    return this._isShown(state) ? this._filter : state.filter;
+  private _sheetSize(state: SheetState): { rows: number; cols: number } {
+    return { rows: this._sheetRows(state), cols: this._sheetCols(state) };
   }
 
-  private _setSheetFilter(state: SheetState, filter: FilterState | null): void {
-    if (this._isShown(state)) {
-      this._filter = filter;
-      this._filterRevision++;
-    } else {
-      state.filter = filter;
-    }
+  private _setSheetFilters(state: SheetState, filters: FilterList): void {
+    state.filters = filters;
+    if (this._isShown(state)) this._filterRevision++;
   }
 
   private _sheetRules(state: SheetState): readonly ConditionalFormatRule[] {
@@ -4154,7 +4254,6 @@ export class Y11nSpreadsheet extends LitElement {
       widths: (s: SheetState) => grid._sheetWidths(s),
       frozen: (s: SheetState) => grid._sheetFrozen(s),
       rules: (s: SheetState) => grid._sheetRules(s),
-      filterRange: (s: SheetState) => grid._sheetFilter(s)?.range ?? null,
     }))(this)
   );
 
@@ -4231,20 +4330,17 @@ export class Y11nSpreadsheet extends LitElement {
       },
 
       // Filter menu
-      get filter() {
-        return grid._filter;
-      },
-      columnValues: (col) => grid._columnValues(col),
+      filterOf: (table) => filterOf(grid._activeState.filters, table),
+      columnValues: (filter, col) => grid._columnValues(filter, col),
       cellText: ({ row, col }) => grid._getCellDisplay(row, col),
-      filterColumn(col, keep) {
-        const { range, criteria } = grid._filter!;
-        const next = new Map(criteria);
-        if (keep) next.set(col, new Set(keep));
-        else next.delete(col);
-        grid._refilterAsUser(range, next);
+      filterColumn(filter, col, keep) {
+        const criteria = new Map(filter.criteria);
+        if (keep) criteria.set(col, new Set(keep));
+        else criteria.delete(col);
+        grid._filterCommands.refilter([{ ...filter, criteria }]);
       },
-      sortByColumn: (col, direction) =>
-        void grid._sortRange({ range: grid._filter!.range, keys: [{ col, direction }], hasHeader: true }, 'user'),
+      sortByColumn: ({ range }, col, direction) =>
+        void grid._sortRange({ range, keys: [{ col, direction }], hasHeader: true }, 'user'),
 
       // Choice picker
       get structureRevision() {
@@ -4305,6 +4401,7 @@ export class Y11nSpreadsheet extends LitElement {
   private readonly _whatIf = new WhatIfExtension(this._createHost());
   private readonly _formatHost: CellFormatHost = this._createCellFormatHost();
   private readonly _format = new FormatExtension(this._createHost(), this._formatHost);
+  private readonly _lines = new LinesExtension(this._createHost(), { axis: (axis: Axis) => (axis === 'row' ? this._rowAxis : this._colAxis) });
   private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts, this._whatIf, this._floating, this._format]);
 
   private _createCellFormatHost(): CellFormatHost {
@@ -4366,7 +4463,7 @@ export class Y11nSpreadsheet extends LitElement {
       get viewport() {
         return grid._viewport;
       },
-      chartCells: ({ name }) => engineChartCells(grid._formulaEngine, name, (on) => grid._hiddenRowsOf(on), grid._loc),
+      chartCells: ({ name }) => engineChartCells(grid._formulaEngine, name, (on) => grid._hiddenRowsOf(on), grid._loc, (on) => grid._hiddenColsOf(on)),
       evaluate: (formula, { row, col }) => grid._formulaEngine.evaluate(formula, cellKey(row, col)).displayValue,
       within(work) {
         const budget = grid._budgetMs;
@@ -4398,12 +4495,9 @@ export class Y11nSpreadsheet extends LitElement {
       },
       insertCells: (axis, index, count, done) => grid._readyForCommand() && grid._changeStructure({ axis, kind: 'insert', index, count }, 'user', done),
       addSheet: ({ name, rows, cols }, source, done) => grid._addSheetFor({ name: freeSheetName(name, grid.sheets), rows, cols }, source, done),
-      setFilter(range) {
-        if (grid._pasteInProgress || grid._refuseFilter()) return false;
-        return grid._announceFilterCommit(
-          grid._commitFilter(range && grid._evaluateFilter(range, new Map()), 'user'),
-          range ? grid._t('filterAdded', { range: `${coordToRef(range.start)}:${coordToRef(range.end)}` }) : grid._t('filterRemoved')
-        );
+      filterTable(id, on) {
+        const table = findObject(grid._activeState.objects.tables, id);
+        return !!table && !grid._pasteInProgress && grid._filterCommands.toggleTable(table, on);
       },
       select(sheet, range, active) {
         const state = stateOf(sheet);
@@ -4424,9 +4518,22 @@ export class Y11nSpreadsheet extends LitElement {
     };
   }
 
+  /** Rows of a sheet that are not shown, hidden by a filter or by hand: charts leave them out. */
   private _hiddenRowsOf(sheet: string): ReadonlySet<number> | undefined {
     const state = this._findSheet(sheet);
-    return state && this._sheetFilter(state)?.hidden;
+    if (!state || state.hiddenRows.length === 0) return state && hiddenByFilters(state.filters);
+    return lineSet(addLines(linesOf(hiddenByFilters(state.filters) ?? []), effectiveLines(state.hiddenRows, this._sheetRows(state))));
+  }
+
+  private _hiddenColsOf(sheet: string): ReadonlySet<number> | undefined {
+    const state = this._findSheet(sheet);
+    return state && state.hiddenCols.length > 0 ? lineSet(effectiveLines(state.hiddenCols, this._sheetCols(state))) : undefined;
+  }
+
+  /** Rows of a sheet that its filters hide. */
+  private _filteredRowsOf(sheet: string): ReadonlySet<number> | undefined {
+    const state = this._findSheet(sheet);
+    return state && hiddenByFilters(state.filters);
   }
 
   /** Where cells are and what of them is in view, for what is drawn over them. */
@@ -4639,12 +4746,62 @@ export class Y11nSpreadsheet extends LitElement {
     return this._openMenu(this._l10n.t(this._l10n.strings.whatif.menu), oneSection(entries.filter((entry) => entry.section === section)));
   }
 
+  /**
+   * Change a sheet's row heights, hidden rows or columns, or default sizes.
+   * The active cell never stays on a hidden row or column.
+   */
+  private _setSheetLines(state: SheetState, next: Partial<SheetLines>, source: ChangeSource): void {
+    if (Object.keys(next).length === 0) return;
+    const before: SheetLines = { ...state };
+    const shown = this._isShown(state);
+    const { row, col } = this._selection.activeCell;
+    const activeInView = shown && this._isCellInView(row, col);
+    Object.assign(state, next);
+    let changes: Map<string, Set<string>> | undefined;
+    if (next.hiddenRows) {
+      // `SUBTOTAL` leaves them out, also in rules and names
+      this._contentChanged([]);
+      this._names.invalidate();
+      if (this._budgeted(() => this._formulaEngine.recalculateFilters([state.name]))) {
+        this._formatChangedCells();
+        changes = this._formulaEngine.changes;
+      }
+    }
+    // What charts show can stand on any sheet
+    if (next.hiddenRows || next.hiddenCols) this._contentRevision++;
+    if (changes) this._emitRecalculate(changes);
+    this.requestUpdate();
+    if (!shown) return;
+    if (this._leaveHidden()) this._dispatchSelectionChange();
+    this._summaryCache = null;
+    this.updateComplete.then(() => {
+      // As after a column resize: the active cell stays in view, and the scroll range may have shrunk
+      if (activeInView && source !== 'programmatic' && source !== 'remote') this._ensureCellVisible(row, col);
+      const grid = this._grid;
+      if (!grid) return;
+      if (grid.scrollTop !== this._scrollTop) this._scrollTop = grid.scrollTop;
+      if (grid.scrollLeft !== this._scrollLeft) this._scrollLeft = grid.scrollLeft;
+    });
+    this._reportLines(state, before, source);
+  }
+
+  /** Fire the events for what differs from `before` in the lines of the sheet shown. */
+  private _reportLines(state: SheetState, before: SheetLines, source: ChangeSource): void {
+    if (!this._isShown(state)) return;
+    const { columns, rows, visibility } = lineChanges(before, state, this._cellSize, source);
+    const fire = (type: string, detail: unknown) => this.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
+    if (rows) fire('row-resize', rows);
+    if (columns) fire('column-resize', columns);
+    for (const detail of visibility) fire('visibility-change', detail);
+  }
+
   /** Replace a sheet's objects. With a `source`, fires the change event of each list that changed. */
   private _setSheetObjects(state: SheetState, objects: SheetObjects, source: ChangeSource | null): void {
     const before = state.objects;
     if (before === objects) return;
     state.objects = objects;
     if (before.tables !== objects.tables) this._formulaEngine.setTables(objects.tables, state.name);
+    if (before.merges !== objects.merges) this._formulaEngine.setMerges(objects.merges, state.name);
     if (before.pivots !== objects.pivots) {
       setPivotFormats(this._formulaEngine, objects.pivots, state.name, [...before.pivots, ...objects.pivots]);
     }
@@ -4657,21 +4814,21 @@ export class Y11nSpreadsheet extends LitElement {
     }
   }
 
-  /** The host replaced a sheet's data or size: objects that no longer fit are clipped or dropped. */
+  /** The host replaced a sheet's data or size: objects, heights and hidden lines that no longer fit are clipped or dropped. */
   private _fitObjects(state: SheetState): void {
+    Object.assign(state, fittedLines(state, this._sheetSize(state)));
     if (state.objects === NO_OBJECTS) return;
     this._setSheetObjects(state, fitSheetObjects(state.objects, this._sheetRows(state), this._sheetCols(state)), 'programmatic');
   }
 
-  private _applyObjectOperation(state: SheetState, op: SetObjectOperation | RemoveObjectOperation, ctx: RemoteContext): void {
-    const key: ObjectKey = op.list;
-    const list: readonly SheetObject[] = state.objects[key];
-    if (op.type === 'setObject' && objectKind(key).fit(op.object, this._sheetRows(state), this._sheetCols(state)) !== op.object) {
-      return ctx.skip(op, `object "${op.object.id}" is outside the sheet`);
+  private _applyObjectRun(run: readonly ObjectOperation[], ctx: RemoteContext): void {
+    const state = this._sheets.find((s) => s.uid === run[0].sheet);
+    if (!state || (state.local && ctx.source === 'remote')) {
+      const why = state ? 'the sheet is local: its content is not shared' : `there is no sheet "${run[0].sheet}"`;
+      return run.forEach((op) => ctx.skip(op, why));
     }
-    const next = op.type === 'setObject' ? withObject<SheetObject>(list, jsonClone(op.object)) : withoutObject(list, op.id);
-    if (next !== list) this._setSheetObjects(state, withList(state.objects, key, next), ctx.source);
-    else if (op.type === 'removeObject') ctx.skip(op, `there is no object "${op.id}"`);
+    const next = objectsAfterRun(state.objects, run, this._sheetSize(state), ctx.skip);
+    if (next !== state.objects) this._setSheetObjects(state, next, ctx.source);
   }
 
   private _applyTable(state: SheetState, op: TableOperation, ctx: RemoteContext): void {
@@ -4693,16 +4850,13 @@ export class Y11nSpreadsheet extends LitElement {
     this._mutationCount++;
     if (by) this._recalcAll();
     else this._recalcAffectedOn(state, written);
-    const filter = this._sheetFilter(state);
-    if (change.filter && filter) {
-      const { start, end } = change.filter;
-      const criteria = new Map([...filter.criteria].filter(([col]) => col >= start.col && col <= end.col));
-      const next: FilterState =
-        criteria.size === filter.criteria.size
-          ? { range: change.filter, criteria, hidden: new Set([...filter.hidden].filter((r) => r > start.row && r <= end.row)) }
-          : this._evaluateFilter(change.filter, criteria, this._sheetCells(state), this._sheetRows(state));
-      this._setSheetFilter(state, next);
-      if (this._isShown(state)) this._dispatchFilterChange(this._filterDetail(next, ctx.source));
+    const filters = followTables(state.filters, change.tables, (range, criteria) =>
+      filteredRows(this._sheetCells(state), this._sheetRows(state), range, criteria)
+    );
+    if (filters !== state.filters) {
+      const before = state.filters;
+      this._setSheetFilters(state, filters);
+      this._reportFilters(state, before, ctx.source);
     }
     if (written.length > 0 && this._isShown(state)) {
       const updates = [{ id: written[0], value: change.header!.rawValue }];
@@ -4744,7 +4898,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._heldEvents = held;
     try {
       const ctx: RemoteContext = { source, skip: () => {} };
-      for (const op of ops) this._applyRemoteOp(op, ctx);
+      this._applyOps(ops, ctx);
     } finally {
       this._heldEvents = null;
     }
@@ -5779,8 +5933,8 @@ export class Y11nSpreadsheet extends LitElement {
       get cells() { return grid._internalData; },
       get range() { return grid._selection.range; },
       get active() { return grid._selection.activeCell; },
-      get rows() { return grid._rowAxis; },
-      get cols() { return grid._colAxis; },
+      get rows() { return grid._dataRows; },
+      get cols() { return grid._dataCols; },
       isLocked: (key) => grid._isCellLocked(key),
       commit(deltas, source) {
         const selection = grid._snapshotSelection();
@@ -6318,14 +6472,18 @@ export class Y11nSpreadsheet extends LitElement {
     };
   }
 
+  /** The active cell holds the focus, so it must be on a row and in a column that are shown. Returns whether it moved. */
+  private _leaveHidden(): boolean {
+    const { row, col } = this._selection.activeCell;
+    if (!this._rowAxis.isHidden(row) && !this._colAxis.isHidden(col)) return false;
+    const cell = { row: this._rowAxis.nearest(row), col: this._colAxis.nearest(col) };
+    this._selection.setSelection(cell, cell, null);
+    return true;
+  }
+
   private _restoreSelection(snapshot: SelectionSnapshot, beforeNotify?: () => void, focus = true): void {
     this._selection.setSelection(snapshot.anchor, snapshot.head, snapshot.active);
-    const active = this._selection.activeCell;
-    if (this._isRowHidden(active.row)) {
-      // The active cell must be on a visible row (it holds the focus)
-      const cell = { row: this._rowAxis.nearest(active.row), col: active.col };
-      this._selection.setSelection(cell, cell, null);
-    }
+    this._leaveHidden();
     beforeNotify?.();
     this._dispatchSelectionChange();
     // A change made from outside (a toolbar, the page's own buttons) leaves the focus there
@@ -6518,16 +6676,12 @@ export class Y11nSpreadsheet extends LitElement {
   /** The `setCells` operation that writes one side of a batch's cell deltas (none when nothing is written). */
   private _cellOps(batch: CommandBatch, side: 'before' | 'after', state: SheetState): Operation[] {
     const formatKey = side === 'after' ? 'formatAfter' : 'formatBefore';
+    const otherKey = side === 'after' ? 'formatBefore' : 'formatAfter';
     const writes = new Map<string, CellWrite>();
     for (const delta of batch.deltas) {
-      const write: CellWrite = { key: delta.id };
+      const write: CellWrite = { key: delta.id, ...(formatKey in delta ? formatWrite(delta[otherKey], delta[formatKey]) : null) };
       if (delta.before !== delta.after) write.value = delta[side];
-      // Where the grid writes a format (`_applyBatch()` / `_revertBatch()`), the whole of it
-      if (formatKey in delta) {
-        const format = delta[formatKey];
-        write.format = format && Object.keys(format).length > 0 ? (JSON.parse(JSON.stringify(format)) as CellFormat) : null;
-      }
-      if (write.value === undefined && write.format === undefined) continue;
+      if (Object.keys(write).length === 1) continue;
       // A key written twice: as the grid applies them, in order
       writes.set(delta.id, { ...writes.get(delta.id), ...write });
     }
@@ -6815,13 +6969,13 @@ export class Y11nSpreadsheet extends LitElement {
       for (const [key, cell] of this._internalData) {
         if (cell.unlocked !== true || cell.readOnly) continue;
         const { row, col } = parseKey(key);
-        if (row >= start.row && row <= end.row && col >= start.col && col <= end.col && !this._isRowHidden(row)) {
+        if (row >= start.row && row <= end.row && col >= start.col && col <= end.col && !this._dataRows.isHidden(row)) {
           return true;
         }
       }
       return false;
     }
-    for (const r of this._visibleRowsBetween(start.row, end.row)) {
+    for (const r of this._unfilteredRows(start.row, end.row)) {
       for (let c = start.col; c <= end.col; c++) {
         if (!this._isCellLocked(cellKey(r, c))) return true;
       }
@@ -7059,7 +7213,7 @@ export class Y11nSpreadsheet extends LitElement {
         this._modeAnnouncement = this._t(axis === 'row' ? 'deleteRowsReadOnly' : 'deleteColumnsReadOnly');
         return false;
       }
-      if (kind === 'delete' && axis === 'row' && this._visibleRowsBetween(index, index + count - 1).length < count) {
+      if (kind === 'delete' && axis === 'row' && this._unfilteredRows(index, index + count - 1).length < count) {
         // Deleting would also delete rows the user can't see
         this._modeAnnouncement = this._t('deleteHiddenRows');
         return false;
@@ -7119,19 +7273,16 @@ export class Y11nSpreadsheet extends LitElement {
         rowsAfter,
         colsAfter,
         colWidths: this._computeStructureWidths(change, state),
+        ...movedLines(state, change, axis === 'row' ? rowsBefore : colsBefore),
       },
     };
-    const filter = this._sheetFilter(state);
-    if (filter) batch.filter = { before: filter, after: filterAfterStructureChange(filter, change) };
     const rules = this._sheetRules(state);
     const rulesAfter = adjustRulesForStructureChange(rules, change, state.name);
     if (rulesAfter !== rules) batch.conditional = { before: rules, after: rulesAfter };
     this._addCrossSheetStructure(batch.structure!, state);
     const objects = batch.structure!.objects?.find((o) => o.sheetId === state.id);
-    if (filter && batch.filter?.after && objects) {
-      const range = filterOnTable(filter.range, objects.before.tables, objects.after.tables);
-      if (range) batch.filter.after = { ...batch.filter.after, range };
-    }
+    const { filters, objects: { tables } } = state;
+    if (filters.length > 0) batch.filter = { before: filters, after: moveFilters(filters, change, tables, objects?.after.tables ?? tables) };
     if (objects) {
       const { cells } = batch.structure!;
       const now = this._sheetCells(state);
@@ -7271,7 +7422,7 @@ export class Y11nSpreadsheet extends LitElement {
       const cols = [...new Set([...from.keys(), ...to.keys()])].sort((a, b) => a - b);
       movedWidths = cols
         .filter((c) => from.get(c) !== to.get(c))
-        .map((c) => ({ col: c, width: to.get(c) ?? this._cellSize.width }));
+        .map((c) => ({ col: c, width: to.get(c) ?? this._lineSize.width }));
     }
     // The change as applied now: undo applies the inverse
     const { change } = structure;
@@ -7292,10 +7443,12 @@ export class Y11nSpreadsheet extends LitElement {
     this._setSheetFrozen(state, frozenRows, frozenCols);
     const frozen =
       frozenRows !== frozenBefore.rows || frozenCols !== frozenBefore.cols ? { rows: frozenRows, cols: frozenCols } : null;
-    let filterMoved = false;
+    const linesBefore: SheetLines = { ...state };
+    if (structure.rowHeights) state.rowHeights = structure.rowHeights[side];
+    if (structure.hidden) state[structure.hidden.axis === 'row' ? 'hiddenRows' : 'hiddenCols'] = structure.hidden[side];
+    const filtersBefore = state.filters;
     if (batch.filter) {
-      this._setSheetFilter(state, side === 'after' ? batch.filter.after : batch.filter.before);
-      filterMoved = !this._filtersEqual(batch.filter.before, batch.filter.after);
+      this._setSheetFilters(state, batch.filter[side]);
       if (shown && this._filterMenu) this._filterMenu.close(false);
     }
     if (batch.conditional) {
@@ -7363,7 +7516,8 @@ export class Y11nSpreadsheet extends LitElement {
     });
     this._dispatchStructureChange({ ...change, kind: applied.kind, source });
     if (frozen) this._dispatchFreezeChange({ ...frozen, source });
-    if (filterMoved) this._dispatchFilterChange(this._filterDetail(this._filter, source));
+    this._reportFilters(state, filtersBefore, source);
+    this._reportLines(state, linesBefore, source);
     if (batch.conditional) this._dispatchConditionalChange(source);
     if (structure.names) this._dispatchNamesChange(source);
     if (movedWidths.length > 0) {
@@ -7413,11 +7567,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     if (JSON.stringify(next) === JSON.stringify(snapshot)) return;
     this._selection.setSelection(next.anchor, next.head, next.active);
-    const active = this._selection.activeCell;
-    if (this._isRowHidden(active.row)) {
-      const cell = { row: this._rowAxis.nearest(active.row), col: active.col };
-      this._selection.setSelection(cell, cell, null);
-    }
+    this._leaveHidden();
     this._dispatchSelectionChange();
   }
 
@@ -7431,8 +7581,8 @@ export class Y11nSpreadsheet extends LitElement {
 
     const { range, hasHeader } = spec;
     const first = range.start.row + (hasHeader ? 1 : 0);
-    // Rows hidden by the filter stay where they are: only the visible rows are sorted
-    const targets = this._visibleRowsBetween(first, range.end.row);
+    // Hidden rows stay where they are, by a filter or by hand: only the visible rows are sorted
+    const targets = this._rowAxis.visibleBetween(first, range.end.row);
     const skipped = range.end.row - first + 1 - targets.length;
     const order = this._computeSortOrder(targets, spec.keys);
     const moved = order.filter((src, i) => src !== targets[i]);
@@ -7574,11 +7724,14 @@ export class Y11nSpreadsheet extends LitElement {
         const id = cellKey(target, c);
         const before = storedCell(data.get(id));
         const source = storedCell(data.get(cellKey(src, c)));
-        let after: CellData | undefined;
+        let moved: CellData | undefined;
         if (source) {
-          after = cloneCell(source);
-          after.rawValue = shiftFormula(source.rawValue, target - src, 0);
+          moved = cloneCell(source);
+          moved.rawValue = shiftFormula(source.rawValue, target - src, 0);
         }
+        // Borders belong to the place, not to what is in it
+        let after = sortedCell<CellData>(moved, before, () => ({ rawValue: '', displayValue: '', type: 'text' }));
+        if (after && after.rawValue === '' && !keepsEmptyCell(after)) after = undefined;
         if (
           before &&
           after &&
@@ -7605,6 +7758,13 @@ export class Y11nSpreadsheet extends LitElement {
     const shown = this._isShown(state);
     const workbookBefore = this._emitsFor(state, source) ? this._workbookSnapshot() : null;
     const sort = batch.sort!;
+    const { targets, order, detail: { range, keys, hasHeader } } = sort;
+    let rows = order;
+    if (side === 'before') {
+      // Undone: each row's content goes back where it came from
+      const back = new Map(order.map((src, i) => [src, targets[i]]));
+      rows = targets.map((t) => back.get(t)!);
+    }
     const data = this._sheetCells(state);
     for (const cell of sort.cells) {
       const value = side === 'after' ? cell.after : cell.before;
@@ -7614,6 +7774,9 @@ export class Y11nSpreadsheet extends LitElement {
         data.delete(cell.id);
       }
     }
+
+    // Comments and rules on single cells go with what is in them
+    this._setSheetObjects(state, permuteSheetObjects(state.objects, { range, targets, order: rows }), source);
 
     const ids = sort.cells.map((cell) => cell.id);
     if (shown) {
@@ -7628,14 +7791,6 @@ export class Y11nSpreadsheet extends LitElement {
       this._recalcAffectedOn(state, ids);
     }
     if (workbookBefore) {
-      const { targets, order } = sort;
-      let rows = order;
-      if (side === 'before') {
-        // Undone: each row's content goes back where it came from
-        const back = new Map(order.map((src, i) => [src, targets[i]]));
-        rows = targets.map((t) => back.get(t)!);
-      }
-      const { range, keys, hasHeader } = sort.detail;
       this._emitStructural(
         workbookBefore,
         { type: 'sort', sheet: state.uid, range: JSON.parse(JSON.stringify(range)), keys: keys.map((k) => ({ ...k })), hasHeader, targets: [...targets], order: [...rows] },
@@ -7655,7 +7810,6 @@ export class Y11nSpreadsheet extends LitElement {
       source,
       operation: 'sort',
     });
-    const { range, keys, hasHeader } = sort.detail;
     this._dispatchSortChange({
       range: { start: { ...range.start }, end: { ...range.end } },
       keys: keys.map((k) => ({ ...k })),
@@ -7742,160 +7896,59 @@ export class Y11nSpreadsheet extends LitElement {
     return normalized;
   }
 
-  /**
-   * Whether a row meets every column's criteria, optionally leaving one
-   * column out. A cell that holds several values matches when any one of
-   * them is kept, so a list can be filtered by its items.
-   */
-  private _rowMatches(
-    row: number,
-    criteria: Map<number, Set<string>>,
-    ignoreCol = -1,
-    data: GridData = this._internalData
-  ): boolean {
-    for (const [col, values] of criteria) {
-      if (col === ignoreCol) continue;
-      if (!filterCellMatches(data.get(cellKey(row, col)), values)) return false;
-    }
-    return true;
-  }
+  private readonly _filterCommands: FilterCommands = new FilterCommands(this._createFilterHost());
 
-  private _evaluateFilter(
-    range: SelectionRange,
-    criteria: Map<number, Set<string>>,
-    data: GridData = this._internalData,
-    rows = this.rows
-  ): FilterState {
-    const hidden = filteredRows(data, rows, range, criteria);
-    return { range: { start: { ...range.start }, end: { ...range.end } }, criteria, hidden };
-  }
-
-  /**
-   * A filter range grown down over rows of data added right below it, as
-   * Excel does when the user changes or reapplies a filter.
-   */
-  private _extendFilterRange(range: SelectionRange): SelectionRange {
-    // A table's filter covers the table, whatever is below it
-    if (this._extensions.dataRegion(range.start)) return range;
-    const filled = (r: number) => {
-      for (let c = range.start.col; c <= range.end.col; c++) if (this._isCellFilled(r, c)) return true;
-      return false;
-    };
-    let end = range.end.row;
-    while (end + 1 < this.rows && filled(end + 1)) end++;
-    return { start: { ...range.start }, end: { row: end, col: range.end.col } };
-  }
-
-  private _filterInfo(filter: FilterState): FilterInfo {
+  private _createFilterHost(): FilterHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
     return {
-      range: { start: { ...filter.range.start }, end: { ...filter.range.end } },
-      columns: [...filter.criteria.keys()]
-        .sort((a, b) => a - b)
-        .map((col) => ({ col, values: [...filter.criteria.get(col)!] })),
-      hiddenRows: [...filter.hidden].sort((a, b) => a - b),
+      get filters() { return grid._activeState.filters; },
+      get tables() { return grid._activeState.objects.tables; },
+      get cells() { return grid._internalData; },
+      get rows() { return grid.rows; },
+      get active() { return grid._selection.activeCell; },
+      get range() { return grid._selection.range; },
+      get busy() { return grid._formulaEngine.hasBusyCells; },
+      isFilled: (row, col) => grid._isCellFilled(row, col),
+      blockAround: (cell) => grid._extensions.dataRegion(cell) ?? grid._currentRegion(cell.row, cell.col),
+      clipped: (range) => grid._clipToData(range, grid._selection.activeCell),
+      t: (key, params) => grid._t(key, params),
+      announce: (text) => void (grid._modeAnnouncement = text),
+      refuse: () => grid._refuseFilter(),
+      settle() {
+        if (grid._pasteInProgress) return false;
+        grid._syncPendingData();
+        if (grid._isEditing) grid._commitEdit();
+        return true;
+      },
+      revision: () => `${grid._mutationCount}:${grid._filterRevision}:${grid.data === grid._lastSyncedDataRef}`,
+      allowed: (detail) =>
+        grid.dispatchEvent(new CustomEvent<FilterChangeDetail>('before-filter', { detail, bubbles: true, composed: true, cancelable: true })),
+      commit(before, after, source) {
+        const selectionBefore = grid._snapshotSelection();
+        let selectionAfter = selectionBefore;
+        const active = grid._selection.activeCell;
+        const rows = grid._rowAxisWith(after);
+        if (rows.isHidden(active.row)) {
+          // The active cell's row is about to hide: move to the nearest visible row
+          const cell = { row: rows.nearest(active.row), col: active.col };
+          selectionAfter = { anchor: { ...cell }, head: { ...cell }, active: null };
+        }
+        // `operation` is never reported for filter batches: they fire filter-change, not data-change
+        grid._commitBatch({ deltas: [], selectionBefore, selectionAfter, operation: 'format', filter: { before, after } }, source);
+      },
     };
-  }
-
-  private _filterDetail(filter: FilterState | null, source: FilterChangeDetail['source']): FilterChangeDetail {
-    if (!filter) return { range: null, columns: [], hiddenRows: [], source };
-    return { ...this._filterInfo(filter), source };
-  }
-
-  private _filtersEqual(a: FilterState | null, b: FilterState | null): boolean {
-    if (a === b) return true;
-    if (!a || !b) return false;
-    const sameSet = (x: Set<unknown>, y: Set<unknown>) => x.size === y.size && [...x].every((v) => y.has(v));
-    const ra = a.range;
-    const rb = b.range;
-    return (
-      ra.start.row === rb.start.row &&
-      ra.start.col === rb.start.col &&
-      ra.end.row === rb.end.row &&
-      ra.end.col === rb.end.col &&
-      a.criteria.size === b.criteria.size &&
-      [...a.criteria].every(([col, values]) => b.criteria.has(col) && sameSet(values, b.criteria.get(col)!)) &&
-      sameSet(a.hidden, b.hidden)
-    );
-  }
-
-  /**
-   * Change the filter as one undoable step. User changes can be vetoed via
-   * `before-filter`. Allowed in read-only mode: filtering changes the view,
-   * not the data.
-   */
-  private _commitFilter(
-    next: FilterState | null,
-    source: 'user' | 'programmatic'
-  ): 'applied' | 'unchanged' | 'cancelled' | 'refused' {
-    if (this._pasteInProgress) return 'unchanged';
-    this._syncPendingData();
-    if (this._isEditing) this._commitEdit();
-    if (source === 'user' && this._refuseFilter()) return 'refused';
-    const before = this._filter;
-    if (this._filtersEqual(before, next)) return 'unchanged';
-
-    if (source === 'user') {
-      const event = new CustomEvent<FilterChangeDetail>('before-filter', {
-        detail: this._filterDetail(next, source),
-        bubbles: true,
-        composed: true,
-        cancelable: true,
-      });
-      const mutations = this._mutationCount;
-      const revision = this._filterRevision;
-      if (!this.dispatchEvent(event)) return 'cancelled';
-      // A listener changed the grid or the filter: `next` was worked out from stale state
-      if (this._changedSince(mutations) || revision !== this._filterRevision) return 'cancelled';
-    }
-
-    const selectionBefore = this._snapshotSelection();
-    let selectionAfter = selectionBefore;
-    const active = this._selection.activeCell;
-    if (next?.hidden.has(active.row)) {
-      // The active cell's row is about to hide: move to the nearest visible row
-      const cell = { row: this._rowAxisWith(next.hidden).nearest(active.row), col: active.col };
-      selectionAfter = { anchor: { ...cell }, head: { ...cell }, active: null };
-    }
-    this._commitBatch(
-      // `operation` is never reported for filter batches: they fire filter-change, not data-change
-      { deltas: [], selectionBefore, selectionAfter, operation: 'format', filter: { before, after: next } },
-      source
-    );
-    return 'applied';
-  }
-
-  /** Announce a user filter change; returns whether it was applied. */
-  private _announceFilterCommit(result: ReturnType<Y11nSpreadsheet['_commitFilter']>, applied?: string): boolean {
-    if (result === 'refused') {
-      // Already said why
-    } else if (result === 'cancelled') {
-      this._modeAnnouncement = this._t('filterCancelled');
-    } else if (result === 'unchanged') {
-      this._modeAnnouncement = this._t('filterUnchanged');
-    } else {
-      const summary = applied ?? this._filterSummary();
-      this._modeAnnouncement = this._formulaEngine.hasBusyCells
-        ? this._t('filterWithCalculationStopped', { summary, stopped: this._t('calculationStopped') })
-        : summary;
-    }
-    return result === 'applied';
-  }
-
-  /** "Showing 12 of 40 rows", for the current filter's data rows. */
-  private _filterSummary(): string {
-    const filter = this._filter;
-    if (!filter) return this._t('filterRemoved');
-    const total = Math.max(0, Math.min(filter.range.end.row, this.rows - 1) - filter.range.start.row);
-    const shown = total - filter.hidden.size;
-    return this._t(filter.criteria.size === 0 ? 'filterShowingAll' : 'filterShowing', { shown, total });
   }
 
   private _applyFilterBatch(batch: CommandBatch, side: 'before' | 'after', source: ChangeSource): void {
     const hadFocus = this._gridHasFocus();
-    const previous = this._filter;
-    this._setSheetFilter(this._activeState, side === 'after' ? batch.filter!.after : batch.filter!.before);
+    const state = this._activeState;
+    const previous = state.filters;
+    const { before, after } = batch.filter!;
+    const evaluate = (range: SelectionRange, criteria: FilterState['criteria']) => filteredRows(this._internalData, this.rows, range, criteria);
+    this._setSheetFilters(state, stepFilters(previous, side === 'after' ? before : after, side === 'after' ? after : before, state.objects.tables, evaluate));
     let changes: Map<string, Set<string>> | undefined;
-    if (previous?.hidden.size || this._filter?.hidden.size || this._formulaEngine.hasBusyCells) {
+    if (hiddenByFilters(previous) || hiddenByFilters(state.filters) || this._formulaEngine.hasBusyCells) {
       // Conditional rules and defined names can call SUBTOTAL even when no stored formula does.
       this._contentChanged([]);
       this._names.invalidate();
@@ -7926,7 +7979,13 @@ export class Y11nSpreadsheet extends LitElement {
         this._ensureCellVisible(row, col);
       }
     });
-    this._dispatchFilterChange(this._filterDetail(this._filter, source));
+    this._reportFilters(state, previous, source);
+  }
+
+  /** Fire `filter-change` for each filter of the sheet shown that is another than before. */
+  private _reportFilters(state: SheetState, before: FilterList, source: ChangeSource): void {
+    if (!this._isShown(state)) return;
+    for (const { table, after } of filterChanges(before, state.filters)) this._dispatchFilterChange(filterDetail(after, table, source));
   }
 
   private _dispatchFilterChange(detail: FilterChangeDetail): void {
@@ -7942,15 +8001,8 @@ export class Y11nSpreadsheet extends LitElement {
   // ─── Filter Menu ────────────────────────────────────
 
   /** The values of a column to choose from: those of the rows that pass the other columns' criteria. */
-  private _columnValues(col: number): ColumnValues {
-    const { range, criteria } = this._filter!;
-    const { start, end } = this._extendFilterRange(range);
-    const cells: Array<{ key: string; cell: CellData | undefined }> = [];
-    for (let r = start.row + 1; r <= end.row; r++) {
-      const key = cellKey(r, col);
-      if (this._rowMatches(r, criteria, col)) cells.push({ key, cell: this._internalData.get(key) });
-    }
-    return distinctValues(cells, {
+  private _columnValues(filter: FilterState, col: number): ColumnValues {
+    return distinctValues(this._filterCommands.choices(filter, col), {
       locale: this._loc,
       sortValue: (key) => this._cfValue(key),
       shownText: (key, cell) => this._shownText(key, cell),
@@ -8001,7 +8053,7 @@ export class Y11nSpreadsheet extends LitElement {
     const range = this._selection.range;
     let lists = 0;
     let others = 0;
-    for (const r of this._visibleRowsBetween(range.start.row, range.end.row)) {
+    for (const r of this._unfilteredRows(range.start.row, range.end.row)) {
       for (let c = range.start.col; c <= range.end.col; c++) {
         const raw = this._internalData.get(cellKey(r, c))?.rawValue ?? '';
         if (raw === '') continue;
@@ -8030,7 +8082,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (this._isEditing) this._commitEdit();
     if (source === 'user' && this.readOnly) return 0;
     const updates: Array<{ id: string; value: string }> = [];
-    for (const r of this._visibleRowsBetween(range.start.row, Math.min(range.end.row, this.rows - 1))) {
+    for (const r of this._unfilteredRows(range.start.row, Math.min(range.end.row, this.rows - 1))) {
       for (let c = range.start.col; c <= Math.min(range.end.col, this.cols - 1); c++) {
         const id = cellKey(r, c);
         const raw = this._internalData.get(id)?.rawValue ?? '';
@@ -8135,22 +8187,6 @@ export class Y11nSpreadsheet extends LitElement {
     void this.showCellValues(key);
   }
 
-  /** Ctrl+Alt+L: re-filter the rows with the current criteria. */
-  private _reapplyUserFilter(): void {
-    const filter = this._filter;
-    if (!filter) {
-      this._modeAnnouncement = this._t('noFilterToReapply');
-      return;
-    }
-    this._refilterAsUser(filter.range, filter.criteria);
-  }
-
-  /** Filter with these criteria as the user does, over the rows added below the range too, and say what came of it. */
-  private _refilterAsUser(range: SelectionRange, criteria: FilterState['criteria']): void {
-    const next = this._evaluateFilter(this._extendFilterRange(range), criteria);
-    this._announceFilterCommit(this._commitFilter(next, 'user'));
-  }
-
   private _handleFilterButtonPointerDown(e: PointerEvent): void {
     if (e.button !== 0) return;
     if (this._endEditElsewhere()) {
@@ -8162,18 +8198,16 @@ export class Y11nSpreadsheet extends LitElement {
     // outside-click listener from closing the menu this button toggles
     e.preventDefault();
     e.stopPropagation();
-    const col = parseInt((e.currentTarget as HTMLElement).dataset.filterCol!, 10);
-    if (this._filterMenu.column === col) {
-      this._filterMenu.close(true);
-      return;
-    }
-    void this.openFilterMenu(col);
+    const { row, col } = parseKey((e.currentTarget as HTMLElement).closest<HTMLElement>('.ls-cell')!.dataset.key!);
+    const filter = filterHeaderAt(this._activeState.filters, row, col);
+    if (!filter) return;
+    if (this._filterMenu.isOpenFor(filter, col)) this._filterMenu.close(true);
+    else void this.openFilterMenu(col, { table: filter.table });
   }
 
   /** Whether cell (row, col) is a header cell of the filter, with a filter button. */
   private _isFilterHeader(row: number, col: number): boolean {
-    const range = this._filter?.range;
-    return !!range && row === range.start.row && col >= range.start.col && col <= range.end.col;
+    return filterHeaderAt(this._activeState.filters, row, col) !== undefined;
   }
 
   /** What cells show changed: those given, or any. Charts and conditional formats are worked out again. */
@@ -8182,38 +8216,68 @@ export class Y11nSpreadsheet extends LitElement {
     this._contentRevision++;
   }
 
-  // ─── Row Geometry (hidden rows) ─────────────────────
+  // ─── Row and column geometry ────────────────────────
 
-  /** Whether the filter hides a row. */
+  /** Whether a row takes no space: a filter hides it, or the user did. */
   private _isRowHidden(row: number): boolean {
-    return this._filter !== null && this._rowAxis.isHidden(row);
+    return this._rowAxis.isHidden(row);
   }
 
-  /** Where the rows are; those the filter hides take no height. */
+  /** The size of a row and a column without one of their own; the headers always have the cells' size of the style sheet. */
+  private get _lineSize(): { width: number; height: number } {
+    const { defaultRowHeight, defaultColWidth } = this._activeState;
+    const { width, height } = this._cellSize;
+    return { width: defaultColWidth ?? width, height: defaultRowHeight ?? height };
+  }
+
+  /** Where the rows are; hidden ones take no height. */
   private get _rowAxis(): AxisLayout {
-    return this._rowAxisWith(this._filter?.hidden);
+    return this._rowMemo.get(this._rowLines(this._activeState.filters));
   }
 
-  private _rowAxisWith(hidden: ReadonlySet<number> | undefined): AxisLayout {
-    const lines = { count: this.rows, size: this._cellSize.height, hidden: [hidden] };
-    return hidden === this._filter?.hidden ? this._rowMemo.get(lines) : new AxisLayout(lines);
+  private _stickyTop(row: number): string {
+    return stickyTop(this._rowAxis, row, this._activeState.defaultRowHeight !== null);
+  }
+
+  /** Where the rows are with other filters. */
+  private _rowAxisWith(filters: FilterList): AxisLayout {
+    return new AxisLayout(this._rowLines(filters));
+  }
+
+  private _rowLines(filters: FilterList): AxisLines {
+    const { rowHeights, hiddenRows } = this._activeState;
+    return { count: this.rows, size: this._lineSize.height, sizes: rowHeights, hidden: [hiddenByFilters(filters), hiddenRows] };
+  }
+
+  /**
+   * The rows and columns as copying, filling, clearing and formatting take
+   * them: without the rows a filter hides, but with what was hidden by hand,
+   * as in Excel. For everything else there are `_rowAxis` and `_colAxis`.
+   */
+  private get _dataRows(): AxisLayout {
+    if (this._activeState.hiddenRows.length === 0) return this._rowAxis;
+    return this._dataRowMemo.get({ count: this.rows, size: 1, hidden: [hiddenByFilters(this._activeState.filters)] });
+  }
+
+  private get _dataCols(): AxisLayout {
+    return this._activeState.hiddenCols.length === 0 ? this._colAxis : this._dataColMemo.get({ count: this.cols, size: 1 });
   }
 
   /** Where the columns are, with the widths of a resize in progress. */
   private get _colAxis(): AxisLayout {
-    const lines = { count: this.cols, size: this._cellSize.width, sizes: this._colWidths, preview: this._resizePreview };
+    const { hiddenCols } = this._activeState;
+    const lines = { count: this.cols, size: this._lineSize.width, sizes: this._colWidths, preview: this._resizePreview, hidden: [hiddenCols] };
     return this._colMemo.get(lines, this._colWidthsRevision);
   }
 
   /** The scrolled view on the rows and on the columns, for `grid/window.ts`. */
   private get _rowPane(): Pane {
-    const { height } = this._cellSize;
     return {
       axis: this._rowAxis,
       scroll: this._scrollTop,
       view: this._grid?.clientHeight ?? 0,
-      initial: height * Y11nSpreadsheet.INITIAL_VIEW_ROWS,
-      header: height,
+      initial: this._lineSize.height * Y11nSpreadsheet.INITIAL_VIEW_ROWS,
+      header: this._cellSize.height,
       frozen: this._frozenRowCount,
     };
   }
@@ -8223,21 +8287,21 @@ export class Y11nSpreadsheet extends LitElement {
       axis: this._colAxis,
       scroll: this._scrollLeft,
       view: this._grid?.clientWidth ?? 0,
-      initial: this._cellSize.width * Y11nSpreadsheet.INITIAL_VIEW_COLS,
+      initial: this._lineSize.width * Y11nSpreadsheet.INITIAL_VIEW_COLS,
       header: Y11nSpreadsheet.ROW_HEADER_WIDTH,
       frozen: this._frozenColCount,
     };
   }
 
-  /** The visible rows from `from` to `to` (inclusive), ascending. */
-  private _visibleRowsBetween(from: number, to: number): number[] {
-    return this._rowAxis.visibleBetween(from, to);
+  /** The rows from `from` to `to` (inclusive) that no filter hides, ascending. */
+  private _unfilteredRows(from: number, to: number): number[] {
+    return this._dataRows.visibleBetween(from, to);
   }
 
-  /** The visible rows of a range, or undefined when none of them is hidden. */
-  private _visibleRowsIn(range: SelectionRange): number[] | undefined {
-    if (!this._filter || this._filter.hidden.size === 0) return undefined;
-    const rows = this._visibleRowsBetween(range.start.row, range.end.row);
+  /** The rows of a range that no filter hides, or undefined when that is all of them. */
+  private _unfilteredRowsIn(range: SelectionRange): number[] | undefined {
+    if (!hiddenByFilters(this._activeState.filters)) return undefined;
+    const rows = this._unfilteredRows(range.start.row, range.end.row);
     return rows.length === range.end.row - range.start.row + 1 ? undefined : rows;
   }
 
@@ -8357,7 +8421,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _scrollPadding(): Record<string, string> {
     return {
-      'scroll-padding-top': stickyTop(this._rowAxis, this._frozenRowCount),
+      'scroll-padding-top': this._stickyTop(this._frozenRowCount),
       'scroll-padding-left': stickyLeft(this._colAxis, this._frozenColCount),
     };
   }
@@ -8372,7 +8436,7 @@ export class Y11nSpreadsheet extends LitElement {
     // The freeze line goes under the last frozen row a filter leaves visible
     if (row >= 0 && row < fr && row === this._rowAxis.toward(fr - 1, -1)) classes.push('frozen-row-edge');
     if (col >= 0 && col < fc) classes.push('frozen-col');
-    if (col >= 0 && col === fc - 1) classes.push('frozen-col-edge');
+    if (col >= 0 && col < fc && col === this._colAxis.toward(fc - 1, -1)) classes.push('frozen-col-edge');
     return classes.join(' ');
   }
 
@@ -8383,7 +8447,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _clampWidth(width: number): number {
-    return Math.round(Math.min(Y11nSpreadsheet.MAX_COL_WIDTH, Math.max(Y11nSpreadsheet.MIN_COL_WIDTH, width)));
+    return lineSize('col', width);
   }
 
   /**
@@ -8428,7 +8492,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Effective widths of the columns in `deltas` on one side of the change. */
   private _resizedColumns(deltas: WidthDelta[], side: 'before' | 'after'): ColumnResizeDetail['columns'] {
-    return deltas.map((d) => ({ col: d.col, width: d[side] ?? this._cellSize.width }));
+    return deltas.map((d) => ({ col: d.col, width: d[side] ?? this._lineSize.width }));
   }
 
   private _applyWidthBatch(
@@ -8763,7 +8827,7 @@ export class Y11nSpreadsheet extends LitElement {
         this._restoreOver(fresh.sort!.cells, batch.sort.cells, state, writes, (row, col, before) => {
           const now = to.get(row) ?? row;
           return { key: cellKey(now, col), raw: shiftFormula(before.rawValue, now - row, 0) };
-        });
+        }, true);
       }
       return { batch: fresh, ops: writes.length > 0 ? [op, { type: 'setCells', sheet: state.uid, cells: writes }] : [op] };
     }
@@ -8859,9 +8923,11 @@ export class Y11nSpreadsheet extends LitElement {
         .map((col) => ({ col, width: restored.get(col) ?? null }));
       if (columns.length > 0) ops.push({ type: 'setColumnWidths', sheet: state.uid, columns });
     }
+    // What a deleted row or column was like
+    ops.push(...restoreLines(state, freshStructure, structure, state.uid));
     // The filter is this viewer's own: back as it was, if it is as the change left it
-    if (batch.filter && this._filtersEqual(this._sheetFilter(state), batch.filter.after)) {
-      fresh.filter = { before: this._sheetFilter(state), after: batch.filter.before };
+    if (batch.filter && sameFilters(state.filters, batch.filter.after)) {
+      fresh.filter = { before: state.filters, after: batch.filter.before };
     }
     return { batch: fresh, ops };
   }
@@ -8880,9 +8946,10 @@ export class Y11nSpreadsheet extends LitElement {
     recorded: StructureCellDelta[],
     state: SheetState,
     writes: CellWrite[],
-    now: (row: number, col: number, before: CellData) => { key: string; raw: string } | null
+    now: (row: number, col: number, before: CellData) => { key: string; raw: string } | null,
+    bordersStay = false
   ): void {
-    restoreOverCells(cells, recorded, this._sheetCells(state), writes, now);
+    restoreOverCells(cells, recorded, this._sheetCells(state), writes, now, bordersStay);
   }
 
   /**
@@ -8894,7 +8961,7 @@ export class Y11nSpreadsheet extends LitElement {
    * sheet's redo history. Formulas other sheets' batches hold that refer to
    * the sheet are rewritten too, so they still match what is stored.
    */
-  private _transformHistory(state: SheetState, over: { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } }, rulesBefore: readonly ConditionalFormatRule[]): void {
+  private _transformHistory(state: SheetState, over: { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } }, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[] = state.objects.tables): void {
     const sid = state.id;
     let newest = -1;
     this._undoStack.forEach((b, i) => {
@@ -8914,7 +8981,7 @@ export class Y11nSpreadsheet extends LitElement {
       }
       if (b.sheetId === sid) {
         if (i <= newest) return;
-        const moved = this._transformBatch(b, state, over, rulesBefore, rulesAfter);
+        const moved = this._transformBatch(b, state, over, rulesBefore, rulesAfter, tablesBefore);
         if (moved) kept.push(moved);
         return;
       }
@@ -8940,7 +9007,8 @@ export class Y11nSpreadsheet extends LitElement {
     state: SheetState,
     over: { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } },
     rulesBefore: readonly ConditionalFormatRule[],
-    rulesAfter: readonly ConditionalFormatRule[]
+    rulesAfter: readonly ConditionalFormatRule[],
+    tablesBefore: readonly SheetTable[]
   ): CommandBatch | null {
     return transformBatchOverRemote(
       batch,
@@ -8950,6 +9018,7 @@ export class Y11nSpreadsheet extends LitElement {
       over,
       rulesBefore,
       rulesAfter,
+      { before: tablesBefore, after: state.objects.tables },
       shiftFormula
     );
   }
@@ -9138,7 +9207,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (!this._refMode) {
       // Enter reference mode - start from the editing cell and move
       const { row, col } = this._selection.activeCell;
-      const clamped = this._selection.clamp({ row: this._selection.stepRows(row, dRow), col: col + dCol });
+      const clamped = this._selection.clamp({ row: this._selection.stepRows(row, dRow), col: this._selection.stepCols(col, dCol) });
       this._refCursorRow = clamped.row;
       this._refCursorCol = clamped.col;
       this._refMode = true;
@@ -9156,7 +9225,7 @@ export class Y11nSpreadsheet extends LitElement {
       // Already in reference mode - move the reference cursor
       const moved = this._selection.clamp({
         row: this._selection.stepRows(this._refCursorRow, dRow),
-        col: this._refCursorCol + dCol,
+        col: this._selection.stepCols(this._refCursorCol, dCol),
       });
       this._refCursorRow = moved.row;
       this._refCursorCol = moved.col;
@@ -9406,7 +9475,7 @@ export class Y11nSpreadsheet extends LitElement {
       e.preventDefault();
       e.stopPropagation();
       if (shift) this.toggleFilter();
-      else this._reapplyUserFilter();
+      else this.reapplyFilterAsUser();
       return;
     }
 
@@ -9514,7 +9583,7 @@ export class Y11nSpreadsheet extends LitElement {
             this.rows,
             this.cols,
             (r, c) => this._isCellFilled(r, c),
-            (r) => this._isRowHidden(r)
+            (r, c) => this._isRowHidden(r) || this._colAxis.isHidden(c)
           );
           this._selection.moveTo(target.row, target.col, shift);
         } else {
@@ -9558,9 +9627,9 @@ export class Y11nSpreadsheet extends LitElement {
         e.preventDefault();
         if (ctrl) {
           // With frozen panes, the top-left of the scrolling area (as in Excel)
-          this._selection.moveTo(this._rowAxis.toward(this._frozenRowCount, 1), this._frozenColCount, shift);
+          this._selection.moveTo(this._rowAxis.toward(this._frozenRowCount, 1), this._colAxis.toward(this._frozenColCount, 1), shift);
         } else {
-          this._selection.moveTo(this._selection.activeCell.row, 0, shift);
+          this._selection.moveTo(this._selection.activeCell.row, this._colAxis.toward(0, 1), shift);
         }
         this._dispatchSelectionChange();
         this.updateComplete.then(() => this._focusActiveCell());
@@ -9569,9 +9638,9 @@ export class Y11nSpreadsheet extends LitElement {
       case 'End':
         e.preventDefault();
         if (ctrl) {
-          this._selection.moveTo(this._rowAxis.toward(this.rows - 1, -1), this.cols - 1, shift);
+          this._selection.moveTo(this._rowAxis.toward(this.rows - 1, -1), this._colAxis.toward(this.cols - 1, -1), shift);
         } else {
-          this._selection.moveTo(this._selection.activeCell.row, this.cols - 1, shift);
+          this._selection.moveTo(this._selection.activeCell.row, this._colAxis.toward(this.cols - 1, -1), shift);
         }
         this._dispatchSelectionChange();
         this.updateComplete.then(() => this._focusActiveCell());
@@ -9843,7 +9912,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _autoSum(): void {
     if (this.readOnly || this._pasteInProgress) return;
-    const plan = planAutoSum(this._fillSheet(), this._selection.range, (r, c) => this._getCell(r, c)?.type === 'number');
+    const plan = planAutoSum({ ...this._fillSheet(), rows: this._rowAxis }, this._selection.range, (r, c) => this._getCell(r, c)?.type === 'number');
     if ('edit' in plan) this._startEditing(this.toLocalFormula(plan.edit));
     else if ('problem' in plan) this._modeAnnouncement = this._t(plan.problem);
     else {
@@ -9864,7 +9933,7 @@ export class Y11nSpreadsheet extends LitElement {
     const value = summarizeSelection(
       {
         data: this._internalData,
-        rows: this._rowAxis,
+        rows: this._dataRows,
         number: (key, cell) => this._sortNumber(key, cell),
         format: (key, cell) => numberFormatOf(this._formulaEngine, key, cell),
         show: (n, format) =>
@@ -10283,7 +10352,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._syncClipboardLocale();
     // Rows hidden by the filter are not copied
     const range = this._selection.range;
-    await this._clipboardManager.copy(this._internalData, range, this._visibleRowsIn(range), this._computedValue);
+    await this._clipboardManager.copy(this._internalData, range, this._unfilteredRowsIn(range), this._computedValue);
   }
 
   private _cutInFlight: Promise<void> | null = null;
@@ -10309,7 +10378,7 @@ export class Y11nSpreadsheet extends LitElement {
     const keysToDelete = await this._clipboardManager.cut(
       this._internalData,
       range,
-      this._visibleRowsIn(range),
+      this._unfilteredRowsIn(range),
       this._computedValue
     );
     if (this._pendingCut !== cut) return; // Escaped or superseded during the write
@@ -10382,7 +10451,7 @@ export class Y11nSpreadsheet extends LitElement {
     const dataRef = this._lastSyncedDataRef;
     // Pasted rows go to the visible rows from the anchor down, skipping
     // rows hidden by the filter (worked out when the paste is read)
-    const targets = this._filter ? this._visibleRowsBetween(row, this.rows - 1) : null;
+    const targets = hiddenByFilters(this._activeState.filters) ? this._unfilteredRows(row, this.rows - 1) : null;
     const rowFor = targets ? (i: number) => targets[i] ?? -1 : undefined;
     this._syncClipboardLocale();
     const cut = this._pendingCut;
@@ -10529,13 +10598,13 @@ export class Y11nSpreadsheet extends LitElement {
       for (const [key, cell] of this._internalData) {
         if (cell.rawValue === '') continue;
         const { row, col } = parseKey(key);
-        if (row < start.row || row > end.row || col < start.col || col > end.col || this._isRowHidden(row)) continue;
+        if (row < start.row || row > end.row || col < start.col || col > end.col || this._dataRows.isHidden(row)) continue;
         selected.push({ row, col });
       }
       selected.sort((a, b) => a.row - b.row || a.col - b.col);
       for (const { row, col } of selected) updates.push({ id: cellKey(row, col), value: '' });
     } else {
-      for (const r of this._visibleRowsBetween(start.row, end.row)) {
+      for (const r of this._unfilteredRows(start.row, end.row)) {
         for (let c = start.col; c <= end.col; c++) {
           const key = cellKey(r, c);
           if (this._internalData.has(key)) updates.push({ id: key, value: '' });
@@ -10567,7 +10636,7 @@ export class Y11nSpreadsheet extends LitElement {
   /** The sheet as `grid/fill.ts` reads it to plan what to write. */
   private _fillSheet(): FillSheet {
     return {
-      rows: this._rowAxis,
+      rows: this._dataRows,
       cols: this.cols,
       locale: this._loc,
       isFilled: (row, col) => this._isCellFilled(row, col),
@@ -10744,7 +10813,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._validationMessage = '';
 
     const updates: CellUpdate[] = [];
-    for (const r of this._visibleRowsBetween(start.row, end.row)) {
+    for (const r of this._unfilteredRows(start.row, end.row)) {
       for (let c = start.col; c <= end.col; c++) {
         const id = cellKey(r, c);
         // A percent cell turns 13 into 13%. A choice keeps the exact label,
@@ -11112,6 +11181,7 @@ export class Y11nSpreadsheet extends LitElement {
             aria-multiselectable="true"
             style=${inlineStyle({
               '--cols': String(this.cols),
+              ...this._defaultSizeStyles(),
               'grid-template-columns': gridTemplateColumns(this._colAxis),
               ...this._scrollPadding(),
             })}
@@ -11154,6 +11224,15 @@ export class Y11nSpreadsheet extends LitElement {
         </div>
       </div>
     `;
+  }
+
+  /** The sheet's own default sizes, for the cells and row headers. */
+  private _defaultSizeStyles(): Record<string, string> {
+    const { defaultRowHeight, defaultColWidth } = this._activeState;
+    const styles: Record<string, string> = {};
+    if (defaultRowHeight !== null) styles['--_cell-height'] = `${defaultRowHeight}px`;
+    if (defaultColWidth !== null) styles['--_cell-width'] = `${defaultColWidth}px`;
+    return styles;
   }
 
   /** Place a menu or popup under a cell. */
@@ -11235,6 +11314,13 @@ export class Y11nSpreadsheet extends LitElement {
     `;
   }
 
+  /** A row's height as a style, when it isn't the default one. */
+  private _rowHeightStyle(row: number): Record<string, string> {
+    const axis = this._rowAxis;
+    const height = axis.size(row);
+    return height === axis.defaultSize ? {} : { height: `${height}px` };
+  }
+
   private _renderCell(row: number, c: number) {
     const isSelected = this._selection.isCellSelected(row, c);
     const isActive = this._selection.isCellActive(row, c);
@@ -11256,7 +11342,8 @@ export class Y11nSpreadsheet extends LitElement {
       c <= preview.end.col;
 
     const cf = this._cf.resultFor(row, c);
-    const filterHeader = this._isFilterHeader(row, c);
+    const filter = filterHeaderAt(this._activeState.filters, row, c);
+    const filterHeader = filter !== undefined;
     const rule = locked || this.readOnly ? undefined : this._ruleAt(row, c);
     const choice = rule?.type === 'list';
     const added = this._extensions.cell({ row, col: c }, stored);
@@ -11271,13 +11358,14 @@ export class Y11nSpreadsheet extends LitElement {
       cf?.format.backgroundColor ?? format?.backgroundColor ?? added?.style?.['background-color']
     );
     const styles = cellStyles(format, cf?.format, { color, room, edges: edgesOf(row, c, this._borders!) });
-    if (row < this._frozenRowCount) styles.top = stickyTop(this._rowAxis, row);
+    Object.assign(styles, this._rowHeightStyle(row));
+    if (row < this._frozenRowCount) styles.top = this._stickyTop(row);
     if (c < this._frozenColCount) styles.left = stickyLeft(this._colAxis, c);
-    const filtered = filterHeader && this._filter!.criteria.has(c);
+    const filtered = filter?.criteria.has(c) === true;
     const array = stored?.array;
     const hint = rule ? this._validationHint(rule, row, c) : '';
     const hasPopup = filterHeader || !!array || choice;
-    const expanded = (filterHeader && this._filterMenu.column === c) ||
+    const expanded = (filterHeader && this._filterMenu.isOpenFor(filter, c)) ||
       this._valuesCard.state?.key === key || this._choicePicker.state?.key === key;
     const presence = this._presenceAt(key);
     if (added?.style) for (const [name, value] of Object.entries(added.style)) styles[name] ??= value;
@@ -11358,14 +11446,15 @@ export class Y11nSpreadsheet extends LitElement {
     const inSelection = row >= range.start.row && row <= range.end.row;
     const fullRow = inSelection && range.start.col === 0 && range.end.col === this.cols - 1;
     // Row numbers of a filtered table are coloured, as in Excel, since they skip hidden rows
-    const filter = this._filter;
-    const filteredRow =
-      filter !== null && filter.criteria.size > 0 && row > filter.range.start.row && row <= filter.range.end.row;
+    const filteredRow = this._activeState.filters.some(
+      ({ criteria, range: { start, end } }) => criteria.size > 0 && row > start.row && row <= end.row
+    );
+    const height = this._rowHeightStyle(row);
     return html`
       <div class="ls-row" role="row" aria-rowindex="${row + 2}">
         <div
           class="ls-row-header ${inSelection ? 'in-selection' : ''} ${filteredRow ? 'filtered-row' : ''} ${this._frozenClasses(row, -1)}"
-          style=${inlineStyle(row < this._frozenRowCount ? { top: stickyTop(this._rowAxis, row) } : {})}
+          style=${inlineStyle(row < this._frozenRowCount ? { ...height, top: this._stickyTop(row) } : height)}
           role="rowheader"
           aria-colindex="1"
           aria-label="${this._t('rowHeader', { row: row + 1 })}"
@@ -11418,8 +11507,9 @@ export class Y11nSpreadsheet extends LitElement {
     }
     const cf = this._cf.resultFor(activeCell.row, activeCell.col);
     if (cf && cf.labels.length > 0) base += `, ${cf.labels.join(', ')}`;
-    if (this._isFilterHeader(activeCell.row, activeCell.col)) {
-      base += `, ${this._t(this._filter!.criteria.has(activeCell.col) ? 'filterHeaderFilteredHint' : 'filterHeaderHint')}`;
+    const filterHeader = filterHeaderAt(this._activeState.filters, activeCell.row, activeCell.col);
+    if (filterHeader) {
+      base += `, ${this._t(filterHeader.criteria.has(activeCell.col) ? 'filterHeaderFilteredHint' : 'filterHeaderHint')}`;
     }
     const hint = this._activeValidationHint();
     if (hint) base += `, ${hint}`;

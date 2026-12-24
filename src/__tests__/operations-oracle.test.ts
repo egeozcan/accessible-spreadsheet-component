@@ -14,6 +14,8 @@ import type { Workbook } from '../engine/workbook.js';
 import { applyOperations } from '../collab/apply.js';
 import { type Operation, isSequenced } from '../collab/operations.js';
 
+import { range, withVersion3 } from './version-3.js';
+
 const BOLD = { bold: true };
 
 const TOWNS = { start: { row: 13, col: 0 }, end: { row: 16, col: 2 } };
@@ -137,11 +139,14 @@ const INITIAL: Workbook = {
   ],
 };
 
-async function mount(): Promise<Y11nSpreadsheet> {
+/** The same with everything version 3 stores: heights, hidden lines, borders, filters of tables, merges, ... */
+const RICH = withVersion3(INITIAL);
+
+async function mount(workbook: Workbook = INITIAL): Promise<Y11nSpreadsheet> {
   const el = document.createElement('y11n-spreadsheet') as Y11nSpreadsheet;
   document.body.appendChild(el);
   await el.updateComplete;
-  el.loadWorkbook(INITIAL);
+  el.loadWorkbook(workbook);
   await el.updateComplete;
   return el;
 }
@@ -177,6 +182,58 @@ interface Case {
   act: (el: Y11nSpreadsheet) => unknown;
   ops: Operation[];
 }
+
+const LINE = { style: 'thin' as const, color: '#112233' };
+
+/** Changes of what version 3 stores, on `RICH` */
+const NEW_CASES: Case[] = [
+  {
+    name: 'set row heights, and let one fit again',
+    act: (el) => el.setRowHeights({ 0: 50, 2: null, 9: 80.4 }),
+    ops: [{ type: 'setRowHeights', sheet: 'a', rows: [{ row: 0, height: 50 }, { row: 2, height: null }, { row: 9, height: 80 }] }],
+  },
+  {
+    name: 'hide rows beside hidden ones',
+    act: (el) => el.hideRows(8, 2),
+    ops: [{ type: 'setHidden', sheet: 'a', axis: 'row', ranges: [[6, 9], [11, 11], [18, 18]] }],
+  },
+  {
+    name: 'show all columns',
+    act: (el) => el.unhideColumns(),
+    ops: [{ type: 'setHidden', sheet: 'a', axis: 'col', ranges: [] }],
+  },
+  {
+    name: 'set default sizes',
+    act: (el) => el.setDefaultSizes({ rowHeight: null, colWidth: 130 }),
+    ops: [{ type: 'setDefaultSizes', sheet: 'a', rowHeight: null, colWidth: 130 }],
+  },
+  {
+    name: 'format a cell with borders, which stay',
+    act: (el) => el.setCellFormat('1:1', { italic: true }),
+    ops: [{ type: 'setCells', sheet: 'a', cells: [{ key: '1:1', format: { numberFormat: { type: 'number', decimals: 1 }, italic: true } }] }],
+  },
+  {
+    name: 'write borders, which leaves the format',
+    act: (el) => el.setCellFormat('0:0', { borders: { bottom: LINE } }),
+    ops: [{ type: 'setCells', sheet: 'a', cells: [{ key: '0:0', borders: { bottom: LINE } }] }],
+  },
+  {
+    name: 'clear a format with borders',
+    act: (el) => el.clearCellFormat('1:1'),
+    ops: [{ type: 'setCells', sheet: 'a', cells: [{ key: '1:1', format: null, borders: null }] }],
+  },
+  {
+    name: 'sort around a row hidden by hand (borders stay, comments go with their rows)',
+    act: (el) => {
+      el.hideRows(3, 1);
+      el.sort(range(1, 0, 4, 2), { col: 1, direction: 'descending' });
+    },
+    ops: [
+      { type: 'setHidden', sheet: 'a', axis: 'row', ranges: [[3, 3], [6, 7], [11, 11], [18, 18]] },
+      { type: 'sort', sheet: 'a', range: range(1, 0, 4, 2), keys: [{ col: 1, direction: 'descending' }], hasHeader: false, targets: [1, 2, 4], order: [2, 4, 1] },
+    ],
+  },
+];
 
 const CASES: Case[] = [
   {
@@ -467,8 +524,16 @@ describe('applyOperations agrees with the grid', () => {
     expect(el.getWorkbook()).toEqual(INITIAL);
   });
 
-  it.each(CASES)('$name', async ({ act, ops }) => {
-    const el = await mount();
+  it('stores what version 3 has as it is', async () => {
+    const el = await mount(RICH);
+    expect(el.getWorkbook()).toEqual(RICH);
+  });
+
+  it.each([
+    ...CASES.map((c) => ({ ...c, start: INITIAL })),
+    ...[...CASES.filter(({ name }) => !name.startsWith('set a cell format')), ...NEW_CASES].map((c) => ({ ...c, name: `version 3: ${c.name}`, start: RICH })),
+  ])('$name', async ({ act, ops, start }) => {
+    const el = await mount(start);
     const before = el.getWorkbook();
     await act(el);
     await el.updateComplete;
@@ -483,7 +548,7 @@ describe('applyOperations agrees with the grid', () => {
     expect(skipped).toEqual([]);
     expect(actual).toEqual(expected);
     // Nothing was changed in place
-    expect(before).toEqual(INITIAL);
+    expect(before).toEqual(start);
   });
 
   it('applies a sequence of them as the grid does them in turn', async () => {
