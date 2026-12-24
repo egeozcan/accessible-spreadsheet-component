@@ -8,7 +8,7 @@ import type { ArrayLayout, LayoutGroup } from './arrays.js';
 import { checkArraySize } from './arrays.js';
 import { compareForSort } from './functions.js';
 import { RangeValue, foldText, isErrorCode, toBoolean, toNumber, toText } from './values.js';
-import { tick } from './watch.js';
+import { room, tick } from './watch.js';
 
 export interface AggregateFunction {
   /** What its column is called: `SUM`, or the label given for it */
@@ -68,6 +68,10 @@ interface Axis {
   totalLabel: string;
 }
 
+/** About how many bytes the notes about a row and a group take */
+const ROW = 60;
+const GROUP = 700;
+
 const fail = (code = '#VALUE!'): never => {
   throw new Error(code);
 };
@@ -84,8 +88,12 @@ function buildTree(fields: RangeValue, rows: number[], check: () => void): { roo
   const root: Group = { labels: [], parent: null, children: [], rows };
   const leaf = new Map<number, Group>();
   const byKey = new Map<Group, Map<string, Group>>([[root, new Map()]]);
+  let groups = 0;
   rows.forEach((row, n) => {
-    if (n % 1000 === 0) check();
+    if (n % 1000 === 0) {
+      check();
+      room(ROW * rows.length + GROUP * groups);
+    }
     let group = root;
     tick(3 * fields.cols);
     for (let level = 0; level < fields.cols; level++) {
@@ -98,6 +106,7 @@ function buildTree(fields: RangeValue, rows: number[], check: () => void): { roo
         children.set(key, child);
         byKey.set(child, new Map());
         group.children.push(child);
+        groups++;
       }
       child.rows.push(row);
       group = child;

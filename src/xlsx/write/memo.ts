@@ -2,7 +2,7 @@
 import { type Memo, type SheetMemo, NAMESPACE, placeOfCell } from '../memo.js';
 import { rangeToA1 } from '../../utils/conditional-format.js';
 import { COST } from '../budget.js';
-import { element, escapeText } from '../xml.js';
+import { element, escapeText } from './xml.js';
 import type { Pace } from '../pace.js';
 import type { PackageWriter } from './package.js';
 import type { SheetWriting } from './sheet.js';

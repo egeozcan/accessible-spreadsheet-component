@@ -2,14 +2,14 @@
 import type { HeadlessLoadOptions, SheetCellsInput } from '../../engine/headless.js';
 import { type Workbook, type WorkbookLimits, type WorkbookSheet, cellEntries } from '../../engine/workbook.js';
 import { RangeIndex } from '../../objects/range-index.js';
-import { EvalLimitError, EvalTimeoutError, FormulaEngine } from '../../engine/formula-engine.js';
+import { FormulaEngine } from '../../engine/formula-engine.js';
 import { foldCase } from '../../engine/values.js';
-import { tooLarge } from '../errors.js';
 import { checkWorkbook } from './check.js';
 import type { Report } from '../report.js';
+export { xlsxWriteEn } from '../../i18n/ns/xlsx-write.js';
 import type { Pace } from '../pace.js';
 import { type Memo, PartsHash, hashOf } from '../memo.js';
-import { attributes, element } from '../xml.js';
+import { attributes, element } from './xml.js';
 import { type PartContent, NS, PackageWriter } from './package.js';
 import type { FileBytes } from '../zip.js';
 import { ZipWriter } from './zip.js';
@@ -22,7 +22,7 @@ import { StringWriter } from './strings.js';
 import { WRITERS } from './parts.js';
 import { headerCells } from './tables.js';
 import { placesOf, usedRange, writeCells } from './cells.js';
-import { compute } from './computing.js';
+import { compute, overLimit } from '../computing.js';
 import { themeXml } from './theme.js';
 import { METADATA_XML } from './metadata.js';
 import { sheetMemoOf, writeMemo } from './memo.js';
@@ -51,9 +51,7 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
   try {
     return await write(json, settings, report, pace);
   } catch (error) {
-    if (!(error instanceof EvalTimeoutError)) throw error;
-    const name = !(error instanceof EvalLimitError) ? 'time' : error.limit === 'bytes' ? 'memory' : 'work';
-    throw tooLarge(error.message, { name, most: pace.budget.limits[name] });
+    throw overLimit(error, pace) ?? error;
   }
 }
 

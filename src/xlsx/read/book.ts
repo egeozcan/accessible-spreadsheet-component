@@ -28,6 +28,7 @@ import { leaveElement, leaveExtension, leaveRelations, leaveUnseen, leaveWorkboo
 import { readCells } from './cells.js';
 import { PivotPlaces } from './pivot-tables.js';
 import { checkWorkbook } from './check.js';
+import { applyFilters } from './filter.js';
 
 export interface ReadSettings {
   limits: Partial<WorkbookLimits & ZipLimits>;
@@ -150,8 +151,9 @@ class BookReader {
     });
 
     const functions = new Set(new FormulaEngine().functionNames());
+    const own = [...this._settings.functions];
     // Bound: what the host has
-    for (const name of this._settings.functions) functions.add(name.toUpperCase());
+    for (const name of own) functions.add(name.toUpperCase());
     const at = new Map(kept.map((s, i) => [s, i]));
     const here = all.map((s) => ({ name: s.name, as: names[at.get(s) ?? -1] ?? null }));
     book.names = new BookNames(here, book.tableNames, book.goneTables, functions, book.pivotTables, report, pace);
@@ -166,11 +168,12 @@ class BookReader {
       if (await isUnchanged(sheet, text)) unchanged.add(sheet);
       await leaveRelations(sheet, this._claims.relations);
     });
+    const restored = new Set<SheetReading>();
     await pace.each(sheets, async (sheet) => {
       // Bound: the parts we know
       for (const part of READERS) await part.finish?.(sheet);
       Object.assign(sheet.out, sheet.size());
-      if (sheet.memo) await recall(sheet, sheet.memo, unchanged.has(sheet));
+      if (sheet.memo && (await recall(sheet, sheet.memo, unchanged.has(sheet)))) restored.add(sheet);
       await pace.progress(1);
     });
 
@@ -192,7 +195,9 @@ class BookReader {
     const active = all[indexAttr(child(child(root, 'bookViews'), 'workbookView')?.attrs.activeTab) ?? 0];
     pace.stage(0.9, 1);
     await pace.pause();
-    const out = { workbook: await checkWorkbook(workbook, this._settings.limits, report, pace), activeSheet: names[at.get(active) ?? 0] };
+    const checked = await checkWorkbook(workbook, this._settings.limits, report, pace);
+    await pace.progress(0.5);
+    const out = { workbook: await applyFilters(checked, sheets, restored, own, pace), activeSheet: names[at.get(active) ?? 0] };
     await pace.progress(1);
     return out;
   }
@@ -208,12 +213,10 @@ class BookReader {
       const sheet: FileSheet = { name: decodeXString(attrs.name ?? ''), hidden: (attrs.state ?? 'visible') !== 'visible', number: indexAttr(attrs.sheetId), target: relation?.target };
       all.push(sheet);
       const place = { name: sheet.name };
-      if (relation?.type !== 'worksheet') {
-        report.add('other-sheets', undefined, place);
+      const isSkipped = sheet.hidden && this._settings.hiddenSheets === 'skip';
+      if (relation?.type !== 'worksheet' || isSkipped) {
+        report.add(relation?.type !== 'worksheet' ? 'other-sheets' : 'sheets-skipped', undefined, place);
         if (relation) await this._markSheet(relation.target, goneTables);
-      } else if (sheet.hidden && this._settings.hiddenSheets === 'skip') {
-        report.add('sheets-skipped', undefined, place);
-        await this._markSheet(relation.target, goneTables);
       } else {
         if (sheet.hidden) report.add('hidden-sheets', undefined, place);
         if (kept.push(sheet) > limit) throw tooLarge(`more than ${limit} sheets`, { name: 'sheets', most: limit });

@@ -3,7 +3,7 @@ import { effectiveMerges } from '../../merges/merge.js';
 import { RangeIndex } from '../../objects/range-index.js';
 import { rangeToA1 } from '../../utils/conditional-format.js';
 import { placeOfRanges } from '../memo.js';
-import { element } from '../xml.js';
+import { element } from './xml.js';
 import { WORK } from '../budget.js';
 import type { SheetWriting } from './sheet.js';
 

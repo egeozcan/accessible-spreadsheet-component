@@ -2,7 +2,6 @@
 import { type WorkbookCell, colToLetter } from '../../types.js';
 import type { RenderedCell } from '../../engine/headless.js';
 import { literalFor } from '../../utils/literal.js';
-import { type AttributeValues, attributes, escapeText } from '../xml.js';
 import { WORK } from '../budget.js';
 import type { ReportPlace, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
@@ -11,7 +10,7 @@ import { daysOf } from '../number-formats.js';
 import { dataTableOf, writeFormula } from './formulas.js';
 import type { SheetWriting } from './sheet.js';
 import { headerIssue } from './tables.js';
-import { encodeXString } from './xml.js';
+import { type AttributeValues, attributes, encodeXString, escapeText } from './xml.js';
 
 function areaAt(row: number, col: number, rows: number, cols: number): string {
   const start = `${colToLetter(col)}${row + 1}`;

@@ -11,11 +11,10 @@ import { columnNames } from '../../tables/columns.js';
 import { columnIndex } from '../../tables/structured-refs.js';
 import { TABLE_SLICERS } from '../slicers.js';
 import { placeOfCell } from '../memo.js';
-import { attributes, element } from '../xml.js';
 import { COST, WORK } from '../budget.js';
 import { TakenNames } from './free-names.js';
 import { columnAttribute } from './tables.js';
-import { encodeXString } from './xml.js';
+import { attributes, element, encodeXString } from './xml.js';
 import { NS } from './package.js';
 import type { BookTable, BookWriting, SheetWriting } from './sheet.js';
 

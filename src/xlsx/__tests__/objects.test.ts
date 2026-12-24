@@ -73,11 +73,12 @@ describe('hidden rows with filters', () => {
     expect((await readXlsx((await writeXlsx(workbook)).bytes)).workbook).toEqual(workbook);
   });
 
-  it('are taken for those of the filter where it can not be known', async () => {
+  it('are those a comparison leaves out, whatever else the file shows', async () => {
+    // Row 6 has "x", which is not less than "c"
     const { sheet, said } = await read({ sheets: [`${column(values, [4, 7])}<autoFilter ref="A1:A6"><filterColumn colId="0"><customFilters><customFilter operator="lessThan" val="c"/></customFilters></filterColumn></autoFilter>`] });
-    expect(sheet.filter!.columns).toEqual([{ col: 0, values: ['b', 'a', 'x'] }]);
+    expect(sheet.filter!.columns).toEqual([{ col: 0, values: ['b', 'a'] }]);
     expect(sheet.hiddenRows).toEqual([[6, 6]]);
-    expect(said).toEqual(['filter-criteria']);
+    expect(said).toEqual(['filter-criteria', 'filter-rows A6']);
   });
 
   describe('over formulas', () => {

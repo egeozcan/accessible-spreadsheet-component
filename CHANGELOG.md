@@ -61,7 +61,7 @@ What your code may notice:
 - What a workbook can't store is refused where it is set, and not only when the workbook is loaded (README: Saving and loading workbooks). 2.3 took these silently: `setCellFormat()` and `setRangeFormat()` with an `indent`, `fontSize` or `decimals` out of range, a color such as `var(--x)` or a cell outside the sheet; `setData()` and its siblings with texts over 32,767 or formulas over 32,768 characters, `fromCSV()` and `defineName()` with formulas over 8,192; `addSheet()`, `setSheetMeta()`, `setNames()`, `setFilter()`, `setColumnWidths()` and conditional formats outside the limits. They throw a `RangeError` now; the `data` property logs an error and keeps the previous cells. Users are told when a text is too long.
 - Renaming a sheet, a name, a table or a column is refused when it would make a formula longer than 8,192 characters, the most that can be entered. Formulas that inserted rows and columns or a sort make longer are kept: `parseWorkbook()` and `parseOperations()` accept up to 32,768 characters now (`formulaLength` of `DEFAULT_WORKBOOK_LIMITS`; it was 8,192).
 - An unreadable or longer format code, a border or a font family that isn't one is refused by `parseWorkbook()`.
-- The bundle is larger, gzipped: `index.js` with everything it loads at once 426 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 165 kB (142 kB) and `standalone.js` 473 kB (315 kB); `y11n-spreadsheet/chart` is smaller, 39 kB (50 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
+- The bundle is larger, gzipped: `index.js` with everything it loads at once 429 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 168 kB (142 kB) and `standalone.js` 477 kB (315 kB); `y11n-spreadsheet/chart` is smaller, 39 kB (50 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
 
 ### Fixed
 
@@ -75,6 +75,7 @@ What your code may notice:
 - `registerFunction()` left conditional formats as they were until something else was drawn.
 - `CUMIPMT` and `CUMPRINC` over a million periods took as many steps; they are calculated at once now. Differences are in the last digits.
 - `=SUM(A$1:A2)` or `=COUNTIF(A$1:A2, A2)` filled down thousands of rows recalculates many times faster.
+- `MATCH`, `XMATCH`, `VLOOKUP`, `HLOOKUP`, `XLOOKUP` and `LOOKUP`, repeated over the same long range, look values up in an index instead of going through the range for each: 50,000 lookups in 50,000 texts take about a second.
 - A function in an array inside a cell (`=MAP({1},LAMBDA(a,HSTACK(SUM,2)))`) ended the recalculation with an exception. It is shown as an error.
 - Undoing deleted rows or columns, or a sort, left `#REF!` in a formula that the change broke when an equal formula had taken its place.
 - Inserting a column into a table showed an empty header until the workbook was loaded again.

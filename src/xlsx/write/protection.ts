@@ -1,5 +1,5 @@
 /** Writes whether a sheet is protected. */
-import { element } from '../xml.js';
+import { element } from './xml.js';
 import type { SheetWriting } from './sheet.js';
 
 export function writeProtection(target: SheetWriting): void {

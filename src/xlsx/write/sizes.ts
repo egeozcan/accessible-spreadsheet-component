@@ -1,6 +1,7 @@
 /** Writes the sizes of rows and columns, and which are hidden. */
-import { type AttributeValues, attributes, element } from '../xml.js';
-import { DEFAULT_WIDTH, MAX_HEIGHT, MAX_WIDTH, USUAL_HEIGHT, pixelsToHeight } from '../sizes.js';
+import { type AttributeValues, attributes, element } from './xml.js';
+import { DEFAULT_WIDTH, MAX_WIDTH } from '../sizes.js';
+import { MAX_HEIGHT, USUAL_HEIGHT, pixelsToHeight } from './units.js';
 import { pixelsToWidth } from '../units.js';
 import type { SheetWriting } from './sheet.js';
 

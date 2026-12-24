@@ -3,8 +3,8 @@ import type { CellCoord, SheetSparkline } from '../../types.js';
 import { SPARKLINES } from '../../charts/sparkline.js';
 import { type SheetRange, referenceText } from '../references.js';
 import { DEFAULT_COLOR, EXTENSION, TYPES } from '../sparklines.js';
-import { type XmlNode, boolAttr, child, children, numberAttr } from './xml.js';
-import { type SheetPart, type SheetReading, collect, parseCell } from './sheet.js';
+import { type XmlNode, boolAttr, child, children, numberAttr, onceFor } from './xml.js';
+import { type SheetPart, type SheetReading, own, parseCell } from './sheet.js';
 import { readReference } from './references.js';
 
 /** What can be marked that isn't here */
@@ -88,13 +88,13 @@ async function readGroup(group: XmlNode, sheet: SheetReading, out: SheetSparklin
     if (cell && source && cell.row < rows && cell.col < cols) singles.push({ cell, source });
     else lost++;
   }, 20);
-  const type = Object.prototype.hasOwnProperty.call(TYPES, attrs.type ?? 'line') ? TYPES[attrs.type ?? 'line'] : 'line';
+  const type = own(TYPES, attrs.type ?? 'line') ?? 'line';
   const color = child(group, 'colorSeries');
   const usual = color?.attrs.theme === '4' && Math.abs((numberAttr(color.attrs.tint) ?? 0) - DEFAULT_COLOR.tint) < 0.001;
   const hex = usual ? null : sheet.book.styles.color(color);
   const together = attrs.minAxisType === 'group' && attrs.maxAxisType === 'group';
-  const own = (attrs.minAxisType ?? 'individual') === 'individual' && (attrs.maxAxisType ?? 'individual') === 'individual';
-  if ((!together && !own) || MARKS.some((mark) => boolAttr(attrs[mark])) || (type !== 'winLoss' && boolAttr(attrs.negative)) || (attrs.displayEmptyCellsAs ?? 'zero') !== 'gap') sheet.add('sparkline-details');
+  const alone = (attrs.minAxisType ?? 'individual') === 'individual' && (attrs.maxAxisType ?? 'individual') === 'individual';
+  if ((!together && !alone) || MARKS.some((mark) => boolAttr(attrs[mark])) || (type !== 'winLoss' && boolAttr(attrs.negative)) || (attrs.displayEmptyCellsAs ?? 'zero') !== 'gap') sheet.add('sparkline-details');
   await pace.each(blocks(singles), ({ first, end, fixed }) => {
     if (out.length >= SPARKLINES.limit) {
       lost += (end.row - first.cell.row + 1) * (end.col - first.cell.col + 1);
@@ -113,24 +113,23 @@ async function readGroup(group: XmlNode, sheet: SheetReading, out: SheetSparklin
   if (lost > 0) sheet.add('sparklines', { count: lost });
 }
 
-const groups = new WeakMap<SheetReading, XmlNode[]>();
+const groupsOn = onceFor((_: SheetReading): XmlNode[] => []);
 
 export const SPARKLINES_PART: SheetPart = {
   extensions: [EXTENSION],
   async read(node, sheet) {
     const { pace } = sheet.book;
-    const found = children(child(node, 'sparklineGroups'), 'sparklineGroup');
-    collect(groups, sheet, found);
-    await pace.each(found, (group) =>
-      pace.each(children(child(group, 'sparklines'), 'sparkline'), (spark) => {
+    await pace.each(children(child(node, 'sparklineGroups'), 'sparklineGroup'), (group) => {
+      groupsOn(sheet).push(group);
+      return pace.each(children(child(group, 'sparklines'), 'sparkline'), (spark) => {
         const cell = parseCell(child(spark, 'sqref')?.text.trim());
         if (cell) sheet.claim({ start: cell, end: cell });
-      })
-    );
+      });
+    });
   },
   async finish(sheet) {
     const out: SheetSparkline[] = [];
-    await sheet.book.pace.each(groups.get(sheet) ?? [], (group) => readGroup(group, sheet, out));
+    await sheet.book.pace.each(groupsOn(sheet), (group) => readGroup(group, sheet, out));
     if (out.length > 0) sheet.out.sparklines = out;
   },
 };

@@ -7,7 +7,7 @@ import type { Message } from '../messages.js';
  * are called, where that helps to find them. Loaded with the converter
  * only, so it is not part of `SpreadsheetStrings`.
  */
-export interface XlsxReportStrings {
+export interface XlsxReadStrings {
   // ─── Cells ───
   'number-formats': Message;
   /** Diagonal lines, and lines of a style there is none of */
@@ -43,14 +43,9 @@ export interface XlsxReportStrings {
   'error-values': Message;
   /** Formatted cells without content, left out to stay within the limits */
   'blank-cells': Message;
-  /** Our cells that hold several values */
-  'cell-lists': Message;
-  'read-only-cells': Message;
 
   // ─── Formulas ───
   'unknown-functions': Message;
-  /** Functions of ours, or of the host, that Excel doesn't have */
-  'own-functions': Message;
   'unsupported-formulas': Message;
   /** Of formulas that read other files, servers or programs */
   'external-links': Message;
@@ -83,24 +78,18 @@ export interface XlsxReportStrings {
   'print-setup': Message;
   'sheet-passwords': Message;
   'protection-options': Message;
-  /** Comments stay allowed on a protected sheet, and so does what Excel allows with them */
-  'protection-comments': Message;
-  'local-sheets': Message;
-  'host-data': Message;
-  /** `keepDetails` was set, but a name is another one in the file (`renamed`) */
-  'details-not-kept': Message;
 
   // ─── What lies on a sheet ───
   names: Message;
   'name-scopes': Message;
-  /** Names of cells and tables that Excel doesn't allow */
-  renamed: Message;
   tables: Message;
   'table-styles': Message;
   'table-headers': Message;
   filters: Message;
   /** Filters by colour, by comparison, … turned into a list of values */
   'filter-criteria': Message;
+  'filter-rows': Message;
+  'filter-values': Message;
   'sort-state': Message;
   'conditional-formats': Message;
   'conditional-details': Message;
@@ -109,10 +98,6 @@ export interface XlsxReportStrings {
   sparklines: Message;
   'sparkline-details': Message;
   'pivot-tables': Message;
-  /** Names of pivot tables, and their number formats with symbols or codes */
-  'pivot-details': Message;
-  /** Charts, sparklines and rules that went by a table, a name or a formula */
-  'fixed-sources': Message;
   slicers: Message;
   'slicer-details': Message;
   scenarios: Message;
@@ -131,6 +116,29 @@ export interface XlsxReportStrings {
   /** `{names}`: the names of elements or files we know nothing of */
   unknown: Message;
 }
+
+/** The same for what only `writeXlsx()` reports. */
+export interface XlsxWriteStrings {
+  /** Our cells that hold several values */
+  'cell-lists': Message;
+  'read-only-cells': Message;
+  /** Functions of ours, or of the host, that Excel doesn't have */
+  'own-functions': Message;
+  /** Comments stay allowed on a protected sheet, and so does what Excel allows with them */
+  'protection-comments': Message;
+  'local-sheets': Message;
+  'host-data': Message;
+  /** `keepDetails` was set, but a name is another one in the file (`renamed`) */
+  'details-not-kept': Message;
+  /** Names of cells and tables that Excel doesn't allow */
+  renamed: Message;
+  /** Names of pivot tables, and their number formats with symbols or codes */
+  'pivot-details': Message;
+  /** Charts, sparklines and rules that went by a table, a name or a formula */
+  'fixed-sources': Message;
+}
+
+export type XlsxReportStrings = XlsxReadStrings & XlsxWriteStrings;
 
 /** Why a file can't be read. The keys are the codes of `XlsxError`. */
 export interface XlsxErrorStrings {
@@ -162,7 +170,8 @@ export interface XlsxLimitStrings {
 }
 
 export interface XlsxStrings {
-  report: XlsxReportStrings;
+  /** English has those only writing gives in a file of their own (`xlsx-write.ts`), so that reading doesn't load them */
+  report: XlsxReadStrings & Partial<XlsxWriteStrings>;
   error: XlsxErrorStrings;
   limit: XlsxLimitStrings;
   /** The author of a comment made from a note that has none, as the message about notes says */
@@ -193,10 +202,7 @@ export const xlsxEn: XlsxStrings = {
     'rich-values': { one: '{count} cell holds a picture or linked data, of which only the text is kept', other: '{count} cells hold pictures or linked data, of which only the text is kept' },
     'error-values': { one: '{count} error became the nearest one there is', other: '{count} errors became the nearest one there is' },
     'blank-cells': { one: 'The format of {count} empty cell was left out, as there are too many cells', other: 'The formats of {count} empty cells were left out, as there are too many cells' },
-    'cell-lists': { one: '{count} cell that holds several values became text', other: '{count} cells that hold several values became text' },
-    'read-only-cells': { one: '{count} read-only cell can be changed in the file, unless its sheet is protected', other: '{count} read-only cells can be changed in the file, unless their sheet is protected' },
     'unknown-functions': { one: '{count} formula uses functions that are not available here: {names}', other: '{count} formulas use functions that are not available here: {names}' },
-    'own-functions': { one: '{count} formula uses functions that Excel does not have ({names}) and became its value', other: '{count} formulas use functions that Excel does not have ({names}) and became their values' },
     'unsupported-formulas': { one: '{count} formula could not be carried over and became its last value', other: '{count} formulas could not be carried over and became their last values' },
     'external-links': { one: '{count} formula that reads another file or source became its last value', other: '{count} formulas that read other files or sources became their last values' },
     'pivot-formulas': { one: '{count} formula that reads a pivot table by its fields became its last value', other: '{count} formulas that read a pivot table by its fields became their last values' },
@@ -224,18 +230,15 @@ export const xlsxEn: XlsxStrings = {
     'print-setup': 'Page setup, headers, footers and print areas were left out',
     'sheet-passwords': { one: '{count} password was left out: what it protects is protected without one', other: '{count} passwords were left out: what they protect is protected without one' },
     'protection-options': 'Of what the protection of the sheet allows, only filtering and comments are kept',
-    'protection-comments': 'In Excel, allowing comments on a protected sheet also allows changes to its charts and slicers',
-    'local-sheets': { one: '{count} sheet has cells that are not stored with the workbook, and is empty in the file: {names}', other: '{count} sheets have cells that are not stored with the workbook, and are empty in the file: {names}' },
-    'host-data': 'Data the application keeps with the workbook is not written into the file',
-    'details-not-kept': 'The details to be kept are not in the file, as a name is another one there',
     names: { one: '{count} defined name was left out: {names}', other: '{count} defined names were left out: {names}' },
     'name-scopes': { one: '{count} name that belonged to one sheet now belongs to the workbook: {names}', other: '{count} names that belonged to one sheet now belong to the workbook: {names}' },
-    renamed: { one: '{count} name is another one in the file, as Excel does not allow it: {names}', other: '{count} names are others in the file, as Excel does not allow them: {names}' },
     tables: { one: '{count} table became plain cells: {names}. Formulas that use its name became their last values', other: '{count} tables became plain cells: {names}. Formulas that use their names became their last values' },
     'table-styles': { one: '{count} table has the nearest style there is: {names}', other: '{count} tables have the nearest style there is: {names}' },
     'table-headers': { one: '{count} table heading became plain text, as the file needs it', other: '{count} table headings became plain text, as the file needs it' },
     filters: { one: '{count} filter was left out', other: '{count} filters were left out' },
     'filter-criteria': { one: 'The filter of {count} column became the list of values it shows', other: 'The filters of {count} columns became the lists of values they show' },
+    'filter-rows': { one: '{count} row the file shows is hidden here, as its filter does not select it', other: '{count} rows the file shows are hidden here, as its filter does not select them' },
+    'filter-values': { one: 'The filter of {count} column goes by the values in the file, as there is too much to compute', other: 'The filters of {count} columns go by the values in the file, as there is too much to compute' },
     'sort-state': 'The file remembers how the cells were sorted; they stay as they are',
     'conditional-formats': { one: '{count} conditional format was left out', other: '{count} conditional formats were left out' },
     'conditional-details': { one: '{count} conditional format was simplified', other: '{count} conditional formats were simplified' },
@@ -244,8 +247,6 @@ export const xlsxEn: XlsxStrings = {
     sparklines: { one: '{count} sparkline was left out', other: '{count} sparklines were left out' },
     'sparkline-details': { one: '{count} group of sparklines was simplified', other: '{count} groups of sparklines were simplified' },
     'pivot-tables': { one: '{count} pivot table became its values: {names}', other: '{count} pivot tables became their values: {names}' },
-    'pivot-details': { one: 'The name of {count} pivot table, its style or its number formats for new cells are not in the file: {names}', other: 'The names of {count} pivot tables, their style or their number formats for new cells are not in the file: {names}' },
-    'fixed-sources': { one: '{count} chart, sparkline or rule now refers to cells, where it named a table, a name or a formula', other: '{count} charts, sparklines or rules now refer to cells, where they named a table, a name or a formula' },
     slicers: { one: '{count} slicer or timeline was left out', other: '{count} slicers and timelines were left out' },
     'slicer-details': { one: '{count} slicer was simplified: {names}', other: '{count} slicers were simplified: {names}' },
     scenarios: { one: '{count} scenario was left out: {names}', other: '{count} scenarios were left out: {names}' },

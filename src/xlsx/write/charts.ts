@@ -4,13 +4,12 @@ import { type ChartCells, type SourcedChart, sourceChart } from '../../charts/so
 import type { ChartOptions } from '../../charts/geometry.js';
 import { isRound, seriesKind } from '../../charts/series.js';
 import { SERIES_COLORS } from '../../charts/palette.js';
-import { type AttributeValues, attributes, element, escapeText } from '../xml.js';
-import { writeCode } from '../number-formats.js';
+import { writeCode } from './number-formats.js';
 import { MAX_ARRAY_CELLS } from '../../engine/arrays.js';
 import { WORK } from '../budget.js';
 import type { ChartPlaces, SeriesPlaces, SeriesValues } from '../chart-sources.js';
 import { referenceText } from '../references.js';
-import { encodeXString } from './xml.js';
+import { type AttributeValues, attributes, element, encodeXString, escapeText } from './xml.js';
 import { placesOf } from './chart-sources.js';
 import type { SheetWriting } from './sheet.js';
 import { namesSource } from './rules.js';

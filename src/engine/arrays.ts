@@ -5,7 +5,15 @@
  */
 import type { FormulaContext, NumberFormatOptions } from '../types.js';
 import { RangeValue } from './values.js';
-import { tick } from './watch.js';
+import { room, tick } from './watch.js';
+
+/** What the numbers of a list add up to; `min` and `max` mean nothing without any. */
+export interface Totals {
+  sum: number;
+  count: number;
+  min: number;
+  max: number;
+}
 
 /**
  * Registers built-ins. `kinds` has one letter per argument, the last one
@@ -36,9 +44,10 @@ export interface Registrar {
    * through a reference or an array, only numbers and errors reach `fn`
    * (text such as `1.5`, or `1,5` in a tr workbook, and booleans in a range
    * never count). `allValues` passes them all, for the functions that count
-   * text and booleans in ranges (the A-variants, COUNTA, CONCAT).
+   * text and booleans in ranges (the A-variants, COUNTA, CONCAT). `total`
+   * gives the same from the totals of a range, where they are known.
    */
-  agg(name: string, fn: (values: unknown[]) => unknown, opts?: { propagate?: boolean; allValues?: boolean }): void;
+  agg(name: string, fn: (values: unknown[]) => unknown, opts?: { propagate?: boolean; allValues?: boolean; total?: (totals: Totals) => number }): void;
 }
 
 /** What `SUBTOTAL` and `AGGREGATE` leave out of the references they read: bits, combined with `|`. */
@@ -114,4 +123,5 @@ export function checkArraySize(rows: number, cols: number): void {
   if (!(rows * cols <= MAX_ARRAY_CELLS)) throw new Error('#NUM!');
   // Whoever asks is about to fill it
   tick(rows * cols);
+  room(8 * rows * cols);
 }

@@ -1,6 +1,6 @@
 /** Writes how a sheet is shown: frozen panes. */
 import { colToLetter } from '../../types.js';
-import { element } from '../xml.js';
+import { element } from './xml.js';
 import type { SheetWriting } from './sheet.js';
 
 export function writeView(target: SheetWriting, active: boolean): void {

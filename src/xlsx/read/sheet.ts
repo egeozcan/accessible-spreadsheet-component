@@ -2,6 +2,8 @@
 import type { WorkbookLimits, WorkbookSheet } from '../../engine/workbook.js';
 import { type SelectionRange, type WorkbookCell, colToLetter } from '../../types.js';
 import { MAX_COLS, MAX_ROWS, MAX_STORED_FORMULA_LENGTH } from '../../engine/parser.js';
+import { hasOwn } from '../../utils/json.js';
+import { shiftFormulaReferences } from '../../utils/references.js';
 import { literalFor } from '../../utils/literal.js';
 import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
@@ -77,10 +79,10 @@ export class SheetReading {
   readonly out: WorkbookSheet;
   /** Rows hidden in the file, by hand or by a filter: it doesn't say which */
   readonly hiddenRows = new Set<number>();
-  /** Those of them a filter hides */
-  readonly filteredRows = new Set<number>();
-  /** Whether to remember the values the file has for formulas: filters go by them, the sheet's own and those of tables */
+  /** Whether to remember the values the file has for formulas: filters may need them (`filter.ts`), the sheet's own and those of tables */
   keepsValues = false;
+  /** A formula fills more cells than its own */
+  spills = false;
   readonly values = new Map<string, string>();
   /** In a file that counts days from 1904 */
   readonly days: DayCells;
@@ -278,11 +280,12 @@ export class SheetReading {
     return formula;
   }
 
-  /** Count what it takes to move the formulas of a rule to another cell, before it is done. */
-  move(...operands: unknown[]): void {
-    const length = operands.reduce<number>((sum, operand) => sum + (typeof operand === 'string' ? operand.length : 0), 0);
-    this.budget.work(length * WORK.move);
-    this.budget.spend(length * COST.copied);
+  /** What a rule has for one cell, for another one. */
+  shifted<T>(operand: T, rows: number, cols: number): T {
+    if (typeof operand !== 'string') return operand;
+    this.budget.work(operand.length * WORK.move);
+    this.budget.spend(operand.length * COST.copied);
+    return shiftFormulaReferences(operand, rows, cols) as T & string;
   }
 
   /** The size the grid gets: room for what is there. */
@@ -292,12 +295,9 @@ export class SheetReading {
   }
 }
 
-/** Add to what a part found on a sheet: an element can be there over and over. */
-export function collect<T>(found: WeakMap<SheetReading, T[]>, sheet: SheetReading, items: readonly T[]): void {
-  const list = found.get(sheet) ?? [];
-  found.set(sheet, list);
-  // Bound: once over what was counted when it was read
-  for (const item of items) list.push(item);
+/** What a table has for a name in the file, which can be that of a method of any object. */
+export function own<T>(table: Readonly<Record<string, T>>, key: string): T | undefined {
+  return hasOwn(table, key) ? table[key] : undefined;
 }
 
 const CELL = /^\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,6})$/;

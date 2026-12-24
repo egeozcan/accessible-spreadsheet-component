@@ -7,7 +7,7 @@ import type { RecalledList, SheetMemo } from '../memo.js';
 import { COST } from '../budget.js';
 import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
-import { type AttributeValues, attributes } from '../xml.js';
+import { type AttributeValues, attributes } from './xml.js';
 import type { Issue } from '../styles.js';
 import { type PackageWriter, NS } from './package.js';
 import type { StyleWriter } from './styles.js';

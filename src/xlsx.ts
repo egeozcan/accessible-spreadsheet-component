@@ -175,8 +175,8 @@ export async function writeXlsx(workbook: Workbook, options: WriteXlsxOptions = 
     const pace = new Pace(signal, onProgress, new Budget(limits));
     pace.check();
     const report = new Report();
-    const { writeBook } = await pace.wait(writing);
+    const { writeBook, xlsxWriteEn } = await pace.wait(writing);
     const bytes = await writeBook(workbook, { limits, activeSheet, keepDetails, functions, sheetCells, now }, report, pace);
-    return { bytes, report: report.entries(l10n) };
+    return { bytes, report: report.entries(l10n, xlsxWriteEn) };
   });
 }

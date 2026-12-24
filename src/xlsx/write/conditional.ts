@@ -6,14 +6,13 @@
 import { type ConditionalColorStop, type ConditionalDatePeriod, type ConditionalFormatCondition, type ConditionalFormatRule, type ConditionalIconSetName, type ConditionalOperand, type ConditionalTextOperator, type ConditionalThreshold, type SelectionRange, coordToRef } from '../../types.js';
 import { ICON_SET_LABELS, rangeToA1 } from '../../utils/conditional-format.js';
 import { placeOfRanges } from '../memo.js';
-import { type AttributeValues, element, escapeText } from '../xml.js';
 import { BAR, DRAWN, EXTENSION, NEGATIVE_BAR, PLAIN } from '../conditional.js';
 import { WORK } from '../budget.js';
 import type { SheetWriting } from './sheet.js';
 import { textLiteral } from './formulas.js';
 import { namesTables, ruleWriter } from './rules.js';
 import { cssToHex } from './colors.js';
-import { encodeXString } from './xml.js';
+import { type AttributeValues, element, encodeXString, escapeText } from './xml.js';
 
 const RULE_EXTENSION = '{B025F937-C7B1-47D3-B67F-A62EFF666E3E}';
 const FILE_ICONS: Readonly<Record<ConditionalIconSetName, string>> = { arrows3: '3Arrows', arrows5: '5Arrows', shapes3: '3Signs', symbols3: '3Symbols2', bars5: '5Rating' };

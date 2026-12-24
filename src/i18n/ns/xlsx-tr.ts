@@ -1,7 +1,7 @@
 /** The Excel converter's messages in Turkish: loaded only for who asks for them, unlike those of other parts, since the converter has a size to keep. */
-import type { XlsxStrings } from './xlsx.js';
+import type { XlsxReportStrings, XlsxStrings } from './xlsx.js';
 
-export const xlsxTr: XlsxStrings = {
+export const xlsxTr: XlsxStrings & { report: XlsxReportStrings } = {
   noAuthor: 'Bilinmiyor',
   report: {
     'number-formats': '{count} hücrenin sayı biçimi, bulunan en yakın biçimle gösteriliyor: {names}',
@@ -65,6 +65,8 @@ export const xlsxTr: XlsxStrings = {
     'table-headers': 'Dosya gerektirdiği için {count} tablo başlığı düz metne dönüştü',
     filters: '{count} filtre alınmadı',
     'filter-criteria': '{count} sütunun filtresi, gösterdiği değerlerin listesine dönüştü',
+    'filter-rows': 'Dosyanın gösterdiği {count} satır burada gizli, çünkü filtresi satırın buradaki değerini seçmiyor',
+    'filter-values': 'Hesaplanacak çok şey olduğu için {count} sütunun filtresi, dosyanın formüller için sakladığı değerlere göre uygulandı',
     'sort-state': 'Dosya hücrelerin nasıl sıralandığını hatırlıyor; hücreler oldukları gibi kalıyor',
     'conditional-formats': '{count} koşullu biçim alınmadı',
     'conditional-details': '{count} koşullu biçim basitleştirildi',

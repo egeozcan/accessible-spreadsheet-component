@@ -1,10 +1,11 @@
 /** Writes how cells look, `xl/styles.xml`: every font, fill, border and style is there once. */
 import type { BorderSide, CellFormat, NumberFormatOptions } from '../../types.js';
 import { jsonEqual } from '../../utils/json.js';
-import { element } from '../xml.js';
+import { element } from './xml.js';
 import { type Issue, FONT_KINDS } from '../styles.js';
-import { pixelsToPoints } from '../units.js';
-import { type FormatMemo, idOfCode, readCode, writeCode } from '../number-formats.js';
+import { type FormatMemo, readCode } from '../number-formats.js';
+import { idOfCode, writeCode } from './number-formats.js';
+import { pixelsToPoints } from './units.js';
 import { type Budget, COST } from '../budget.js';
 import { colorElement, cssToHex } from './colors.js';
 import { NS } from './package.js';

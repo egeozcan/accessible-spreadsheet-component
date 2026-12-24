@@ -5,7 +5,7 @@
  * (`SheetPart.elements`, `extensions`, `relations`), and this is never asked.
  */
 import type { Report, XlsxReportCode } from '../report.js';
-import { type SheetReading, parseRange } from './sheet.js';
+import { type SheetReading, own, parseRange } from './sheet.js';
 import { type XmlNode, type XmlReader, boolAttr, descend } from './xml.js';
 import type { PackageReader, Relation } from './package.js';
 
@@ -40,27 +40,27 @@ const ELEMENTS: Readonly<Record<string, XlsxReportCode | [XlsxReportCode, Childr
   smartTags: 'custom-data',
 };
 
-/** The same for extensions, by their address. */
+/** The same for extensions, by the first eight digits of their address, a random one. */
 const EXTENSIONS: Readonly<Record<string, XlsxReportCode | [XlsxReportCode, Children] | null>> = {
-  '{78C0D931-6437-407D-A8EE-F0AAD7539E65}': ['conditional-formats', 'children'],
-  '{05C60535-1F16-4FD2-B633-F4F36F0B64E0}': ['sparklines', 'children'],
-  '{FC87AEE6-9EDD-4A0A-B7FB-166176984837}': 'protection-options',
-  '{01252117-D84E-4E92-8308-4BE1C098FCBB}': null,
+  '78C0D931': ['conditional-formats', 'children'],
+  '05C60535': ['sparklines', 'children'],
+  FC87AEE6: 'protection-options',
+  '01252117': null,
   // Timelines: counted in their own parts
-  '{7E03D99C-DC04-49D9-9315-930204A7B6E9}': null,
+  '7E03D99C': null,
   // Of the workbook: settings of Excel itself, and caches of slicers and timelines
-  '{140A7094-0E35-4892-8432-C4D2E57EDEB5}': null,
-  '{7626C862-2A13-11E5-B345-FEFF819CDC9F}': null, // LibreOffice: how it reads references
-  '{79F54976-1DA5-4618-B147-4CDE4B953A38}': null,
-  '{B58B0392-4F1F-4190-BB64-5DF3571DCE5F}': null,
-  '{7523E5D3-25F3-A5E0-1632-64F254C22452}': null,
-  '{BBE1A952-AA13-448E-AADC-164F8A28A991}': null,
-  '{46BE6895-7355-4A93-B00E-2C351335B9C9}': null,
-  '{D0CA8CA8-9F24-4464-BF8E-62219DCF47F9}': null,
-  '{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}': 'queries',
+  '140A7094': null,
+  '7626C862': null, // LibreOffice: how it reads references
+  '79F54976': null,
+  B58B0392: null,
+  '7523E5D3': null,
+  BBE1A952: null,
+  '46BE6895': null,
+  D0CA8CA8: null,
+  FCE2AD5D: 'queries',
 };
 
-const known = <T>(table: Readonly<Record<string, T>>, key: string): T | undefined => (Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
+const extension = ({ uri = '' }: XmlNode['attrs']): string => uri.slice(1, 9).toUpperCase();
 
 type Add = SheetReading['add'];
 
@@ -72,7 +72,7 @@ function tell(what: XlsxReportCode | null | undefined, name: string, add: Add): 
 
 /** Say what the element at hand is about and go past it, without putting it together: nothing says how large it is. */
 async function leave(reader: XmlReader, sheet: SheetReading, table: typeof ELEMENTS, key: string): Promise<void> {
-  const what = known(table, key);
+  const what = own(table, key);
   if (!Array.isArray(what)) {
     tell(what, reader.name, (code, place) => sheet.add(code, place));
     return reader.leave();
@@ -97,7 +97,7 @@ export async function leaveElement(reader: XmlReader, sheet: SheetReading): Prom
 
 /** An extension of a worksheet no part reads. What is in it tells what it is. */
 export async function leaveExtension(reader: XmlReader, sheet: SheetReading): Promise<void> {
-  const uri = (reader.attrs.uri ?? '').toUpperCase();
+  const uri = extension(reader.attrs);
   let first = true;
   await reader.inside(() => {
     if (!first) return reader.leave();
@@ -135,7 +135,7 @@ export async function leaveRelations(sheet: SheetReading, claimed: ReadonlySet<s
 }
 
 async function leaveRelation({ type, target }: Relation, pkg: PackageReader, add: (code: XlsxReportCode) => void): Promise<void> {
-  const code = known(REPORTED, type);
+  const code = own(REPORTED, type);
   if (code) add(code);
   // Values of pictures in cells and of linked data: reported with the cells
   if (code || QUIET.has(type) || /^(rd|richValue|FeaturePropertyBag)/i.test(type)) await pkg.markAll(target);
@@ -154,7 +154,7 @@ export async function leaveWorkbook(root: XmlNode, relations: readonly Relation[
   await pace.each(root.children, async (node) => {
     if (node.name === 'extLst') {
       await pace.each(node.children, ({ attrs, children: [content] }) => {
-        const what = known(EXTENSIONS, (attrs.uri ?? '').toUpperCase());
+        const what = own(EXTENSIONS, extension(attrs));
         if (content) tell(Array.isArray(what) ? undefined : what, content.name, add);
       });
     } else if (node.name === 'customWorkbookViews') add('view-options');

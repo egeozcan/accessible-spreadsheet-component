@@ -29,7 +29,7 @@
  * | styles                    | formats x their parts  | each once, whatever refers to it             |
  * | columns of tables         | tables x columns       | each when its name is made or compared       |
  * | written XML               | everything above       | each character, until it is packed           |
- * | cells that are computed   | rows x columns         | each, `TAKES` of `write/computing.ts`        |
+ * | cells that are computed   | rows x columns         | each, `TAKES` of `computing.ts`              |
  * | values of formulas        | formulas x their cells | the engine: `maxBytes`, `maxSteps`           |
  * | cells under rules         | rules x ranges x ranges | each part of a range that is left           |
  */
@@ -138,8 +138,10 @@ export class Budget {
   /** For work that keeps nothing of what it builds but a result with limits of its own. */
   async lend<T>(work: () => T | Promise<T>): Promise<T> {
     const before = this._memory;
-    const result = await work();
-    this._memory = before;
-    return result;
+    try {
+      return await work();
+    } finally {
+      this._memory = before;
+    }
   }
 }

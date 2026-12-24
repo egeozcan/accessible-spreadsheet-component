@@ -4,9 +4,9 @@ import { formatStruct } from '../../engine/parser.js';
 import { DEFAULT_SLICER_SIZE, MAX_SLICER_COLUMNS, MIN_SLICER_SIZE, SLICERS } from '../../slicers/slicer.js';
 import { PIVOT_SLICERS, TABLE_SLICERS, USUAL_STYLE } from '../slicers.js';
 import { drawnAt } from './drawings.js';
-import { type BookReading, type SheetPart, type SheetReading, collect } from './sheet.js';
+import { type BookReading, type SheetPart, type SheetReading } from './sheet.js';
 import { tableByNumber } from './tables.js';
-import { type XmlAttributes, boolAttr, child, children, decodeXString, indexAttr } from './xml.js';
+import { type XmlAttributes, boolAttr, child, children, decodeXString, indexAttr, onceFor } from './xml.js';
 
 const MOST = SLICERS.limit * 4;
 
@@ -17,9 +17,7 @@ interface Cache {
 }
 
 /** The caches of the workbook by their names. */
-const ofBook = new WeakMap<BookReading, Promise<Map<string, Cache>>>();
-
-async function readCaches({ pkg, pace, relations }: BookReading): Promise<Map<string, Cache>> {
+const cachesOf = onceFor(async ({ pkg, pace, relations }: BookReading) => {
   const out = new Map<string, Cache>();
   await pace.each(relations, async ({ type, target, external }) => {
     const xml = type === 'slicerCache' && !external ? await pkg.text(target) : null;
@@ -29,14 +27,14 @@ async function readCaches({ pkg, pace, relations }: BookReading): Promise<Map<st
     out.set(decodeXString(root.attrs.name ?? ''), { xml, table: table?.attrs });
   });
   return out;
-}
+});
 
 interface Found {
   attrs: XmlAttributes;
   cache?: Cache;
 }
 
-const found = new WeakMap<SheetReading, Found[]>();
+const foundOn = onceFor((_: SheetReading): Found[] => []);
 
 export const SLICERS_PART: SheetPart = {
   extensions: [TABLE_SLICERS, PIVOT_SLICERS],
@@ -47,12 +45,10 @@ export const SLICERS_PART: SheetPart = {
     await book.pace.each(sheet.relations, async ({ type, target, external }) => {
       const xml = type === 'slicer' && !external ? await book.pkg.text(target) : null;
       if (xml === null) return;
-      let known = ofBook.get(book);
-      if (!known) ofBook.set(book, (known = readCaches(book)));
-      const caches = await known;
+      const caches = await cachesOf(book);
       const slicers = children(await book.pkg.parse(xml, []), 'slicer').map(({ attrs }): Found => ({ attrs, cache: caches.get(decodeXString(attrs.cache ?? '')) }));
       sheet.relatedText(xml, ...new Set(slicers.flatMap((s) => s.cache?.xml ?? [])));
-      collect(found, sheet, slicers);
+      await book.pace.each(slicers, (slicer) => void foundOn(sheet).push(slicer));
     });
   },
 
@@ -60,7 +56,7 @@ export const SLICERS_PART: SheetPart = {
   async finish(sheet) {
     const { pace } = sheet.book;
     const out: SheetSlicer[] = [];
-    await pace.each(found.get(sheet) ?? [], async ({ attrs, cache }) => {
+    await pace.each(foundOn(sheet), async ({ attrs, cache }) => {
       const { name = '', caption, columnCount, showCaption, style } = attrs;
       const source = tableByNumber(sheet.book, cache?.table?.tableId);
       const column = source?.columns[source.columnIds.get(cache?.table?.column ?? '') ?? -1];

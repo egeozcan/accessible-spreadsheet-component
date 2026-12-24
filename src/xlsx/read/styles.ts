@@ -4,13 +4,13 @@
  */
 import type { BorderEdge, BorderSide, BorderStyle, CellFormat } from '../../types.js';
 import { MAX_INDENT, isFontFamily } from '../../engine/workbook.js';
-import { hasOwn } from '../../utils/json.js';
 import { BORDER_STYLES } from '../../formats/borders.js';
 import { MAX_FONT_SIZE, MIN_FONT_SIZE } from '../../formats/font-size.js';
 import { type Issue, FONT_KINDS } from '../styles.js';
 import { type FormatMemo, type ShowsDay, codeOfId, daysOf, readCode } from '../number-formats.js';
 import { pointsToPixels } from '../units.js';
 import { blend } from '../colors.js';
+import { own } from './sheet.js';
 import { type XmlNode, boolAttr, child, children, indexAttr, numberAttr } from './xml.js';
 import type { Pace } from '../pace.js';
 import { COST } from '../budget.js';
@@ -119,7 +119,7 @@ function readBorder(border: XmlNode | undefined, palette: Palette): Read {
     const node = child(border, name);
     const line = drawn(node);
     if (line === undefined) continue;
-    const near = hasOwn(NEAR_LINES, line) ? NEAR_LINES[line] : undefined;
+    const near = own(NEAR_LINES, line);
     const known = BORDER_STYLES.find((style) => style === line);
     if (!known) exact = false;
     const color = palette.color(child(node, 'color'));
@@ -156,6 +156,8 @@ function readAlignment(alignment: XmlNode | undefined, usual: string | undefined
 export const STYLES = ['numFmts', 'fonts', 'fills', 'borders', 'cellStyleXfs', 'cellXfs', 'dxfs', 'colors'];
 
 const isEmpty = (format: object) => Object.keys(format).length === 0;
+
+const joined = (parts: readonly Read[]): Read => ({ format: Object.assign({}, ...parts.map((p) => p.format)) as CellFormat, issues: parts.flatMap((p) => p.issues) });
 
 export class StyleReader {
   private readonly _cells: CellStyle[] = [];
@@ -216,14 +218,14 @@ export class StyleReader {
       const part = (name: string, apply: string) => child(xf, name) ?? (xf.attrs[apply] === undefined ? child(base, name) : undefined);
       const number = numberFormat(id('numFmtId'));
       const parts = [number, fontsRead[id('fontId')] ?? none, fills[id('fillId')] ?? none, borders[id('borderId')] ?? none, readAlignment(part('alignment', 'applyAlignment'), vertical)];
-      const format = Object.assign({}, ...parts.map((p) => p.format)) as CellFormat;
+      const { format, issues } = joined(parts);
       const protection = part('protection', 'applyProtection');
       this._cells.push({
         format: isEmpty(format) ? undefined : format,
         unlocked: !boolAttr(protection?.attrs.locked, true),
         hidden: boolAttr(protection?.attrs.hidden),
         days: number.days,
-        issues: parts.flatMap((p) => p.issues),
+        issues,
       });
     }, 20);
     if (this._cells.length === 0) this._cells.push({ unlocked: false, hidden: false, days: null, issues: [] });
@@ -251,7 +253,7 @@ export class StyleReader {
     const number = child(node, 'numFmt');
     const parts: Read[] = [font, readFill(child(node, 'fill'), this._palette, true), readBorder(child(node, 'border'), this._palette)];
     if (number) parts.push(readNumberFormat(number.attrs.formatCode ?? 'General', this._formats?.[indexAttr(number.attrs.numFmtId) ?? -1]));
-    return { format: Object.assign({}, ...parts.map((p) => p.format)) as CellFormat, issues: parts.flatMap((p) => p.issues) };
+    return joined(parts);
   }
 
   color(node: XmlNode | undefined): string | null {

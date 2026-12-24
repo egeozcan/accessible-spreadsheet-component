@@ -7,7 +7,7 @@ import type { ChartPlaces, SeriesPlaces, SeriesValues } from '../chart-sources.j
 import { type XmlNode, boolAttr, child, children, decodeXString, descend, indexAttr, numberAttr } from './xml.js';
 import { daysOf, readCode } from '../number-formats.js';
 import { DAYS_1904, isLikelyDay } from './days.js';
-import type { SheetReading } from './sheet.js';
+import { type SheetReading, own } from './sheet.js';
 import { sourceFields } from './chart-sources.js';
 import { readReference } from './references.js';
 
@@ -18,7 +18,6 @@ const MAX_TITLE = 255;
 /** Numbers a chart may bring along when it doesn't refer to cells that can be read */
 const MAX_LITERALS = 500;
 
-const own = <T>(table: Readonly<Record<string, T>>, key: string): T | undefined => (Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
 
 /** The elements that draw series; `exact` when we draw the same. */
 const KINDS: Readonly<Record<string, { type: ChartType; exact?: true }>> = {
@@ -83,7 +82,7 @@ class ChartReader {
     if (entries.length > MAX_CHART_SERIES) this._simplified = true;
     const kept = entries.slice(0, MAX_CHART_SERIES);
     const series: SeriesPlaces[] = [];
-    const options: Array<ChartSeriesOptions | null> = [];
+    const options: ChartSeriesOptions[] = [];
     // Bound: MAX_CHART_SERIES
     for (const { node, drawing } of kept) {
       if (pace.step(100)) await pace.pause();
@@ -100,7 +99,7 @@ class ChartReader {
       const color = this._color(node, isRound(type));
       if (color) out.color = color;
       if (this._trendline(node, type)) out.trendline = true;
-      options.push(Object.keys(out).length > 0 ? out : null);
+      options.push(out);
     }
     const places: ChartPlaces = { categories: this._categories(kept[0]?.node, type), series };
     let shown = type;
@@ -114,8 +113,8 @@ class ChartReader {
     // A name in a cell of the source needs no option; one that isn't is part of a formula
     const isFormula = /^=(?:IFNA|HSTACK)\(/.test(source.source);
     // Bound: MAX_CHART_SERIES
-    if (isFormula) for (const o of options) if (o) delete o.name;
-    const named = options.map((o) => (o && Object.keys(o).length > 0 ? o : null));
+    if (isFormula) for (const o of options) delete o.name;
+    const named = options.map((o) => (Object.keys(o).length > 0 ? o : null));
 
     const chart: ChartContent = { type: shown, ...source, legend: this._legend(), dataLabels: this._labels(drawings) };
     const stacking = this._stacking(drawings, type);

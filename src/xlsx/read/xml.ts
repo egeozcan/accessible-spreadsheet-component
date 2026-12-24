@@ -372,22 +372,26 @@ export async function parseXml(text: string, pace: Pace, only?: readonly string[
   return root;
 }
 
-/** Of elements with many others in them, those by name: the same one can be asked over and over */
-const byName = new WeakMap<XmlNode, Map<string, XmlNode[]>>();
+/** Something made once for each thing it is asked for: what a part keeps of a sheet until its `finish()`, or of the file. */
+export function onceFor<K extends object, T>(make: (of: K) => T): (of: K) => T {
+  const all = new WeakMap<K, T>();
+  return (of) => {
+    if (!all.has(of)) all.set(of, make(of));
+    return all.get(of)!;
+  };
+}
 
-function index(node: XmlNode): Map<string, XmlNode[]> {
-  let names = byName.get(node);
-  if (!names) {
-    byName.set(node, (names = new Map()));
-    // Bound: once over children that were counted when they were read
-    for (const c of node.children) {
-      const same = names.get(c.name);
-      if (same) same.push(c);
-      else names.set(c.name, [c]);
-    }
+/** Of elements with many others in them, those by name: the same one can be asked over and over */
+const index = onceFor((node: XmlNode) => {
+  const names = new Map<string, XmlNode[]>();
+  // Bound: once over children that were counted when they were read
+  for (const c of node.children) {
+    const same = names.get(c.name);
+    if (same) same.push(c);
+    else names.set(c.name, [c]);
   }
   return names;
-}
+});
 
 export function child(node: XmlNode | undefined, name: string): XmlNode | undefined {
   if (!node) return undefined;

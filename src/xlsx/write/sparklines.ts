@@ -1,13 +1,12 @@
 /** Writes sparklines, every cell and its source one by one. */
 import { shiftFormulaReferences } from '../../utils/references.js';
 import { coordToRef } from '../../types.js';
-import { element } from '../xml.js';
 import { referenceText } from '../references.js';
 import { placeOfRanges } from '../memo.js';
 import { DEFAULT_COLOR, EXTENSION, TYPES } from '../sparklines.js';
 import { WORK } from '../budget.js';
 import type { SheetWriting } from './sheet.js';
-import { encodeXString, textElement } from './xml.js';
+import { element, encodeXString, textElement } from './xml.js';
 import { namesSource } from './rules.js';
 import { cssToHex } from './colors.js';
 import { NS } from './package.js';

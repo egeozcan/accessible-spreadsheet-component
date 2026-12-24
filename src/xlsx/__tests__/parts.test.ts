@@ -328,10 +328,11 @@ describe('filters', () => {
     expect(said).toEqual([]);
   });
 
-  it('of what there is no way to say become the values shown', async () => {
+  it('of what there is no way to say become the values they select, and other rows the file hides stay hidden', async () => {
     const { sheet, said } = await read({ sheets: [`${rows([2, 5])}<autoFilter ref="A1:B5"><filterColumn colId="1"><top10 val="2"/></filterColumn></autoFilter>`] });
-    expect(sheet.filter!.columns).toEqual([{ col: 1, values: ['2', '3'] }]);
-    expect(said).toEqual(['filter-criteria']);
+    expect(sheet.filter!.columns).toEqual([{ col: 1, values: ['3', '4'] }]);
+    expect(sheet.hiddenRows).toEqual([[4, 4]]);
+    expect(said).toEqual(['filter-criteria', 'filter-rows B3']);
   });
 });
 

@@ -3,7 +3,7 @@ import { relationsPath } from '../package.js';
 import type { Pace } from '../pace.js';
 import type { ZipReader } from './zip.js';
 import { COST, WORK } from '../budget.js';
-import { type XmlNode, children, parseXml, xmlText } from './xml.js';
+import { type XmlNode, children, onceFor, parseXml, xmlText } from './xml.js';
 
 /** A relationship of a part to another, `target` as the path in the archive. */
 export interface Relation {
@@ -14,18 +14,16 @@ export interface Relation {
   external: boolean;
 }
 
-const byId = new WeakMap<readonly Relation[], Map<string, Relation>>();
+const byId = onceFor((relations: readonly Relation[]) => {
+  const ids = new Map<string, Relation>();
+  // Bound: once over relationships that were counted when they were read
+  for (const relation of relations) if (!relation.external && !ids.has(relation.id)) ids.set(relation.id, relation);
+  return ids;
+});
 
 /** The relationship to a part of the file with an id. */
 export function relationById(relations: readonly Relation[], id: string | undefined): Relation | undefined {
-  if (id === undefined) return undefined;
-  let ids = byId.get(relations);
-  if (!ids) {
-    byId.set(relations, (ids = new Map()));
-    // Bound: once over relationships that were counted when they were read
-    for (const relation of relations) if (!relation.external && !ids.has(relation.id)) ids.set(relation.id, relation);
-  }
-  return ids.get(id);
+  return id === undefined ? undefined : byId(relations).get(id);
 }
 
 /** `../tables/table1.xml` seen from `xl/worksheets/sheet1.xml` */

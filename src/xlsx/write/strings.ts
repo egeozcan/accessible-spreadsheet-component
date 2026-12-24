@@ -1,8 +1,7 @@
 /** Writes the shared list of texts. */
 import { type Budget, COST } from '../budget.js';
 import type { Pace } from '../pace.js';
-import { attributes } from '../xml.js';
-import { encodeXString, textElement } from './xml.js';
+import { attributes, encodeXString, textElement } from './xml.js';
 import { NS } from './package.js';
 
 export class StringWriter {
