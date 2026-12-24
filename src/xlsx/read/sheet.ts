@@ -79,7 +79,7 @@ export class SheetReading {
   readonly hiddenRows = new Set<number>();
   /** Those of them a filter hides */
   readonly filteredRows = new Set<number>();
-  /** Whether to remember the values the file has for formulas: filters go by them */
+  /** Whether to remember the values the file has for formulas: filters go by them, the sheet's own and those of tables */
   keepsValues = false;
   readonly values = new Map<string, string>();
   /** In a file that counts days from 1904 */

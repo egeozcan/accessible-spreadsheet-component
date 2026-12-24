@@ -157,6 +157,8 @@ export interface XlsxLimitStrings {
   /** `{count}` in megabytes; also for a workbook to write */
   memory: Message;
   work: Message;
+  /** `{count}` in seconds */
+  time: Message;
 }
 
 export interface XlsxStrings {
@@ -277,5 +279,6 @@ export const xlsxEn: XlsxStrings = {
     unpackedBytes: 'This file is too large: unpacked it takes more than {count} MB',
     memory: 'This is too much to convert: it would take more than {count} MB of memory',
     work: 'This is too much to convert: it would take too long',
+    time: { one: 'This is too much to convert: it takes more than {count} second', other: 'This is too much to convert: it takes more than {count} seconds' },
   },
 };

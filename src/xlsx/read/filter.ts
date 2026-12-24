@@ -10,8 +10,10 @@
  * filter shows what clearing it in Excel would, but for rows in its range
  * that no list leaves out.
  */
-import { type GridData, type SelectionRange, type SheetTable, formatNumber, parseKey } from '../../types.js';
+import { type CellData, type GridData, type SelectionRange, type SheetTable, formatNumber, parseKey } from '../../types.js';
+import { formatSteps } from '../../engine/display.js';
 import { numberToText } from '../../engine/values.js';
+import type { WorkbookCell } from '../../engine/workbook.js';
 import { type SheetFilter, storeSheetFilters } from '../../engine/sheet-filters.js';
 import { filteredRows } from '../../engine/filter.js';
 import { headerAndData } from '../../tables/table.js';
@@ -64,58 +66,105 @@ export async function noteTableFilter(sheet: SheetReading, node: XmlNode | undef
   if (node) note(sheet, await readFilter(node, sheet, table));
 }
 
-/** What a cell shows, as filters compare it. */
-function shownText(sheet: SheetReading, key: string): string {
-  const { rawValue, format } = sheet.out.cells[key];
+/** What a filter has of the cells it goes by. Their texts are made to be compared and dropped: with a long number format, all of them are more than the file. */
+interface Shown {
+  /** Those that show something, with the text of the list that is theirs or, when none is, `OTHER` */
+  readonly cells: GridData;
+  /** Columns with a formula the file has no value for: nothing says whether it is in the list */
+  readonly unknown: Set<number>;
+}
+
+const cellOf = (text: string): CellData => ({ rawValue: text, displayValue: text, type: 'text' });
+/** What no list has */
+const OTHER = cellOf('\u0000');
+
+/** What a cell shows, as filters compare it; null when the file doesn't say. */
+function shownText(sheet: SheetReading, key: string): string | null {
+  const cell = sheet.out.cells[key] as WorkbookCell | undefined;
   // A formula shows what the file has as its value
-  const raw = sheet.values.get(key) ?? rawValue;
+  const raw = sheet.values.get(key) ?? cell?.rawValue ?? '';
   if (raw === '') return '';
-  const constant = /^="((?:[^"]|"")*)"$/.exec(raw);
+  const constant = raw.startsWith('=') ? /^="((?:[^"]|"")*)"$/.exec(raw) : null;
+  if (constant) return constant[1].replace(/""/g, () => '"');
+  if (raw.startsWith('=')) return null;
   const number = Number(raw);
-  return constant ? constant[1].replace(/""/g, () => '"') : Number.isNaN(number) ? raw : format?.numberFormat ? formatNumber(number, format.numberFormat) : numberToText(number);
+  const format = cell?.format?.numberFormat;
+  return Number.isNaN(number) ? raw : format ? formatNumber(number, format) : numberToText(number);
+}
+
+/** `shownText()`, counted. */
+async function countedText(sheet: SheetReading, key: string): Promise<string | null> {
+  const { pace } = sheet.book;
+  if (pace.step(WORK.cell + formatSteps(sheet.out.cells[key]?.format?.numberFormat))) await pace.pause();
+  return shownText(sheet, key);
 }
 
 /** What the filtered columns of each filter show, in one pass over the cells: no two filters share one. */
-async function shownCells(sheet: SheetReading, filters: readonly FileFilter[]): Promise<GridData[]> {
+async function shownCells(sheet: SheetReading, filters: readonly FileFilter[]): Promise<Shown[]> {
   const index = new RangeIndex(filters.map((f) => f.range));
-  const wanted = filters.map((f) => new Set(f.columns.map((c) => c.col)));
-  const out = filters.map((): GridData => new Map());
+  const wanted = filters.map((f) => new Map(f.columns.map((c) => [c.col, new Map((c.values ?? []).map((text) => [text, cellOf(text)]))])));
+  const out = filters.map((): Shown => ({ cells: new Map(), unknown: new Set() }));
   if (wanted.every((columns) => columns.size === 0)) return out;
   const { pace } = sheet.book;
-  for (const key in sheet.out.cells) {
+  const visit = async (key: string): Promise<void> => {
     if (pace.step(WORK.cell)) await pace.pause();
     const { row, col } = parseKey(key);
     const at = index.at(row, col);
-    if (at < 0 || !wanted[at].has(col) || row === filters[at].range.start.row) continue;
-    const text = shownText(sheet, key);
-    if (text === '') continue;
+    const list = at < 0 || row === filters[at].range.start.row ? undefined : wanted[at].get(col);
+    if (!list) return;
+    const text = await countedText(sheet, key);
+    if (text === '') return;
     pace.budget.spend(COST.item);
-    out[at].set(key, { rawValue: text, displayValue: text, type: 'text' });
-  }
+    if (text === null) out[at].unknown.add(col);
+    // One that isn't known hides nothing
+    const [first = OTHER] = text === null ? list.values() : [];
+    out[at].cells.set(key, text === null ? first : (list.get(text) ?? OTHER));
+  };
+  // Bound: each is counted by `visit()`
+  for (const key in sheet.out.cells) await visit(key);
+  // What a formula elsewhere puts in cells that aren't stored
+  await pace.each(sheet.values.keys(), async (key) => {
+    if (!Object.prototype.hasOwnProperty.call(sheet.out.cells, key)) await visit(key);
+  });
   return out;
 }
 
-const hiddenBy = (shown: GridData, rows: number, range: SelectionRange, columns: SheetFilter['columns']) =>
-  filteredRows(shown, rows, range, new Map(columns.map((c) => [c.col, new Set(c.values)])));
+const hiddenBy = ({ cells }: Shown, rows: number, range: SelectionRange, columns: SheetFilter['columns']) =>
+  filteredRows(cells, rows, range, new Map(columns.map((c) => [c.col, new Set(c.values)])));
 
-/** The lists of texts that the rows still to be seen have. */
-async function listsOf(sheet: SheetReading, { range, columns }: FileFilter, shown: GridData): Promise<SheetFilter['columns']> {
+/** The lists of texts that the rows still to be seen have; `shown` goes by them then. */
+async function listsOf(sheet: SheetReading, { range, columns }: FileFilter, { cells, unknown }: Shown): Promise<SheetFilter['columns']> {
   const { hiddenRows } = sheet;
-  const visible = new Map(columns.map((c) => [c.col, { values: new Set<string>(), filled: 0 }]));
+  // Of a column with formulas that have no value there is only what the file has as its list
+  const lists = columns.filter((c) => c.values || !unknown.has(c.col));
+  const visible = new Map(lists.map((c) => [c.col, { texts: new Map((unknown.has(c.col) ? c.values! : []).map((text) => [text, cellOf(text)])), filled: 0 }]));
   const { pace } = sheet.book;
-  await pace.each(shown, ([key, { displayValue }]) => {
+  /** The text of the column that a cell has. One that isn't known has any of them */
+  const matching = (texts: ReadonlyMap<string, CellData>, text: string | null) => (text === null ? texts.values().next().value : texts.get(text)) ?? OTHER;
+  await pace.each(cells.keys(), async (key) => {
     const { row, col } = parseKey(key);
-    if (hiddenRows.has(row)) return;
-    const column = visible.get(col)!;
-    column.values.add(displayValue);
+    const column = visible.get(col);
+    if (!column || hiddenRows.has(row)) return;
+    const text = await countedText(sheet, key);
     column.filled++;
-  }, 5);
+    if (text !== null && !column.texts.has(text)) {
+      pace.budget.spend(COST.item + 2 * text.length);
+      column.texts.set(text, cellOf(text));
+    }
+    cells.set(key, matching(column.texts, text));
+  });
+  // Now that the lists are whole: which of the hidden rows are not in them
+  await pace.each(cells.keys(), async (key) => {
+    const { row, col } = parseKey(key);
+    const column = visible.get(col);
+    if (column && hiddenRows.has(row)) cells.set(key, matching(column.texts, await countedText(sheet, key)));
+  });
   let rows = 0;
   for (let row = range.start.row + 1; row <= Math.min(range.end.row, sheet.rows - 1); row++) {
     if (pace.step()) await pace.pause();
     if (!hiddenRows.has(row)) rows++;
   }
-  return [...visible].map(([col, { values, filled }]) => ({ col, values: [...values, ...(filled < rows ? [''] : [])] }));
+  return [...visible].map(([col, { texts, filled }]) => ({ col, values: [...texts.keys(), ...(filled < rows && !texts.has('') ? [''] : [])] }));
 }
 
 /** The filters that can be: on the sheet, and with no cell in two of them. */
@@ -153,7 +202,7 @@ export const FILTER: SheetPart = {
       let lists = columns.flatMap(({ col, values }) => (values ? [{ col, values }] : []));
       if (columns.length > 0) {
         // A file can have thousands of tables, each as long as the sheet
-        const work = 2 * (Math.max(0, Math.min(range.end.row, sheet.rows - 1) - range.start.row) + shown[i].size);
+        const work = 2 * (Math.max(0, Math.min(range.end.row, sheet.rows - 1) - range.start.row) + shown[i].cells.size);
         if (pace.step(work)) await pace.pause();
         let hides = lists.length === columns.length ? hiddenBy(shown[i], sheet.rows, range, lists) : null;
         if (!hides || ![...hides].every((row) => hiddenRows.has(row))) {

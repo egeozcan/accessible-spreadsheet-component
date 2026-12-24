@@ -146,9 +146,10 @@ class CellReader {
   /** What the file has as the value of a formula, for filters. */
   private _keepValue(cell: CellElement, style: CellStyle, place: { row: number; col: number }): void {
     const sheet = this._sheet;
-    if (!sheet.keepsValues) return;
-    sheet.budget.spend(COST.item);
-    sheet.values.set(`${place.row}:${place.col}`, this._value(cell, style, place, false));
+    if (!sheet.keepsValues || (cell.value === null && cell.inline === null)) return;
+    const value = this._value(cell, style, place, false);
+    sheet.budget.spend(COST.item + 2 * value.length);
+    sheet.values.set(`${place.row}:${place.col}`, value);
   }
 
   private _noteDay({ attrs, value }: CellElement, days: NonNullable<CellStyle['days']>, place: { row: number; col: number }): void {

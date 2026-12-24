@@ -2,7 +2,7 @@
 import type { HeadlessLoadOptions, SheetCellsInput } from '../../engine/headless.js';
 import { type Workbook, type WorkbookLimits, type WorkbookSheet, cellEntries } from '../../engine/workbook.js';
 import { RangeIndex } from '../../objects/range-index.js';
-import { EvalLimitError, FormulaEngine } from '../../engine/formula-engine.js';
+import { EvalLimitError, EvalTimeoutError, FormulaEngine } from '../../engine/formula-engine.js';
 import { foldCase } from '../../engine/values.js';
 import { tooLarge } from '../errors.js';
 import { checkWorkbook } from './check.js';
@@ -27,7 +27,7 @@ import { themeXml } from './theme.js';
 import { METADATA_XML } from './metadata.js';
 import { sheetMemoOf, writeMemo } from './memo.js';
 
-export interface WriteSettings extends Pick<HeadlessLoadOptions, 'functions' | 'sheetCells' | 'now' | 'deadline'> {
+export interface WriteSettings extends Pick<HeadlessLoadOptions, 'functions' | 'sheetCells' | 'now'> {
   limits: Partial<WorkbookLimits>;
   /** Name of the sheet to show first */
   activeSheet?: string;
@@ -51,8 +51,8 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
   try {
     return await write(json, settings, report, pace);
   } catch (error) {
-    if (!(error instanceof EvalLimitError)) throw error;
-    const name = error.limit === 'bytes' ? 'memory' : 'work';
+    if (!(error instanceof EvalTimeoutError)) throw error;
+    const name = !(error instanceof EvalLimitError) ? 'time' : error.limit === 'bytes' ? 'memory' : 'work';
     throw tooLarge(error.message, { name, most: pace.budget.limits[name] });
   }
 }
@@ -62,10 +62,10 @@ async function write(json: unknown, settings: WriteSettings, report: Report, pac
   await pace.pause();
   const activeAt = Math.max(0, checked.sheets.findIndex((s) => settings.activeSheet !== undefined && foldCase(s.name) === foldCase(settings.activeSheet)));
   const workbook = await withFileSheetNames(checked, report, pace);
-  const { functions, sheetCells, now, deadline, limits } = settings;
+  const { functions, sheetCells, now } = settings;
   // Computing is one step: others get a turn, and the signal is heard, around it
   await pace.progress(0.05);
-  const computed = await compute(workbook, { functions, sheetCells, now, deadline, limits }, pace);
+  const computed = await compute(workbook, { functions, sheetCells, now }, pace);
   await pace.pause();
   await pace.progress(0.3);
   const known = new Set(computed.functionNames());
@@ -100,10 +100,10 @@ async function write(json: unknown, settings: WriteSettings, report: Report, pac
     // What is on a local sheet is for this viewer only
     if (sheet.local) report.add('local-sheets', undefined, { name: sheet.name });
     const headers = await headerCells(target);
-    const places = sheet.local ? new Float64Array() : await placesOf(keysOf(sheet, sheetCells?.[sheet.id], headers), (key) => (sheet.cells[key]?.rawValue ?? '=').startsWith('=') ? computed.cell(sheet.id, key)?.spill : undefined, target);
+    const places = sheet.local ? new Float64Array() : await placesOf(keysOf(sheet, sheetCells?.[sheet.id], headers), (key) => (sheet.cells[key]?.rawValue ?? '=').startsWith('=') ? computed.plainCell(sheet.id, key)?.spill : undefined, target);
     target.element('dimension', element('dimension', { ref: await usedRange(places, pace) }));
     const cells = writeCells(
-      { places, rendered: (key) => computed.cell(sheet.id, key), stored: sheet.cells, headers, numberFormat: (key) => computed.numberFormat(sheet.id, key), tableAt: tableFinder(sheet) },
+      { places, rendered: (key) => computed.plainCell(sheet.id, key), stored: sheet.cells, headers, numberFormat: (key) => computed.numberFormat(sheet.id, key), tableAt: tableFinder(sheet) },
       target
     );
     const hash = whole ? new PartsHash() : null;

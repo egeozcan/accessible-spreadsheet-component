@@ -7,7 +7,7 @@
 import type { HeadlessLoadOptions } from './engine/headless.js';
 import type { Workbook, WorkbookLimits } from './engine/workbook.js';
 import { type BudgetLimits, Budget } from './xlsx/budget.js';
-import { XlsxError } from './xlsx/errors.js';
+import { XlsxError, type XlsxLimitReached } from './xlsx/errors.js';
 import { Pace } from './xlsx/pace.js';
 import type { AbortSignalLike, BlobLike } from './xlsx/platform.js';
 import type { FileBytes } from './xlsx/zip.js';
@@ -20,8 +20,10 @@ export type { Workbook, WorkbookLimits } from './engine/workbook.js';
 
 /**
  * What reading or writing may cost, whatever the size of the file: `memory`
- * in bytes (700 MB) and `work` in steps (400 million), both estimated the same way
- * on every machine. A program with 1 GB of memory has room for the default.
+ * in bytes (700 MB) and `work` in steps (2 billion), both estimated the same way
+ * on every machine, and `time` in milliseconds (60,000; 0 or `Infinity` for no
+ * limit), the time the work itself runs on the one it is on.
+ * A program with 1 GB of memory has room for the default.
  * Writing takes about 1 kB for each formula, so a workbook with more than
  * some 300,000 of them needs more `memory` than that.
  */
@@ -71,7 +73,7 @@ export interface ReadXlsxResult {
   report: XlsxReportEntry[];
 }
 
-export interface WriteXlsxOptions extends XlsxOptions, Pick<HeadlessLoadOptions, 'functions' | 'sheetCells' | 'now' | 'deadline'> {
+export interface WriteXlsxOptions extends XlsxOptions, Pick<HeadlessLoadOptions, 'functions' | 'sheetCells' | 'now'> {
   /** The name of the sheet to show when the file is opened. Default: the first */
   activeSheet?: string;
   limits?: Partial<WorkbookLimits & XlsxCosts>;
@@ -103,6 +105,9 @@ export interface WriteXlsxResult {
   report: XlsxReportEntry[];
 }
 
+/** What a limit is counted in, where the message says it in something larger */
+const UNITS: Partial<Record<XlsxLimitReached['name'], number>> = { unpackedBytes: 2 ** 20, memory: 1e6, time: 1000 };
+
 /** Errors in the language of the person who chose the file. */
 async function worded<T>(options: XlsxOptions, work: (l10n: XlsxLocalization) => Promise<T>, unexpected?: (error: unknown) => XlsxError): Promise<T> {
   const l10n = await localization(options.locale);
@@ -114,11 +119,14 @@ async function worded<T>(options: XlsxOptions, work: (l10n: XlsxLocalization) =>
     const known = error instanceof XlsxError ? error : unexpected?.(error);
     if (!known) throw error;
     const { code, detail, cause, limit } = known;
-    const most = limit?.name === 'unpackedBytes' ? limit.most / 2 ** 20 : limit?.name === 'memory' ? limit.most / 1e6 : limit?.most;
-    const text = limit ? l10n.t(l10n.strings.limit[limit.name], { count: most!.toLocaleString(l10n.tag, { maximumFractionDigits: 1 }) }) : l10n.t(l10n.strings.error[code]);
+    const text = limit ? l10n.t(l10n.strings.limit[limit.name], { count: (limit.most / (UNITS[limit.name] ?? 1)).toLocaleString(l10n.tag, { maximumFractionDigits: 1 }) }) : l10n.t(l10n.strings.error[code]);
     throw new XlsxError(code, text, detail, cause, limit);
   }
 }
+
+/** Each half is loaded when it is asked for */
+const reading = async () => await import('./xlsx/read/book.js');
+const writing = async () => await import('./xlsx/write/book.js');
 
 /** Whatever a file nobody foresaw does to us, it is the file that can't be read. */
 const unreadable = (error: unknown) => new XlsxError('damaged', 'The file cannot be read', error instanceof Error ? error.message : String(error), error);
@@ -127,8 +135,9 @@ const unreadable = (error: unknown) => new XlsxError('damaged', 'The file cannot
  * Read an Excel file.
  *
  * Works in slices of about 20 ms, and stops between them when `signal` is
- * aborted. For files of many thousand cells use a worker, and for files from
- * strangers one that can be ended (see "Files from strangers" in the README).
+ * aborted; past `limits.time` it stops by itself. For files of many thousand
+ * cells use a worker, and for files from strangers one that can be ended (see
+ * "Files from strangers" in the README).
  *
  * @param input - The bytes of the file, or the `File` itself
  * @throws {XlsxError} If it can't be read
@@ -138,12 +147,11 @@ export async function readXlsx(input: ArrayBuffer | Uint8Array | BlobLike, optio
   return worded(options, async (l10n) => {
     const pace = new Pace(signal, onProgress, new Budget(limits));
     pace.check();
-    const data = 'arrayBuffer' in input ? await input.arrayBuffer() : input;
-    pace.check();
+    const data = 'arrayBuffer' in input ? await pace.wait(input.arrayBuffer()) : input;
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     const report = new Report();
     const noAuthor = l10n.t(l10n.strings.noAuthor);
-    const { readBook } = await import('./xlsx/read/book.js');
+    const { readBook } = await pace.wait(reading());
     const { workbook, activeSheet } = await readBook(bytes, { limits, unknownFunctions, functions, hiddenSheets, noAuthor }, report, pace);
     return { workbook, activeSheet, report: report.entries(l10n) };
   }, unreadable);
@@ -154,21 +162,21 @@ export async function readXlsx(input: ArrayBuffer | Uint8Array | BlobLike, optio
  * so programs that don't calculate show its values too.
  *
  * Works in slices of about 20 ms, and stops between them when `signal` is
- * aborted. Computing the workbook is one step, though: `deadline` limits how
- * long it may take, `limits.work` how much there may be to do, and for
- * workbooks of many thousand cells or slow formulas use a worker.
+ * aborted. Computing the workbook is one step, though, in which `signal` is
+ * not heard: `limits.time` ends that too, wherever it is, within a second or
+ * so. For workbooks of many thousand cells or slow formulas use a worker.
  *
  * @param workbook - From `getWorkbook()`, or stored
  * @throws {XlsxError} With the code `invalid-workbook` if it isn't one
  */
 export async function writeXlsx(workbook: Workbook, options: WriteXlsxOptions = {}): Promise<WriteXlsxResult> {
-  const { limits = {}, activeSheet, keepDetails, functions, sheetCells, now, deadline, signal, onProgress } = options;
+  const { limits = {}, activeSheet, keepDetails, functions, sheetCells, now, signal, onProgress } = options;
   return worded(options, async (l10n) => {
     const pace = new Pace(signal, onProgress, new Budget(limits));
     pace.check();
     const report = new Report();
-    const { writeBook } = await import('./xlsx/write/book.js');
-    const bytes = await writeBook(workbook, { limits, activeSheet, keepDetails, functions, sheetCells, now, deadline }, report, pace);
+    const { writeBook } = await pace.wait(writing());
+    const bytes = await writeBook(workbook, { limits, activeSheet, keepDetails, functions, sheetCells, now }, report, pace);
     return { bytes, report: report.entries(l10n) };
   });
 }
