@@ -34,6 +34,7 @@ import { canonicalizeFormula, localizeFormula } from '../utils/formula-locale.js
 import { DEFAULT_LOCALIZATION, type Localization, type Message } from '../i18n/messages.js';
 import type { ConditionalDialogStrings } from '../i18n/ns/conditionalDialog.js';
 import { conditionalIcon, conditionalIconStyles } from './conditional-icons.js';
+import { showWhole } from './modal.js';
 
 /** Detail for the dialog's `cf-save` event: a new rule (`id: null`) or a changed one. */
 export interface ConditionalFormatSaveDetail {
@@ -1301,6 +1302,7 @@ export class Y11nConditionalFormatDialog extends LitElement {
         aria-labelledby="cf-title"
         lang="${this.l10n.explicit ? this.l10n.tag : nothing}"
         @keydown="${this._handleKeydown}"
+        @focusin="${showWhole}"
       >
         ${this._draft ? this._renderForm(this._draft) : this._renderList()}
       </div>

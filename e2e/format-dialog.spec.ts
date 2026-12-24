@@ -176,6 +176,20 @@ test.describe('Formats in cells', () => {
     expect(await onHost(spreadsheet, (el) => el.getData().get('0:0').displayValue)).toBe('1,234.500000000 kilograms');
   });
 
+  test('measures a grid as it is added, without an update within an update', async ({ spreadsheet, page }) => {
+    const warnings: string[] = [];
+    page.on('console', (message) => message.text().includes('after an update completed') && warnings.push(message.text()));
+    // In a real page: what the numbers need is known only once they are drawn
+    await onHost(spreadsheet, (el) => {
+      const grid = document.createElement('y11n-spreadsheet') as Host;
+      grid.id = 'second';
+      grid.setData(new Map([['0:0', { rawValue: '1234567890123', displayValue: '', type: 'number', format: { bold: true, numberFormat: { type: 'currency', currency: 'USD', decimals: 2 } } }]]));
+      el.after(grid);
+    });
+    await expect(page.locator('#second').locator('[data-row="0"][data-col="0"] .cell-text')).toContainText('##');
+    expect(warnings).toEqual([]);
+  });
+
   test('measures again when the font or the background of the page changes', async ({ spreadsheet }) => {
     await fill(spreadsheet);
     await onHost(spreadsheet, (el) => {

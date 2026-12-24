@@ -28,6 +28,14 @@ export function trapTab(e: KeyboardEvent, root: ShadowRoot | HTMLElement, select
   }
 }
 
+/** Scroll until what is used with the keyboard can be seen whole, in the dialog and in the window. */
+export function bringIntoView(focused: EventTarget | null | undefined): void {
+  if (focused instanceof HTMLElement && focused.matches(':focus-visible')) focused.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+}
+
+/** For `focusin`: browsers bring in only the line of a text field the caret is in. */
+export const showWhole = (e: FocusEvent): void => bringIntoView(e.composedPath()[0]);
+
 /** Why a dialog's changes were not made, with the id of the field to correct when there is one. A new object for each attempt. */
 export interface FormProblem {
   text: string;
@@ -82,6 +90,12 @@ export abstract class ModalDialog extends LitElement {
       min-height: 0;
       padding: 12px;
       overflow: auto;
+    }
+
+    /* It scrolls: a part with less room than it needs is drawn over the next one */
+    .dialog > *,
+    form > * {
+      flex-shrink: 0;
     }
 
     h2 {
@@ -371,6 +385,7 @@ export abstract class ModalDialog extends LitElement {
         aria-describedby="${describedBy ?? nothing}"
         lang="${this.l10n.explicit ? this.l10n.tag : nothing}"
         @keydown="${this._handleKeydown}"
+        @focusin="${showWhole}"
       >
         <h2 id="dialog-title">${title}</h2>
         ${content}

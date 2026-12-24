@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BeforeMergeChangeDetail } from '../types.js';
 import type { Y11nMergeDialog } from '../components/y11n-merge-dialog.js';
+import type { PasteSpecialOptions } from '../grid/parts/paste-special.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
 import { cellEl, go, mount, openDialog, press, range, raw, said, status, thereAndBack, type } from './object-helpers.js';
 
@@ -418,6 +419,49 @@ describe('copying and pasting', () => {
     await el.updateComplete;
     expect(said(el)).toContain('A1 to C1');
     expect(merged(el)).toEqual(['0:0-0:2', '1:0-1:2']);
+  });
+});
+
+describe('undo and redo of what brings something along', () => {
+  type Along = [name: string, what: string, bring: (el: Y11nSpreadsheet) => unknown, mode?: PasteSpecialOptions['mode']];
+  const merge = (el: Y11nSpreadsheet) => el.mergeCells(range(0, 0, 0, 1));
+  const rule = (el: Y11nSpreadsheet) => el.addValidation({ ranges: [range(0, 0, 0, 0)], type: 'whole', operator: 'greaterThan', formula1: '=0' });
+  const comment = (el: Y11nSpreadsheet) => el.addComment({ row: 0, col: 0 }, 'Why?');
+  const cases: Along[] = [
+    ['merged cells', 'paste', merge],
+    ['a rule', 'paste', rule],
+    ['a comment', 'paste', comment],
+    ['a rule alone', 'data validation', rule, 'validation'],
+    ['a comment alone', 'Comments', comment, 'comments'],
+  ];
+
+  it.each(cases)('names the paste: %s', async (_, what, bring, mode = 'all') => {
+    const el = await mount({ '0:0': '5' });
+    bring(el);
+    await go(el, 0, 0, 0, 1);
+    await el.copy();
+    await go(el, 4, 0);
+    await el.paste({ mode });
+    await press(el, 'z', { ctrlKey: true });
+    expect(said(el)).toBe(`Undone: ${what}`);
+    expect(raw(el, '4:0')).toBe('');
+    await press(el, 'y', { ctrlKey: true });
+    expect(said(el)).toBe(`Redone: ${mode === 'comments' ? 'comment on A5' : what}`);
+  });
+
+  it.each([
+    ['down', { ctrlKey: true, code: 'KeyD' }],
+    ['a series', { ctrlKey: true, altKey: true, code: 'KeyD' }],
+  ])('names the fill: %s', async (_, keys) => {
+    const el = await mount({ '0:0': '5' });
+    merge(el);
+    await go(el, 0, 0, 3, 1);
+    await press(el, 'd', keys);
+    expect(merged(el).length).toBe(4);
+    await press(el, 'z', { ctrlKey: true });
+    expect(said(el)).toBe('Undone: fill');
+    await press(el, 'y', { ctrlKey: true });
+    expect(said(el)).toBe('Redone: fill');
   });
 });
 

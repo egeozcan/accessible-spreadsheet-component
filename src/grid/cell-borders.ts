@@ -59,12 +59,21 @@ export function borderStyles(edges: CellBorders, padding: { left: number; right:
   return styles;
 }
 
-/** The lines of a sheet as it is shown, for `edgesOf()`. */
+/** The lines of a sheet as it is shown, for `edgesOf()`. For one drawing: it keeps the formats it read. */
 export function borderGrid(data: GridData, rows: AxisLayout, cols: AxisLayout): BorderGrid {
   const firstRow = rows.nearest(0);
   const firstCol = cols.nearest(0);
+  // Each is asked for by its cell and by the ones above and before it
+  const read = new Map<number, CellFormat | undefined>();
   return {
-    format: (row, col) => data.get(cellKey(row, col))?.format,
+    format: (row, col) => {
+      const at = row * cols.count + col;
+      const known = read.get(at);
+      if (known || read.has(at)) return known;
+      const format = data.get(cellKey(row, col))?.format;
+      read.set(at, format);
+      return format;
+    },
     nextRow: (row) => rows.next(row, 1),
     nextCol: (col) => cols.next(col, 1),
     isFirstRow: (row) => row === firstRow,

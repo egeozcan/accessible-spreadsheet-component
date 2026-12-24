@@ -9,6 +9,7 @@ import { parseFormula } from '../engine/parser.js';
 import { DEFAULT_LOCALIZATION, type Localization, type MessageParams } from '../i18n/messages.js';
 import type { NameManagerStrings } from '../i18n/ns/nameManager.js';
 import { canonicalizeFormula, localizeFormula } from '../utils/formula-locale.js';
+import { showWhole } from './modal.js';
 
 /** Detail for the name manager's `name-save` event: a new name, or a changed one. */
 export interface NameSaveDetail {
@@ -819,6 +820,7 @@ export class Y11nNameManager extends LitElement {
         aria-label="${this._t('title')}"
         lang="${this.l10n.explicit ? this.l10n.tag : nothing}"
         @keydown="${this._handleKeydown}"
+        @focusin="${showWhole}"
       >
         ${draft ? this._renderForm(draft) : this._renderList()}
         <div class="status ${draft ? 'offscreen' : ''}" id="name-status" role="status">${this.status}</div>
