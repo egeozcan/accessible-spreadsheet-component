@@ -35,12 +35,24 @@ const MAIN: Record<string, string> = {
   sst: 'si phoneticPr', si: 't rPh phoneticPr r',
   metadata: 'metadataTypes metadataStrings mdxMetadata futureMetadata cellMetadata valueMetadata extLst', metadataTypes: 'metadataType', futureMetadata: 'bk extLst', cellMetadata: 'bk', bk: 'extLst rc',
   conditionalFormattings: 'conditionalFormatting', sparklineGroups: 'sparklineGroup', sparklines: 'sparkline', sparkline: 'f sqref',
+  mergeCells: 'mergeCell', scenarios: 'scenario', scenario: 'inputCells', dataValidations: 'dataValidation', // `list` is what the reader chose of `mc:AlternateContent`
+  dataValidation: 'list|formula1 formula2', slicerList: 'slicer', slicerCaches: 'slicerCache',
   sparklineGroup: 'colorSeries colorNegative colorAxis colorMarkers colorFirst colorLast colorHigh colorLow f sparklines extLst',
 };
+/** Comments, threads and the people in them, slicers and their caches */
+const PARTS: Record<string, string> = {
+  ...COMMON,
+  comments: 'authors commentList extLst', authors: 'author', commentList: 'comment', comment: 'text commentPr extLst', text: 't r rPh phoneticPr',
+  slicers: 'slicer extLst', slicer: 'extLst', slicerCacheDefinition: 'pivotTables data extLst',
+};
+const THREADS: Record<string, string> = { ThreadedComments: 'threadedComment extLst', threadedComment: 'text mentions extLst', personList: 'person extLst', person: 'extLst' };
+const VML: Record<string, string> = { xml: '*', shapelayout: 'idmap', shapetype: '*', shape: '*', textbox: 'div', ClientData: '*' };
 const DRAWING: Record<string, string> = {
   ...COMMON,
   wsDr: '*', oneCellAnchor: 'from ext sp|grpSp|graphicFrame|cxnSp|pic|contentPart clientData', from: 'col colOff row rowOff', graphicFrame: 'nvGraphicFramePr xfrm graphic', nvGraphicFramePr: 'cNvPr cNvGraphicFramePr',
   xfrm: 'off ext', graphic: 'graphicData', graphicData: '*',
+  twoCellAnchor: 'from to sp|grpSp|graphicFrame|cxnSp|pic|contentPart|AlternateContent clientData', to: 'col colOff row rowOff', AlternateContent: 'Choice Fallback', Choice: 'graphicFrame', Fallback: 'sp',
+  sp: 'nvSpPr spPr style txBody', nvSpPr: 'cNvPr cNvSpPr', spPr: 'xfrm prstGeom solidFill ln', prstGeom: 'avLst', solidFill: 'srgbClr', ln: 'solidFill', txBody: 'bodyPr lstStyle p', p: 'r', r: 'rPr t', rPr: 'solidFill',
 };
 const SERIES = 'idx order tx spPr invertIfNegative pictureOptions marker explosion dPt dLbls trendline errBars cat xVal val yVal smooth shape extLst';
 const TITLE = 'tx layout overlay spPr txPr extLst';
@@ -62,6 +74,10 @@ const CHART: Record<string, string> = {
 };
 /** Parts with nothing to check but that they are well formed. */
 const OTHER = /^(\[Content_Types\]\.xml|customXml\/.*|.*\.rels|xl\/theme\/.*)$/;
+
+const MODELS: Array<[path: string, models: Record<string, string>]> = [
+  ['xl/charts/', CHART], ['xl/drawings/vml', VML], ['xl/drawings/', DRAWING], ['xl/comments', PARTS], ['xl/slicer', PARTS], ['xl/threadedComments/', THREADS], ['xl/persons/', THREADS],
+];
 
 function check(node: XmlNode, models: Record<string, string>, path: string, problems: string[]): void {
   const model = Object.prototype.hasOwnProperty.call(models, node.name) ? words(models[node.name]) : [];
@@ -85,10 +101,12 @@ describe('written XML', () => {
       const root = parseXml(text);
       if (OTHER.test(name)) continue;
       kinds.add(root.name);
-      check(root, name.startsWith('xl/charts/') ? CHART : name.startsWith('xl/drawings/') ? DRAWING : MAIN, name, problems);
+      check(root, MODELS.find(([path]) => name.startsWith(path))?.[1] ?? MAIN, name, problems);
     }
     expect(problems).toEqual([]);
-    expect([...kinds].sort()).toEqual(['chartSpace', 'metadata', 'sst', 'styleSheet', 'table', 'workbook', 'worksheet', 'wsDr']);
+    expect([...kinds].sort()).toEqual(
+      ['ThreadedComments', 'chartSpace', 'comments', 'metadata', 'personList', 'slicerCacheDefinition', 'slicers', 'sst', 'styleSheet', 'table', 'workbook', 'worksheet', 'wsDr', 'xml']
+    );
   });
 
   it('has the worksheet in the order a sheet is put together', () => {

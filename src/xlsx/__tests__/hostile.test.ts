@@ -3,7 +3,8 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { XlsxError, readXlsx, writeXlsx } from '../../xlsx.js';
 import { encodeUtf8 } from '../platform.js';
-import { changed, pack, smallFile, unpack } from './files.js';
+import type { WorkbookSheet } from '../../engine/workbook.js';
+import { type SmallFile, changed, pack, smallFile, unpack } from './files.js';
 import { richWorkbook } from './rich.js';
 
 /** Each takes a second at most on its own; the machine may have other work */
@@ -126,6 +127,72 @@ describe('files that want too much', () => {
     const rows = Array.from({ length: 20_000 }, (_, i) => `<row r="${i + 2}"><c r="A${i + 2}"><f t="shared" si="0"/></c></row>`).join('');
     const file = await smallFile({ sheets: [`<sheetData><row r="1">${formula}</row>${rows}</sheetData>`], workbook: `<definedNames>${names}</definedNames>`, strings: `<si><t>${'_x0041'.repeat(100_000)}</t></si>` });
     expect(await codeOf(file)).toBeNull();
+  });
+});
+
+describe('many small things on a sheet', () => {
+  /** Milliseconds to read a file, which has to work */
+  async function time(file: SmallFile): Promise<{ took: number; codes: string[] }> {
+    const bytes = await smallFile(file);
+    const started = Date.now();
+    const { report } = await readXlsx(bytes);
+    return { took: Date.now() - started, codes: report.map((r) => r.code) };
+  }
+  const many = (count: number, one: (i: number) => string) => Array.from({ length: count }, (_, i) => one(i)).join('');
+  const N = 60_000;
+
+  it('take time as their number grows, not faster, and what is too much is told of', async () => {
+    const all = 'A1:XFD1048576';
+    const files: Array<[name: string, file: SmallFile, code?: string]> = [
+      ['columns', { sheets: [`<cols>${many(N, (i) => `<col min="${i % 7}" max="16384" width="${i % 300}" customWidth="1" hidden="${i % 2}"/>`)}</cols><sheetData/>`] }],
+      ['rows', { sheets: [`<sheetFormatPr zeroHeight="1"/><sheetData>${many(N, (i) => `<row r="${i * 2 + 1}" ht="${i % 400}" customHeight="1" hidden="${i % 3 ? 1 : 0}"/>`)}</sheetData><autoFilter ref="${all}"><filterColumn colId="0"><filters/></filterColumn><filterColumn colId="1"><top10/></filterColumn></autoFilter>`] }],
+      ['merges', { sheets: [`<sheetData/><mergeCells>${many(N, (i) => `<mergeCell ref="A${i + 1}:B${i + 3}"/>`)}${many(1000, () => `<mergeCell ref="${all}"/>`)}</mergeCells>`] }, 'merges'],
+      ['rules', { sheets: [`<sheetData/><dataValidations>${many(N, (i) => `<dataValidation type="list" sqref="${all} A${i + 1}"><formula1>"a,b"</formula1></dataValidation>`)}</dataValidations>`] }, 'validations'],
+      ['ranges of a rule', { sheets: [`<sheetData/><dataValidations><dataValidation type="custom" showErrorMessage="1" allowBlank="1" sqref="${many(N, (i) => `A${i * 2 + 1} `)}"><formula1>A1&gt;1</formula1></dataValidation></dataValidations>`] }],
+      ['scenarios', { sheets: [`<sheetData/><scenarios>${many(N, (i) => `<scenario name="s">${many(3, (c) => `<inputCells r="A${i + c + 1}" val="1"/>`)}</scenario>`)}</scenarios>`] }, 'scenarios'],
+      [
+        'comments',
+        {
+          sheets: ['<sheetData/>'],
+          related: [
+            ['comments', 'xl/comments1.xml', `<comments><authors>${many(N, (i) => `<author>${i}</author>`)}</authors><commentList>${many(N, (i) => `<comment ref="A1" authorId="${i}"><text>${'<r><t>x</t></r>'.repeat(3)}</text></comment>`)}</commentList></comments>`],
+            ['threadedComment', 'xl/threads.xml', `<ThreadedComments>${many(N, (i) => `<threadedComment ref="B1" id="c${i}" parentId="c${i - 1}" dT="${i}" personId="p"><text>x</text></threadedComment>`)}</ThreadedComments>`],
+          ],
+        },
+        'comments',
+      ],
+      [
+        'slicers',
+        {
+          sheets: ['<sheetData/><extLst><ext uri="{3A4CF648-6AED-40F4-86FF-DC5316D8AED3}"><slicerList/></ext></extLst>'],
+          related: [['slicer', 'xl/slicer1.xml', `<slicers>${many(N, (i) => `<slicer name="s${i}" cache="c"/>`)}</slicers>`]],
+          parts: { 'xl/cache.xml': `<slicerCacheDefinition name="c">${' '.repeat(100_000)}<extLst><ext><tableSlicerCache tableId="1" column="1"/></ext></extLst></slicerCacheDefinition>` },
+          relations: [['slicerCache', 'xl/cache.xml']],
+        },
+        'slicers',
+      ],
+    ];
+    for (const [name, file, code] of files) {
+      const { took, codes } = await time(file);
+      expect(took, name).toBeLessThan(10_000);
+      if (code) expect(codes, name).toContain(code);
+    }
+  }, 120_000);
+
+  it('are held by a file, however large they are', async () => {
+    const values = 'x'.repeat(30_000);
+    const { workbook, report } = await readXlsx(
+      await smallFile({
+        sheets: [`<sheetData/><dataValidations><dataValidation type="list" showErrorMessage="1" allowBlank="1" sqref="A1" prompt="${values}" showInputMessage="1"><formula1>"${values},${'a,'.repeat(5000)}"</formula1></dataValidation></dataValidations><scenarios><scenario name="${values}" comment="${values}">${many(50, (i) => `<inputCells r="A${i + 1}" val="${values}"/>`)}</scenario></scenarios>`],
+        related: [['comments', 'xl/comments1.xml', `<comments><authors><author>${values}</author></authors><commentList><comment ref="A1" authorId="0"><text><t>${values}${values}</t></text></comment></commentList></comments>`]],
+      }),
+      { limits: { ratio: 10_000 } }
+    );
+    const [{ validations: [rule], scenarios: [scenario], comments: [comment] }] = workbook.sheets as unknown as Array<Required<WorkbookSheet>>;
+    expect([rule.values!.length, rule.values![0].length, rule.prompt!.text.length]).toEqual([1000, 1024, 2000]);
+    expect([scenario.name.length, scenario.comment!.length, scenario.cells.length]).toEqual([255, 2000, 32]);
+    expect([comment.author.name.length, comment.text.length]).toEqual([255, 32_767]);
+    expect(report.map((r) => r.code).sort()).toEqual(['comment-details', 'notes', 'scenario-details', 'validation-details']);
   });
 });
 

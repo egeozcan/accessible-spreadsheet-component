@@ -2,12 +2,13 @@
 import type { SheetTable, TableStyleName } from '../../types.js';
 import { rangesOverlap } from '../../objects/collection.js';
 import { TABLES, isTableName } from '../../tables/table.js';
+import { isObjectId } from '../../objects/kind.js';
 import { foldCase } from '../../engine/values.js';
 import { columnNames, headerValue } from '../../tables/columns.js';
 import { FILE_STYLES } from '../tables.js';
 import type { StyleReader } from './styles.js';
 import { ACCENTS, nearestAccent } from './colors.js';
-import { type SheetPart, type SheetReading, parseRange } from './sheet.js';
+import { type BookReading, type SheetPart, type SheetReading, parseRange } from './sheet.js';
 import { type XmlNode, boolAttr, child, children, decodeXString, indexAttr, parseXml } from './xml.js';
 import { noteTableFilter } from './filter.js';
 
@@ -23,12 +24,34 @@ function readStyle(name: string | undefined, styles: StyleReader): { name: Table
   return { name: nearest, exact: name === FILE_STYLES[nearest] };
 }
 
-interface FileTable {
+export interface FileTable {
   table: SheetTable;
+  /** What the file calls the columns, and their numbers in it */
   columns: string[];
+  columnIds: string[];
 }
 
 const tablesOf = new WeakMap<SheetReading, FileTable[]>();
+/** The tables of all sheets by their number in the file, which slicers know them by */
+const byNumber = new WeakMap<BookReading, Map<string, FileTable>>();
+
+export function tableByNumber(book: BookReading, id: string | undefined): FileTable | undefined {
+  return byNumber.get(book)?.get(id ?? '');
+}
+/** Whose ids are taken, by workbook */
+const idsOf = new WeakMap<BookReading, Set<string>>();
+
+/** The id the table had when the file was written, else a new one. */
+function idFor(sheet: SheetReading, name: string): string {
+  const { book, memo } = sheet;
+  let ids = idsOf.get(book);
+  if (!ids) idsOf.set(book, (ids = new Set()));
+  const known: unknown = (Array.isArray(memo?.tables) ? memo.tables : []).find((t) => t?.name === name)?.id;
+  let id = isObjectId(known) ? known : `table${book.tableNames.size}`;
+  for (let n = 1; ids.has(id); n++) id = `table${n}`;
+  ids.add(id);
+  return id;
+}
 const columnName = (name: string) => decodeXString(name).replace(/\r\n?|\n/g, ' ');
 
 function readTable(node: XmlNode, sheet: SheetReading): void {
@@ -50,13 +73,15 @@ function readTable(node: XmlNode, sheet: SheetReading): void {
   if (attrs.tableType === 'queryTable') sheet.add('queries');
   if (!fits || !isTableName(name) || tableNames.has(foldCase(name)) || tables.length >= TABLES.limit) return sheet.add('tables', { name });
   tableNames.add(foldCase(name));
+  const id = idFor(sheet, name);
   const style = child(node, 'tableStyleInfo');
   const look = readStyle(style?.attrs.name, sheet.book.styles);
   if (!look.exact) sheet.add('table-styles', { name });
   if (child(node, 'sortState')) sheet.add('sort-state');
-  tables.push({
+  const columns = children(child(node, 'tableColumns'), 'tableColumn');
+  const found: FileTable = {
     table: {
-      id: `table${tableNames.size}`,
+      id,
       name,
       range,
       totalsRow: totals === 1,
@@ -68,11 +93,15 @@ function readTable(node: XmlNode, sheet: SheetReading): void {
         lastColumn: boolAttr(style?.attrs.showLastColumn),
       },
     },
-    columns: children(child(node, 'tableColumns'), 'tableColumn').map((c) => columnName(c.attrs.name ?? '')),
-  });
+    columns: columns.map((c) => columnName(c.attrs.name ?? '')),
+    columnIds: columns.map((c) => c.attrs.id ?? ''),
+  };
+  tables.push(found);
   tablesOf.set(sheet, tables);
+  const numbers = byNumber.get(sheet.book) ?? new Map<string, FileTable>();
+  byNumber.set(sheet.book, numbers.set(attrs.id ?? '', found));
   sheet.uses(range.end.row, range.end.col);
-  noteTableFilter(sheet, child(node, 'autoFilter'), name);
+  noteTableFilter(sheet, child(node, 'autoFilter'), found.table);
 }
 
 export const TABLES_PART: SheetPart = {
@@ -118,11 +147,7 @@ export const TABLES_PART: SheetPart = {
         sheet.add('table-headers', { row: start.row, col: start.col + i });
       });
     }
-    if (tables.length === 0) return;
-    const known = Array.isArray(sheet.memo?.tables) ? sheet.memo.tables : [];
-    sheet.out.tables = tables
-      .map(({ table }) => ({ ...table, id: known.find((t) => t?.name === table.name)?.id ?? table.id }))
-      .sort((a, b) => (a.id < b.id ? -1 : 1));
+    if (tables.length > 0) sheet.out.tables = tables.map((t) => t.table).sort((a, b) => (a.id < b.id ? -1 : 1));
   },
 };
 

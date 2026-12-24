@@ -27,8 +27,12 @@ function expectOurSheet(read: ReadXlsxResult): void {
   expect(data.cells['5:6'].rawValue).toBe('=IF(C2>100,"high","low")');
   expect(data.cells['7:6'].rawValue).toBe('=C2:C4*2');
   expect(data).toMatchObject({ frozenRows: 1, frozenCols: 1, colWidths: { 0: 140 }, tables: [{ name: 'People', totalsRow: false }] });
+  expect(data).toMatchObject({ colWidths: { 7: 91 }, rowHeights: { 2: 40 }, hiddenRows: [[13, 13]], hiddenCols: [[7, 7]], merges: [{ range: { start: { row: 0, col: 8 }, end: { row: 1, col: 9 } } }] });
+  // openpyxl lets everything in unless it is told not to
+  expect(data.validations).toMatchObject([{ ranges: [{ start: { row: 5, col: 8 } }], type: 'list', values: ['a', 'b'], ignoreBlank: false, error: { style: 'information' } }]);
+  expect(data.comments).toMatchObject([{ cell: { row: 4, col: 8 }, text: 'A note', at: '2026-12-24T04:32:58Z' }]);
   expect(data.conditionalFormats).toHaveLength(6);
-  expect(guarded.protection).toEqual({ allowFilter: true });
+  expect(guarded.protection).toEqual({ allowFilter: true, allowComments: true });
   expect(charts.charts!.map((c) => [c.type, c.stacking, c.title])).toEqual([['column', undefined, 'Sales and cost'], ['line', 'percent', undefined], ['pie', undefined, undefined], ['scatter', undefined, undefined]]);
 
   const book = HeadlessWorkbook.load(workbook);
@@ -42,11 +46,9 @@ function expectOurSheet(read: ReadXlsxResult): void {
   expect(scatter.data!.x).toEqual([120, 95, 143, 60, 188]);
 }
 
-const LOST = [
-  'Data row-heights', 'Data merges I1', 'Data validations I6', 'Data hyperlinks I4', 'Data comments I5', 'Protected sheet-passwords',
-];
+const LOST = ['Data hyperlinks I4', 'Protected sheet-passwords'];
 const CHANGED = [
-  '- hidden-sheets', '- name-scopes', 'Data hidden-columns', 'Data alignment E1', 'Data external-links G11', 'Data unknown-functions G12', 'Data hidden-rows', 'Data conditional-details C2',
+  '- hidden-sheets', '- name-scopes', 'Data alignment E1', 'Data external-links G11', 'Data unknown-functions G12', 'Data conditional-details C2', 'Data validation-details I6',
 ];
 
 describe('files of other programs', () => {
@@ -95,7 +97,7 @@ describe('files of other programs', () => {
     for (const name of ['openpyxl', 'libreoffice', 'xlsxwriter']) {
       const { workbook } = await fixture(name);
       const again = await readXlsx((await writeXlsx(workbook)).bytes);
-      expect(again.workbook.sheets.map((s) => [s.charts, s.tables, s.filter, s.conditionalFormats, s.sparklines])).toEqual(workbook.sheets.map((s) => [s.charts, s.tables, s.filter, s.conditionalFormats, s.sparklines]));
+      expect(again.workbook.sheets.map(({ cells: _, ...rest }) => rest)).toEqual(workbook.sheets.map(({ cells: _, ...rest }) => rest));
       expect(again.report.filter((e) => e.severity === 'lost')).toEqual([]);
     }
   });

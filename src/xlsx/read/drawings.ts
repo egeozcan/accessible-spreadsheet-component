@@ -1,10 +1,11 @@
-/** Reads what lies over the cells of a sheet, `xl/drawings/drawing1.xml`: charts; pictures and shapes are reported. */
+/** Reads what lies over the cells of a sheet, `xl/drawings/drawing1.xml`: charts, and where slicers are; pictures and shapes are reported. */
 import { CHARTS, DEFAULT_CHART_SIZE, MAX_CHART_SIZE, MIN_CHART_SIZE } from '../../charts/chart.js';
 import type { ChartAnchor, SheetChart } from '../../types.js';
-import { GRID_COLUMN, GRID_ROW, emuToPixels } from '../units.js';
+import { emuToPixels } from '../units.js';
 import { type ChartContent, readChart } from './charts.js';
 import type { SheetPart, SheetReading } from './sheet.js';
-import { type XmlNode, alternative, child, descend, indexAttr, numberAttr, parseXml, relationAttr } from './xml.js';
+import { shownSizes } from './sizes.js';
+import { type XmlNode, alternative, child, decodeXString, descend, indexAttr, numberAttr, parseXml, relationAttr } from './xml.js';
 
 const MAX_ALT = 2000;
 
@@ -15,16 +16,28 @@ interface Place {
   dy: number;
 }
 
-/** Where the drawing of a chart waits until the widths of the columns are known. */
-interface Waiting {
-  chart: ChartContent;
-  alt: string;
+/** A place as the file has it, until the sizes of the rows and columns are known. */
+interface Box {
   from: Place;
   to?: Place;
   size?: { width: number; height: number };
 }
 
-const waiting = new WeakMap<SheetReading, Waiting[]>();
+interface Drawn {
+  charts: Array<{ chart: ChartContent; alt: string; box: Box }>;
+  /** By name */
+  slicers: Map<string, Box>;
+  /** Made when the first one asks for it */
+  sizes?: ReturnType<typeof shownSizes>;
+}
+
+const drawnOn = new WeakMap<SheetReading, Drawn>();
+
+function drawnFor(sheet: SheetReading): Drawn {
+  let drawn = drawnOn.get(sheet);
+  if (!drawn) drawnOn.set(sheet, (drawn = { charts: [], slicers: new Map() }));
+  return drawn;
+}
 
 const emu = (text: string | undefined) => Math.max(0, emuToPixels(numberAttr(text) ?? 0));
 
@@ -39,11 +52,30 @@ const nameOf = (frame: XmlNode) => {
   return { name: attrs?.name ?? '', alt: (attrs?.descr || attrs?.title || '').trim().slice(0, MAX_ALT) };
 };
 
+/** The place of a drawing, `own` being its size when it keeps that whatever is below it. */
+function boxOf(anchor: XmlNode, sheet: SheetReading, own?: Size): Box | null {
+  const from = readPlace(child(anchor, 'from'));
+  const pos = child(anchor, 'pos');
+  if (!from && !pos) return null;
+  const ext = child(anchor, 'ext');
+  const start = from ?? { col: 0, row: 0, dx: emu(pos!.attrs.x), dy: emu(pos!.attrs.y) };
+  const to = own ? undefined : readPlace(child(anchor, 'to'));
+  sheet.claim({ start, end: to ?? start });
+  return { from: start, to, size: own ?? (ext && { width: emu(ext.attrs.cx), height: emu(ext.attrs.cy) }) };
+}
+
 async function readFrame(frame: XmlNode, anchor: XmlNode | null, relations: Awaited<ReturnType<SheetReading['book']['pkg']['relations']>>, sheet: SheetReading): Promise<void> {
   const { pkg } = sheet.book;
   const content = descend(frame, 'graphic', 'graphicData')?.children[0];
   // Slicers and timelines are counted where they are defined
-  if (content?.name === 'slicer' || content?.name === 'timeslicer') return;
+  if (content?.name === 'timeslicer') return;
+  if (content?.name === 'slicer') {
+    const own = descend(frame, 'xfrm', 'ext')?.attrs;
+    const size = { width: emu(own?.cx), height: emu(own?.cy) };
+    const box = anchor && boxOf(anchor, sheet, size.width > 0 && size.height > 0 ? size : undefined);
+    if (box) drawnFor(sheet).slicers.set(decodeXString(content.attrs.name ?? ''), box);
+    return;
+  }
   const { name, alt } = nameOf(frame);
   if (content?.name !== 'chart') return sheet.add('shapes', { name });
   const target = relations.find((r) => r.id === relationAttr(content.attrs) && !r.external)?.target;
@@ -51,24 +83,12 @@ async function readFrame(frame: XmlNode, anchor: XmlNode | null, relations: Awai
   if (target !== undefined) for (const related of await pkg.relations(target)) if (!related.external) pkg.mark(related.target);
   if (xml === null) return sheet.add('charts', { name });
   sheet.related.push(xml);
-  const from = readPlace(child(anchor ?? undefined, 'from'));
-  const pos = child(anchor ?? undefined, 'pos');
   const read = anchor && readChart(parseXml(xml), sheet);
-  const list = waiting.get(sheet) ?? [];
-  if (!read || (!from && !pos) || list.length >= CHARTS.limit) return sheet.add('charts', { name });
+  const { charts } = drawnFor(sheet);
+  const box = read && charts.length < CHARTS.limit ? boxOf(anchor!, sheet) : null;
+  if (!read || !box) return sheet.add('charts', { name });
   if (read.simplified) sheet.add('chart-details', { name: read.chart.title ?? name });
-  const ext = child(anchor, 'ext');
-  const start = from ?? { col: 0, row: 0, dx: emu(pos!.attrs.x), dy: emu(pos!.attrs.y) };
-  const to = readPlace(child(anchor, 'to'));
-  sheet.claim({ start, end: to ?? start });
-  list.push({
-    chart: read.chart,
-    alt,
-    from: start,
-    to,
-    size: ext && { width: emu(ext.attrs.cx), height: emu(ext.attrs.cy) },
-  });
-  waiting.set(sheet, list);
+  charts.push({ chart: read.chart, alt, box });
 }
 
 /** Everything in an anchor or a group; a chart in a group has no place of its own. */
@@ -96,7 +116,30 @@ function between(from: number, dx: number, to: number, dto: number, sizeOf: (i: 
   return size;
 }
 
-const clamp = (size: number, usual: number) => Math.min(MAX_CHART_SIZE, Math.max(MIN_CHART_SIZE, Math.round(size) || usual));
+interface Size {
+  width: number;
+  height: number;
+}
+
+/** Where on the grid a box is, once all of the sheet but its drawings is known. */
+function settle(sheet: SheetReading, { from, to, size }: Box, min: Size, usual: Size): ChartAnchor {
+  const { rows, cols } = sheet.size();
+  const drawn = drawnFor(sheet);
+  const { width, height } = (drawn.sizes ??= shownSizes(sheet));
+  // What lies over cells stays over these cells, whatever their size here
+  const wide = to ? between(from.col, from.dx, Math.max(from.col, to.col), to.dx, width) : (size?.width ?? 0);
+  const high = to ? between(from.row, from.dy, Math.max(from.row, to.row), to.dy, height) : (size?.height ?? 0);
+  const [col, dx] = walk(Math.min(from.col, cols - 1), from.dx, width, cols);
+  const [row, dy] = walk(Math.min(from.row, rows - 1), from.dy, height, rows);
+  const clamp = (px: number, least: number, other: number) => Math.min(MAX_CHART_SIZE, Math.max(least, Math.round(px) || other));
+  return { row, col, dx, dy, width: clamp(wide, min.width, usual.width), height: clamp(high, min.height, usual.height) };
+}
+
+/** Where a slicer is, or null when the drawing doesn't have it. */
+export function drawnAt(sheet: SheetReading, slicer: string, min: number, usual: Size): ChartAnchor | null {
+  const box = drawnFor(sheet).slicers.get(slicer);
+  return box ? settle(sheet, box, { width: min, height: min }, usual) : null;
+}
 
 export const DRAWINGS: SheetPart = {
   elements: ['drawing'],
@@ -115,19 +158,10 @@ export const DRAWINGS: SheetPart = {
   },
 
   finish(sheet) {
-    const { rows, cols } = sheet.size();
-    const widths = sheet.out.colWidths ?? {};
-    const width = (col: number) => widths[col] ?? GRID_COLUMN;
-    const height = () => GRID_ROW;
-    const charts = (waiting.get(sheet) ?? []).map(({ chart, alt, from, to, size }, i): SheetChart => {
-      // A chart over cells stays over these cells, whatever their size here
-      const wide = to ? between(from.col, from.dx, Math.max(from.col, to.col), to.dx, width) : (size?.width ?? 0);
-      const high = to ? between(from.row, from.dy, Math.max(from.row, to.row), to.dy, height) : (size?.height ?? 0);
-      const [col, dx] = walk(Math.min(from.col, cols - 1), from.dx, width, cols);
-      const [row, dy] = walk(Math.min(from.row, rows - 1), from.dy, height, rows);
-      const anchor: ChartAnchor = { row, col, dx, dy, width: clamp(wide, DEFAULT_CHART_SIZE.width), height: clamp(high, DEFAULT_CHART_SIZE.height) };
-      return { id: `chart${i + 1}`, ...chart, ...(alt ? { alt } : {}), anchor };
-    });
+    const least = { width: MIN_CHART_SIZE, height: MIN_CHART_SIZE };
+    const charts = drawnFor(sheet).charts.map(
+      ({ chart, alt, box }, i): SheetChart => ({ id: `chart${i + 1}`, ...chart, ...(alt ? { alt } : {}), anchor: settle(sheet, box, least, DEFAULT_CHART_SIZE) })
+    );
     if (charts.length > 0) sheet.out.charts = charts;
   },
 };

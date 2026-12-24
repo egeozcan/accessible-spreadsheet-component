@@ -52,10 +52,10 @@ export class FileNames implements WriteNames {
   nameFor = (name: string): string | null => this._names.get(foldCase(name))?.as ?? null;
 
   /** `<definedName>` elements, sorted as Excel wants them, with those the parts need for themselves. */
-  xml(report: Report, own: Array<{ name: string; sheet: number; text: string }>): string {
+  xml(report: Report, own: Array<{ name: string; sheet?: number; text: string }>): string {
     const entries: Array<{ name: string; xml: string }> = own.map(({ name, sheet, text }) => ({
       name,
-      xml: textElement('definedName', text, { name, localSheetId: sheet, hidden: true }),
+      xml: textElement('definedName', text, { name, localSheetId: sheet, hidden: sheet === undefined ? undefined : true }),
     }));
     for (const { name, refersTo, sheet } of this._workbook.names ?? []) {
       const owner = this._workbook.sheets.find((s) => s.id === sheet);

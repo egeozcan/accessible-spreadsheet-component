@@ -33,10 +33,31 @@ export function richWorkbook(): Workbook {
   const plain: Record<string, object> = { '0:0': cell('5'), '0:1': cell('Item'), '0:2': cell('Count'), '0:3': cell('Price') };
   for (let i = 1; i <= 8; i++) Object.assign(plain, { [`${i}:1`]: cell(i % 3 ? 'Pen' : 'Ink'), [`${i}:2`]: cell(String(i * 3)), [`${i}:3`]: cell(String(9 - i)) });
   plain['11:1'] = cell('=GROUPBY(B1:B9,C1:C9,SUM,3,1)');
+  const box = (row: number, col: number, toRow = row, toCol = col) => ({ start: { row, col }, end: { row: toRow, col: toCol } });
+  const extras: Record<string, object> = { '0:0': cell('Everything a sheet can hold', { bold: true, textAlign: 'center' }), '2:0': cell('Item'), '2:1': cell('Kind, of it'), '2:2': cell('Count') };
+  for (let i = 0; i < 6; i++) Object.assign(extras, { [`${i + 3}:0`]: cell(`Item ${i + 1}`), [`${i + 3}:1`]: cell(i % 2 ? 'Red' : 'Blue'), [`${i + 3}:2`]: cell(String(i * 10)) });
+  const ann = { id: 'ann@example.com', name: 'Ann' };
+  const bob = { name: 'Bob <&>' };
+  const comments = [
+    { id: 'n1', cell: { row: 3, col: 0 }, author: ann, text: 'Is this right?\n =A1 & <more>', at: '2026-03-01T10:00:00Z' },
+    { id: 'n2', cell: { row: 3, col: 0 }, author: bob, text: 'Yes', at: '2026-03-01T10:05:00.123Z', parent: 'n1' },
+    { id: 'n3', cell: { row: 3, col: 0 }, author: ann, text: 'Thanks', at: '2026-03-01T11:00:00Z', parent: 'n1' },
+    { id: '0A1B2C3D-1111-4222-8333-444455556666', cell: { row: 8, col: 2 }, author: bob, text: '\ud83d\ude00 done', at: '2026-03-02T09:00:00Z', resolved: true },
+  ];
+  const message = { title: 'A title', text: 'Say <what> & "why"' };
+  const validations = [
+    { id: 'v1', ranges: [box(3, 1, 8, 1)], type: 'list', values: ['Red', 'Blue'], error: { style: 'stop', ...message } },
+    { id: 'v2', ranges: [box(3, 2, 8, 2), box(12, 2)], type: 'whole', operator: 'greaterThanOrEqual', formula1: "='Other sheet'!$C$2-3", prompt: message },
+    { id: 'v3', ranges: [box(12, 0)], type: 'list', formula1: '=Stock[Item]', dropdown: false, ignoreBlank: false },
+    { id: 'v4', ranges: [box(13, 3), box(12, 4)], type: 'custom', formula1: '=D14>$C$4', error: { style: 'warning', text: 'Sure?' } },
+    { id: 'v5', ranges: [box(14, 0)], type: 'date', formula1: '=46000', formula2: '=46365', error: { style: 'information' } },
+    { id: 'v6', ranges: [box(14, 1)], type: 'list', values: ['one, two', 'say "three"'] },
+    { id: 'v7', ranges: [box(14, 2)], type: 'any', prompt: { text: 'Only a hint' } },
+  ];
   const at = (row: number, col: number) => ({ row, col, dx: 5, dy: 7, width: 480, height: 288 });
   return {
     format: 'y11n-workbook',
-    version: 2,
+    version: 3,
     sheets: [
       {
         id: 's-main', name: 'Main', rows: 60, cols: 20, cells: data, frozenRows: 1, frozenCols: 1, colWidths: { '0': 140, '1': 155, '2': 155, '7': 33 },
@@ -66,6 +87,23 @@ export function richWorkbook(): Workbook {
           id: `c${i}`, type, source: "='Other sheet'!$B$1:$D$9", seriesIn: 'columns' as const, headers: { row: true, col: true }, legend: 'right' as const, dataLabels: false, anchor: at(i * 3, 5),
           ...(type === 'area' ? { stacking: 'stacked' as const } : type === 'bar' ? { stacking: 'percent' as const } : {}),
         })),
+      },
+      {
+        id: 'extras', name: 'Extras', rows: 50, cols: 14, cells: extras, colWidths: { '2': 80 }, rowHeights: { '0': 48, '5': 21 }, defaultRowHeight: 32, defaultColWidth: 117,
+        hiddenRows: [[20, 21], [30, 30]], hiddenCols: [[2, 2], [9, 11]],
+        merges: [{ id: 'm1', range: box(0, 0, 1, 4) }, { id: 'm2', range: box(16, 0, 17, 0) }],
+        tables: [{ id: 't-stock', name: 'Stock', range: box(2, 0, 8, 2), totalsRow: false, style: { name: 'blue', bandedRows: true, bandedColumns: false, firstColumn: false, lastColumn: false } }],
+        tableFilters: [{ table: 't-stock', columns: [{ col: 1, values: ['Red'] }] }],
+        slicers: [
+          { id: 'sl-1', source: { table: 't-stock' }, field: '=Stock[Kind, of it]', title: 'Kinds', anchor: { row: 2, col: 6, dx: 3, dy: 4, width: 200, height: 240 }, columns: 2, sort: 'descending' },
+          { id: 'sl-2', source: { table: 't-sales' }, field: '=Sales[Region]', anchor: { row: 14, col: 6, dx: 0, dy: 0, width: 192, height: 150 }, columns: 1, sort: 'ascending' },
+        ],
+        validations, comments,
+        scenarios: [
+          { id: 'sc-1', name: 'Best', comment: 'If all goes well', cells: [{ cell: { row: 3, col: 2 }, value: '100' }, { cell: { row: 4, col: 2 }, value: 'text' }] },
+          { id: 'sc-2', name: 'Worst & "last"', cells: [{ cell: { row: 3, col: 2 }, value: '' }] },
+        ],
+        protection: { allowComments: true },
       },
     ],
     names: [{ name: 'Rate', refersTo: "='Other sheet'!$A$1", sheet: 's-main' }, { name: 'Twice', refersTo: '=LAMBDA(x,x*2)', sheet: 's-main' }],

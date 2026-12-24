@@ -295,21 +295,16 @@ describe('the report', () => {
   });
 
   it('is in the language asked for, with cells grouped', async () => {
-    const file = { sheets: ['<sheetData/><mergeCells><mergeCell ref="A1:B2"/><mergeCell ref="D1:E2"/></mergeCells>'] };
+    const file = { sheets: ['<sheetData/><hyperlinks><hyperlink ref="A1"/><hyperlink ref="D1"/></hyperlinks>'] };
     const [en] = (await read(file)).report;
     const [tr] = (await read(file, { locale: 'tr' })).report;
-    expect(en).toEqual({ code: 'merges', severity: 'lost', sheet: 'Sheet1', cells: ['A1', 'D1'], count: 2, message: '2 merged cells were split; their content is in the first cell of each' });
-    expect(tr).toEqual({ ...en, message: expect.not.stringContaining('merged') });
+    expect(en).toEqual({ code: 'hyperlinks', severity: 'lost', sheet: 'Sheet1', cells: ['A1', 'D1'], count: 2, message: '2 links were left out; their text is kept' });
+    expect(tr).toEqual({ ...en, message: expect.not.stringContaining('links') });
   });
 
   it('tells what Excel can not have when writing', async () => {
     const cells = { '0:0': { rawValue: '=LISTEMIZ(1)' }, '0:1': { rawValue: 'x', format: { textColor: 'currentColor' } } };
     const { report } = await writeXlsx(book({ name: 'One', cells }), { functions: { LISTEMIZ: () => 1 } });
     expect(report.map((e) => e.code).sort()).toEqual(['colors', 'own-functions']);
-  });
-
-  it('tells of scenarios, which are not written yet', async () => {
-    const scenarios = [{ id: 's', name: 'Best', cells: [{ cell: { row: 1, col: 2 }, value: '5' }] }];
-    expect((await writeXlsx(book({ scenarios } as Partial<Workbook['sheets'][0]>))).report).toMatchObject([{ code: 'scenarios', count: 1 }]);
   });
 });
