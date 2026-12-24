@@ -14,7 +14,8 @@ import { RangeValue } from './values.js';
  * `a` array or value as is (a blank cell as 0) · `b` like `a`, but a blank
  * cell stays undefined · `r` reference as is · `x` like `a`, but an
  * error in the argument is captured as an `ArgumentError` · `s` like `b`,
- * but reads references without filtered rows or nested SUBTOTAL cells.
+ * but a reference comes as a `RangeReader` · `y` like `x`, but a reference
+ * comes as a `RangeReader`.
  * Arrays given for `n`/`t`/`v` arguments call the function per element.
  */
 export interface Registrar {
@@ -37,6 +38,15 @@ export interface Registrar {
    * text and booleans in ranges (the A-variants, COUNTA, CONCAT).
    */
   agg(name: string, fn: (values: unknown[]) => unknown, opts?: { propagate?: boolean; allValues?: boolean }): void;
+}
+
+/** What `SUBTOTAL` and `AGGREGATE` leave out of the references they read: bits, combined with `|`. */
+export const SKIP = { filtered: 1, hidden: 2, subtotals: 4, aggregates: 8 } as const;
+
+/** A reference whose values are read by the function itself, which knows what to leave out. */
+export class RangeReader {
+  /** @param read - Its values; cells that `skip` (`SKIP`) leaves out are blank */
+  constructor(readonly read: (skip: number) => RangeValue) {}
 }
 
 /** What a row or column of a pivot's numbers is. */

@@ -1,5 +1,6 @@
 /** Math and trigonometry built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
 import { ArgumentError, type Registrar, asArray, checkArraySize, numericArgs, power } from './functions.js';
+import { RangeReader, SKIP } from './arrays.js';
 import { RangeValue, flattenDeep, isErrorCode, looseNumber, toBoolean, toNumber, toText } from './values.js';
 
 /** An optional numeric argument: omitted (undefined) means `fallback`. */
@@ -726,35 +727,44 @@ export function registerMathBuiltins(reg: Registrar): void {
 
   // ─── SUBTOTAL and AGGREGATE ──────────────────────────
 
-  // Both sets of codes skip filtered rows. There is no separate manual row hiding.
+  const readers = (args: unknown[], skip: number) => args.map((arg) => (arg instanceof RangeReader ? arg.read(skip) : arg));
+
+  // Both sets of codes leave out filtered rows and cells with subtotals; 101 to 111 also rows hidden by hand
   def(
     'SUBTOTAL',
     'ns',
     (_ctx, functionNum, ...args) => {
       const fn = Math.trunc(toNumber(functionNum));
       if (!((fn >= 1 && fn <= 11) || (fn >= 101 && fn <= 111))) throw new Error('#VALUE!');
-      return summarize(fn % 100, args, false);
+      const skip = SKIP.filtered | SKIP.subtotals | (fn > 100 ? SKIP.hidden : 0);
+      return summarize(fn % 100, readers(args, skip), false);
     },
     { arity: [2, 254] }
   );
 
-  // AGGREGATE(function_num, options, ...): options 2, 3, 6, 7 ignore error values.
-  // Hidden rows are treated as visible, so options 1, 3, 5, 7 ignore nothing more.
+  // AGGREGATE(function_num, options, ...): options 2, 3, 6, 7 ignore error values, 1, 3, 5, 7 rows that
+  // are hidden (by a filter or by hand), and 0 to 3 cells with subtotals and aggregates. Only references
+  // have rows: in a computed array nothing is hidden.
   def(
     'AGGREGATE',
-    'nnx',
-    (_ctx, functionNum, option, ...args) => {
+    'nny',
+    (_ctx, functionNum, option, ...given) => {
       const fn = Math.trunc(toNumber(functionNum));
       const opt = Math.trunc(toNumber(option));
       if (fn < 1 || fn > 19 || opt < 0 || opt > 7) throw new Error('#VALUE!');
       const ignoreErrors = opt === 2 || opt === 3 || opt === 6 || opt === 7;
+      const skip = (opt % 2 ? SKIP.filtered | SKIP.hidden : 0) | (opt < 4 ? SKIP.subtotals | SKIP.aggregates : 0);
+      // The k of 14 to 19 is an ordinary argument, a reference to a cell too
+      const args = fn < 14 ? readers(given, skip) : [...readers(given.slice(0, 1), skip), ...readers(given.slice(1), 0)];
       if (fn <= 11) return summarize(fn, args, ignoreErrors);
       if (fn === 12) return medianOf(collectNumbers(args, ignoreErrors));
       if (fn === 13) return modeOf(collectNumbers(args, ignoreErrors));
 
       // 14-19 take an array and one more argument (k, or quart)
       if (args.length !== 2) throw new Error('#VALUE!');
-      const [array, kArg] = args;
+      const [array, kGiven] = args;
+      const kArg = kGiven instanceof RangeValue && kGiven.values.length === 1 ? (kGiven.values[0] ?? 0) : kGiven;
+      if (isErrorCode(kArg)) throw new Error(kArg);
       if (kArg instanceof ArgumentError) throw new Error(kArg.code);
       const nums = collectNumbers([array], ignoreErrors);
       const pick = (kValue: unknown): unknown => {
