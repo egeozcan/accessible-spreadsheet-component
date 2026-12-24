@@ -7,7 +7,7 @@ import { numberToText } from '../engine/values.js';
 import { EN_US, type LocaleDefinition, findLocale } from '../locale/locale.js';
 import { DATE_SERIAL_EPOCH_MS, MS_PER_DAY } from '../utils/date-serial.js';
 import type { ConditionOperator, FormatSection, FormatToken, ParsedFormat } from './code.js';
-import { type Decimal, decimalOf, roundDecimal } from './decimal.js';
+import { decimalOf, roundDecimal, shifted } from './decimal.js';
 
 export interface RenderedFormat {
   /** What is shown, without the characters a `*x` fills the cell with */
@@ -136,8 +136,6 @@ function placeFraction(digits: string, places: readonly DigitToken[]): Map<Forma
   return out;
 }
 
-const shifted = ({ digits, point }: Decimal, shift: number): Decimal => ({ digits, point: digits === '' ? 0 : point + shift });
-
 function renderNumberSection(value: number, section: FormatSection, locale: LocaleDefinition, out: Builder): void {
   const whole = digitsOf(section, 'int');
   const decimals = digitsOf(section, 'dec');
@@ -146,7 +144,7 @@ function renderNumberSection(value: number, section: FormatSection, locale: Loca
   if (section.kind === 'scientific') {
     // As many digits before the point as there are placeholders, the exponent a multiple of that (##0.0E+0)
     const step = Math.max(1, whole.length);
-    const scale = (n: Decimal) => (n.digits === '' ? 0 : whole.length === 0 ? n.point : Math.floor((n.point - 1) / step) * step);
+    const scale = (n: typeof number) => (n.digits === '' ? 0 : whole.length === 0 ? n.point : Math.floor((n.point - 1) / step) * step);
     exponent = scale(number);
     const mantissa = roundDecimal(shifted(number, -exponent), decimals.length);
     // 9.99 rounded to 10.0 is 1.00 of the next exponent

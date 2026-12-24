@@ -12,6 +12,7 @@ const NAMES: Readonly<Record<string, string>> = {
 
 /** `#rgb`, `#rrggbb`, `rgb()`, what `storableColor()` converts (`color(srgb …)`, which browsers compute from `color-mix()`) or a basic color name as numbers from 0 to 255, without its opacity; null for any other text. */
 export function parseColor(color: string): Rgb | null {
+  if (color.length > 200) return null;
   const text = color.trim().toLowerCase();
   const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(NAMES[text] ?? text)?.[1];
   if (hex) {

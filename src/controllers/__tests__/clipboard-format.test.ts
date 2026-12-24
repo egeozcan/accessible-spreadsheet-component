@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BORDER_STYLES } from '../../formats/borders.js';
 import type { BorderSide, CellFormat } from '../../types.js';
-import { classRules, formatToStyle, sanitizeFormat, styleToFormat } from '../clipboard-format.js';
+import { classRules, formatToStyle, sanitizeFormat, styleReader, styleToFormat } from '../clipboard-format.js';
+import { expectLinear } from '../../__tests__/growth.js';
 import { ClipboardManager } from '../clipboard-manager.js';
 
 const EXCEL = `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style><!--
@@ -109,5 +110,74 @@ describe('formats on the clipboard', () => {
       classRules(`${text.repeat(200_000)}{}`);
     }
     expect(performance.now() - start).toBeLessThan(2000);
+  });
+
+  it('reads styles made to take long in the time their length takes', () => {
+    const values = [
+      (n: number) => `font-size:${'1'.repeat(n)}x`,
+      (n: number) => `border:${'1'.repeat(n)}x`,
+      (n: number) => `border:${'a('.repeat(n)}`,
+      (n: number) => `border:${'rgb(1,'.repeat(n)}`,
+      (n: number) => `mso-number-format:"${'\\0022'.repeat(n)}`,
+      (n: number) => `font-family:${'a '.repeat(n)};color:${'#'.repeat(n)};background:rgb(${'1'.repeat(n)}`,
+    ];
+    for (const value of values) {
+      // Any number of cells, each with the same class or a style of its own
+      expectLinear((n) => {
+        const read = styleReader(`.a{${value(n)}}`);
+        for (let i = 0; i < 200; i++) read(['a', 'a', 'a'], `width:${i}px;${value(20)}`);
+      });
+      expectLinear((n) => void styleReader('')([], value(n)));
+    }
+  });
+
+  it('works a style out once, and gives each cell a format of its own', () => {
+    const read = styleReader('.a{font-weight:700;border:1px solid} .b{font-style:italic}');
+    const first = read(['a'], '')!;
+    expect(first).toEqual({ bold: true, borders: { top: { style: 'thin' }, right: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' } } });
+    delete first.bold;
+    expect(read(['a'], '')!.bold).toBe(true);
+    expect(read(['a', 'b'], 'font-weight:400')).toMatchObject({ italic: true, borders: first.borders });
+    expect(read(['toString', 'c'], '')).toBeUndefined();
+  });
+
+  it('reads no more of a table than there is room for', () => {
+    const table = (rows: string) => new ClipboardManager().parseHTMLTableWithFormat(`<table>${rows}</table>`, false, undefined, [], { rows: 30, cols: 4 })!;
+    expect(table('<tr><td colspan=1000>a<td>b</tr><tr><td>c<td>d<td>e<td>f<td>g</tr>').map((row) => row.map((cell) => cell.value))).toEqual([
+      ['a', '', '', ''],
+      ['c', 'd', 'e', 'f'],
+    ]);
+    const hostile = table('<tr><td colspan=1000 rowspan=65534>x</tr>'.repeat(3000));
+    expect(hostile.length).toBe(30);
+    expect(Math.max(...hostile.map((row) => row.length))).toBe(4);
+  });
+
+  it('reads what a paste event brought within the same limits as the clipboard', async () => {
+    const html = `<style>.a{width:${'1'.repeat(20_000)}x;font-weight:700}</style><table>${'<tr><td class=a>1<td>2<td>3'.repeat(200)}</table>`;
+    const refused = { read: () => Promise.reject(new Error('no')), readText: () => Promise.reject(new Error('no')) };
+    const item = { types: ['text/html'], getType: async () => ({ text: async () => html }) };
+    const paste = async (clipboard: object, given: ClipboardManager['given']) => {
+      vi.stubGlobal('navigator', { clipboard });
+      const manager = new ClipboardManager();
+      const parsed = vi.spyOn(manager, 'parseHTMLTableWithFormat');
+      manager.given = given;
+      const updates = await manager.paste(1, 1, 5, 3);
+      const rows = parsed.mock.results[0].value as unknown[][];
+      return { updates, read: [rows.length, rows[0].length] };
+    };
+    try {
+      const event = await paste(refused, { html, text: '1' });
+      expect(event.updates).toHaveLength(8);
+      expect(event.read).toEqual([5, 2]);
+      expect(event).toEqual(await paste({ ...refused, read: async () => [item] }, null));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('takes the text of a cell in the time its length takes', () => {
+    const read = (html: string) => new ClipboardManager().parseHTMLTableWithFormat(`<table><tr><td>${html}</table>`)![0][0].value;
+    expect(read('a \t\n  b  c<br> d')).toBe('a b  c\nd');
+    expectLinear((n) => void read(`a${'\t'.repeat(n)}b${' '.repeat(n)}c`));
   });
 });

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_LOCALIZATION, formatMessage, mergeStrings, resolveLocalization } from '../messages.js';
 import { enStrings } from '../strings-en.js';
 import { trStrings } from '../strings-tr.js';
-import { pseudoStrings } from '../pseudo.js';
+import { pseudoStrings } from './pseudo.js';
 
 describe('formatMessage', () => {
   it('replaces the placeholders it has values for', () => {

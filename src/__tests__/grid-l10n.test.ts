@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { CellData, GridData } from '../types.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
-import { pseudoStrings } from '../i18n/pseudo.js';
+import { pseudoStrings } from '../i18n/__tests__/pseudo.js';
 import '../y11n-spreadsheet.js';
 
 function data(entries: Record<string, string>): GridData {

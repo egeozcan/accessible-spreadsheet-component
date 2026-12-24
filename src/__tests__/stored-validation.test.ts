@@ -447,6 +447,45 @@ describe('messages and invalid cells', () => {
     expect(el.getInvalidCells().map((c) => c.message)).toEqual(['Enter a whole number less than 55']);
   });
 
+  it('reads what the cells are compared with once for all of them, and again after a change', async () => {
+    const read = new Set<unknown>();
+    el.registerFunction('ONCEIN', (_ctx, values, value) => {
+      read.add(values);
+      return (values as { values: unknown[] }).values.filter((v) => v === value).length === 1;
+    }, { args: ['array', 'value'] });
+    el.addValidation({ ranges: [A], type: 'custom', formula1: '=ONCEIN($A$1:$A$10,A1)' });
+    const invalid = () => el.getInvalidCells().map(({ cell: { row } }) => row);
+    put('7:0', '50');
+    await el.updateComplete;
+    // The cells that are drawn, all of them, and conditional formats like it
+    el.setConditionalFormats([{ range: A, condition: { type: 'formula', formula: '=ONCEIN($A$1:$A$10,A1)' }, format: { bold: true } }]);
+    read.clear();
+    put('2:0', '5');
+    await el.updateComplete;
+    expect(invalid()).toEqual([0, 1, 2, 7]);
+    expect(read.size).toBe(1);
+    put('2:0', '6');
+    await el.updateComplete;
+    expect(invalid()).toEqual([1, 7]);
+    expect(read.size).toBe(2);
+  });
+
+  it('gives the marks of all cells together no more than the budget', async () => {
+    let now = 1e12;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let calls = 0;
+    el.registerFunction('SLOW', () => {
+      now += 40;
+      calls++;
+      return true;
+    });
+    el.calcBudget = 100;
+    el.addValidation({ ranges: [A], type: 'custom', formula1: '=SLOW()' });
+    await el.updateComplete;
+    expect(calls).toBeLessThanOrEqual(3);
+    expect(() => el.getInvalidCells()).toThrow('take too long');
+  });
+
   it('describes the rule of a cell', async () => {
     el.addValidation({ ...whole(), prompt: { text: 'Stars' } });
     expect(el.describeCell({ row: 1, col: 0 })).toContain('validation: Enter a whole number between 1 and 10, input message: Stars, not valid: Enter a whole number between 1 and 10');

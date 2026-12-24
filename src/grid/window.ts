@@ -26,7 +26,7 @@ export function frozenSize({ axis, frozen }: Pane): number {
 }
 
 /** Lines rendered beyond each end of the view, for smooth scrolling. */
-const BUFFER = 5;
+export const BUFFER = 5;
 
 /**
  * The lines to render, ascending: those in view and a few around them, the

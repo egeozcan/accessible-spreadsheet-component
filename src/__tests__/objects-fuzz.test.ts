@@ -81,7 +81,7 @@ async function make(el: Y11nSpreadsheet, s: Step): Promise<void> {
     if (s.t === 'add') el.addTable(range(s.row, 0, s.row + 3, 1), { name: s.name });
     else if (s.t === 'rename') table && el.updateTable(table.id, { name: s.name });
     else if (s.t === 'slicer') table && el.addSlicer({ table: table.id, field: table.columns[0], cell: { row: 1, col: 4 } });
-    else if (s.t === 'merge') el.mergeCells(range(s.row, s.col, s.row + s.rows, s.col + s.cols), { across: s.across, center: true });
+    else if (s.t === 'merge') el.mergeCells(range(s.row, s.col, s.row + s.rows, s.col + s.cols), s.across ? 'across' : 'center');
     else if (s.t === 'choose') el.getSlicers().slice(0, 1).forEach(({ id }) => el.setSlicerSelection(id, s.at < 0 ? null : [['North', 'South', ''][s.at]]));
     else el.addChart({ source: 'Sales[#All]' });
   } catch (error) {

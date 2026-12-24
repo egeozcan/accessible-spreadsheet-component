@@ -133,6 +133,8 @@ describe('<y11n-slicer>', () => {
     el.addEventListener('slicer-action', (e) => actions.push((e as CustomEvent<{ id: string }>).detail.id));
     expect(one(el, '[role="listbox"]')).toBeUndefined();
     expect(one(el, '.problem').textContent).toBe('Sales was deleted');
+    // It is offered once, and nothing that needs the values
+    expect(all(el, 'button').map((b) => b.textContent)).toEqual(['Remove slicer']);
     el.focus();
     expect(focused(el)!.textContent).toBe('Remove slicer');
     focused(el)!.click();
@@ -140,5 +142,16 @@ describe('<y11n-slicer>', () => {
     el.fixed = true;
     await el.updateComplete;
     expect(all(el, 'button')).toEqual([]);
+    el.focus();
+    expect(focused(el)!.textContent).toBe('Sales was deleted');
+  });
+
+  it('keeps the focus when what it filters goes', async () => {
+    const { el } = await mount();
+    one(el, '[data-action="settings"]').focus();
+    el.problem = 'Sales was deleted';
+    el.items = [];
+    for (let i = 0; i < 3; i++) await el.updateComplete;
+    expect(focused(el)!.textContent).toBe('Remove slicer');
   });
 });

@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Y11nToolbar } from '../y11n-toolbar.js';
 import type { FormatActionDetail } from '../y11n-toolbar.js';
 import { FONTS } from '../format/pickers.js';
-import { pseudoStrings } from '../../i18n/pseudo.js';
+import { pseudoStrings } from '../../i18n/__tests__/pseudo.js';
 
 describe('Y11nToolbar localisation', () => {
   let toolbar: Y11nToolbar;

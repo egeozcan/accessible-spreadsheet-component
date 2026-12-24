@@ -379,6 +379,8 @@ export interface GridStrings {
   cutStale: Message;
   cutBusy: Message;
   pasteStale: Message;
+  /** `{keys}` is Ctrl+V or Cmd+V, which browsers let through */
+  pasteUnreadable: Message;
   pasteBusy: Message;
   editWaitsForPaste: Message;
   noFormatsToPaste: Message;
@@ -686,6 +688,7 @@ export const gridEn: GridStrings = {
 
   cutStale: 'Cut not applied because the data changed',
   cutBusy: 'Cut not applied because another change is in progress',
+  pasteUnreadable: 'The browser doesn’t let this command read the clipboard. Press {keys} to paste',
   pasteStale: 'Paste not applied because rows, columns, the filter or data changed',
   pasteBusy: 'Paste not applied because another change is in progress',
   editWaitsForPaste: 'Still pasting. The edit stays open until the paste is done',
@@ -982,6 +985,7 @@ export const gridTr: GridStrings = {
 
   cutStale: 'Veriler değiştiği için kesme uygulanmadı',
   cutBusy: 'Başka bir değişiklik sürdüğü için kesme uygulanmadı',
+  pasteUnreadable: 'Tarayıcı bu komutun panoyu okumasına izin vermiyor. Yapıştırmak için {keys} tuşlarına basın',
   pasteStale: 'Satırlar, sütunlar, filtre veya veriler değiştiği için yapıştırma uygulanmadı',
   pasteBusy: 'Başka bir değişiklik sürdüğü için yapıştırma uygulanmadı',
   editWaitsForPaste: 'Yapıştırma sürüyor. Düzenleme, yapıştırma bitene kadar açık kalıyor',

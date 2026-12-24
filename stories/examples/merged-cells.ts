@@ -31,9 +31,9 @@ export default function mergedCells() {
     start: { row: top, col: left },
     end: { row: bottom, col: right },
   });
-  sheet.mergeCells(cells(0, 0, 0, 4), { center: true });
-  sheet.mergeCells(cells(1, 1, 1, 2), { center: true });
-  sheet.mergeCells(cells(1, 3, 1, 4), { center: true });
+  sheet.mergeCells(cells(0, 0, 0, 4), 'center');
+  sheet.mergeCells(cells(1, 1, 1, 2), 'center');
+  sheet.mergeCells(cells(1, 3, 1, 4), 'center');
   sheet.mergeCells(cells(1, 0, 2, 0));
 
   sheet.addEventListener('merge-change', () => {

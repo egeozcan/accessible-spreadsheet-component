@@ -14,6 +14,8 @@ const box = async (l: Locator) => (await l.boundingBox())!;
 test.describe('Line breaks', () => {
   test('Alt+Enter starts a line in the editor; Up and Down go between lines; undo takes it back', async ({ spreadsheet, page }) => {
     const { editor } = spreadsheet;
+    // Below what is drawn before the grid is scrolled
+    await spreadsheet.grid.evaluate((el) => (el.scrollTop = 200));
     await spreadsheet.clickCell(20, 6);
     await page.keyboard.type('one');
     const low = await box(editor);
@@ -57,11 +59,13 @@ test.describe('Line breaks', () => {
     await spreadsheet.clickCell(3, 3);
     const cell = await box(spreadsheet.cell(3, 3));
     await page.keyboard.type('x');
-    const look = await spreadsheet.editor.evaluate((el: HTMLTextAreaElement) => {
-      const style = getComputedStyle(el);
-      const line = parseFloat(style.fontSize) * 1.2;
-      return { resize: style.resize, overflow: style.overflowY, font: style.fontFamily, off: Math.abs(parseFloat(style.paddingTop) * 2 + line - el.clientHeight) };
-    });
+    const lookOf = (field: Locator) =>
+      field.evaluate((el: HTMLTextAreaElement) => {
+        const style = getComputedStyle(el);
+        const line = parseFloat(style.fontSize) * 1.2;
+        return { resize: style.resize, overflow: style.overflowY, font: style.fontFamily, off: Math.abs(parseFloat(style.paddingTop) * 2 + line - el.clientHeight) };
+      });
+    const look = await lookOf(spreadsheet.editor);
     const { height, y } = await box(spreadsheet.editor);
     expect([Math.round(height), Math.round(y)]).toEqual([Math.round(cell.height), Math.round(cell.y)]);
     expect(look.resize).toBe('none');
@@ -70,6 +74,14 @@ test.describe('Line breaks', () => {
     expect(look.font).toBe(await spreadsheet.cell(3, 3).evaluate((el) => getComputedStyle(el).fontFamily));
     // As high as the Name Box beside it
     expect((await box(field(spreadsheet))).height).toBe((await box(spreadsheet.shadow('.name-box'))).height);
+    // Its text too, whether it is edited or not
+    await page.keyboard.press('Escape');
+    for (const focused of [false, true]) {
+      if (focused) await field(spreadsheet).focus();
+      const bar = await lookOf(field(spreadsheet));
+      expect(bar.overflow).toBe('hidden');
+      expect(bar.off).toBeLessThanOrEqual(3);
+    }
   });
 
   test('grows to half of the grid at most, upwards at its end', async ({ spreadsheet, page }) => {

@@ -16,7 +16,7 @@ import { RangeIndex } from '../objects/range-index.js';
 import { literalFor } from '../utils/literal.js';
 import { lineBreaks, plainBreaks } from '../utils/line-breaks.js';
 import { randomUuid } from '../utils/ids.js';
-import { classRules, formatToStyle, sanitizeFormat, styleToFormat } from './clipboard-format.js';
+import { formatToStyle, sanitizeFormat, styleReader } from './clipboard-format.js';
 
 /** Chrome's option of `read()`; other browsers ignore it. */
 type UnsanitizedClipboard = { read(options: { unsanitized: string[] }): Promise<ClipboardItems> };
@@ -101,9 +101,11 @@ function blank(cells: GridData, key: string, except: CellCoord): void {
 
 /** The text of a table cell with its line breaks: `<br>`, not those the source is wrapped with. */
 function shownText(cell: Element): string {
+  // A run of space with a line break in it is one space
+  const wrapped = (space: string) => (/[\r\n]/.test(space) ? ' ' : space);
   const text = (node: Node): string => {
     if (node instanceof Element) return node.tagName === 'BR' ? '\n' : Array.from(node.childNodes, text).join('');
-    return node.nodeType === Node.TEXT_NODE ? (node.nodeValue ?? '').replace(/[ \t]*[\r\n]\s*/g, ' ') : '';
+    return node.nodeType === Node.TEXT_NODE ? (node.nodeValue ?? '').replace(/[ \t\r\n\f]+/g, wrapped) : '';
   };
   return text(cell).replace(/ ?\n ?/g, '\n');
 }
@@ -140,6 +142,10 @@ export class ClipboardManager {
   private _copySourceMerges: TableSpan[] = [];
   /** Computed values of the copied formula cells, for pasting values */
   private _copySourceValues: Map<string, string> | null = null;
+  /** What a `paste` event brought along with Ctrl+V: it is there when the page may not read the clipboard itself */
+  given: { html: string; text: string } | null = null;
+  /** The last paste had nothing to go by, since the clipboard can't be read */
+  unreadable = false;
   /** The TSV text we last wrote to the clipboard, used to detect external overwrites */
   private _lastWrittenText: string | null = null;
   /** Distinguish a cut from another clipboard entry with the very same displayed text. */
@@ -345,6 +351,7 @@ export class ClipboardManager {
     options: PasteOptions = {}
   ): Promise<PasteUpdate[] | null> {
     const toRow = rowFor ?? ((i: number) => targetRow + i);
+    this.unreadable = false;
     // Try internal paste with formula reference adjustment, but only if
     // the system clipboard still contains what we wrote (i.e. the user
     // hasn't copied something from an external app since the last copy).
@@ -356,6 +363,27 @@ export class ClipboardManager {
       this._forgetCopy();
     }
 
+    const fromHtml = (htmlText: string): PasteUpdate[] | null => {
+      const readLabel = this.readLabel;
+      // HTML parsing sees source coordinates. Text handling depends on
+      // the destination after transposition and skipping filtered rows.
+      const spans: TableSpan[] = [];
+      const parsed = this.parseHTMLTableWithFormat(
+        htmlText,
+        options.values,
+        readLabel
+          ? (r, c, text) => readLabel(cellKey(toRow(options.transpose ? c : r), targetCol + (options.transpose ? r : c)), text)
+          : undefined,
+        spans,
+        // More of it has no place
+        options.transpose ? { rows: maxCols - targetCol, cols: maxRows } : { rows: maxRows, cols: maxCols - targetCol }
+      );
+      if (!parsed) return null;
+      this._placeMerges(spans, toRow, targetCol, maxRows, maxCols, options);
+      const rows = options.transpose ? transposeRows(parsed, () => ({ value: '' })) : parsed;
+      return this._applyParsedRowsWithFormat(rows, targetCol, maxRows, maxCols, toRow);
+    };
+
     // Try reading HTML from clipboard first
     try {
       // As it was written, where the browser can: with Excel's style sheet and number formats. It is only parsed, never shown
@@ -363,24 +391,8 @@ export class ClipboardManager {
       for (const item of items) {
         if (item.types.includes('text/html')) {
           const blob = await item.getType('text/html');
-          const htmlText = await blob.text();
-          const readLabel = this.readLabel;
-          // HTML parsing sees source coordinates. Text handling depends on
-          // the destination after transposition and skipping filtered rows.
-          const spans: TableSpan[] = [];
-          const parsed = this.parseHTMLTableWithFormat(
-            htmlText,
-            options.values,
-            readLabel
-              ? (r, c, text) => readLabel(cellKey(toRow(options.transpose ? c : r), targetCol + (options.transpose ? r : c)), text)
-              : undefined,
-            spans
-          );
-          if (parsed) {
-            this._placeMerges(spans, toRow, targetCol, maxRows, maxCols, options);
-            const rows = options.transpose ? transposeRows(parsed, () => ({ value: '' })) : parsed;
-            return this._applyParsedRowsWithFormat(rows, targetCol, maxRows, maxCols, toRow);
-          }
+          const pasted = fromHtml(await blob.text());
+          if (pasted) return pasted;
         }
       }
     } catch {
@@ -392,7 +404,15 @@ export class ClipboardManager {
     try {
       text = await navigator.clipboard.readText();
     } catch {
-      return null;
+      // The `paste` event comes after the key press, which a refusal can be faster than
+      if (!this.given) await new Promise((resolve) => setTimeout(resolve));
+      if (!this.given) {
+        this.unreadable = true;
+        return null;
+      }
+      const pasted = this.given.html && fromHtml(this.given.html);
+      if (pasted) return pasted;
+      text = this.given.text;
     }
 
     return this.parseTSV(text, targetRow, targetCol, maxRows, maxCols, toRow, options.transpose);
@@ -484,22 +504,25 @@ export class ClipboardManager {
    * merged ranges: the value lands in the merge's top-left slot and the other
    * slots it covers become empty cells, so later values keep their columns.
    * Which these are goes into `spans`.
+   *
+   * @param room - Rows and columns that are read; the rest is left out
    */
   parseHTMLTableWithFormat(
     html: string,
     values = false,
     readLabel?: (row: number, col: number, text: string) => string | undefined,
-    spans: TableSpan[] = []
+    spans: TableSpan[] = [],
+    room = { rows: Infinity, cols: Infinity }
   ): Array<Array<{ value: string; format?: CellFormat }>> | null {
     const parser = new DOMParser();
     const doc = parser.parseFromString(html, 'text/html');
     const table = doc.querySelector('table');
     if (!table) return null;
 
-    const rules = classRules(Array.from(doc.querySelectorAll('style'), (el) => el.textContent ?? '').join('\n'));
+    const formatOf = styleReader(Array.from(doc.querySelectorAll('style'), (el) => el.textContent ?? '').join('\n'));
     type ParsedCell = { value: string; format?: CellFormat };
     // `table.rows` / `tr.cells` skip rows and cells of nested tables
-    const trElements = Array.from(table.rows);
+    const trElements = Array.from(table.rows).slice(0, room.rows);
     const grid: ParsedCell[][] = trElements.map(() => []);
     let cellCount = 0;
     // Formats whose font is in a style of their own cell
@@ -511,6 +534,7 @@ export class ClipboardManager {
       for (const el of Array.from(trElements[r].cells)) {
         // Skip slots already covered by a rowspan from a row above
         while (row[col]) col++;
+        if (col >= room.cols) break;
 
         // data-raw holds the cell's formula; pasting values takes the shown text instead
         const raw = el.getAttribute('data-raw');
@@ -542,14 +566,13 @@ export class ClipboardManager {
         if (!format) {
           // Excel's formats are classes; a style of the cell's own goes before them
           const own = el.getAttribute('style') ?? '';
-          const style = [...Array.from(el.classList, (name) => rules.get(name) ?? ''), own].join(';');
-          format = this._parseStyleToFormat(style);
+          format = formatOf(el.classList, own);
           if (format?.fontFamily !== undefined && /font-family/i.test(own)) ownFonts.push(format);
         }
 
         // The DOM clamps colSpan to 1..1000 and rowSpan to 0..65534;
         // rowspan="0" means "to the end of the table".
-        const colSpan = Math.max(1, el.colSpan);
+        const colSpan = Math.min(Math.max(1, el.colSpan), room.cols - col);
         const rowSpan = el.rowSpan === 0 ? trElements.length - r : Math.min(el.rowSpan, trElements.length - r);
         if (colSpan > 1 || rowSpan > 1) spans.push({ row: r, col, rows: Math.max(1, rowSpan), cols: colSpan });
         for (let dr = 0; dr < Math.max(1, rowSpan); dr++) {
@@ -745,10 +768,6 @@ export class ClipboardManager {
 
   private _formatToInlineStyle(format: CellFormat): string {
     return formatToStyle(format);
-  }
-
-  private _parseStyleToFormat(style: string): CellFormat | undefined {
-    return styleToFormat(style);
   }
 
   private _sanitizeFormat(raw: unknown): CellFormat | undefined {

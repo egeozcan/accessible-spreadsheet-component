@@ -135,6 +135,31 @@ test.describe('Merged cells', () => {
     await expect(spreadsheet.cell(1, 1)).toHaveAttribute('aria-rowspan', '2');
   });
 
+  test('keep the focus when their first row or column is hidden or shown', async ({ spreadsheet, page }) => {
+    await fill(spreadsheet, [[1, 1, 2, 2]]);
+    await spreadsheet.clickCell(1, 1);
+    await expect(spreadsheet.cell(1, 1)).toBeFocused();
+    const focused = () =>
+      onHost(spreadsheet, (el) => {
+        const { row, col } = el.shadowRoot.activeElement?.dataset ?? {};
+        return `${row}:${col}`;
+      });
+    const steps: Array<[(el: Host) => void, string]> = [
+      [(el) => el.hideRows(1), '2:1'],
+      [(el) => el.unhideRows(1), '1:1'],
+      [(el) => el.hideColumns(1), '1:2'],
+      [(el) => el.applyRemote({ id: 'ann:1', sequenced: false, ops: [{ type: 'setHidden', sheet: el.getWorkbook().sheets[0].id, axis: 'row', ranges: [[1, 1]] }] }), '2:2'],
+      [(el) => el.unhideColumns(1), '2:1'],
+      [(el) => el.applyRemote({ id: 'ann:1', sequenced: false, ops: [{ type: 'setHidden', sheet: el.getWorkbook().sheets[0].id, axis: 'row', ranges: [] }] }), '1:1'],
+    ];
+    for (const [step, key] of steps) {
+      await onHost(spreadsheet, step);
+      await expect.poll(focused).toBe(key);
+    }
+    await page.keyboard.press('ArrowDown');
+    await expect(spreadsheet.cell(3, 1)).toBeFocused();
+  });
+
   test('stay in place over the edge of frozen cells', async ({ spreadsheet }) => {
     // Across both edges, across each of them, and one that scrolls
     await fill(spreadsheet, [[0, 1, 3, 4], [5, 0, 7, 3], [0, 6, 4, 7], [9, 4, 12, 6]], { frozen: [2, 2] });

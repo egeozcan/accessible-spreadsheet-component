@@ -94,9 +94,9 @@ export const mergesEn: MergesStrings = {
 export const mergesTr: MergesStrings = {
   center: 'Birleştir ve ortala',
   cells: 'Hücreleri birleştir',
-  across: 'Satır satır birleştir',
-  unmerge: 'Hücreleri ayır',
-  unmergeToShow: 'Göstermek için ayır',
+  across: 'Çapraz birleştir',
+  unmerge: 'Hücreleri çöz',
+  unmergeToShow: 'Göstermek için çöz',
 
   merged: 'birleştirilmiş, {from} ile {to} arası',
   hides: '{count} değer gizliyor',
@@ -109,7 +109,7 @@ export const mergesTr: MergesStrings = {
 
   done: '{from} ile {to} arası birleştirildi',
   doneAcross: '{count} satırın hücreleri birleştirildi',
-  unmerged: '{count} birleştirilmiş hücre ayrıldı',
+  unmerged: '{count} birleştirilmiş hücre çözüldü',
   cancelled: 'Hücreler değiştirilmedi',
   name: 'birleştirilmiş hücreler',
 
@@ -118,8 +118,8 @@ export const mergesTr: MergesStrings = {
   tooMany: 'Sayfada bu kadar çok birleştirilmiş hücre olamaz',
   outside: 'Bu hücreler sayfada yok',
   none: 'Burada birleştirilmiş hücre yok',
-  partBlocked: 'Bu işlem birleştirilmiş hücrelerin bir bölümünü değiştirir: {from} ile {to} arası. Önce onları ayırın',
-  sortBlocked: 'Sıralanamıyor: {from} ile {to} arası birleştirilmiş. Önce onları ayırın veya her satırın hücrelerini aynı şekilde birleştirin',
+  partBlocked: 'Bu işlem birleştirilmiş hücrelerin bir bölümünü değiştirir: {from} ile {to} arası. Önce onları çözün',
+  sortBlocked: 'Sıralanamıyor: {from} ile {to} arası birleştirilmiş. Önce onları çözün veya her satırın hücrelerini aynı şekilde birleştirin',
   spillBlocked: 'sonucu birleştirilmiş hücreler engelliyor',
 
   notMergedLocked: '{from} ile {to} arası birleştirilmedi: kilitli hücreler var',

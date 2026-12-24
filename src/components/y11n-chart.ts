@@ -7,7 +7,8 @@ import { type ChartGeometry, type ChartMark, type ChartOptions, layoutChart, mar
 import { type PointAt, movePoint } from '../charts/navigate.js';
 import { DASHES, PATTERNS, SERIES_COLORS, lookOf } from '../charts/palette.js';
 import { inlineStyle } from '../directives/inline-style.js';
-import { type Localization, type Message, type MessageParams, resolveLocalization } from '../i18n/messages.js';
+import { type ChartLocalization, chartLocalizer } from '../i18n/chart-messages.js';
+import type { Message, MessageParams } from '../i18n/localize.js';
 import type { ChartsStrings } from '../i18n/ns/charts.js';
 import type { SpreadsheetStringsOverride } from '../i18n/strings.js';
 
@@ -70,7 +71,7 @@ export class Y11nChart extends LitElement {
   /** Out of sight: nothing is drawn until it isn't */
   @property({ type: Boolean }) idle = false;
   /** The grid's own localization; `locale` and `strings` are for pages */
-  @property({ attribute: false }) l10n: Localization | null = null;
+  @property({ attribute: false }) l10n: ChartLocalization | null = null;
 
   @state() private _size = { width: 480, height: 240 };
   /** The point the keyboard is on */
@@ -84,7 +85,7 @@ export class Y11nChart extends LitElement {
   private _observer: ResizeObserver | null = null;
   private _observed: Element | null = null;
   private _drawn: ChartGeometry | null = null;
-  private _own: Localization | null = null;
+  private _own: ChartLocalization | null = null;
   private readonly _uid = `ls-chart-${++ids}`;
 
   static styles = css`
@@ -483,8 +484,8 @@ export class Y11nChart extends LitElement {
     }
   `;
 
-  private get _l(): Localization {
-    return this.l10n ?? (this._own ??= resolveLocalization(this.locale, this.strings));
+  private get _l(): ChartLocalization {
+    return this.l10n ?? (this._own ??= chartLocalizer.resolve(this.locale, this.strings));
   }
 
   private _t(key: Text, params?: MessageParams): string {

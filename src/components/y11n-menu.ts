@@ -1,6 +1,7 @@
 import { LitElement, css, html, nothing } from 'lit';
 import type { PropertyValues } from 'lit';
 import { property, state } from 'lit/decorators.js';
+import { DEFAULT_LOCALIZATION, type Localization } from '../i18n/messages.js';
 
 export interface MenuItem {
   id: string;
@@ -32,6 +33,8 @@ export interface MenuSection {
  * @fires dialog-close - It was dismissed
  */
 export class Y11nMenu extends LitElement {
+  /** Language of the labels, whose letters lead to them */
+  @property({ attribute: false }) l10n: Localization = DEFAULT_LOCALIZATION;
   @property({ type: String }) label = '';
   @property({ attribute: false }) sections: readonly MenuSection[] = [];
   @state() private _current = 0;
@@ -81,6 +84,11 @@ export class Y11nMenu extends LitElement {
     .label {
       min-width: 0;
       overflow-wrap: anywhere;
+    }
+
+    /* Of several items, before the first of its section */
+    .description.shared {
+      padding-top: 4px;
     }
 
     /* Beside the item, not in it: the item's name is all of its text */
@@ -189,9 +197,10 @@ export class Y11nMenu extends LitElement {
         break;
       default: {
         if ([...e.key].length !== 1) return;
-        const key = e.key.toLocaleLowerCase();
+        const { tag } = this.l10n;
+        const key = e.key.toLocaleLowerCase(tag);
         const after = [...this._items.keys()].map((i) => (this._current + 1 + i) % this._items.length);
-        const next = after.find((i) => this._items[i].label.toLocaleLowerCase().startsWith(key));
+        const next = after.find((i) => this._items[i].label.toLocaleLowerCase(tag).startsWith(key));
         if (next !== undefined) this._go(next);
       }
     }
@@ -200,23 +209,31 @@ export class Y11nMenu extends LitElement {
 
   protected render() {
     let i = 0;
+    const { sections } = this;
     return html`<div role="menu" aria-label="${this.label}" @keydown="${this._handleKeydown}">
-      ${this.sections.map(({ label, items }, n) => {
-        const content = items.map((item, k) => html`${item.separate && k > 0 ? SEPARATOR : nothing}${this._renderItem(item, i++)}`);
+      ${sections.map(({ label, items }, n) => {
+        // What several items have in common, such as why they are disabled, is shown once
+        const shared = [...new Set(items.map((item) => item.description ?? ''))].filter((text) => text && items.filter((item) => item.description === text).length > 1);
+        const notes = shared.map((text, k) => html`<div class="description shared" id="shared-${n}-${k}" aria-hidden="true">${text}</div>`);
+        const list = items.map((item, k) => {
+          const note = shared.indexOf(item.description ?? '');
+          return html`${item.separate && k > 0 ? SEPARATOR : nothing}${this._renderItem(item, i++, note < 0 ? undefined : `shared-${n}-${note}`)}`;
+        });
+        const content = [...notes, ...list];
         return html`${n > 0 ? SEPARATOR : nothing}
           ${label ? html`<div role="group" aria-label="${label}"><div class="heading" aria-hidden="true">${label}</div>${content}</div>` : content}`;
       })}
     </div>`;
   }
 
-  private _renderItem(item: MenuItem, i: number) {
+  private _renderItem(item: MenuItem, i: number, shared?: string) {
     return html`<div
       class="item"
       role="${item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}"
       aria-checked="${item.checked === undefined ? nothing : String(item.checked)}"
       aria-disabled="${item.disabled ? 'true' : nothing}"
       aria-labelledby="item-${i}"
-      aria-describedby="${item.description ? `description-${i}` : nothing}"
+      aria-describedby="${shared ?? (item.description ? `description-${i}` : nothing)}"
       tabindex="${i === this._current ? 0 : -1}"
       data-id="${item.id}"
       @click="${() => this._choose(item)}"
@@ -224,7 +241,7 @@ export class Y11nMenu extends LitElement {
         if (this._current !== i) this._go(i);
       }}"
     ><span class="mark" aria-hidden="true">${item.checked ? '✓' : ''}</span><span class="label" id="item-${i}">${item.label}</span></div>
-      ${item.description ? html`<div class="description" id="description-${i}" aria-hidden="true">${item.description}</div>` : nothing}`;
+      ${item.description && !shared ? html`<div class="description" id="description-${i}" aria-hidden="true">${item.description}</div>` : nothing}`;
   }
 }
 

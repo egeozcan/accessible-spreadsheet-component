@@ -88,6 +88,14 @@ export interface FloatingItem {
   anchor: BoxAnchor;
 }
 
+/** What has the focus in `box`, in the shadow trees there. */
+function innermostFocus(box: HTMLElement): HTMLElement | undefined {
+  let active = (box.getRootNode() as Document | ShadowRoot).activeElement;
+  if (!active || !box.contains(active)) return undefined;
+  while (active.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active as HTMLElement;
+}
+
 /** The element drawn in a box. It has `focus()` for where its user starts. */
 export interface FloatingElement extends HTMLElement {
   readonly updateComplete: Promise<unknown>;
@@ -115,7 +123,7 @@ export interface FloatingKind<T extends FloatingItem = FloatingItem> {
   say(text: FloatingText, params?: MessageParams): string;
   /** Loads the element, once there is something to draw with it */
   load(): Promise<unknown>;
-  /** `idle`: far from what is in view */
+  /** `idle`: far from what is in view, and without the focus */
   render(item: T, idle: boolean): TemplateResult;
   /** Whether Escape there is the element's own; otherwise it leads to the cells */
   ownsEscape(target: Element): boolean;
@@ -364,7 +372,7 @@ export class FloatingLayer {
       @pointercancel=${() => this._cancelDrag(false)}
     >
       ${behind ? html`<div class="ls-float-name" aria-hidden="true" style=${inlineStyle({ top: `${Math.max(0, view.top - box.top)}px` })}>${kind.title(item)}</div>` : nothing}
-      ${this._loaded.has(kind) ? kind.render(item, !overlaps(box, near)) : nothing}
+      ${this._loaded.has(kind) ? kind.render(item, !overlaps(box, near) && this._inside !== key) : nothing}
       ${mode === null ? nothing : html`<div class="ls-float-mode ls-${name}-mode" role="application" tabindex="-1" aria-label=${mode} ${ref(this._focusMode)}>${mode}</div>`}
       ${locked ? nothing : html`<div class="ls-float-corner ls-${name}-corner" aria-hidden="true" title=${kind.say('size')}></div>`}
     </div>`;
@@ -385,10 +393,8 @@ export class FloatingLayer {
     this._drawn = order;
     const key = this._inside;
     const box = key === null ? null : this._boxElement(key);
-    let active = box && ((box.getRootNode() as Document | ShadowRoot).activeElement as HTMLElement | null);
-    if (!active || !box!.contains(active)) return;
-    while (active.shadowRoot?.activeElement) active = active.shadowRoot.activeElement as HTMLElement;
-    const held = active;
+    const held = box && innermostFocus(box);
+    if (!held) return;
     queueMicrotask(() => {
       const now = (box!.getRootNode() as Document | ShadowRoot).activeElement;
       if (held.isConnected && (!now || now === document.body)) held.focus({ preventScroll: true });
@@ -574,6 +580,13 @@ export class FloatingLayer {
 
   private _handleKeydown(e: KeyboardEvent, { kind, key }: Entry): void {
     const drag = this._drag;
+    // Where the focus goes inside its element isn't told out here, and the view may have been scrolled away
+    if (drag?.key !== key && !['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
+      requestAnimationFrame(() => {
+        const box = this._inside === key ? this._boxElement(key) : null;
+        if (box) this._reveal(box, innermostFocus(box));
+      });
+    }
     if (drag?.key !== key) {
       const letter = e.key.toLowerCase();
       // In a text field they undo what was typed there

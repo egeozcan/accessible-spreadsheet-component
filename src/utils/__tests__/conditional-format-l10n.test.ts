@@ -12,7 +12,7 @@ import {
   type ConditionalFormatSource,
 } from '../conditional-format.js';
 import { DEFAULT_LOCALIZATION, Localization, resolveLocalization } from '../../i18n/messages.js';
-import { pseudoStrings } from '../../i18n/pseudo.js';
+import { pseudoStrings } from '../../i18n/__tests__/pseudo.js';
 import { enStrings } from '../../i18n/strings-en.js';
 import { EN_US } from '../../locale/locale.js';
 import type { ConditionalFormatRule, ConditionalIconSetName } from '../../types.js';
@@ -97,7 +97,8 @@ describe('ConditionalFormatEvaluator localization', () => {
 
   it('announces English by default, and the localisation it is given', () => {
     const evaluator = new ConditionalFormatEvaluator(sourceOf([0, 1, 2, 3, 4]));
-    expect(evaluator.localization).toBe(DEFAULT_LOCALIZATION);
+    expect(evaluator.localization).toMatchObject({ explicit: false, tag: DEFAULT_LOCALIZATION.tag });
+    expect(evaluator.localization.strings.conditional).toBe(DEFAULT_LOCALIZATION.strings.conditional);
     evaluator.setRules(rules);
     expect(evaluator.resultFor(3, 0)?.labels).toEqual(['greater than 2.5', 'color scale 75%', 'data bar 75%', 'up arrow']);
 

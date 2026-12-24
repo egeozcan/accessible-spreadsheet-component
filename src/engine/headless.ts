@@ -28,7 +28,7 @@ import {
 import type { ChartData } from '../charts/data.js';
 import { chartTitle, describeChart } from '../charts/describe.js';
 import { type ChartCells, sourceChart } from '../charts/source.js';
-import { resolveLocalization } from '../i18n/messages.js';
+import { chartLocalizer } from '../i18n/chart-messages.js';
 import { engineChartCells } from './chart-cells.js';
 import { sheetFilters } from './sheet-filters.js';
 import { engineValidationFormulas } from './validation-cells.js';
@@ -413,11 +413,14 @@ export class HeadlessWorkbook {
    * The cells with a value their validation rule doesn't allow, on one sheet
    * or all of them. Cells without a value are not looked at.
    *
+   * @param options.deadline - Unix epoch timestamp (ms) after which checking
+   *   aborts. Default: the one given to `load()`, if any
    * @throws {RangeError} If there is no sheet with that id
+   * @throws {EvalTimeoutError} When the deadline passes
    */
-  validate(sheetId?: string): InvalidCell[] {
+  validate(sheetId?: string, { deadline = Infinity }: { deadline?: number } = {}): InvalidCell[] {
     const sheets = sheetId === undefined ? this._sheets : [this._require(sheetId, 'validate')];
-    return sheets.flatMap((sheet) => {
+    const check = (sheet: HeadlessSheet): InvalidCell[] => {
       const { validations } = sheet.objects;
       if (validations.length === 0) return [];
       const formulas = engineValidationFormulas(this._engine, sheet.name);
@@ -426,7 +429,8 @@ export class HeadlessWorkbook {
         const rule = cell.value === null ? null : ruleAt(validations, at);
         return rule && !isAllowed(rule, at, cell.value, formulas) ? [{ sheet: sheet.id, cell, rule: jsonClone(rule) }] : [];
       });
-    });
+    };
+    return this._engine.before(deadline, () => this._engine.reader()(() => sheets.flatMap(check)));
   }
 
   /**
@@ -450,7 +454,7 @@ export class HeadlessWorkbook {
    */
   charts(sheetId: string, { locale }: { locale?: string } = {}): RenderedChart[] {
     const sheet = this._require(sheetId, 'charts');
-    const l10n = resolveLocalization(locale, null);
+    const l10n = chartLocalizer.resolve(locale);
     const { strings } = l10n;
     const cells = engineChartCells(this._engine, sheet.name, (name) => this._hiddenRowsOf(name), l10n.explicit ? l10n.locale : null, (name) => {
       const hiddenCols = this._sheets.find((s) => s.name === name)?.hiddenCols ?? [];

@@ -128,6 +128,15 @@ describe('module boundaries', () => {
     for (const name of ['read', 'write']) expect(entry).toContain(`await import('./xlsx/${name}/book.js')`);
   });
 
+  // They are half of what such an entry would load
+  it('gives the messages of the whole grid to the grid alone', () => {
+    for (const entry of ['engine.ts', 'chart.ts', 'xlsx.ts']) {
+      const reached = new Set([entry]);
+      for (const file of reached) for (const e of EDGES) if (e.from === file && !e.typeOnly) reached.add(e.to);
+      expect([...reached].filter((file) => /^i18n\/(messages|strings)/.test(file))).toEqual([]);
+    }
+  });
+
   it('has no cycles', () => {
     expect(cycles()).toEqual([...CYCLES]);
   });
@@ -135,6 +144,6 @@ describe('module boundaries', () => {
   // Only ever lowered: a feature goes into its own module, and the component wires it.
   // Merging the Excel parity work may raise it, to 12,500 at most.
   it('keeps the component from growing', () => {
-    expect(SOURCES['y11n-spreadsheet.ts'].split('\n').length - 1).toBeLessThanOrEqual(12_230);
+    expect(SOURCES['y11n-spreadsheet.ts'].split('\n').length - 1).toBeLessThanOrEqual(12_100);
   });
 });

@@ -217,7 +217,7 @@ async function run(w: World, cmd: Command): Promise<void> {
       break;
     case 'merge':
       try {
-        g.mergeCells({ start: { row: cmd.row, col: cmd.col }, end: { row: cmd.row + cmd.rows, col: cmd.col + cmd.cols } }, { across: cmd.across, center: true });
+        g.mergeCells({ start: { row: cmd.row, col: cmd.col }, end: { row: cmd.row + cmd.rows, col: cmd.col + cmd.cols } }, cmd.across ? 'across' : 'center');
       } catch (e) {
         // A single cell, a table in the way, or not on the sheet any more
         if (!(e instanceof RangeError)) throw e;

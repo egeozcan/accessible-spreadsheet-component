@@ -117,7 +117,7 @@ type RawToken =
 
 const startsWith = (code: string, i: number, word: string): boolean => code.slice(i, i + word.length).toLowerCase() === word.toLowerCase();
 
-const CONDITION = /^(<=|>=|<>|=|<|>)\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)$/i;
+const CONDITION = /^(<=|>=|<>|=|<|>)\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?)$/i;
 
 function bracket(content: string, raw: string, at: number, syntax: FormatCodeSyntax): FormatToken {
   if (content.startsWith('$')) {

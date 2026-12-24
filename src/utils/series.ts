@@ -90,9 +90,9 @@ function nameSeries(raws: string[], locale?: LocaleDefinition): ((offset: number
 }
 
 function numberedTextSeries(raws: string[]): ((offset: number) => string) | null {
-  const parts = raws.map((r) => /^(.*?)(\d+)$/.exec(r));
-  if (parts.some((p) => !p || p[1] === '')) return null;
-  const prefix = parts[0]![1];
+  const parts = raws.map((r) => /^(.*[^\d\r\n])?(\d+)$/.exec(r));
+  const prefix = parts[0]?.[1];
+  if (!prefix || parts.some((p) => !p)) return null;
   if (parts.some((p) => p![1] !== prefix)) return null;
   const numbers = parts.map((p) => Number(p![2]));
   const step = constantStep(numbers);

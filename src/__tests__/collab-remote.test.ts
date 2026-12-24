@@ -635,8 +635,8 @@ const OBJECT_CASES: Case[] = [
       await enter(el, 7, 0, '');
       await enter(el, 7, 1, 'Title');
       await enter(el, 8, 0, 'x');
-      el.mergeCells(at(7, 0, 8, 1), { center: true });
-      el.mergeCells(at(10, 0, 11, 1), { across: true });
+      el.mergeCells(at(7, 0, 8, 1), 'center');
+      el.mergeCells(at(10, 0, 11, 1), 'across');
       el.insertRows(8, 1);
       el.insertColumns(1, 1);
       setClipboard('');

@@ -34,8 +34,8 @@ export interface TypedInput {
 }
 
 /** What canonical raw text reads as a plain number (`1.5`, `-.5`, `1e3`). */
-const CANONICAL_NUMBER_TEXT = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
-const PLAIN_NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)$/;
+const CANONICAL_NUMBER_TEXT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+const PLAIN_NUMBER = /^[+-]?(\d+(?:\.\d*)?|\.\d+)$/;
 
 /**
  * How typed input is stored: `15%`, `$1,200`, `2026-01-05` and the like

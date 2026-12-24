@@ -45,7 +45,8 @@ export interface CommentOptions {
 }
 
 /** The room the card and the preview get beside a cell, in px */
-const CARD = { width: 320, height: 300 };
+/** With less height than `least` it covers its cell, as other dialogs do */
+const CARD = { width: 320, height: 300, least: 180 };
 const PREVIEW = { width: 260, height: 160 };
 /** How long the pointer rests on a mark before its comments are shown, and is away before they go, in ms */
 const HOVER = { open: 400, close: 300 };
@@ -74,7 +75,7 @@ export class CommentsExtension implements GridExtension {
   }
 
   private get _sheet(): SheetView {
-    return this._host.view.sheet(this._host.selection.sheet)!;
+    return this._host.sheet;
   }
 
   private get _user(): CommentAuthor {
@@ -228,7 +229,7 @@ export class CommentsExtension implements GridExtension {
   private _renderCard(card: NonNullable<CommentsExtension['_card']>): TemplateResult {
     const { viewport, selection, l10n } = this._host;
     return html`<y11n-comment-card
-      style=${inlineStyle(beside(viewport.box(selection.active), CARD.width, CARD.height, viewport))}
+      style=${inlineStyle(beside(viewport.box(selection.active), CARD.width, CARD.height, viewport, CARD.least))}
       .l10n=${l10n}
       .ref=${coordToRef(selection.active)}
       .threads=${this._threads(selection.active)}
@@ -321,13 +322,13 @@ export class CommentsExtension implements GridExtension {
 
   // ─── Going to comments ────────────────────────────────
 
-  /** Go to a cell with a comment. One in a row that a filter hides is said to be there. */
+  /** Go to a cell with a comment. One in a hidden row or column is said to be there. */
   private _go(sheet: string, cell: CellCoord, said = ''): boolean {
     this._host.select(sheet, { start: cell, end: cell });
     this._host.focusCells();
     if (this._host.selection.sheet !== sheet) return false;
     const there = same(this._host.selection.active, cell);
-    this._host.announce(there ? said : this._t('hidden', { ref: coordToRef(cell) }));
+    this._host.announce(there ? said : this._t(this._host.viewport.box(cell).height > 0 ? 'hiddenColumn' : 'hidden', { ref: coordToRef(cell) }));
     return there;
   }
 

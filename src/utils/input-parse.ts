@@ -151,7 +151,7 @@ function localPatterns(locale: LocaleDefinition) {
     grouped: new RegExp(`^(\\d{1,3}(?:${g}\\d{3})+|\\d+)(${d}\\d+)?$`),
     plain: new RegExp(`^(\\d+)?(${d}\\d+)?$`),
     percent: new RegExp(`^([+-]?)\\s*(${number})\\s*%$`),
-    percentFirst: new RegExp(`^([+-]?)\\s*%\\s*([+-]?)\\s*(${number})$`),
+    percentFirst: new RegExp(`^([+-]?)\\s*%\\s*(?:([+-])\\s*)?(${number})$`),
     currency: new RegExp(`^([+-]?)(${symbols})\\s?([+-]?)(${number})$`),
     currencyAfter: new RegExp(`^([+-]?)(${number})\\s?(${symbols})$`),
     groupedNumber: new RegExp(`^([+-]?)(\\d{1,3}(?:${g}\\d{3})+)(${d}\\d+)?$`),
@@ -179,7 +179,7 @@ function canonicalDigits(text: string, locale: LocaleDefinition): string {
 }
 
 /** What canonical raw text reads as a number (`1.5`, `-.5`, `1e3`), which a locale may write differently. */
-export const CANONICAL_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+export const CANONICAL_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
 /** A text formula that keeps `text` as text when stored (`="1.5"`). */
 function textFormula(text: string): string {
@@ -226,7 +226,7 @@ export function parseLocalInput(input: string, locale: LocaleDefinition): LocalP
   const pct = p.percent.exec(text);
   const pctFirst = !pct && locale.percent === 'prefix' ? p.percentFirst.exec(text) : null;
   if (pct || (pctFirst && !(pctFirst[1] && pctFirst[2]))) {
-    const sign = pct ? pct[1] : pctFirst![1] || pctFirst![2];
+    const sign = pct ? pct[1] : pctFirst![1] || (pctFirst![2] ?? '');
     const digits = pct ? pct[2] : pctFirst![3];
     const m = digitsFormat(digits);
     if (!m) return null;

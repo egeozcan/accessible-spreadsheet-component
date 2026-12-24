@@ -10,6 +10,7 @@ import { MergeIndex, effectiveMerges } from '../../merges/merge.js';
 import { type CellValue, type CutMerges, boundsOf, cutMerge, ontoMerges, placeMerges, withoutCovered } from '../../merges/writes.js';
 import { rangesOverlap } from '../../objects/collection.js';
 import type { Command, SheetView } from '../../objects/command.js';
+import { hasOwn } from '../../utils/json.js';
 import type { CellDecoration, GridExtension, MenuEntry, MenuPart, MenuTarget, ObjectsHost, Spoken } from '../objects-host.js';
 
 /** The ways to merge, as menus and the toolbar offer them. */
@@ -29,7 +30,7 @@ export class MergesExtension implements GridExtension {
   }
 
   private get _sheet(): SheetView {
-    return this._host.view.sheet(this._host.selection.sheet)!;
+    return this._host.sheet;
   }
 
   /** A sentence about merged cells, with their first and last one. */
@@ -92,24 +93,15 @@ export class MergesExtension implements GridExtension {
     const cells = merges.growRange(range);
     const inside = merges.intersecting(cells);
     const one = merges.isOneMerge(cells) || (cells.start.row === cells.end.row && cells.start.col === cells.end.col);
-    if (one && inside.length === 0) return null;
-    const entries: MenuEntry[] = [];
-    if (!one) {
-      const kinds: MergeKind[] = cells.start.row === cells.end.row ? ['center', 'cells'] : ['center', 'cells', 'across'];
-      for (const kind of kinds) {
-        const problem = mergeProblem(this._host.view, this._sheet.id, range, OPTIONS[kind]);
-        entries.push({
-          id: `merge-${kind}`,
-          label: this._t(kind),
-          run: () => void this.mergeSelection(kind),
-          ...(problem ? { disabled: true, description: this._why(problem, cells) } : locked ? { disabled: true } : {}),
-        });
-      }
-    }
-    if (inside.length > 0) {
-      const hides = inside.some((merge) => this._hides(merge.range.start) > 0);
-      entries.push({ id: 'unmerge', label: this._t(hides ? 'unmergeToShow' : 'unmerge'), disabled: locked, run: () => void this.unmergeSelection() });
-    }
+    // Without a reason of its own, what is locked says that it is
+    const unless = (why: string | null) => (locked ? { disabled: true } : why === null ? {} : { disabled: true, description: why });
+    const kinds: MergeKind[] = one || cells.start.row === cells.end.row ? ['center', 'cells'] : ['center', 'cells', 'across'];
+    const entries = kinds.map((kind): MenuEntry => {
+      const problem = one ? null : mergeProblem(this._host.view, this._sheet.id, range, OPTIONS[kind]);
+      return { id: `merge-${kind}`, label: this._t(kind), run: () => void this.mergeSelection(kind), ...unless(one ? this._t('single') : problem && this._why(problem, cells)) };
+    });
+    const hides = inside.some((merge) => this._hides(merge.range.start) > 0);
+    entries.push({ id: 'unmerge', label: this._t(hides ? 'unmergeToShow' : 'unmerge'), run: () => void this.unmergeSelection(), ...unless(inside.length > 0 ? null : this._t('none')) });
     return { group: 'merge', entries };
   }
 
@@ -226,13 +218,15 @@ export class MergesExtension implements GridExtension {
 
   // ─── API ──────────────────────────────────────────────
 
-  merge(sheet: SheetView, range: SelectionRange, options: MergeOptions): void {
+  merge(sheet: SheetView, range: SelectionRange, kind: MergeKind): boolean {
+    const options = hasOwn(OPTIONS, kind) ? OPTIONS[kind] : null;
+    if (!options) throw new RangeError(`mergeCells: "${String(kind)}" is no way to merge`);
     const problem = mergeProblem(this._host.view, sheet.id, range, options);
     if (problem) {
       const why = { outside: 'the range is not on the sheet', single: 'the range is a single cell', table: 'there is a table in the range', tooMany: 'the sheet would have too many merged cells' };
       throw new RangeError(`mergeCells: ${why[problem]}`);
     }
-    this._host.run(mergeCells(sheet.id, range, options, () => this._host.newId()), { source: 'programmatic' });
+    return this._host.run(mergeCells(sheet.id, range, options, () => this._host.newId()), { source: 'programmatic' });
   }
 
   unmerge(sheet: SheetView, range: SelectionRange): boolean {
