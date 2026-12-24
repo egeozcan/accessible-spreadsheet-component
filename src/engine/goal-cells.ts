@@ -21,7 +21,7 @@ export type CellGoalProblem = 'no-formula' | 'changing-formula' | 'changing-text
  * has now (0 when it is blank), or why there can be none. Nothing in the
  * engine changes while it runs; the engine's deadline applies to each step.
  */
-export function cellGoal(engine: FormulaEngine, { cell, goal, changing, maxSteps, tolerance }: CellGoal): GoalSeekProblem | CellGoalProblem {
+export function cellGoal(engine: Pick<FormulaEngine, 'getSheetData' | 'cellValue' | 'evaluateWith'>, { cell, goal, changing, maxSteps, tolerance }: CellGoal): GoalSeekProblem | CellGoalProblem {
   const stored = ({ key, sheet }: EngineCell): CellData | undefined => engine.getSheetData(sheet).get(key);
   if (!stored(cell)?.rawValue.startsWith('=')) return 'no-formula';
   const now = stored(changing);

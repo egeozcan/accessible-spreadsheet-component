@@ -555,14 +555,25 @@ export interface BeforePivotChangeDetail {
   pivot: string;
 }
 
+/** Detail for the cancelable `before-scenario-change`: what the user is about to do. */
+export interface BeforeScenarioChangeDetail {
+  action: 'create' | 'change' | 'remove';
+  /** Name of the sheet */
+  sheet: string;
+  /** Id of the scenario; undefined for a new one */
+  id?: string;
+  /** Its name, or what a new one is to be called */
+  name: string;
+}
+
 /**
- * Detail for `table-change`, `pivot-change` and `chart-change` (charts and
- * sparklines): fired when a sheet's list of them changed, whoever changed
- * it. Read them with `getTables()`, `getPivotTables()`, `getCharts()` and
- * `getSparklines()`.
+ * Detail for `table-change`, `pivot-change`, `chart-change` (charts and
+ * sparklines) and `scenario-change`: fired when a sheet's list of them
+ * changed, whoever changed it. Read them with `getTables()`,
+ * `getPivotTables()`, `getCharts()`, `getSparklines()` and `getScenarios()`.
  */
 export interface ObjectsChangeDetail {
-  list: 'tables' | 'pivots' | 'charts' | 'sparklines';
+  list: 'tables' | 'pivots' | 'charts' | 'sparklines' | 'scenarios';
   /** Name of the sheet they are on */
   sheet: string;
   source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
@@ -850,7 +861,7 @@ export interface SheetScenario {
 }
 
 /** The sheet objects one writer replaces as a whole, last writer wins (`setObject`). */
-export type SharedObjectKind = 'pivots' | 'charts' | 'sparklines';
+export type SharedObjectKind = 'pivots' | 'charts' | 'sparklines' | 'scenarios';
 
 /** What the conditional-format rules give one cell, from `getConditionalFormatResult()`. */
 export interface ConditionalFormatResult {

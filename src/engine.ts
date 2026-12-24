@@ -146,6 +146,7 @@ export type {
   ChartChanges,
   AddSparklinesOptions,
   BeforeChartChangeDetail,
+  BeforeScenarioChangeDetail,
   SharedObjectKind,
 } from './types.js';
 export { cellKey, parseKey, colToLetter, letterToCol, refToCoord, coordToRef, formatsEqual, formatNumber, formatGeneral, dateToSerial, dateSerialToDate } from './types.js';

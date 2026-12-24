@@ -518,6 +518,25 @@ const OBJECT_CASES: Case[] = [
       el.insertRows(4, 1);
     },
   },
+  {
+    name: 'add, change, show and remove scenarios, which follow rows and names',
+    act: (el) => {
+      const id = el.addScenario({ name: 'Best', cells: [{ cell: { row: 7, col: 1 }, value: '9' }, { cell: { row: 8, col: 1 }, value: '=Towns!B3*2' }] });
+      el.updateScenario(id, { name: 'Good', comment: 'If all goes well' });
+      el.insertRows(1, 1);
+      el.renameSheet('Towns', 'Cities');
+      el.showScenario(id);
+      el.removeScenario(el.addScenario({ name: 'Worst', cells: [{ cell: { row: 7, col: 1 }, value: '1' }] }));
+    },
+  },
+  {
+    name: 'insert a data table and keep a goal',
+    act: (el) => {
+      el.showScenario(el.addScenario({ name: 'Start', cells: [{ cell: { row: 6, col: 0 }, value: '4' }, { cell: { row: 6, col: 1 }, value: '=A7*2' }, { cell: { row: 7, col: 0 }, value: '5' }] }));
+      el.insertDataTable(at(6, 0, 7, 1), { col: { row: 9, col: 0 } });
+      el.goalSeek({ cell: { row: 6, col: 1 }, value: 20, changing: { row: 6, col: 0 }, apply: true });
+    },
+  },
 ];
 
 describe('the round trip with pivot tables, charts and sparklines', () => {

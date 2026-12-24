@@ -15,6 +15,7 @@ import type { CollabStrings } from './ns/collab.js';
 import type { TablesStrings } from './ns/tables.js';
 import type { PivotStrings } from './ns/pivot.js';
 import type { ChartsStrings } from './ns/charts.js';
+import type { WhatIfStrings } from './ns/whatif.js';
 
 export type {
   GridStrings,
@@ -29,6 +30,7 @@ export type {
   TablesStrings,
   PivotStrings,
   ChartsStrings,
+  WhatIfStrings,
 };
 
 export interface SpreadsheetStrings {
@@ -56,6 +58,8 @@ export interface SpreadsheetStrings {
   pivot: PivotStrings;
   /** Charts and sparklines: `<y11n-chart>`, announcements, commands and dialogs */
   charts: ChartsStrings;
+  /** Goal seek, data tables and scenarios: announcements, commands and dialogs */
+  whatif: WhatIfStrings;
 }
 
 /** Messages to replace, by part: `{ grid: { editCommitted: 'Saved' } }`. */

@@ -4,6 +4,7 @@
  */
 import { type CellCoord, type SelectionRange, coordToRef } from '../types.js';
 import { inRange } from '../objects/collection.js';
+import { parseFormula } from '../engine/parser.js';
 import type { SheetView, WorkbookView } from '../objects/command.js';
 import { type NoRoom, roomProblem } from '../objects/region.js';
 
@@ -42,8 +43,44 @@ function* cellsOf({ start, end }: SelectionRange): Generator<CellCoord> {
   for (let row = start.row; row <= end.row; row++) for (let col = start.col; col <= end.col; col++) yield { row, col };
 }
 
-/** The formula for the results inside `range`, or what is wrong with the selection. */
-export function dataTable(view: WorkbookView, sheet: SheetView, range: SelectionRange, inputs: DataTableInputs): DataTable | DataTableProblem {
+/** Whether a cell holds the formula of a data table. */
+export const isDataTable = (rawValue: string): boolean => /^=\s*TABLE\s*\(/i.test(rawValue);
+
+/**
+ * The input cells of a data table's formula as references or names, null for
+ * one that is left out. Null when it is no data table, or a formula written
+ * by hand works its inputs out.
+ */
+export function readDataTable(formula: string): { row: string | null; col: string | null } | null {
+  if (!isDataTable(formula)) return null;
+  let node;
+  try {
+    node = parseFormula(formula.slice(1));
+  } catch {
+    return null;
+  }
+  if (node.t !== 'call' || node.name.toUpperCase() !== 'TABLE') return null;
+  const inputs = [node.args[0], node.args[1]].map((arg) => {
+    if (!arg) return null;
+    if (arg.t === 'name') return arg.name;
+    return arg.t === 'ref' && arg.ref.kind === 'cell' ? coordToRef(arg.ref.start) : undefined;
+  });
+  if (inputs.includes(undefined) || inputs.every((input) => input === null)) return null;
+  return { row: inputs[0] ?? null, col: inputs[1] ?? null };
+}
+
+/**
+ * The formula for the results inside `range`, or what is wrong with the
+ * selection. `own` tells the cells of the data table that is changed;
+ * without it, the results of one that starts at the same cell.
+ */
+export function dataTable(
+  view: WorkbookView,
+  sheet: SheetView,
+  range: SelectionRange,
+  inputs: DataTableInputs,
+  own?: (cell: CellCoord) => boolean
+): DataTable | DataTableProblem {
   const { start, end } = range;
   const cell = { row: start.row + 1, col: start.col + 1 };
   if (end.row < cell.row || end.col < cell.col) return { problem: 'too-small' };
@@ -66,8 +103,8 @@ export function dataTable(view: WorkbookView, sheet: SheetView, range: Selection
   if (inputs.col && !anyFilled(left)) return { problem: 'no-values', input: 'col', range: left };
 
   // Made again over an earlier one, whose results are no values in the way
-  const again = /^=\s*TABLE\s*\(/i.test(raw(cell));
-  const own = (at: CellCoord): boolean => again && ((at.row === cell.row && at.col === cell.col) || raw(at) === '');
+  const again = isDataTable(raw(cell));
+  own ??= (at) => again && ((at.row === cell.row && at.col === cell.col) || raw(at) === '');
   const [rows, cols] = [end.row - start.row, end.col - start.col];
   const room = roomProblem(view, sheet, cell, { rows, cols }, own);
   if (room) return { problem: 'occupied', room };

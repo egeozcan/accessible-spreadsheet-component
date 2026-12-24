@@ -3,7 +3,7 @@
  * Storage, operations, structure changes and undo go through this module
  * and the kinds; adding a kind means adding it here.
  */
-import type { SharedObjectKind, SheetChart, SheetPivot, SheetSparkline, SheetTable } from './types.js';
+import type { SharedObjectKind, SheetChart, SheetPivot, SheetScenario, SheetSparkline, SheetTable } from './types.js';
 import { CHARTS } from './charts/chart.js';
 import { SPARKLINES } from './charts/sparkline.js';
 import { field, mapObjects, normalizeObjects } from './objects/collection.js';
@@ -13,12 +13,14 @@ import { PIVOTS } from './pivot/pivot.js';
 import { TABLES } from './tables/table.js';
 import { jsonClone } from './utils/json.js';
 import type { StructureChange } from './utils/references.js';
+import { SCENARIOS } from './whatif/scenarios.js';
 
 interface ObjectTypes {
   tables: SheetTable;
   pivots: SheetPivot;
   charts: SheetChart;
   sparklines: SheetSparkline;
+  scenarios: SheetScenario;
 }
 
 export type { SheetObjects };
@@ -35,10 +37,19 @@ const KINDS: { readonly [K in ObjectKey]: ObjectKind<ObjectTypes[K]> } = {
   pivots: PIVOTS,
   charts: CHARTS,
   sparklines: SPARKLINES,
+  scenarios: SCENARIOS,
 };
 
 export const OBJECT_KEYS = Object.keys(KINDS) as ObjectKey[];
-export const NO_OBJECTS: SheetObjects = Object.freeze({ tables: [], pivots: [], charts: [], sparklines: [] });
+/** The event fired when a sheet's list of a kind changed. */
+export const OBJECT_EVENTS: Readonly<Record<ObjectKey, string>> = {
+  tables: 'table-change',
+  pivots: 'pivot-change',
+  charts: 'chart-change',
+  sparklines: 'chart-change',
+  scenarios: 'scenario-change',
+};
+export const NO_OBJECTS: SheetObjects = Object.freeze({ tables: [], pivots: [], charts: [], sparklines: [], scenarios: [] });
 
 /** A kind by its key, its objects as `SheetObject`s: what callers that treat all kinds alike use. */
 export function objectKind(key: ObjectKey): ObjectKind<SheetObject> {

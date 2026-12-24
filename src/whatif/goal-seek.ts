@@ -5,6 +5,9 @@
  * Brent's method, which needs no slope and always keeps the two.
  */
 
+/** How often the function is asked at most, unless the problem says. */
+export const GOAL_SEEK_STEPS = 100;
+
 export interface GoalSeekProblem {
   /** The function; null where it has no number (an error, text) */
   f: (x: number) => number | null;
@@ -65,7 +68,7 @@ class StepsUsedUp extends Error {}
 
 /** The search, one asking of `f` per step. `goalSeek()` and `goalSeekAsync()` run it. */
 export function* goalSeekSteps(problem: GoalSeekProblem): Generator<GoalSeekStep, GoalSeekResult, void> {
-  const { f, goal, start, maxSteps = 100, tolerance = 1e-9 } = problem;
+  const { f, goal, start, maxSteps = GOAL_SEEK_STEPS, tolerance = 1e-9 } = problem;
   let steps = 0;
   let best: Point | null = null;
   /** The size of the numbers near the start, for goals at or near 0 */

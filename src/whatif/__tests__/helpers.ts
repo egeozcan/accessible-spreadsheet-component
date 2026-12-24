@@ -43,18 +43,16 @@ export function testBook(cells: Record<string, string>, other: Record<string, st
     rules: () => [],
     filterRange: () => null,
   });
-  // `scenarios` is not one of the grid's lists yet
-  const objects = (s: (typeof sheets)[number]) => s.objects as unknown as { scenarios?: readonly SheetScenario[] };
   return {
     engine,
     view,
-    scenarios: () => objects(sheets[0]).scenarios ?? [],
+    scenarios: () => sheets[0].objects.scenarios,
     apply(ops) {
       for (const op of ops ?? []) {
         const sheet = sheets.find((s) => 'sheet' in op && s.uid === op.sheet)!;
-        const list = objects(sheet).scenarios ?? [];
-        const put = (scenarios: readonly SheetScenario[]) => (sheet.objects = { ...sheet.objects, scenarios } as typeof sheet.objects);
-        if (op.type === 'setObject') put(withObject(list, op.object as unknown as SheetScenario));
+        const list = sheet.objects.scenarios;
+        const put = (scenarios: readonly SheetScenario[]) => (sheet.objects = { ...sheet.objects, scenarios });
+        if (op.type === 'setObject') put(withObject(list, op.object as SheetScenario));
         else if (op.type === 'removeObject') put(withoutObject(list, op.id));
         else if (op.type === 'setCells') {
           for (const { key, value } of op.cells) sheet.data.set(key, { rawValue: value!, displayValue: value!, type: 'text' });

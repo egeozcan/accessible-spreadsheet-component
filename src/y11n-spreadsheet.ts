@@ -67,6 +67,7 @@ import {
   type AddTableOptions,
   type ChartChanges,
   type SheetChart,
+  type SheetScenario,
   type SheetSparkline,
   type TableChanges,
   type TableInfo,
@@ -232,12 +233,15 @@ import {
   withoutNewer,
   writtenCells,
 } from './grid/commands.js';
-import { type HostDialog, type HostViewport, type MenuEntry, type ObjectsHost, type Step, type UserEdit, combineExtensions } from './grid/objects-host.js';
+import { type DataMenuSection, type HostDialog, type HostViewport, type MenuEntry, type ObjectsHost, type Step, type UserEdit, combineExtensions } from './grid/objects-host.js';
 import type { SheetView } from './objects/command.js';
 import type { PivotModel } from './pivot/model.js';
+import { FloatingLayer, floatingStyles } from './controllers/floating-layer.js';
 import { ChartsExtension, chartStyles } from './grid/extensions/charts.js';
 import { PivotsExtension, type PivotInfo, pivotStyles } from './grid/extensions/pivots.js';
 import { TablesExtension, tableStyles } from './grid/extensions/tables.js';
+import { type GoalSeekOptions, type ScenarioChanges, type ScenarioInput, WhatIfExtension } from './grid/extensions/whatif.js';
+import type { GoalSeekResult } from './whatif/goal-seek.js';
 import { createWorkbookView } from './grid/workbook-view.js';
 import type { WorkbookView } from './objects/command.js';
 import {
@@ -255,6 +259,7 @@ import {
   type ObjectKey,
   type SheetObject,
   type SheetObjects,
+  OBJECT_EVENTS,
   OBJECT_KEYS,
   adjustSheetObjects,
   fitSheetObjects,
@@ -732,6 +737,8 @@ export class Y11nSpreadsheet extends LitElement {
   private _historyReported = '00:0';
   /** What had the focus, outside the grid, when a dialog was opened (see `_returnFocus`) */
   private _dialogOpener: HTMLElement | null = null;
+  /** What gets the focus back once the grid is drawn: a dialog a menu opens returns to where the menu was opened from */
+  private _returningTo: HTMLElement | null = null;
   /** True while an edit is being committed because the focus is moving to a control outside the grid */
   private _focusLeaving = false;
   private readonly _maxHistory = 100;
@@ -3172,6 +3179,92 @@ export class Y11nSpreadsheet extends LitElement {
     return this._readyForCommand() && this._charts.openSparklineDialog();
   }
 
+  // ─── What-if API ────────────────────────────────────
+
+  /**
+   * Find the number for a cell with which a formula gives a value (Excel's
+   * Goal Seek). Nothing changes unless `apply` is set and a solution was
+   * found, which is then written as one undo step.
+   *
+   * @returns Whether there is a solution near the present value, the number (or the one that came closest) and what the formula gives for it
+   * @throws {RangeError} If `cell` has no formula, or `changing` has one or holds text
+   */
+  goalSeek(options: GoalSeekOptions): GoalSeekResult {
+    this._syncPendingData();
+    return this._whatIf.goalSeek(options);
+  }
+
+  /** Open the goal seek dialog, for the active cell when it has a formula. */
+  async openGoalSeek(): Promise<boolean> {
+    return this._readyForCommand() && this._whatIf.openGoalSeek();
+  }
+
+  /**
+   * Insert a data table (`=TABLE(row, col)`): what formulas give when each
+   * value of a list is put into a cell. `range` has the values above and to
+   * the left, and the formula where they meet; with one input, the formulas
+   * are where the values of the other would be. One undo step.
+   *
+   * @param inputs - `row`: the cell for the values above the results, `col`: the one for those to their left
+   * @returns The cell of the formula, the first of the results
+   * @throws {RangeError} If something is missing in `range` or in the way
+   */
+  insertDataTable(range: SelectionRange, { sheet, ...inputs }: { row?: CellCoord; col?: CellCoord; sheet?: string }): CellCoord {
+    this._syncPendingData();
+    return this._whatIf.insertDataTable(this._viewOf(sheet, 'insertDataTable'), range, inputs);
+  }
+
+  /** Open the data table dialog: for the one the active cell is in, or to create one from the selection. */
+  async openDataTableDialog(): Promise<boolean> {
+    return this._readyForCommand() && this._whatIf.openDataTable();
+  }
+
+  /** The scenarios of a sheet (default: the one shown). */
+  getScenarios(sheet?: string): SheetScenario[] {
+    this._syncPendingData();
+    return this._whatIf.scenarios(this._viewOf(sheet, 'getScenarios'));
+  }
+
+  /**
+   * Add a scenario: named values for some cells of a sheet, to be shown in
+   * them or compared. One undo step.
+   *
+   * @returns Its id
+   * @throws {RangeError} If it is not valid, or the sheet has as many as it can have
+   */
+  addScenario(scenario: ScenarioInput): string {
+    this._syncPendingData();
+    return this._whatIf.addScenario(this._viewOf(scenario.sheet, 'addScenario'), scenario);
+  }
+
+  /**
+   * Change a scenario: what is given replaces what it has. One undo step.
+   *
+   * @returns Whether there is such a scenario
+   * @throws {RangeError} If a change is not valid
+   */
+  updateScenario(id: string, changes: ScenarioChanges): boolean {
+    this._syncPendingData();
+    return this._whatIf.updateScenario(id, changes);
+  }
+
+  /** Remove a scenario. The cells stay as they are. */
+  removeScenario(id: string): boolean {
+    this._syncPendingData();
+    return this._whatIf.removeScenario(id);
+  }
+
+  /** Write a scenario's values into its cells. One undo step. Returns whether there is such a scenario. */
+  showScenario(id: string): boolean {
+    this._syncPendingData();
+    return this._whatIf.showScenario(id);
+  }
+
+  /** Open the scenarios of the sheet shown: to show, add, edit, delete and compare them. */
+  async openScenarioManager(): Promise<boolean> {
+    return this._readyForCommand() && this._whatIf.openScenarios();
+  }
+
   private _viewOf(sheet: string | undefined, method: string): SheetView {
     return this._view.sheet((sheet === undefined ? this._activeState : this._requireSheet(sheet, method)).uid)!;
   }
@@ -4160,10 +4253,12 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** The features on the grid. Each reaches it only through `ObjectsHost`. */
+  private readonly _floating = new FloatingLayer(this._createHost(), () => this.renderRoot, () => this._l10n.t(this._l10n.strings.charts.noCharts));
   private readonly _tables = new TablesExtension(this._createHost());
   private readonly _pivots = new PivotsExtension(this._createHost());
-  private readonly _charts = new ChartsExtension(this._createHost(), () => this.renderRoot);
-  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts]);
+  private readonly _charts = new ChartsExtension(this._createHost(), this._floating);
+  private readonly _whatIf = new WhatIfExtension(this._createHost());
+  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts, this._whatIf, this._floating]);
 
   /** The active cell and the one before it, for what is said on entering and leaving a table */
   private _spoken: { at: string; cell: CellCoord; from: CellCoord | null } = { at: '', cell: { row: 0, col: 0 }, from: null };
@@ -4208,6 +4303,26 @@ export class Y11nSpreadsheet extends LitElement {
       },
       chartCells: ({ name }) => engineChartCells(grid._formulaEngine, name, (on) => grid._hiddenRowsOf(on), grid._loc),
       evaluate: (formula, { row, col }) => grid._formulaEngine.evaluate(formula, cellKey(row, col)).displayValue,
+      within(work) {
+        const budget = grid._budgetMs;
+        grid._formulaEngine.setDeadline(budget === null ? null : Date.now() + budget);
+        try {
+          return work();
+        } catch (e) {
+          if (e instanceof EvalTimeoutError) return null;
+          throw e;
+        } finally {
+          grid._formulaEngine.setDeadline(null);
+        }
+      },
+      typed: (text, { row, col }) => grid._interpretInput(cellKey(row, col), text),
+      edited(rawValue, { row, col }) {
+        const key = cellKey(row, col);
+        const { displayValue, type } = grid._formulaEngine.evaluate(rawValue.startsWith('=') ? '' : rawValue);
+        const cell: CellData = { format: grid._internalData.get(key)?.format, rawValue, displayValue, type };
+        applyDisplay(grid._formulaEngine, '', cell);
+        return grid._editTextFor(cell, key);
+      },
       // Before the first layout nothing is scrolled away yet
       isRowInView: (row) => !grid._grid?.clientHeight || grid._isCellInView(row, grid._selection.activeCell.col),
       run: (command, { source = 'user', announce, vetted, done } = {}) => grid._runCommand({ command, source, announce, vetted, done }),
@@ -4324,7 +4439,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._syncPendingData();
     if (this._isEditing) this._commitEdit();
     this._closeDialogs();
-    const opener = this._focusedOutside();
+    const opener = this._focusedOutside() ?? this._returningTo;
     const waiting = setTimeout(() => (this._modeAnnouncement = this._t('dialogLoading')), 500);
     try {
       await dialog.load();
@@ -4356,8 +4471,10 @@ export class Y11nSpreadsheet extends LitElement {
     this._objectDialogCleanup?.();
     this._objectDialogCleanup = null;
     if (!this._objectDialog) return;
-    const held = this.shadowRoot?.activeElement?.matches(this._objectDialog.selector) ?? false;
+    const { selector, closed } = this._objectDialog;
+    const held = this.shadowRoot?.activeElement?.matches(selector) ?? false;
     this._objectDialog = null;
+    closed?.();
     if (focus === true || (focus === 'held' && held)) this._returnFocus();
   }
 
@@ -4403,6 +4520,19 @@ export class Y11nSpreadsheet extends LitElement {
     return this._readyForCommand() && this._openMenu(this._t('insertMenu'), this._extensions.insert());
   }
 
+  /**
+   * Open the menu of what can be done with the data (what Alt+Shift+D does):
+   * goal seek, data tables, scenarios.
+   *
+   * @param section - Only a part of it: `'whatIf'` for the what-if analysis
+   */
+  openDataMenu(section?: DataMenuSection): boolean {
+    if (!this._readyForCommand()) return false;
+    const entries = this._extensions.data();
+    if (section === undefined) return this._openMenu(this._t('dataMenu'), entries);
+    return this._openMenu(this._l10n.t(this._l10n.strings.whatif.menu), entries.filter((entry) => entry.section === section));
+  }
+
   /** Replace a sheet's objects. With a `source`, fires the change event of each list that changed. */
   private _setSheetObjects(state: SheetState, objects: SheetObjects, source: ChangeSource | null): void {
     const before = state.objects;
@@ -4416,9 +4546,8 @@ export class Y11nSpreadsheet extends LitElement {
     if (!source) return;
     for (const list of OBJECT_KEYS) {
       if (before[list] === objects[list]) continue;
-      const name = list === 'tables' ? 'table-change' : list === 'pivots' ? 'pivot-change' : 'chart-change';
       const detail: ObjectsChangeDetail = { list, sheet: state.name, source };
-      this.dispatchEvent(new CustomEvent<ObjectsChangeDetail>(name, { detail, bubbles: true, composed: true }));
+      this.dispatchEvent(new CustomEvent<ObjectsChangeDetail>(OBJECT_EVENTS[list], { detail, bubbles: true, composed: true }));
     }
   }
 
@@ -5315,6 +5444,7 @@ export class Y11nSpreadsheet extends LitElement {
       case 'freezeFirstRow':
       case 'freezeFirstColumn':
       case 'unfreeze':
+      case 'whatIf':
         return true;
       case 'filter':
       case 'reapplyFilter':
@@ -6218,7 +6348,9 @@ export class Y11nSpreadsheet extends LitElement {
   private _returnFocus(): void {
     const opener = this._dialogOpener;
     this._dialogOpener = null;
+    this._returningTo = opener;
     this.updateComplete.then(() => {
+      this._returningTo = null;
       if (opener?.isConnected) opener.focus();
       else this._focusActiveCell();
     });
@@ -6643,7 +6775,7 @@ export class Y11nSpreadsheet extends LitElement {
     const locked = (id: string) => this._isLockedOn(state, id);
     const allowed =
       !batch.structure &&
-      !batch.commands &&
+      !batch.commands?.next.some((op) => op.type !== 'setCells' || op.sheet !== state.uid || op.cells.some((c) => locked(c.key))) &&
       !batch.conditional &&
       (!batch.filter || protection.allowFilter !== false) &&
       !batch.sort?.cells.some((c) => locked(c.id)) &&
@@ -9638,6 +9770,10 @@ export class Y11nSpreadsheet extends LitElement {
       this.openInsertMenu();
       return true;
     }
+    if (alt && shift && !ctrl && e.code === 'KeyD') {
+      this.openDataMenu();
+      return true;
+    }
     if (shift && !ctrl && !alt && e.key === 'F10') return this._openCellMenu(this._selection.activeCell);
     if (e.key === 'ContextMenu' && !ctrl && !alt) return this._openCellMenu(this._selection.activeCell);
     if (this._extensions.key(e)) return true;
@@ -10905,7 +11041,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Render ─────────────────────────────────────────
 
-  static styles = [conditionalIconStyles, gridStyles, tableStyles, pivotStyles, chartStyles];
+  static styles = [conditionalIconStyles, gridStyles, tableStyles, pivotStyles, floatingStyles, chartStyles];
 
   protected render() {
     // Conditional formats evaluate formulas for the cells about to be drawn: within the budget

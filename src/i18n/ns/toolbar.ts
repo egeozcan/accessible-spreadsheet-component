@@ -35,6 +35,8 @@ export interface ToolbarStrings {
   chart: Message;
   /** Adds small charts in cells, or changes those of the active cell */
   sparklines: Message;
+  /** Opens the menu with goal seek, data tables and scenarios */
+  whatIf: Message;
   groupView: Message;
 
   undo: Message;
@@ -154,6 +156,7 @@ export const toolbarEn: ToolbarStrings = {
   pivotTable: 'Pivot table',
   chart: 'Chart',
   sparklines: 'Sparklines',
+  whatIf: 'What-if analysis',
   groupView: 'View',
 
   undo: 'Undo',
@@ -254,6 +257,7 @@ export const toolbarTr: ToolbarStrings = {
   pivotTable: 'Pivot tablo',
   chart: 'Grafik',
   sparklines: 'Mini grafikler',
+  whatIf: 'Durum çözümlemesi',
   groupView: 'Görünüm',
 
   undo: 'Geri al',
