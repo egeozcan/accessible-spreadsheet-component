@@ -266,14 +266,18 @@ export class GridDialogs {
     if (this._parts.some((part) => part.isOpen && !part.isCurrent)) this.lose(this._host.l10n.t(this._host.l10n.strings.collab.contentGone));
   }
 
-  /** What is open is for something that is gone: it closes and says why; keys still meant for it do nothing in the grid. Returns what is said. */
-  lose(reason: string): string {
+  /**
+   * What is open, or a name typed in the sheet tabs, is for something that
+   * is gone: it closes and says why (`message`, or what a dialog says about
+   * it); keys still meant for it do nothing in the grid. Returns what is said.
+   */
+  lose(reason: string, message?: string): string {
     const host = this._host;
     if (host.root?.activeElement && !host.focusOnCells) {
       host.lostEdit.begin();
       void host.updateComplete.then(() => host.focusedOutside || host.focusCells());
     }
-    const message = this._dialog?.lost?.(reason) ?? host.l10n.t(host.l10n.strings.collab.dialogClosed, { reason });
+    message ??= this._dialog?.lost?.(reason) ?? host.l10n.t(host.l10n.strings.collab.dialogClosed, { reason });
     this.closeAll();
     this._opener = null;
     host.announce(host.lostEdit.said(message));

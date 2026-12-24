@@ -191,6 +191,12 @@ export function popupStyle(rows: Pane, cols: Pane, row: number, col: number, las
   return styles;
 }
 
+/** Place a note over the cells at the edge of the grid that has more room beside a row: it doesn't cover it. */
+export function notePlace(rows: Pane, row: number, last = row): Record<string, string> {
+  const { start, size } = placeOf(rows, row, last);
+  return rows.view && start > rows.view - start - size ? { top: '4px' } : { bottom: '4px' };
+}
+
 // ─── In CSS ─────────────────────────────────────────
 // Lines of the default size stay `var(…)`, so what is computed here follows
 // the CSS variable exactly, whatever its unit.

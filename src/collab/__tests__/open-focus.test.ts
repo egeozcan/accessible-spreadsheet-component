@@ -287,3 +287,46 @@ describe('what is open keeps the focus when the control that has it goes away', 
     });
   }
 });
+
+describe('the focus in the sheet tabs when others delete that sheet', () => {
+  for (const sheets of [2, 3]) {
+    for (const doing of ['on the tab', 'renaming, nothing typed', 'renaming'] as const) {
+      it(`${doing}, of ${sheets} sheets`, async () => {
+        const w = await pair();
+        const [a, b] = w.clients.map((c) => c.grid);
+        if (sheets === 3) b.addSheet('Third');
+        await w.settle();
+        a.activateSheet('Other');
+        await a.updateComplete;
+        const tabs = a.shadowRoot!.querySelector('y11n-sheet-tabs')!;
+        const tab = [...tabs.shadowRoot!.querySelectorAll<HTMLElement>('[role="tab"]')][1];
+        tab.focus();
+        if (doing !== 'on the tab') {
+          tabs.startRename(Number(tab.dataset.sheetId));
+          await tabs.updateComplete;
+          const field = focused() as HTMLInputElement;
+          expect(field.className).toBe('rename-input');
+          if (doing === 'renaming') {
+            field.value = 'Zed';
+            field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          }
+        }
+        b.removeSheet('Other');
+        await w.settle();
+        await a.updateComplete;
+        await tick();
+        const now = focused()!;
+        // The bar goes with the last but one sheet; a name being typed goes nowhere, like the text of a cell
+        expect(now.getAttribute('role')).toBe(sheets === 3 && doing !== 'renaming' ? 'tab' : 'gridcell');
+        const said = (a as unknown as { _modeAnnouncement: string })._modeAnnouncement;
+        if (doing === 'renaming') {
+          expect(said).toBe('The name Zed was not given: Bo deleted the sheet Other. What you type is ignored until you press an arrow key, Enter, F2 or Escape');
+          now.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, composed: true, cancelable: true }));
+          await a.updateComplete;
+          expect((a as unknown as { _isEditing: boolean })._isEditing).toBe(false);
+        } else expect(said).not.toContain('ignored');
+        expect(a.sheets).toEqual(sheets === 3 ? ['Main', 'Third'] : ['Main']);
+      });
+    }
+  }
+});

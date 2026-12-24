@@ -16,7 +16,9 @@ const FIRST = 'input:not(:disabled), select, [tabindex="0"], button:not(:disable
  *
  * - on the active cell: merged cells are drawn in the place of their first
  *   visible cell, which is another one once a row or column of them is
- *   hidden, shown or filtered. The view stays where it is.
+ *   hidden, shown or filtered. The view stays where it is. There it goes too
+ *   from anything of the grid that is no longer drawn: the sheet tabs with
+ *   the last but one sheet.
  * - in a dialog or popup that stays open: what the control was for is gone, a
  *   rule in the list of them or a comment.
  */
@@ -26,8 +28,6 @@ export class FocusKeeper implements ReactiveController {
 
   constructor(
     private readonly _host: ReactiveControllerHost & HTMLElement,
-    /** What cells are */
-    private readonly _cells: string,
     /** The element of the active cell */
     private readonly _active: () => HTMLElement | null | undefined
   ) {
@@ -36,15 +36,15 @@ export class FocusKeeper implements ReactiveController {
 
   hostUpdate(): void {
     const focused = this._host.shadowRoot?.activeElement;
-    this._held = focused?.matches(this._cells) ? focused : null;
-    this._dialog = this._held ? null : focused && 'focusInitial' in focused ? (focused as DialogElement) : (focused?.closest<HTMLElement>(POPUP) ?? null);
+    this._held = focused ?? null;
+    this._dialog = focused && 'focusInitial' in focused ? (focused as DialogElement) : (focused?.closest<HTMLElement>(POPUP) ?? null);
   }
 
   hostUpdated(): void {
     const held = this._held;
     const dialog = this._dialog;
     this._held = this._dialog = null;
-    if (dialog) void this._keepIn(dialog);
+    if (dialog?.isConnected) return void this._keepIn(dialog);
     if (!held || held.isConnected || !this._host.isConnected) return;
     if (isLost()) this._active()?.focus({ preventScroll: true });
   }

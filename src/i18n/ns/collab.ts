@@ -34,6 +34,8 @@ export interface CollabStrings {
   shownSheetDeleted: Message;
   /** Said assertively: `{reason}` is one of the sentences above */
   editCancelled: Message;
+  /** The same for a new name that was being typed for a sheet */
+  renameCancelled: Message;
   /** What becomes of the keys typed after that; `{message}` is what ended the edit */
   keysIgnored: Message;
   /** Why an edit ended (`editCancelled`): the whole workbook was replaced */
@@ -107,6 +109,7 @@ export const collabEn: CollabStrings = {
   sheetDeleted: '{who} deleted the sheet {sheet}',
   shownSheetDeleted: '{who} deleted the sheet {sheet}. {next} is shown',
   editCancelled: 'Edit of {ref} cancelled: {reason}',
+  renameCancelled: 'The name {name} was not given: {reason}',
   keysIgnored: '{message}. What you type is ignored until you press an arrow key, Enter, F2 or Escape',
   workbookReloaded: 'the workbook was reloaded',
   dialogClosed: 'What was open has closed: {reason}',
@@ -189,6 +192,7 @@ export const collabTr: CollabStrings = {
   sheetDeleted: '{who}, {sheet} sayfasını sildi',
   shownSheetDeleted: '{who}, {sheet} sayfasını sildi. Şimdi {next} sayfası gösteriliyor',
   editCancelled: '{ref} hücresindeki düzenleme iptal edildi: {reason}',
+  renameCancelled: '{name} adı verilmedi: {reason}',
   keysIgnored: '{message}. Bir ok tuşuna, Enter, F2 veya Escape tuşuna basana kadar yazdıklarınız yok sayılır',
   workbookReloaded: 'çalışma kitabı yeniden yüklendi',
   dialogClosed: 'Açık olan pencere kapandı: {reason}',

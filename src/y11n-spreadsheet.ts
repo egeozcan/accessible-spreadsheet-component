@@ -201,6 +201,7 @@ import {
   pageStep,
   pageWithin,
   placeOf,
+  notePlace,
   popupStyle,
   scrollAfterResize,
   scrollToShow,
@@ -534,6 +535,7 @@ function currentTimeText(): string {
  * @fires presence-change - When the sheet shown, the active cell, the selection or whether a cell is edited changes
  *
  * @csspart editor - The inline cell editor input element
+ * @csspart lost-edit-note - The note that what is typed is ignored, after a co-editor's change ended an edit
  * @csspart validation-message - The message shown under the editor when a value is rejected
  */
 @customElement('y11n-spreadsheet')
@@ -760,7 +762,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _selection = new SelectionManager(this, this.rows, this.cols, (row) => this._isRowHidden(row), (col) => this._colAxis.isHidden(col), () => this._merges);
   /** While a cell is edited `updated()` focuses the editor */
-  protected readonly _focusKeeper = new FocusKeeper(this, '.ls-cell', () => (this._isEditing ? null : this._activeCellElement));
+  protected readonly _focusKeeper = new FocusKeeper(this, () => (this._isEditing ? null : this._activeCellElement));
   private _formulaEngine = new FormulaEngine({
     filteredRows: (name) => this._filteredRowsOf(name),
     hiddenRows: (name) => {
@@ -3214,7 +3216,8 @@ export class Y11nSpreadsheet extends LitElement {
   /** What is typed after an edit was lost. */
   private readonly _lostEdit = new LostEdit(
     (message) => this._tc('keysIgnored', { message }),
-    () => this._sayAgain(this._modeAnnouncement)
+    () => this._sayAgain(this._modeAnnouncement),
+    () => this.requestUpdate()
   );
   private _lostOnLoad = '';
 
@@ -4302,7 +4305,10 @@ export class Y11nSpreadsheet extends LitElement {
     if (this._served) {
       // An edit elsewhere stays open; one on this sheet has nowhere to go
       const { typing } = this._served;
-      if (typing?.sheet === state.uid) this._loseEdit(this._cancelled(typing.key, this._happened({ type: 'removeSheet', sheet: state.uid })));
+      const reason = this._happened({ type: 'removeSheet', sheet: state.uid });
+      if (typing?.sheet === state.uid) this._loseEdit(this._cancelled(typing.key, reason));
+      const name = this.shadowRoot?.querySelector<Y11nSheetTabs>('y11n-sheet-tabs')?.loseRename(state.id);
+      if (name) this._dialogs.lose(reason, this._tc('renameCancelled', { name, reason }));
     } else {
       if (this._pasteInProgress) return false;
       this._syncPendingData();
@@ -11639,7 +11645,7 @@ export class Y11nSpreadsheet extends LitElement {
           ${this._valuesCard.render()} ${this._choicePicker.render()}
           ${this._names.render(this._handleNameSave)} ${this._cfManager.render()}
 
-          ${this._dialogs.render()}
+          ${this._dialogs.render()} ${this._lostEdit.render(notePlace(this._rowPane, activeCell.row, this._merges.spanOf(activeCell).end.row))}
 
           <div
             class="ls-grid ${this._rowsSnap ? '' : 'free-scroll'}"

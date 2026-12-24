@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
  * Convergence while the grids are in the middle of something: two or three of
- * them, some in collaborative mode and some that apply everything at once,
+ * them, some in collaborative mode and some that apply everything at once, or
+ * now the one and now the other,
  * with edits open in the editor and the formula bar, pastes and fills applied
  * over several frames, cut cells waiting, dialogs open, reloads, refusals,
  * changes made by code and by listeners, and every kind of object on a sheet.
@@ -89,7 +90,7 @@ type Made = 'text' | 'format' | 'borders' | 'width' | 'height' | 'hide' | 'unhid
 type Object_ = 'chart' | 'unchart' | 'sparklines' | 'merge' | 'unmerge' | 'validate' | 'unvalidate' | 'comment' | 'reply' | 'uncomment' | 'slicer' | 'choose' | 'unslice' | 'scenario' | 'pivot' | 'table' | 'untable' | 'retable' | 'totals';
 type Structure = 'insertRows' | 'deleteRows' | 'insertColumns' | 'deleteColumns' | 'sort' | 'addSheet' | 'renameSheet' | 'removeSheet';
 type Doing = 'open' | 'openBar' | 'more' | 'enter' | 'escape' | 'pick' | 'paste' | 'fill' | 'cut' | 'copy' | 'pasteCells' | 'undo' | 'redo' | 'listen' | 'shout' | 'show' | 'ask' | 'write' | 'answer' | 'dismiss';
-type Saying = 'deliver' | 'process' | 'deny' | 'stale' | 'resync' | 'frame' | 'fetched' | 'reload' | 'older';
+type Saying = 'deliver' | 'process' | 'deny' | 'stale' | 'resync' | 'frame' | 'fetched' | 'reload' | 'older' | 'mode';
 interface Step {
   t: Made | Object_ | Structure | Doing | Saying;
   c: number;
@@ -111,7 +112,7 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   steps(8, 'open', 'open', 'openBar', 'more', 'enter', 'escape', 'pick', 'paste', 'paste', 'fill', 'cut', 'copy', 'pasteCells', 'undo', 'undo', 'undo', 'redo', 'listen', 'shout', 'show'),
   steps(8, 'ask', 'ask', 'write', 'write', 'answer', 'dismiss'),
   steps(12, 'deliver', 'deliver', 'deliver', 'process', 'process', 'frame'),
-  steps(2, 'deny', 'stale', 'resync', 'fetched', 'fetched', 'reload', 'older')
+  steps(2, 'deny', 'stale', 'resync', 'fetched', 'fetched', 'reload', 'older', 'mode')
 );
 
 const setup = fc.record({ clients: fc.integer({ min: 2, max: 3 }), collaborative: fc.tuple(fc.boolean(), fc.boolean(), fc.boolean()) });
@@ -290,6 +291,9 @@ async function act(w: World, s: Step, id: () => string): Promise<void> {
     case 'reload':
       // Of the page's own accord, perhaps with one made a while ago
       return client.session.resync((s.code && older.get(client)) || w.sequencer.snapshot());
+    case 'mode':
+      // What waits is made at once when it is turned off
+      return void (g.collaborative = !g.collaborative);
     case 'shout':
       // A page that writes what is typed in capitals, reloads included
       return g.addEventListener('data-change', () => {

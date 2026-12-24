@@ -67,6 +67,39 @@ test.describe('keys after an edit ended with its cell', () => {
     expect((await stored(page))['2:0']).toBe('Net');
   });
 
+  test('are said to be ignored where it can be seen, beside the active cell and as long as they are', async ({ page }) => {
+    const note = page.locator('#a').locator('.ls-lost-note');
+    const boxes = async () => {
+      const [n, active, grid] = await Promise.all([note.boundingBox(), page.locator('#a').locator('.ls-cell[tabindex="0"]').boundingBox(), page.locator('#a').locator('.ls-grid').boundingBox()]);
+      return { note: n!, active: active!, grid: grid! };
+    };
+    for (const [forcedColors, width] of [['none', 320], ['active', 320], ['none', 900]] as const) {
+      await page.emulateMedia({ forcedColors });
+      await page.setViewportSize({ width, height: 700 });
+      const rows = await page.evaluate(() => (document.getElementById('a') as any).getViewport().endRow as number);
+      for (const row of [6, rows - 1]) {
+        await cell(page, row, 0).click();
+        await page.keyboard.type('Ink');
+        await expect(note).toHaveCount(0);
+        await page.evaluate((r) => (document.getElementById('b') as any).deleteRows(r, 1), row);
+        await settle(page);
+        await page.keyboard.type('more');
+        await expect(note).toContainText('What you type is ignored');
+        const b = await boxes();
+        // In the grid, whole, and not over the active cell
+        expect(b.note.x).toBeGreaterThanOrEqual(b.grid.x);
+        expect(b.note.x + b.note.width).toBeLessThanOrEqual(b.grid.x + b.grid.width);
+        expect(b.note.y).toBeGreaterThanOrEqual(b.grid.y);
+        expect(b.note.y + b.note.height).toBeLessThanOrEqual(b.grid.y + b.grid.height);
+        expect(b.note.y >= b.active.y + b.active.height || b.note.y + b.note.height <= b.active.y).toBe(true);
+        expect(await note.evaluate((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).borderTopStyle)).toBe('solid');
+        expect(await note.getAttribute('aria-hidden')).toBe('true');
+        await page.keyboard.press('ArrowUp');
+        await expect(note).toHaveCount(0);
+      }
+    }
+  });
+
   for (const [name, release, at] of [
     ['an arrow key', (page: Page) => page.keyboard.press('ArrowRight'), '2:1'],
     ['Escape', (page: Page) => page.keyboard.press('Escape'), '2:0'],
