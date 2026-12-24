@@ -77,6 +77,24 @@ test.describe('Strict Content-Security-Policy', () => {
     await expect(page.getByRole('listbox', { name: /D1/ })).toBeVisible();
     await page.keyboard.press('Escape');
 
+    // The input message of a rule, a list of it, the mark of an invalid cell, and the warning
+    await expect(cell(1, 2).locator('.ls-invalid-mark')).toBeAttached();
+    await cell(5, 4).click();
+    const message = page.locator('y11n-spreadsheet').locator('.ls-input-message');
+    await expect(message).toContainText('Pick one');
+    expect(await message.evaluate((el) => (el as HTMLElement).style.left)).toMatch(/px$/);
+    await page.keyboard.press('Alt+ArrowDown');
+    await expect(page.getByRole('listbox', { name: /E6/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.locator('y11n-spreadsheet').evaluate((el) => {
+      const sheet = el as unknown as { getValidations(): { id: string; type: string }[]; updateValidation(id: string, changes: object): boolean };
+      sheet.updateValidation(sheet.getValidations().find((rule) => rule.type === 'list')!.id, { error: { style: 'warning' } });
+    });
+    await page.keyboard.type('Cup');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('alertdialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+
     // The menu of a cell, and the Format cells dialog on each of its tabs
     const sheet = page.locator('y11n-spreadsheet');
     await cell(2, 1).click({ button: 'right' });
@@ -125,6 +143,7 @@ test.describe('Strict Content-Security-Policy', () => {
       ['openGoalSeek', 'y11n-goal-seek-dialog'],
       ['openDataTableDialog', 'y11n-data-table-dialog'],
       ['openScenarioManager', 'y11n-scenario-dialog'],
+      ['openValidationDialog', 'y11n-validation-dialog'],
     ]) {
       await host.evaluate((el, method) => void (el as unknown as Record<string, () => unknown>)[method](), open);
       await expect(host.locator(`${tag} [role="dialog"]`)).toBeVisible();

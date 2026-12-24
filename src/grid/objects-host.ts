@@ -5,16 +5,17 @@
  * `ObjectsHost`; nothing else of the grid is reachable from an extension.
  */
 import type { TemplateResult } from 'lit';
-import type { CellCoord, CellData, SelectionRange, SheetTable } from '../types.js';
+import type { CellCoord, CellData, NumberFormatOptions, SelectionRange, SheetTable } from '../types.js';
 import { MAX_FORMULA_LENGTH } from '../engine/parser.js';
 import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../engine/workbook.js';
 import type { ObjectKind } from '../objects/kind.js';
 import type { FormulaEngine } from '../engine/formula-engine.js';
 import type { Localization } from '../i18n/messages.js';
 import type { ChartCells } from '../charts/source.js';
-import type { Command, SheetView, WorkbookView } from '../objects/command.js';
+import type { Command, SheetObjects, SheetView, WorkbookView } from '../objects/command.js';
 import type { Operation } from '../collab/operation-types.js';
 import type { StructureChange } from '../utils/references.js';
+import type { CellBox } from '../utils/beside.js';
 import type { CommandBatch } from './state-types.js';
 
 export interface RunOptions {
@@ -63,6 +64,17 @@ export interface HostViewport {
   readonly focused: boolean;
   /** Scroll by an amount (down: once it adds up to a row, since rows snap); false when it is at its end already */
   scrollBy(x: number, y: number): boolean;
+}
+
+/** Where a cell of the sheet shown is in the view, headers included. */
+export function cellBox({ headers, frozen, scrollLeft, scrollTop, left, top }: HostViewport, { row, col }: CellCoord): CellBox {
+  const [x, y] = [left(col), top(row)];
+  return {
+    left: headers.width + x - (col < frozen.cols ? 0 : scrollLeft),
+    top: headers.height + y - (row < frozen.rows ? 0 : scrollTop),
+    width: left(col + 1) - x,
+    height: top(row + 1) - y,
+  };
 }
 
 export type DataMenuSection = 'whatIf';
@@ -126,7 +138,7 @@ export interface ObjectsHost {
   /** What formulas give: computed without writing it, and what the results on the sheets are */
   readonly computed: Pick<
     FormulaEngine,
-    'evaluateArray' | 'arrayLayout' | 'blockedSpill' | 'getSheetData' | 'cellValue' | 'evaluateWith' | 'referenceOf' | 'getNames'
+    'evaluateArray' | 'arrayLayout' | 'blockedSpill' | 'getSheetData' | 'cellValue' | 'evaluateWith' | 'readWith' | 'referenceOf' | 'getNames'
   >;
   /** Compute something in the time a calculation may take (`calcBudget`); null when that was not enough */
   within<T>(work: () => T): T | null;
@@ -149,7 +161,7 @@ export interface ObjectsHost {
   /** What would no longer mean the same if a table or name were renamed (a formula with a variable of that name), or undefined */
   renameConflict(from: string, to: string): string | undefined;
   /** Whether objects can't be changed now (read-only, protected sheet), which has been said */
-  refuse(): boolean;
+  refuse(what?: 'cannotChangeObjects' | 'cannotChangeValidation' | 'cannotChangeComments'): boolean;
   /** Insert rows or columns into the sheet shown as the user does; `done` once they are there */
   insertCells(axis: 'row' | 'col', index: number, count: number, done: () => void): boolean;
   /** Add a sheet after the others and show it; `done` once it is there, with its id. `name` gets a number when it is taken */
@@ -182,6 +194,49 @@ export interface CellDecoration {
   graphic?: unknown;
   /** For screen readers, after the value */
   label?: string;
+  /** The value is not one that belongs there (`aria-invalid`) */
+  invalid?: boolean;
+}
+
+/** A value about to be written into a cell of the sheet shown. */
+export interface InputWrite {
+  key: string;
+  rawValue: string;
+}
+
+/** What is wrong with one: refused (`stop`), asked about when it is typed (`warning`), or kept. */
+export interface InputProblem {
+  style: 'stop' | 'warning' | 'information';
+  title?: string;
+  message: string;
+}
+
+/** A value offered in a cell. */
+export interface Choice {
+  /** As the reader sees it */
+  label: string;
+  /** What is stored */
+  rawValue: string;
+  /** For a cell without a number format of its own */
+  numberFormat?: NumberFormatOptions;
+}
+
+export interface Choices {
+  /** The rule they come from: another one closes the picker */
+  rule: object;
+  /** Read when the picker opens */
+  list(): readonly Choice[];
+}
+
+/** Cells pasted from a copy made in this grid. */
+export interface PastedCells {
+  mode: 'all' | 'validation' | 'comments';
+  /** The sheet they were copied from, and its objects at the time */
+  sheet: string;
+  objects: SheetObjects;
+  /** They were cut, and this is the first paste since */
+  moved: boolean;
+  cells: ReadonlyArray<{ from: CellCoord; to: CellCoord }>;
 }
 
 /** What is said with a cell. */
@@ -221,6 +276,12 @@ export interface GridExtension {
   interpret?(formula: string, cell: CellCoord): string;
   /** How a picked range is written into a formula in `from`; null for a plain reference */
   reference?(range: SelectionRange, from: CellCoord | null): string | null;
+  /** What is wrong with values the user is about to enter, by cell. `along` is made together with them */
+  checkInput?(writes: readonly InputWrite[], along: readonly Command[]): ReadonlyMap<string, InputProblem> | null;
+  /** The values to choose from in a cell */
+  choices?(cell: CellCoord): Choices | null;
+  /** What comes along with pasted cells, in the same undo step */
+  pasted?(paste: PastedCells): Command[];
   /** Commands for a cell and what is selected (right click, Shift+F10) */
   menu?(cell: CellCoord, target: MenuTarget): MenuPart | MenuPart[] | null;
   /** What it knows about a cell, for "Describe cell": each a phrase ("merged with B2 to C4", "2 comments") */
@@ -268,6 +329,7 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
         style: Object.assign({}, ...found.map((d) => d.style)),
         graphic: found.map((d) => d.graphic),
         label: join(found.map((d) => d.label), ', '),
+        invalid: found.some((d) => d.invalid),
       };
     },
     announce(cell, previous) {
@@ -283,6 +345,9 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
     dataRegion: (cell) => first('dataRegion', cell),
     interpret: (formula, cell) => all.reduce((text, e) => e.interpret?.(text, cell) ?? text, formula),
     reference: (range, from) => first('reference', range, from),
+    checkInput: (writes, along) => first('checkInput', writes, along),
+    choices: (cell) => first('choices', cell),
+    pasted: (paste) => collect(all.map((e) => e.pasted?.(paste))),
     menu: (cell, target) => all.flatMap((e) => e.menu?.(cell, target) ?? []),
     describe: (cell) => collect(all.map((e) => e.describe?.(cell))),
     insert: () => collect(all.map((e) => e.insert?.())),

@@ -156,6 +156,8 @@ export interface GridStrings {
   nameChanged: Message;
   /** Refusal of a change of tables, pivot tables and charts */
   cannotChangeObjects: Message;
+  cannotChangeValidation: Message;
+  cannotChangeComments: Message;
   /** A dialog takes a moment to load */
   dialogLoading: Message;
   /** A dialog could not be loaded */
@@ -367,6 +369,10 @@ export interface GridStrings {
   pasteBusy: Message;
   editWaitsForPaste: Message;
   noFormatsToPaste: Message;
+  noValidationToPaste: Message;
+  noCommentsToPaste: Message;
+  pastedValidation: Message;
+  pastedComments: Message;
   pastedValues: Message;
   pastedValuesTransposed: Message;
   pastedFormats: Message;
@@ -380,6 +386,8 @@ export interface GridStrings {
   pasteAll: Message;
   pasteValues: Message;
   pasteFormats: Message;
+  pasteValidation: Message;
+  pasteComments: Message;
   transpose: Message;
 
   // ─── Fill ───
@@ -504,6 +512,8 @@ export const gridEn: GridStrings = {
   nameAdded: 'Name added: {name}',
   nameChanged: 'Name changed: {name}',
   cannotChangeObjects: 'Cannot change tables, pivot tables or charts',
+  cannotChangeValidation: 'Cannot change data validation',
+  cannotChangeComments: 'Cannot change comments',
   dialogLoading: 'Loading…',
   dialogFailed: 'This could not be loaded. Try again',
   insertMenu: 'Insert',
@@ -658,6 +668,10 @@ export const gridEn: GridStrings = {
   pasteBusy: 'Paste not applied because another change is in progress',
   editWaitsForPaste: 'Still pasting. The edit stays open until the paste is done',
   noFormatsToPaste: 'The clipboard has no formats to paste',
+  noValidationToPaste: 'The copied cells have no data validation to paste',
+  noCommentsToPaste: 'The copied cells have no comments to paste',
+  pastedValidation: 'Pasted data validation',
+  pastedComments: 'Pasted comments',
   pastedValues: 'Pasted values',
   pastedValuesTransposed: 'Pasted values, transposed',
   pastedFormats: 'Pasted formats',
@@ -670,6 +684,8 @@ export const gridEn: GridStrings = {
   pasteAll: 'All',
   pasteValues: 'Values',
   pasteFormats: 'Formats',
+  pasteValidation: 'Validation',
+  pasteComments: 'Comments',
   transpose: 'Transpose',
 
   fillNeedsSeedsBelow: 'Select the cells to continue and the empty cells below them',
@@ -786,6 +802,8 @@ export const gridTr: GridStrings = {
   nameAdded: 'Ad eklendi: {name}',
   nameChanged: 'Ad değiştirildi: {name}',
   cannotChangeObjects: 'Tablolar, pivot tablolar ve grafikler değiştirilemez',
+  cannotChangeValidation: 'Veri doğrulama değiştirilemez',
+  cannotChangeComments: 'Yorumlar değiştirilemez',
   dialogLoading: 'Yükleniyor…',
   dialogFailed: 'Yüklenemedi. Yeniden deneyin',
   insertMenu: 'Ekle',
@@ -937,6 +955,10 @@ export const gridTr: GridStrings = {
   pasteBusy: 'Başka bir değişiklik sürdüğü için yapıştırma uygulanmadı',
   editWaitsForPaste: 'Yapıştırma sürüyor. Düzenleme, yapıştırma bitene kadar açık kalıyor',
   noFormatsToPaste: 'Panoda yapıştırılacak biçim yok',
+  noValidationToPaste: 'Kopyalanan hücrelerde yapıştırılacak veri doğrulama yok',
+  noCommentsToPaste: 'Kopyalanan hücrelerde yapıştırılacak yorum yok',
+  pastedValidation: 'Veri doğrulama yapıştırıldı',
+  pastedComments: 'Yorumlar yapıştırıldı',
   pastedValues: 'Değerler yapıştırıldı',
   pastedValuesTransposed: 'Değerler satırlar ve sütunlar yer değiştirerek yapıştırıldı',
   pastedFormats: 'Biçimler yapıştırıldı',
@@ -949,6 +971,8 @@ export const gridTr: GridStrings = {
   pasteAll: 'Tümü',
   pasteValues: 'Değerler',
   pasteFormats: 'Biçimler',
+  pasteValidation: 'Doğrulama',
+  pasteComments: 'Yorumlar',
   transpose: 'İşlemi tersine çevir',
 
   fillNeedsSeedsBelow: 'Devam ettirilecek hücreleri ve altlarındaki boş hücreleri seçin',

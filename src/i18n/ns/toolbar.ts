@@ -37,6 +37,7 @@ export interface ToolbarStrings {
   sparklines: Message;
   /** Opens the menu with goal seek, data tables and scenarios */
   whatIf: Message;
+  validation: Message;
   groupView: Message;
 
   undo: Message;
@@ -167,6 +168,7 @@ export const toolbarEn: ToolbarStrings = {
   chart: 'Chart',
   sparklines: 'Sparklines',
   whatIf: 'What-if analysis',
+  validation: 'Data validation',
   groupView: 'View',
 
   undo: 'Undo',
@@ -274,6 +276,7 @@ export const toolbarTr: ToolbarStrings = {
   chart: 'Grafik',
   sparklines: 'Mini grafikler',
   whatIf: 'Durum çözümlemesi',
+  validation: 'Veri doğrulama',
   groupView: 'Görünüm',
 
   undo: 'Geri al',

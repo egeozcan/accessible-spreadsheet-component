@@ -18,6 +18,7 @@ import type { ChartsStrings } from './ns/charts.js';
 import type { WhatIfStrings } from './ns/whatif.js';
 import type { FormatStrings } from './ns/format.js';
 import type { MenuStrings } from './ns/menu.js';
+import type { ValidationStrings } from './ns/validation.js';
 
 export type {
   GridStrings,
@@ -35,6 +36,7 @@ export type {
   WhatIfStrings,
   FormatStrings,
   MenuStrings,
+  ValidationStrings,
 };
 
 export interface SpreadsheetStrings {
@@ -68,6 +70,8 @@ export interface SpreadsheetStrings {
   format: FormatStrings;
   /** The menu of a cell */
   menu: MenuStrings;
+  /** Data validation: what rules say, its dialog, values that break a rule */
+  validation: ValidationStrings;
 }
 
 /** Messages to replace, by part: `{ grid: { editCommitted: 'Saved' } }`. */

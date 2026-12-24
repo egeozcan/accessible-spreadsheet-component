@@ -15,6 +15,7 @@ import { chartsEn } from './ns/charts.js';
 import { whatifEn } from './ns/whatif.js';
 import { formatEn } from './ns/format.js';
 import { menuEn } from './ns/menu.js';
+import { validationEn } from './ns/validation.js';
 
 export const enStrings: SpreadsheetStrings = {
   grid: gridEn,
@@ -32,4 +33,5 @@ export const enStrings: SpreadsheetStrings = {
   whatif: whatifEn,
   format: formatEn,
   menu: menuEn,
+  validation: validationEn,
 };

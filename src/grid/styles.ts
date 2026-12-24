@@ -499,6 +499,53 @@ export const gridStyles = css`
     pointer-events: none;
   }
 
+  /* The input message of a cell and what is wrong with a value that was kept */
+  .ls-input-message {
+    position: absolute;
+    z-index: 11;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    overflow: auto;
+    background: var(--ls-input-message-bg, #fffbe6);
+    color: var(--ls-input-message-color, #333);
+    border: 1px solid var(--ls-input-message-border, #8a6d00);
+    box-shadow: var(--_editor-shadow);
+    font-size: 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    /* The cells under it can be clicked */
+    pointer-events: none;
+  }
+
+  .ls-input-message > div {
+    display: flex;
+    flex-direction: column;
+    padding: 4px 8px;
+  }
+
+  .ls-input-message span {
+    white-space: pre-line;
+  }
+
+  .ls-input-note {
+    background: var(--ls-validation-bg, #fdecea);
+    color: var(--ls-validation-color, #8a1c12);
+    border-left: 3px solid var(--ls-validation-border, #d93025);
+  }
+
+  /* An invalid cell: a cross in the corner, a shape no other mark has */
+  .ls-invalid-mark {
+    position: absolute;
+    left: 1px;
+    bottom: 1px;
+    width: 9px;
+    height: 9px;
+    pointer-events: none;
+    background: var(--ls-validation-border, #d93025);
+    clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%);
+  }
+
   .ls-find {
     position: absolute;
     top: 4px;
@@ -853,6 +900,12 @@ export const gridStyles = css`
   }
 
   @media (forced-colors: active) {
+    /* Backgrounds are taken away there */
+    .ls-invalid-mark {
+      forced-color-adjust: none;
+      background: CanvasText;
+    }
+
     .ls-presence {
       border-style: dashed;
       border-color: CanvasText;

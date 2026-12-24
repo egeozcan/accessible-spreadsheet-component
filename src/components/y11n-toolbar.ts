@@ -78,6 +78,7 @@ export type ToolbarAction =
   | 'reapplyFilter'
   | 'list'
   | 'autoSum'
+  | 'validation'
   | 'whatIf'
   | 'table'
   | 'pivotTable'
@@ -131,6 +132,7 @@ export type ToolbarItem =
   | 'reapplyFilter'
   | 'list'
   | 'autoSum'
+  | 'validation'
   | 'whatIf'
   | 'table'
   | 'pivotTable'
@@ -162,7 +164,7 @@ export const TOOLBAR_GROUPS: Readonly<Record<ToolbarGroup, readonly ToolbarItem[
   number: ['numberFormat', 'decreaseDecimals', 'increaseDecimals'],
   styles: ['conditionalFormat', 'clearFormat'],
   cells: ['insert', 'delete', 'autoFit'],
-  data: ['sortAscending', 'sortDescending', 'filter', 'reapplyFilter', 'list', 'autoSum', 'whatIf'],
+  data: ['sortAscending', 'sortDescending', 'filter', 'reapplyFilter', 'list', 'autoSum', 'validation', 'whatIf'],
   objects: ['table', 'pivotTable', 'chart', 'sparklines'],
   view: ['freeze', 'find', 'names'],
 };
@@ -302,6 +304,7 @@ const ICONS = {
   filter: svg`<path d="M2 3h12L9.5 8.5v4l-3 1.5V8.5z"/>`,
   reapplyFilter: svg`<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2v3.5H10"/>`,
   list: svg`<path d="M6 4h8M6 8h8M6 12h8"/><path d="M2.5 4h.01M2.5 8h.01M2.5 12h.01" stroke-width="2.25"/>`,
+  validation: svg`<rect x="2" y="3.5" width="12" height="9" rx="1"/><path d="M5 8l2 2 4-4"/>`,
   whatIf: svg`<path d="M4.5 8h3L11 3.5M7.5 8H11M7.5 8l3.5 4.5"/><circle cx="3" cy="8" r="1.5"/><circle cx="12.25" cy="3" r="1.25"/><circle cx="12.25" cy="8" r="1.25"/><circle cx="12.25" cy="13" r="1.25"/>`,
   freeze: svg`<path d="M2.75 2.75h10.5v2.5H2.75zM2.75 6.75h2.5v6.5h-2.5z" fill="currentColor" stroke="none" opacity="0.45"/><rect x="2" y="2" width="12" height="12" rx="1"/><path d="M2 6h12M6 2v12"/>`,
   find: svg`<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>`,
@@ -1074,6 +1077,9 @@ export class Y11nToolbar extends LitElement {
       case 'table':
         void grid.openTableDialog();
         break;
+      case 'validation':
+        void grid.openValidationDialog();
+        break;
       case 'whatIf':
         grid.openDataMenu('whatIf');
         break;
@@ -1666,6 +1672,8 @@ export class Y11nToolbar extends LitElement {
           shortcut: 'Alt+=',
           className: 'sum-btn',
         });
+      case 'validation':
+        return this._button(item, 'validation', icon('validation'), () => this._act('validation'), { disabled: d });
       case 'whatIf':
         return this._button(item, 'whatIf', icon('whatIf'), () => this._act('whatIf'), { shortcut: 'Alt+Shift+D', popup: 'menu' });
 
