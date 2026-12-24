@@ -734,6 +734,10 @@ export class FormulaEngine {
   private readonly _maxBytes: number;
   private readonly _maxSteps: number;
   private _steps = 0;
+  /** While results are written into the sheets and the notes about them: what that takes is counted, but ends nothing */
+  private _writing = false;
+  /** Whether a recalculation was given up before its end, so that the next one has to start from nothing */
+  private _givenUp = false;
   /** Told by the built-in functions what they do (`tick()`) */
   private readonly _watch = (steps: number): void => this._count(steps);
   /** Bytes each formula takes, counted when there is a limit, and their sum */
@@ -825,18 +829,38 @@ export class FormulaEngine {
   /**
    * Everything the engine and its built-in functions do goes through here:
    * it ends with the steps there may be, and every so many of them it looks
-   * at the clock. So no loop may go on for long without a word to it.
+   * at the clock. So no loop may go on for long without a word to it. What
+   * is found while something is written (`_write()`) has to wait for the next
+   * call after it: only computing can be given up.
    */
   private _count(steps: number): void {
-    if ((this._steps += steps) > this._maxSteps) throw new EvalLimitError('steps', this._maxSteps);
+    this._steps += steps;
+    this._untilLook -= steps;
+    if (this._writing) return;
+    if (this._steps > this._maxSteps) throw new EvalLimitError('steps', this._maxSteps);
     if (this._deadline === null) return;
     // Once passed, every check fails at once: with 'busy' the cells left are not evaluated at all
     if (this._timedOut) throw new EvalTimeoutError();
-    if ((this._untilLook -= steps) > 0) return;
+    if (this._untilLook > 0) return;
     this._untilLook = STEPS_UNSEEN;
     if (Date.now() > this._ends) {
       this._timedOut = true;
       throw new EvalTimeoutError();
+    }
+  }
+
+  /**
+   * Do something that must not be left half done: writing results and spills
+   * into the sheets, and the notes of what depends on what. Nothing in it
+   * evaluates a formula, and no limit ends it.
+   */
+  private _write<T>(work: () => T): T {
+    const outer = this._writing;
+    this._writing = true;
+    try {
+      return work();
+    } finally {
+      this._writing = outer;
     }
   }
 
@@ -1127,7 +1151,8 @@ export class FormulaEngine {
    */
   replaceSheet(data: GridData, sheet?: string): Set<string> {
     const s = this._sheet(sheet);
-    if (this._precedents.size === 0 && this._results.size === 0) {
+    // Nothing to go on from, or a recalculation that wasn't finished
+    if ((this._precedents.size === 0 && this._results.size === 0) || this._busyCells.size > 0 || this._givenUp) {
       s.data = data;
       s.used = null;
       const changed = this.recalculate();
@@ -1180,12 +1205,12 @@ export class FormulaEngine {
         } else if (cell.rawValue.startsWith('=')) {
           const { row, col } = parseKey(key);
           roots.push(cellId(s, row, col));
-        }
+        } else if (cell.spill || cell.array) this._releaseAnchor(s, key, cell, pass);
       }
       for (const id of this._volatileCells) roots.push(id);
       for (const id of this._movedWholeReaders(pass)) roots.push(id);
       this._runCommit(pass, this._closure(roots));
-      return this._finishCommit(pass, s);
+      return this._write(() => this._finishCommit(pass, s));
     });
   }
 
@@ -1626,6 +1651,7 @@ export class FormulaEngine {
     this._busyCells = new Set();
     this._busySpilling = new Set();
     this._mergesChanged = false;
+    this._givenUp = false;
     this._reset();
     return this._inPass('commit', (pass) => {
       const stale = new Set<number>();
@@ -1641,7 +1667,7 @@ export class FormulaEngine {
             const id = cellId(sheet, row, col);
             // One that was spilling when a recalculation ran out of time lost its spill, not its place
             if (cell.spill || busySpilling.has(id)) stale.add(id);
-          }
+          } else if (cell.spill || cell.array) this._releaseAnchor(sheet, key, cell, pass);
         }
       }
       for (const sheet of this._sheets) {
@@ -1653,7 +1679,7 @@ export class FormulaEngine {
         }
       }
       this._runCommit(pass, stale);
-      return this._finishCommit(pass);
+      return this._write(() => this._finishCommit(pass));
     });
   }
 
@@ -1674,6 +1700,7 @@ export class FormulaEngine {
     // So too after a recalculation ran out of time: what it left unfinished
     // lost its spills and its place among them, which only a full pass restores.
     if (
+      this._givenUp ||
       this._busyCells.size > 0 ||
       (this._precedents.size === 0 && this._results.size === 0 && this._sheets.some((sh) => sh.data.size > 0))
     ) {
@@ -1706,7 +1733,7 @@ export class FormulaEngine {
       // The change may have moved the end of the used part of the workbook
       for (const id of this._movedWholeReaders(pass)) roots.push(id);
       this._runCommit(pass, this._closure(roots));
-      return this._finishCommit(pass, s);
+      return this._write(() => this._finishCommit(pass, s));
     });
   }
 
@@ -1720,7 +1747,7 @@ export class FormulaEngine {
     const changed = new Set(sheets.map((name) => this._sheet(name).id));
     // A previous timeout may have left a formula without its dependencies or its spill.
     // During a load the original deadline still applies to the filter pass.
-    if (this._busyCells.size && !this._timedOut) {
+    if (this._givenUp || (this._busyCells.size && !this._timedOut)) {
       this.recalculate();
       return true;
     }
@@ -1741,7 +1768,7 @@ export class FormulaEngine {
       'commit',
       (pass) => {
         this._runCommit(pass, this._closure(roots));
-        this._finishCommit(pass);
+        this._write(() => this._finishCommit(pass));
       },
       true
     );
@@ -1853,17 +1880,19 @@ export class FormulaEngine {
   }
 
   private _inOwnPass<T>(mode: Pass['mode'], fn: (pass: Pass) => T, committed: boolean): T {
-    // A recalculation under a 'busy' deadline always runs, to mark what it cannot finish
-    if (!(this._onTimeout === 'busy' && mode === 'commit')) this._checkDeadline(true);
     if (this._pass) {
+      this._checkDeadline(true);
       // Reentrant call (e.g. a custom function evaluating something): share the pass
       return fn(this._pass);
     }
-    if (mode !== 'pure') this._version++;
-    const pass = newPass(mode, committed);
-    this._pass = pass;
     try {
-      return fn(pass);
+      // A recalculation under a 'busy' deadline always runs, to mark what it cannot finish
+      if (!(this._onTimeout === 'busy' && mode === 'commit')) this._checkDeadline(true);
+      if (mode !== 'pure') this._version++;
+      return fn((this._pass = newPass(mode, committed)));
+    } catch (e) {
+      if (mode === 'commit') this._givenUp = true;
+      throw e;
     } finally {
       this._pass = null;
     }
@@ -1895,49 +1924,49 @@ export class FormulaEngine {
           this._clearDeps(id);
           this._deleteResult(id);
           this._volatileCells.delete(id);
-          this._materialize(id, sheet, row, col, { raw: '' }, pass);
-          if (cell && (cell.spill || cell.array) && cell.spilledFrom === undefined) {
-            // A value written over the formula in place: it no longer spills or holds an array
-            delete cell.spill;
-            delete cell.array;
-            this._markChanged(pass, sheet, cellKey(row, col));
-          }
+          this._write(() => this._materialize(id, sheet, row, col, { raw: '' }, pass));
+          if (cell && (cell.spill || cell.array) && cell.spilledFrom === undefined) this._releaseAnchor(sheet, cellKey(row, col), cell, pass);
           continue;
         }
         this._deferring(id, () => this._computeCell(id, sheet, row, col, cell.rawValue));
       }
 
-      // Cells that read a cell before a spill started (or stopped) covering it saw the wrong value
-      const again: number[] = [];
-      for (const change of pass.shapeChanges) {
-        this._eachDependent(change.id, (dep) => {
-          const started = pass.started.get(dep);
-          if (started === undefined || started < change.seq) again.push(dep);
-        });
-      }
-      // A spill that left a cell may have made room for one that was blocked there
-      if (this._blocked.size > 0) {
-        for (const [blockedId, size] of this._blocked) {
-          const sid = idSheet(blockedId);
-          const top = idRow(blockedId);
-          const left = idCol(blockedId);
-          for (const change of pass.shapeChanges) {
-            if (!change.released || idSheet(change.id) !== sid) continue;
-            const row = idRow(change.id);
-            const col = idCol(change.id);
-            if (row >= top && row < top + size.rows && col >= left && col < left + size.cols) {
-              again.push(blockedId);
-              break;
-            }
+      stale = this._write(() => this._unsettled(pass, stale));
+    }
+    pass.stale = null;
+  }
+
+  /** The cells to compute again after a round of a recalculation, because of the spills written in it. */
+  private _unsettled(pass: Pass, stale: ReadonlySet<number>): Set<number> {
+    // Cells that read a cell before a spill started (or stopped) covering it saw the wrong value
+    const again: number[] = [];
+    for (const change of pass.shapeChanges) {
+      this._eachDependent(change.id, (dep) => {
+        const started = pass.started.get(dep);
+        if (started === undefined || started < change.seq) again.push(dep);
+      });
+    }
+    // A spill that left a cell may have made room for one that was blocked there
+    if (this._blocked.size > 0) {
+      for (const [blockedId, size] of this._blocked) {
+        const sid = idSheet(blockedId);
+        const top = idRow(blockedId);
+        const left = idCol(blockedId);
+        for (const change of pass.shapeChanges) {
+          if (!change.released || idSheet(change.id) !== sid) continue;
+          const row = idRow(change.id);
+          const col = idCol(change.id);
+          if (row >= top && row < top + size.rows && col >= left && col < left + size.cols) {
+            again.push(blockedId);
+            break;
           }
         }
       }
-      // Spills written in this round may have moved the end of the used part of the workbook
-      for (const id of this._movedWholeReaders(pass)) again.push(id);
-      for (const id of this._uninformedDataTables(stale)) again.push(id);
-      stale = again.length ? this._closure(again) : new Set();
     }
-    pass.stale = null;
+    // Spills written in this round may have moved the end of the used part of the workbook
+    for (const id of this._movedWholeReaders(pass)) again.push(id);
+    for (const id of this._uninformedDataTables(stale)) again.push(id);
+    return again.length ? this._closure(again) : new Set();
   }
 
   /** The whole-column readers whose extent is no longer the one they were computed with. */
@@ -2100,6 +2129,7 @@ export class FormulaEngine {
         result = { raw, error: '#SPILL!' };
       }
       if (volatile || this._usedVolatile) result.volatile = true;
+      if (commit) this._countBytes(id, result);
     } catch (e) {
       if (e instanceof EvalTimeoutError && this._timeoutIsBusy) {
         // Out of time: shown as busy, and tried again by the next recalculation
@@ -2121,8 +2151,8 @@ export class FormulaEngine {
       if (owns) this._evaluating.delete(id);
     }
     if (commit) {
-      if (this._maxBytes < Infinity) this._countBytes(id, result);
-      this._materialize(id, sheet, row, col, result, pass);
+      // Out of the reach of any limit: what is computed is written as a whole
+      this._write(() => this._materialize(id, sheet, row, col, result, pass));
     } else if (result.full) {
       // Nothing is written in this pass, but the result is what the sheet would show
       if (this._spillBlocked(id, sheet, row, col, result.full)) {
@@ -2137,6 +2167,7 @@ export class FormulaEngine {
 
   /** Count what a formula and its result take in place of the last one, before the result is written anywhere. */
   private _countBytes(id: number, result: CellResult): void {
+    if (this._maxBytes === Infinity) return;
     const read = this._precedents.get(id);
     const bytes = FORMULA + result.raw.length + resultBytes(result) + EDGE * (read ? read.cells.size + 4 * read.nodes.size : 0);
     this._bytesTotal += bytes - (this._bytes.get(id) ?? 0);
@@ -2428,6 +2459,13 @@ export class FormulaEngine {
     } else {
       sheet.data.delete(key);
     }
+    this._markChanged(pass, sheet, key);
+  }
+
+  /** A value written over a formula in place no longer spills or holds an array. */
+  private _releaseAnchor(sheet: EngineSheet, key: string, cell: CellData, pass: Pass): void {
+    delete cell.spill;
+    delete cell.array;
     this._markChanged(pass, sheet, key);
   }
 

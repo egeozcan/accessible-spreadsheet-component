@@ -543,6 +543,28 @@ describe('host coordination', () => {
       expect(display(el, '0:1')).toBe('25005000');
     });
 
+    it('finishes an edit whose recalculation runs over it, with a spill that has to go and a range that was read', async () => {
+      const el = await createSpreadsheet();
+      let expire = false;
+      el.registerFunction('TICK', (_ctx, x) => ((expire = Number(x) > 1000), 0));
+      el.loadWorkbook(workbook([{ cells: {
+        '0:0': { rawValue: '1' }, '1:0': { rawValue: '3' }, '0:2': { rawValue: '=SUM(A1:A2)' }, '1:2': { rawValue: '=TICK(A1)+SUM(ABS(SEQUENCE(5000)))' }, '0:4': { rawValue: '=SEQUENCE(A2)+0*A1' }, '6:6': { rawValue: '=A1+1' },
+      } }]));
+      expect(display(el, '2:4')).toBe('3');
+      el.calcBudget = 50;
+      const sent = vi.fn();
+      el.addEventListener('operation', sent);
+      const real = Date.now.bind(Date);
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => (expire ? real() + 1e9 : real()));
+      await enterAt(el, 0, 0, '9000');
+      clock.mockRestore();
+      expect(['0:2', '1:2', '0:4', '6:6'].map((key) => display(el, key))).toEqual(['9003', '#BUSY!', '#BUSY!', '#BUSY!']);
+      expect(sent).toHaveBeenCalledTimes(1);
+      el.calcBudget = null;
+      await enterAt(el, 5, 2, 'x');
+      expect(['0:2', '1:2', '0:4', '2:4', '6:6'].map((key) => display(el, key))).toEqual(['9003', '12502500', '1', '3', '9001']);
+    });
+
     it('what a timeout left does not carry over to the next workbook loaded', async () => {
       const second = workbook([{ cells: { '0:1': { rawValue: '=SEQUENCE(2,2,100)' }, '1:0': { rawValue: '=SEQUENCE(2,2,10)' } } }]);
       const fresh = await createSpreadsheet();
