@@ -55,7 +55,7 @@ What your code may notice:
 - `filter-change` has `sheet` when a slicer filtered a table on another sheet than the one shown.
 - `format-change` can have `borders` and `unlocked`, and its `cellIds` then include the cells beside the selection.
 - An unreadable or longer format code, a border or a font family that isn't one is refused by `parseWorkbook()`.
-- The bundle is larger, gzipped: `index.js` with everything it loads at once 412 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 161 kB (142 kB) and `standalone.js` 458 kB (315 kB); `y11n-spreadsheet/chart` is smaller, 39 kB (50 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
+- The bundle is larger, gzipped: `index.js` with everything it loads at once 413 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 161 kB (142 kB) and `standalone.js` 460 kB (315 kB); `y11n-spreadsheet/chart` is smaller, 39 kB (50 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
 
 
 ## [2.3.0] - 2026-12-23
