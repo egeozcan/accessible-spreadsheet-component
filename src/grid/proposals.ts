@@ -42,14 +42,59 @@ export function waitingIntents(proposal: Proposal | null, queue: readonly Intent
 }
 
 /** How many changes there are to undo and redo after what waits is made. */
-export function stepsAfter(undo: number, redo: number, waiting: readonly Intent[]): { undo: number; redo: number } {
+export function stepsAfter(undone: readonly CommandBatch[], toRedo: readonly CommandBatch[], waiting: readonly Intent[]): { undo: number; redo: number } {
+  let undo = undone.length;
+  // Their numbers: a change can't be redone once another was asked for after it
+  let redo = toRedo.map((b) => b.n!);
   for (const intent of waiting) {
     const step = 'step' in intent ? intent.step : intent.kind === 'command' && intent.run.batch ? intent.run.source : null;
-    if (step === 'undo') [undo, redo] = [undo - 1, redo + 1];
-    else if (step === 'redo') [undo, redo] = [undo + 1, redo - 1];
-    else if (intent.kind !== 'sheet' && intent.kind !== 'names') [undo, redo] = [undo + 1, 0];
+    if (step === 'undo') {
+      undo--;
+      redo.push(0);
+    } else if (step === 'redo') {
+      undo++;
+      redo.pop();
+    } else if (intent.kind !== 'sheet' && intent.kind !== 'names') {
+      undo++;
+      redo = intent.kind === 'command' ? [] : redo.filter((n) => n > intent.n!);
+    }
   }
-  return { undo, redo };
+  return { undo, redo: redo.length };
+}
+
+/** Undo and redo, the next step of each last. */
+export interface History {
+  undo: CommandBatch[];
+  redo: CommandBatch[];
+}
+
+/**
+ * The history with a row or column change or a sort that waited for the
+ * server, now made, in the place it was asked for in: what the user did
+ * meanwhile stays after it, is undone before it, and has moved with it
+ * (`move`; null for what can't).
+ * Where any of that can't be moved, since the change deleted it, the change
+ * is undone first, which brings its cells back.
+ *
+ * @param made - The change, recorded in `undo`
+ */
+export function inTurn({ undo, redo }: History, made: CommandBatch, move: (batch: CommandBatch) => CommandBatch | null): History {
+  const later = (b: CommandBatch) => b !== made && b.n! > made.n!;
+  const before = (b: CommandBatch) => b !== made && !later(b);
+  const [undoNow, redoNow] = [undo, redo].map((batches) =>
+    batches.filter(later).map((b) => {
+      const moved = move(b);
+      return moved && isWhole(b, moved) ? moved : null;
+    })
+  );
+  if ([...undoNow, ...redoNow].includes(null)) return { undo: [...undo.filter((b) => b !== made), made], redo: redo.filter(before) };
+  return { undo: [...undo.filter(before), made, ...(undoNow as CommandBatch[])], redo: [...redo.filter(before), ...(redoNow as CommandBatch[])] };
+}
+
+/** Whether a batch moved over a change of rows, columns or order still has all it had: none of it was deleted. */
+function isWhole(batch: CommandBatch, moved: CommandBatch): boolean {
+  if (batch.structure || batch.sort) return false;
+  return moved.deltas.length >= batch.deltas.length && (moved.widths?.length ?? 0) === (batch.widths?.length ?? 0);
 }
 
 /** What a proposal's operations are made of. */

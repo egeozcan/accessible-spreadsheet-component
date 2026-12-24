@@ -5,10 +5,13 @@
  * another that is refused is not taken, and what a confirmed step changes is
  * what was sent for it.
  */
+import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Workbook } from '../../engine/workbook.js';
 import type { Y11nSpreadsheet } from '../../y11n-spreadsheet.js';
 import { type World, converged, world } from './harness.js';
+
+declare const process: { env: Record<string, string | undefined> };
 
 // Several grids each: slow on a loaded machine, not wrong
 vi.setConfig({ testTimeout: 30_000 });
@@ -295,4 +298,132 @@ describe('a proposal that nobody answers', () => {
     expect(g.rows).toBe(22);
     converged(w, INITIAL);
   });
+});
+
+describe('what is done while a row or column change waits', () => {
+  it('is undone first, and can be redone', async () => {
+    const { w, g } = await start();
+    await select(g, 5, 0);
+    g.insertRowsAtSelection('above');
+    write(g, 1, 3, 'above');
+    write(g, 8, 3, 'below');
+    await w.settle();
+    expect([g.rows, raw(w, 0, '9:3')]).toEqual([21, 'below']);
+    g.undo();
+    expect([g.rows, raw(w, 0, '9:3'), raw(w, 0, '1:3')]).toEqual([21, '', 'above']);
+    g.undo();
+    expect([g.rows, raw(w, 0, '1:3')]).toEqual([21, '']);
+    g.undo();
+    await w.settle();
+    expect([g.rows, g.canUndo]).toEqual([20, false]);
+    for (let i = 0; i < 3; i++) g.redo();
+    await w.settle();
+    expect([g.rows, both(w, '9:3'), both(w, '1:3')]).toEqual([21, ['below', 'below'], ['above', 'above']]);
+    converged(w, INITIAL);
+  });
+
+  it('can be redone after the change is made, when it was undone before', async () => {
+    const { w, g } = await start();
+    await select(g, 5, 0);
+    g.insertRowsAtSelection('above');
+    write(g, 8, 3, 'below');
+    g.undo();
+    expect([g.canUndo, g.canRedo]).toEqual([true, true]);
+    await w.settle();
+    expect([g.canUndo, g.canRedo]).toEqual([true, true]);
+    g.redo();
+    await w.settle();
+    expect(both(w, '9:3')).toEqual(['below', 'below']);
+    converged(w, INITIAL);
+  });
+
+  it('is undone first when the rows are sorted', async () => {
+    const { w, g } = await start();
+    await select(g, 1, 0);
+    (g as unknown as { _selection: { moveTo(row: number, col: number, extend?: boolean): void } })._selection.moveTo(3, 1, true);
+    g.sortSelection('ascending');
+    expect(g.pendingProposal).not.toBeNull();
+    write(g, 1, 1, 'mine');
+    await w.settle();
+    // Pen was in the second row, and is in another now
+    const row = [1, 2, 3].find((r) => raw(w, 0, `${r}:0`) === 'Pen')!;
+    expect([row !== 1, raw(w, 0, `${row}:1`)]).toEqual([true, 'mine']);
+    g.undo();
+    expect([raw(w, 0, `${row}:1`), raw(w, 0, `${row}:0`)]).toEqual(['30', 'Pen']);
+    g.undo();
+    await w.settle();
+    expect([both(w, '1:0'), both(w, '1:1')]).toEqual([['Pen', 'Pen'], ['30', '30']]);
+    converged(w, INITIAL);
+  });
+
+  it('comes back with a row that was deleted under it, and is then undone', async () => {
+    const { w, g } = await start();
+    await select(g, 3, 0);
+    g.deleteSelectedRows();
+    write(g, 3, 1, 'late');
+    write(g, 1, 3, 'other');
+    await w.settle();
+    for (let i = 0; i < 3; i++) {
+      g.undo();
+      await w.settle();
+    }
+    expect([g.canUndo, g.rows, both(w, '3:1'), both(w, '1:3')]).toEqual([false, 20, ['7', '7'], ['', '']]);
+    converged(w, INITIAL);
+  });
+
+  it('goes back and forth as if the server had answered at once', async () => {
+    const step = fc.oneof(
+      { weight: 3, arbitrary: fc.record({ t: fc.constant('write' as const), row: fc.constantFrom(1, 2, 3, 12, 13, 14), text: fc.constantFrom('a', 'b', '=B13', '=SUM(B2:B14)') }) },
+      { weight: 2, arbitrary: fc.record({ t: fc.constantFrom('insert' as const, 'delete' as const), row: fc.integer({ min: 5, max: 10 }) }) },
+      { weight: 1, arbitrary: fc.record({ t: fc.constant('undo' as const) }) },
+      { weight: 1, arbitrary: fc.record({ t: fc.constant('redo' as const) }) },
+      { weight: 2, arbitrary: fc.record({ t: fc.constant('settle' as const) }) }
+    );
+    await fc.assert(
+      fc.asyncProperty(fc.array(step, { minLength: 3, maxLength: 14 }), async (steps) => {
+        document.body.innerHTML = '';
+        const [slow, quick] = [await world(INITIAL, ['Ana']), await world(INITIAL, ['Ana'])];
+        const [g, now] = [slow, quick].map((w) => w.clients[0].grid);
+        const at = (row: number) => (row > 4 ? row + now.rows - 20 : row);
+        const same = (after: string) => expect(g.getWorkbook().sheets[0], after).toEqual(now.getWorkbook().sheets[0]);
+        let undoing = false;
+        for (const s of steps) {
+          if (s.t === 'settle') await slow.settle();
+          else if (s.t === 'write') {
+            // An undo that waits can still be redone after it, as nothing is lost by that
+            if (undoing) continue;
+            // The same cell, where the rows that wait are not there yet: what a formula names is another cell then
+            const text = now.rows === g.rows ? s.text : s.text[0] === '=' ? 'c' : s.text;
+            const row = s.row > 4 ? s.row + g.rows - 20 : s.row;
+            write(g, row, 1, text);
+            write(now, at(s.row), 1, text);
+          } else if (s.t === 'insert' || s.t === 'delete') {
+            // One at a time is asked for of rows that are known
+            if (now.rows !== g.rows) continue;
+            for (const grid of [g, now]) {
+              await select(grid, s.row, 0);
+              if (s.t === 'insert') grid.insertRowsAtSelection('above');
+              else grid.deleteSelectedRows();
+            }
+          } else for (const grid of [g, now]) grid[s.t]();
+          await quick.settle();
+          undoing = g.pendingProposal !== null && (undoing || s.t === 'undo');
+          expect([g.canUndo, g.canRedo], s.t).toEqual([now.canUndo, now.canRedo]);
+        }
+        await slow.settle();
+        same('all steps');
+        for (const step of ['undo', 'redo', 'undo'] as const) {
+          for (let i = 0; i < 20 && (step === 'undo' ? now.canUndo : now.canRedo); i++) {
+            for (const w of [slow, quick]) {
+              w.clients[0].grid[step]();
+              await w.settle();
+            }
+            same(`${step} ${i}`);
+          }
+        }
+        expect(g.canUndo).toBe(false);
+      }),
+      { numRuns: Number(process.env.FC_RUNS ?? 25), seed: Number(process.env.FC_SEED ?? 20261225) }
+    );
+  }, 600_000);
 });

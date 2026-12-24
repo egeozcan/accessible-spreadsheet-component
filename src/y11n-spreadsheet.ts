@@ -264,7 +264,7 @@ import { type DialogsHost, GridDialogs } from './grid/dialogs.js';
 import { cellOps, nameOps } from './grid/ops.js';
 import { sendsFirst } from './grid/sends-first.js';
 import { Progressive } from './grid/progressive.js';
-import { type Intent, type Proposal, intentAction, intentOperations, moveIntent, stepsAfter, waitingIntents } from './grid/proposals.js';
+import { type Intent, type Proposal, inTurn, intentAction, intentOperations, moveIntent, stepsAfter, waitingIntents } from './grid/proposals.js';
 import { InputCheck, choiceInput, lengthProblem, problemText } from './grid/validation.js';
 import { growsTooLong } from './grid/formula-growth.js';
 import { checkCells, checkedRange, checkedWidths, checkEdge, checkFilterValues, checkFormat, checkKey, checkMeta, checkNames, checkRule, checkRuleCount, checkSheet, checkText, checkWrites, isStorableData, isTooLong, objectProblem, sheetSize, tooManyRules } from './grid/storable.js';
@@ -328,7 +328,9 @@ import {
 import { type FormulaRewrite, applyTableOperation, formulaRewrite, insertedHeaders, tableSheet, usesNamesOf } from './tables/operations.js';
 import type { FormulaCell } from './tables/rewrite.js';
 import {
+  type HistoryChange,
   type StaleSummary,
+  changeOf,
   formatStaleMessage,
   restoreOverCells,
   rewriteBatchFormulas,
@@ -2717,7 +2719,7 @@ export class Y11nSpreadsheet extends LitElement {
         const change: StructureChange = { axis, kind, index, count };
         const batch = this._structureBatch(change, state, this._sheetSelection(state));
         batch.sheetId = state.id;
-        this._commitBatch(batch, 'user');
+        this._commitInTurn(batch, state);
         return () => this._afterStructure(change, intent.done, state);
       }
       case 'sort': {
@@ -2738,7 +2740,7 @@ export class Y11nSpreadsheet extends LitElement {
             order: [...order],
           },
         };
-        this._commitBatch(batch, 'user');
+        this._commitInTurn(batch, state);
         return () => this._announceSort(intent.spec, 0);
       }
       case 'history': {
@@ -5909,7 +5911,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** How many changes can be undone and redone, once what waits for the server is made. */
   private get _stepsLeft(): { undo: number; redo: number } {
-    return stepsAfter(this._undoStack.length, this._redoStack.length, waitingIntents(this._proposal, this._intents));
+    return stepsAfter(this._undoStack, this._redoStack, waitingIntents(this._proposal, this._intents));
   }
 
   /**
@@ -7107,9 +7109,11 @@ export class Y11nSpreadsheet extends LitElement {
   private _pushHistory(batch: CommandBatch, generation: number): void {
     batch.sheetId ??= this._activeSheetId;
     if (generation !== this._generationOf(batch.sheetId)) return;
-    batch.n = this._served?.confirms ?? ++this._recorded;
+    const { confirms } = this._served ?? {};
+    batch.n = confirms ?? ++this._recorded;
     this._undoStack.push(batch);
-    this._redoStack = [];
+    // What was undone while rows or columns waited can still be redone after them
+    this._redoStack = confirms !== undefined && (batch.structure || batch.sort) ? this._redoStack.filter((b) => b.n! > confirms) : [];
     if (this._undoStack.length > this._maxHistory) {
       this._undoStack.shift();
     }
@@ -9074,7 +9078,7 @@ export class Y11nSpreadsheet extends LitElement {
 
     // Rows, columns and sorts are sequenced: in collaborative mode, a proposal
     if (last.structure || last.sort) {
-      if (this.collaborative) return this._propose({ kind: 'history', step, batch: last });
+      if (this.collaborative) return this._propose({ kind: 'history', step, batch: last, n: asked });
       this._applyStructuralStep(last, step);
       return true;
     }
@@ -9141,7 +9145,8 @@ export class Y11nSpreadsheet extends LitElement {
   private _applyStructuralStep(batch: CommandBatch, step: 'undo' | 'redo', sent?: Operation[]): void {
     const { batch: fresh } = this._structuralStep(batch, step, !sent);
     const above = this._take(batch);
-    fresh.n = batch.n;
+    // One made again has the place in the history that it was asked for in
+    fresh.n = (step === 'redo' && sent && this._served?.confirms) || batch.n;
     (step === 'undo' ? this._redoStack : this._undoStack).push(step === 'undo' ? batch : fresh);
     if (this._undoStack.length > this._maxHistory) this._undoStack.shift();
     this._mutationCount++;
@@ -9154,8 +9159,8 @@ export class Y11nSpreadsheet extends LitElement {
     if (sent) this._applyOps(sent.slice(1), { source: step, skip: () => {} });
     // What the user did while the undo waited was done to the rows as they were
     if (step === 'undo' && above >= 0 && above < this._undoStack.length) {
-      this._transformHistory(state, fresh.structure ? { change: fresh.structure.change } : { sort: { ...fresh.sort!, range: fresh.sort!.detail.range } }, rules, tables, above);
-    }
+      this._transformHistory(state, changeOf(fresh), rules, tables, above);
+    } else if (step === 'redo' && sent) this._putInTurn(fresh, state, rules, tables);
   }
 
   /**
@@ -9341,69 +9346,56 @@ export class Y11nSpreadsheet extends LitElement {
    * With `from`, over an undo of the user's that waited for the server: only
    * the batches recorded meanwhile, from that one on.
    */
-  private _transformHistory(state: SheetState, over: { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } }, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[] = state.objects.tables, from = -1): void {
+  private _transformHistory(state: SheetState, over: HistoryChange, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[] = state.objects.tables, from = -1): void {
     const sid = state.id;
     let newest = -1;
     this._undoStack.forEach((b, i) => {
       if (b.sheetId === sid && (b.structure || b.sort) && from < 0) newest = i;
     });
-    const rulesAfter = this._sheetRules(state);
-    const { sort } = over as { sort?: Omit<SortOperation, 'type' | 'sheet'> };
-    const by = 'change' in over ? { sheet: state.uid, change: over.change } : ({ type: 'sort', sheet: state.uid, ...sort } as SortOperation);
-    const follow = (commands: OperationsBatch) => followBatch(commands, by, this._sheetNames);
+    const move = this._mover(state, over, rulesBefore, tablesBefore);
     const kept: CommandBatch[] = [];
     this._undoStack.forEach((b, i) => {
       if (i < from) return void kept.push(b);
-      if (b.commands) {
-        if (i <= newest && (b.sheetId === sid || JSON.stringify(b.commands).includes(state.uid))) return;
-        const commands = follow(b.commands);
-        const filter = b.sheetId === sid && b.filter && 'change' in over ? { before: moveLostFilters(b.filter.before, over.change), after: [] } : b.filter;
-        if (commands) kept.push({ ...b, commands, filter });
-        return;
-      }
-      if (b.sheetId === sid) {
-        if (i <= newest) return;
-        const moved = this._transformBatch(b, state, over, rulesBefore, rulesAfter, tablesBefore);
-        if (moved) kept.push(moved);
-        return;
-      }
-      kept.push('change' in over ? this._rewriteBatchFormulas(b, state.name, over.change) : b);
+      if (i <= newest && (b.sheetId === sid || (b.commands && JSON.stringify(b.commands).includes(state.uid)))) return;
+      const moved = move(b);
+      if (moved) kept.push(moved);
     });
     this._undoStack = kept;
     if (from >= 0) return;
-    this._redoStack = this._redoStack
-      .filter((b) => b.sheetId !== sid)
-      .flatMap((b) => {
-        if (b.commands) {
-          const commands = follow(b.commands);
-          return commands ? [{ ...b, commands }] : [];
-        }
-        return ['change' in over ? this._rewriteBatchFormulas(b, state.name, over.change) : b];
-      });
+    this._redoStack = this._redoStack.filter((b) => b.sheetId !== sid).flatMap((b) => move(b) ?? []);
     this._remoteWriters.delete(sid);
     this.requestUpdate();
   }
 
-  /** A cell, width or rule batch of the changed sheet, moved with its cells (null when nothing is left). */
-  private _transformBatch(
-    batch: CommandBatch,
-    state: SheetState,
-    over: { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } },
-    rulesBefore: readonly ConditionalFormatRule[],
-    rulesAfter: readonly ConditionalFormatRule[],
-    tablesBefore: readonly SheetTable[]
-  ): CommandBatch | null {
-    return transformBatchOverRemote(
-      batch,
-      state.name,
-      this._sheetRows(state),
-      this._sheetCols(state),
-      over,
-      rulesBefore,
-      rulesAfter,
-      { before: tablesBefore, after: state.objects.tables },
-      shiftFormula
-    );
+  /** Moves one batch over a change of a sheet's rows, columns or order that was just made; null when nothing is left of it. */
+  private _mover(state: SheetState, over: HistoryChange, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[]): (batch: CommandBatch) => CommandBatch | null {
+    const rulesAfter = this._sheetRules(state);
+    const by = 'change' in over ? { sheet: state.uid, change: over.change } : ({ type: 'sort', sheet: state.uid, ...over.sort } as SortOperation);
+    return (b) => {
+      if (b.commands) {
+        const commands = followBatch(b.commands, by, this._sheetNames);
+        const filter = b.sheetId === state.id && b.filter && 'change' in over ? { before: moveLostFilters(b.filter.before, over.change), after: [] } : b.filter;
+        return commands && { ...b, commands, filter };
+      }
+      if (b.sheetId === state.id) {
+        const tables = { before: tablesBefore, after: state.objects.tables };
+        return transformBatchOverRemote(b, state.name, this._sheetRows(state), this._sheetCols(state), over, rulesBefore, rulesAfter, tables, shiftFormula);
+      }
+      return 'change' in over ? this._rewriteBatchFormulas(b, state.name, over.change) : b;
+    };
+  }
+
+  /** Makes a row or column change or a sort that waited; what was done meanwhile stays after it in the history. */
+  private _commitInTurn(batch: CommandBatch, state: SheetState): void {
+    const rules = this._sheetRules(state);
+    const { tables } = state.objects;
+    this._commitBatch(batch, 'user');
+    this._putInTurn(batch, state, rules, tables);
+  }
+
+  private _putInTurn(made: CommandBatch, state: SheetState, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[]): void {
+    const move = this._mover(state, changeOf(made), rulesBefore, tablesBefore);
+    ({ undo: this._undoStack, redo: this._redoStack } = inTurn({ undo: this._undoStack, redo: this._redoStack }, made, move));
   }
 
   /** A batch of another sheet, its formulas that refer to `sheet` rewritten for a row/column change there. */

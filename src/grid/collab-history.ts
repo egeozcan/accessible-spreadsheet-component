@@ -199,13 +199,21 @@ export function restoreOverCells(
   }
 }
 
+/** A change of rows or columns, or a sort, that the history moves over. */
+export type HistoryChange = { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } };
+
+/** What a batch of such a change does. */
+export function changeOf({ structure, sort }: CommandBatch): HistoryChange {
+  return structure ? { change: structure.change } : { sort: { ...sort!, range: sort!.detail.range } };
+}
+
 /** A cell, width or rule batch of the changed sheet, moved with its cells (null when nothing is left). */
 export function transformBatchOverRemote(
   batch: CommandBatch,
   sheetName: string,
   sheetRows: number,
   sheetCols: number,
-  over: { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } },
+  over: HistoryChange,
   rulesBefore: readonly ConditionalFormatRule[],
   rulesAfter: readonly ConditionalFormatRule[],
   tables: { before: readonly SheetTable[]; after: readonly SheetTable[] },
