@@ -73,9 +73,9 @@ class CellReader {
     const { pace } = this._sheet.book;
     const depth = reader.depth;
     let col = -1;
-    for (let i = 1; ; i++) {
-      // A row has as many cells as it likes: the same one over and over
-      if (i % 1000 === 0 && pace.due) await pace.pause();
+    for (;;) {
+      // A row has as many cells as it likes, the same one over and over, and each a long formula
+      if (pace.due) await pace.pause();
       const event = reader.next();
       if (event === 'close' && reader.depth < depth) return;
       if (event !== 'open') continue;
