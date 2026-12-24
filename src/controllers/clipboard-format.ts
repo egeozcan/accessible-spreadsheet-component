@@ -78,6 +78,35 @@ function declarations(style: string): Map<string, string> {
   return out;
 }
 
+/**
+ * HTML without its style elements, and what is in them. The browser would
+ * read them as style sheets while it parses the HTML, though nothing is shown,
+ * and rules nested thousands deep in one take the page down with them.
+ */
+export function takeStyles(html: string): { rest: string; css: string } {
+  const start = /<style(?=[\s/>])/gi;
+  const end = /<\/style(?=[\s/>])/gi;
+  const css: string[] = [];
+  let rest = '';
+  let last = 0;
+  for (let found = start.exec(html); found; found = start.exec(html)) {
+    // A space, so that what was around it can't become a tag
+    rest += `${html.slice(last, found.index)} `;
+    const open = html.indexOf('>', start.lastIndex);
+    end.lastIndex = open;
+    const close = open < 0 ? null : end.exec(html);
+    if (!close) {
+      // Not closed: the rest is read as if its tags were not there
+      return { rest: rest + html.slice(start.lastIndex).replace(start, ' '), css: css.join('\n') };
+    }
+    css.push(html.slice(open + 1, close.index));
+    last = html.indexOf('>', close.index) + 1;
+    if (last === 0) return { rest, css: css.join('\n') };
+    start.lastIndex = last;
+  }
+  return { rest: rest + html.slice(last), css: css.join('\n') };
+}
+
 /** More rules than Excel has formats for a sheet are not read. */
 const MAX_RULES = 5000;
 
