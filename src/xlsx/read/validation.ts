@@ -5,12 +5,11 @@ import { shiftFormulaReferences } from '../../utils/references.js';
 import { MAX_LIST_VALUE, MAX_LIST_VALUES, MAX_VALIDATION_RANGES, VALIDATIONS, VALIDATION_OPERATORS, VALIDATION_TYPES, hasLimits, takesTwo } from '../../validation/rule.js';
 import { type SheetPart, type SheetReading, collect, parseRanges } from './sheet.js';
 import { firstCell } from '../rules.js';
+import { DAYS_1904, isLikelyDay } from './days.js';
 import { readRuleFormula } from './rules.js';
 import { type XmlAttributes, type XmlNode, boolAttr, child, children, decodeXString } from './xml.js';
 
 const EXTENSION = '{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}';
-/** Days from 1900 to 1904, where files count from */
-const DAYS_1904 = 1462;
 const MAX_TITLE = 255;
 const MAX_MESSAGE = 2000;
 
@@ -49,18 +48,19 @@ function listValues({ formulas, list }: FileRule): string[] | null {
 }
 
 /** What the file says of a rule, but for where it is; null when it can't be. */
-function readRule(rule: FileRule, sheet: SheetReading): { rule: Omit<SheetValidation, 'id' | 'ranges'>; simplified: boolean } | null {
+function readRule(rule: FileRule, sheet: SheetReading, inside: readonly SelectionRange[]): { rule: Omit<SheetValidation, 'id' | 'ranges'>; simplified: boolean } | null {
   const { attrs, formulas } = rule;
   const type = (attrs.type === undefined || attrs.type === 'none' ? 'any' : attrs.type) as SheetValidationType;
   if (!VALIDATION_TYPES.includes(type)) return null;
   const out: Omit<SheetValidation, 'id' | 'ranges'> = { type };
   let simplified = false;
   const formula = (n: 0 | 1): boolean => {
-    const read = readRuleFormula(sheet, formulas[n]);
+    const read = readRuleFormula(sheet, formulas[n], inside[0].start);
     if (!read) return false;
     if (read.unknown) simplified = true;
-    const day = type === 'date' && sheet.book.date1904 && /^=\d+(\.\d+)?$/.test(read.formula);
-    out[n === 0 ? 'formula1' : 'formula2'] = day ? `=${Number(read.formula.slice(1)) + DAYS_1904}` : read.formula;
+    const number = sheet.book.date1904 && /^=\d+(\.\d+)?$/.test(read.formula) ? Number(read.formula.slice(1)) : NaN;
+    const day = type === 'date' ? !Number.isNaN(number) : (type === 'whole' || type === 'decimal') && isLikelyDay(number) && sheet.days.anyIn(inside);
+    out[n === 0 ? 'formula1' : 'formula2'] = day ? `=${number + DAYS_1904}` : read.formula;
     return true;
   };
   if (hasLimits(type)) {
@@ -125,7 +125,7 @@ export const VALIDATION: SheetPart = {
     for (const fileRule of found.get(sheet) ?? []) {
       const { ranges, attrs } = fileRule;
       const inside = ranges.flatMap((range) => sheet.clip(range) ?? []);
-      const read = inside.length > 0 && out.length < most ? readRule(fileRule, sheet) : null;
+      const read = inside.length > 0 && out.length < most ? readRule(fileRule, sheet, inside) : null;
       if (!read) {
         // `none` without a message is no rule
         if (attrs.type !== undefined && attrs.type !== 'none') sheet.add('validations', ranges[0]?.start);

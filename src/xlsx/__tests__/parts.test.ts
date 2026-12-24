@@ -94,6 +94,76 @@ describe('cells', () => {
     const { raw } = await read({ before: '<workbookPr date1904="1"/>', styles: '<cellXfs><xf numFmtId="14"/></cellXfs>', sheets: [row('<c r="A1" s="0"><v>44565</v></c>')] });
     expect(raw('0:0')).toBe('46027');
   });
+
+  describe('of a file that counts days from 1904', () => {
+    const before = '<workbookPr date1904="1"/>';
+    const styles =
+      '<numFmts><numFmt numFmtId="164" formatCode="[h]:mm"/><numFmt numFmtId="165" formatCode="yyyy\\-mm\\-dd;;&quot;-&quot;"/><numFmt numFmtId="166" formatCode="[&gt;1000]d/m/yyyy;0.0"/></numFmts>' +
+      `<cellXfs>${[0, 14, 164, 165, 166, 20, 22, 46, 47].map((id) => `<xf numFmtId="${id}"/>`).join('')}</cellXfs>`;
+
+    it('only days are other numbers here, not durations, times or what a format shows no day for', async () => {
+      const cells: Array<[s: number, v: number, becomes: number]> = [
+        [0, 44565, 44565], [1, 44565, 46027], [1, 0.5, 1462.5], [1, -3, -3], [2, 1.5, 1.5], [3, 44565, 46027], [3, 0, 0], [4, 44565, 46027], [4, 12, 12],
+        [5, 0.25, 0.25], [5, 44565.25, 44565.25], [6, 44565.25, 46027.25], [7, 30.5, 30.5], [8, 0.01, 0.01],
+      ];
+      const { sheet, report } = await read({ before, styles, sheets: [row(...cells.map(([s, v]) => `<c s="${s}"><v>${v}</v></c>`))] });
+      expect(Object.values(sheet.cells).map((c) => Number(c.rawValue))).toEqual(cells.map((c) => c[2]));
+      expect(report).toMatchObject([{ code: 'dates-1904', count: cells.filter(([, v, now]) => v !== now).length }]);
+    });
+
+    it('dates written with the letter d are what they say, and values of formulas count only where they are kept', async () => {
+      const { raw, report, said } = await read({
+        before,
+        styles,
+        sheets: ['<sheetData><row r="1"><c r="A1" s="1" t="d"><v>2026-01-05</v></c><c r="B1" s="1"><f>A1+1</f><v>44566</v></c><c r="C1" s="1"><f>[1]Data!A1</f><v>44567</v></c></row></sheetData>'],
+      });
+      expect([raw('0:0'), raw('0:1'), raw('0:2')]).toEqual(['46027', '=A1+1', '46029']);
+      expect(report.find((r) => r.code === 'dates-1904')?.count).toBe(1);
+      expect(said).toEqual(expect.arrayContaining(['external-links C1']));
+    });
+
+    it('days in rules, scenarios and filters move with those in cells; days in formulas are pointed out', async () => {
+      const rule = (sqref: string, value: string, priority: number) => `<conditionalFormatting sqref="${sqref}"><cfRule type="cellIs" operator="greaterThan" priority="${priority}"><formula>${value}</formula></cfRule></conditionalFormatting>`;
+      const { sheet, said } = await read({
+        before,
+        styles,
+        sheets: [
+          '<sheetData><row r="1"><c r="A1" t="str"><v>Day</v></c></row><row r="2"><c r="A2" s="1"><v>44565</v></c><c r="B2" s="2"><v>1.5</v></c><c r="C2"><f>A2&gt;44500</f><v>1</v></c><c r="D2"><f>IF(A44500=&quot;44500&quot;,1200,1)</f><v>1</v></c></row>' +
+            '<row r="3" hidden="1"><c r="A3" s="1"><v>44566</v></c></row></sheetData>' +
+            '<scenarios><scenario name="Later"><inputCells r="A2" val="44600"/><inputCells r="B2" val="2.5"/><inputCells r="E5" val="44600"/></scenario></scenarios>' +
+            '<autoFilter ref="A1:A3"><filterColumn colId="0"><filters><filter val="1/5/2026"/></filters></filterColumn></autoFilter>' +
+            rule('A1:A9', '44500', 1) + rule('B1:B9', '1.25', 2) + rule('A2', 'A3+44500', 3) +
+            '<conditionalFormatting sqref="A2:A3"><cfRule type="colorScale" priority="4"><colorScale><cfvo type="num" val="44500"/><cfvo type="percent" val="50"/><cfvo type="max"/><color rgb="FFFF0000"/><color rgb="FF00FF00"/><color rgb="FF0000FF"/></colorScale></cfRule></conditionalFormatting>' +
+            '<dataValidations><dataValidation type="date" allowBlank="1" showErrorMessage="1" operator="between" sqref="A2"><formula1>44500</formula1><formula2>A3+2</formula2></dataValidation><dataValidation type="time" allowBlank="1" showErrorMessage="1" operator="lessThan" sqref="B2"><formula1>0.5</formula1></dataValidation><dataValidation type="decimal" allowBlank="1" showErrorMessage="1" operator="greaterThan" sqref="A3"><formula1>44500</formula1></dataValidation></dataValidations>',
+        ],
+      });
+      expect(sheet.conditionalFormats!.map((r) => r.condition)).toMatchObject([{ value: 45962 }, { value: 1.25 }, { value: '=A3+44500' }, { min: { value: 45962 }, mid: { value: 50 } }]);
+      expect(sheet.validations!.map((v) => [v.formula1, v.formula2])).toEqual([['=45962', '=A3+2'], ['=0.5', undefined], ['=45962', undefined]]);
+      expect(sheet.scenarios![0].cells.map((c) => c.value)).toEqual(['46062', '2.5', '44600']);
+      expect([sheet.filter, sheet.hiddenRows]).toEqual([{ range: { start: { row: 0, col: 0 }, end: { row: 2, col: 0 } }, columns: [{ col: 0, values: ['1/5/2026'] }] }, undefined]);
+      expect(said.filter((s) => s.startsWith('date'))).toEqual(expect.arrayContaining(['date-formulas A2 C2']));
+    });
+  });
+
+  it('says which days before March 1900 are shown a day early', async () => {
+    const styles = '<numFmts><numFmt numFmtId="164" formatCode="[h]:mm"/></numFmts><cellXfs><xf/><xf numFmtId="14"/><xf numFmtId="164"/></cellXfs>';
+    const { raw, said } = await read({ styles, sheets: [row('<c s="1"><v>60</v></c>', '<c s="1"><v>61</v></c>', '<c s="2"><v>5</v></c>', '<c><v>5</v></c>', '<c s="1"><v>1</v></c>', '<c s="1"><v>-1</v></c>', '<c s="1"><f>A1</f><v>60</v></c>')] });
+    expect(raw('0:0')).toBe('60');
+    expect(said).toEqual(['dates-1900 A1 E1 G1']);
+    const back = await writeXlsx(book({ cells: { '0:0': { rawValue: '5', format: { numberFormat: { type: 'date' } } }, '0:1': { rawValue: '61', format: { numberFormat: { type: 'date' } } } } }));
+    expect(back.report.map((r) => [r.code, r.cells])).toEqual([['dates-1900', ['A1']]]);
+  });
+
+  it('that share a formula that can not be carried over keep their values, each of them', async () => {
+    const shared = (r: string, si: number, v: number, text = '') => `<c r="${r}"><f t="shared" si="${si}"${text ? ' ref="A1:A3"' : ''}>${text}</f><v>${v}</v></c>`;
+    const { sheet, said } = await read({
+      sheets: [
+        `<sheetData>${[1, 2, 3].map((n) => `<row r="${n}">${shared(`A${n}`, 0, n, n === 1 ? 'SUM(Sheet1:Sheet3!B1)' : '')}${shared(`B${n}`, 1, n, n === 1 ? '[1]Data!A1' : '')}${shared(`C${n}`, 2, n)}${shared(`D${n}`, 3, n, n === 1 ? 'CUBEVALUE(C1)' : '')}</row>`).join('')}</sheetData>`,
+      ],
+    });
+    expect(Object.entries(sheet.cells).map(([key, c]) => `${key} ${c.rawValue}`)).toEqual([1, 2, 3].flatMap((n) => [`${n - 1}:0 ${n}`, `${n - 1}:1 ${n}`, `${n - 1}:2 ${n}`, `${n - 1}:3 =CUBEVALUE(C${n})`]));
+    expect(said.sort()).toEqual(['external-links B1:B3', 'unknown-functions D1:D3', 'unsupported-formulas A1:A3 C1:C3']);
+  });
 });
 
 describe('styles', () => {
@@ -133,7 +203,7 @@ describe('styles', () => {
       { numberFormat: { type: 'date', datePattern: 'M/D/YYYY' } },
       { numberFormat: { type: 'custom', code: expect.stringContaining('_("$"* #,##0.00_)') } },
     ]);
-    expect(said.sort()).toEqual(['alignment B1', 'borders B1', 'font-family B1', 'number-formats D1 F1']);
+    expect(said.sort()).toEqual(['alignment B1', 'borders B1', 'dates-1900 E1:F1', 'font-family B1', 'number-formats D1 F1']);
   });
 
   it('writes them as files have them', async () => {
@@ -151,7 +221,7 @@ describe('styles', () => {
     expect(styles).toContain('<xf numFmtId="2" ');
     // Id 14 would be shown in the date order of whoever opens the file
     expect(styles).toMatch(/formatCode="m\/d\/yyyy"/i);
-    expect(report).toMatchObject([{ code: 'font-family', cells: ['A1:B1'] }]);
+    expect(report).toMatchObject([{ code: 'font-family', cells: ['A1:B1'] }, { code: 'dates-1900', cells: ['C1'] }]);
   });
 
   it('writes each once', async () => {

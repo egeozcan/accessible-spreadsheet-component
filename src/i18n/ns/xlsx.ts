@@ -56,6 +56,10 @@ export interface XlsxReportStrings {
   'data-tables': Message;
   iteration: Message;
   'dates-1904': Message;
+  /** Formulas with numbers that may be days, in a file that counts them from 1904 */
+  'date-formulas': Message;
+  /** Excel takes 1900 for a leap year */
+  'dates-1900': Message;
 
   // ─── Rows, columns and sheets ───
   'row-heights': Message;
@@ -164,6 +168,8 @@ export const xlsxEn: XlsxStrings = {
     'data-tables': { one: '{count} data table became its last values', other: '{count} data tables became their last values' },
     iteration: 'Iterative calculation is not available: formulas that refer to themselves show an error',
     'dates-1904': { one: 'The file counts days from 1904; {count} date was converted', other: 'The file counts days from 1904; {count} dates were converted' },
+    'date-formulas': { one: 'The file counts days from 1904, and {count} formula has a number that may be a date: if it is one, add 1462 to it', other: 'The file counts days from 1904, and {count} formulas have numbers that may be dates: add 1462 to those that are' },
+    'dates-1900': { one: '{count} date before 1 March 1900 is one day earlier here than in Excel, which counts a 29 February 1900', other: '{count} dates before 1 March 1900 are one day earlier here than in Excel, which counts a 29 February 1900' },
     'row-heights': { one: 'The height of {count} row could not be kept as it is', other: 'The heights of {count} rows could not be kept as they are' },
     'hidden-rows': { one: '{count} hidden row is shown', other: '{count} hidden rows are shown' },
     'hidden-columns': { one: '{count} hidden column is shown', other: '{count} hidden columns are shown' },
@@ -254,6 +260,8 @@ export const xlsxTr: XlsxStrings = {
     'data-tables': '{count} veri tablosu son değerlerine dönüştü',
     iteration: 'Yinelemeli hesaplama yok: kendine başvuran formüller hata gösterir',
     'dates-1904': 'Dosya günleri 1904 yılından başlayarak sayıyor; {count} tarih dönüştürüldü',
+    'date-formulas': 'Dosya günleri 1904 yılından başlayarak sayıyor ve {count} formülde tarih olabilecek bir sayı var: tarih olanlara 1462 ekleyin',
+    'dates-1900': "1 Mart 1900'den önceki {count} tarih burada Excel'dekinden bir gün önce, çünkü Excel 29 Şubat 1900 gününü de sayıyor",
     'row-heights': '{count} satırın yüksekliği olduğu gibi korunamadı',
     'hidden-rows': '{count} gizli satır gösteriliyor',
     'hidden-columns': '{count} gizli sütun gösteriliyor',

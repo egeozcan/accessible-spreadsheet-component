@@ -43,6 +43,8 @@ const SEVERITY: Partial<Record<XlsxReportCode, XlsxSeverity>> = {
   'data-tables': 'changed',
   iteration: 'changed',
   'dates-1904': 'info',
+  'date-formulas': 'changed',
+  'dates-1900': 'changed',
   'hidden-rows': 'changed',
   'hidden-columns': 'changed',
   'hidden-formulas': 'changed',

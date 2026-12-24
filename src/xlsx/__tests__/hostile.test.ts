@@ -179,6 +179,23 @@ describe('many small things on a sheet', () => {
     }
   }, 120_000);
 
+  it('do not become much more than they are where cells share them', async () => {
+    const cells = (count: number, cell: (ref: string, i: number) => string) =>
+      `<sheetData>${many(count / 100, (r) => `<row r="${r + 1}">${many(100, (c) => cell(`${String.fromCharCode(65 + Math.floor(c / 26))}${String.fromCharCode(65 + (c % 26))}${r + 1}`, r * 100 + c))}</row>`)}</sheetData>`;
+    const limits = { ratio: 1e9 };
+    const { process } = globalThis as unknown as { process: { memoryUsage(): { heapUsed: number } } };
+    const before = process.memoryUsage().heapUsed;
+    // One text that starts like a formula, in many cells
+    const text = await readXlsx(await smallFile({ sheets: [cells(200_000, (r) => `<c r="${r}" t="s"><v>0</v></c>`)], strings: `<si><t>=${'x"'.repeat(3900)}</t></si>` }), { limits });
+    expect(Object.keys(text.workbook.sheets[0].cells)).toHaveLength(200_000);
+    expect(text.workbook.sheets[0].cells['1999:99'].rawValue.length).toBeGreaterThan(6000);
+    expect(process.memoryUsage().heapUsed - before).toBeLessThan(500e6);
+    // One formula for many cells: short ones are fine, but not when they would take more than any file may
+    const shared = (count: number, formula: string) => smallFile({ sheets: [cells(count, (r, i) => `<c r="${r}"><f t="shared" si="0"${i ? '/>' : ` ref="AA1:DV9999">${formula}</f>`}</c>`)] });
+    expect(await codeOf(await shared(200_000, '$A1+$B$2*2'), { limits })).toBeNull();
+    expect(await codeOf(await shared(200_000, `SUM(${many(1300, () => '$A1,')}1)`), { limits })).toBe('too-large');
+  }, 60_000);
+
   it('take time as their number grows where there are many sheets, names or parts', async () => {
     const list = (items: string) => `<Relationships>${items}</Relationships>`;
     const bookOf = async (count: number, sheet: (i: number) => string, relation: (i: number) => string, more = '') =>
@@ -201,6 +218,20 @@ describe('many small things on a sheet', () => {
         null,
       ],
       ['lists of rules', await smallFile({ sheets: [`<sheetData/>${many(N, (i) => `<dataValidations><dataValidation type="list" sqref="A${i + 1}"><formula1>"a"</formula1></dataValidation></dataValidations>`)}`] }), null],
+      [
+        'conditional formats over many ranges',
+        await smallFile({ sheets: [`<sheetData/><conditionalFormatting sqref="${many(N, (i) => `A${2 * i + 1} `)}">${many(N, (i) => `<cfRule type="expression" priority="${i}"><formula>A1=${i}</formula></cfRule>`)}</conditionalFormatting>`] }),
+        null,
+      ],
+      [
+        'one chart in many places',
+        await smallFile({
+          sheets: ['<sheetData/><drawing r:id="rId1"/>'],
+          related: [['drawing', 'xl/drawings/d.xml', `<wsDr>${many(N, () => '<oneCellAnchor><from><col>1</col><row>1</row></from><ext cx="1" cy="1"/><graphicFrame><graphic><graphicData><chart r:id="c"/></graphicData></graphic></graphicFrame></oneCellAnchor>')}</wsDr>`]],
+          parts: { 'xl/drawings/_rels/d.xml.rels': list('<Relationship Id="c" Type="x/chart" Target="chart.xml"/>'), 'xl/drawings/chart.xml': `<chartSpace><chart><plotArea>${'<x/>'.repeat(50_000)}</plotArea></chart></chartSpace>` },
+        }),
+        null,
+      ],
       ['the author of notes', await smallFile({ sheets: ['<sheetData/>'], related: [['comments', 'xl/c.xml', `<comments><authors><author>${'_x0041_'.repeat(100_000)}</author></authors><commentList>${many(20_000, (i) => `<comment ref="A${i + 1}" authorId="0"><text><t>x</t></text></comment>`)}</commentList></comments>`]] }), null],
     ];
     for (const [name, bytes, code, options] of files) {

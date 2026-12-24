@@ -43,7 +43,7 @@ const TESTS: Readonly<Record<ConditionOperator, (value: number, limit: number) =
 const PLAIN: FormatSection = { kind: 'general', tokens: [{ t: 'general', raw: 'General', at: 0 }], group: false, shift: 0 };
 
 /** The section for a number, or null when none is for it. */
-function sectionFor(value: number, numbers: readonly FormatSection[]): FormatSection | null {
+export function sectionFor(value: number, numbers: readonly FormatSection[]): FormatSection | null {
   const [first, second, third] = numbers;
   if (!first) return PLAIN;
   const meets = (section: FormatSection, otherwise: boolean) =>

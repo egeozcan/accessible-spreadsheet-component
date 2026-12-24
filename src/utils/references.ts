@@ -46,7 +46,7 @@ export interface ReferenceScope {
  * Replace every reference in a formula, leaving everything else (including
  * string literals) exactly as written. `replace` receives the parsed
  * reference and its source text split into the sheet prefix (`"Sheet2!"`,
- * or `""`) and the reference itself, and returns the replacement for the
+ * or `""`) and the reference itself, and where in the formula it starts, and returns the replacement for the
  * whole reference including the prefix, or `null` to keep the original.
  * A formula that doesn't tokenize is returned unchanged.
  *
@@ -54,7 +54,7 @@ export interface ReferenceScope {
  */
 export function mapFormulaReferences(
   formula: string,
-  replace: (ref: RefInfo, text: { sheet: string; ref: string }) => string | null
+  replace: (ref: RefInfo, text: { sheet: string; ref: string }, start: number) => string | null
 ): string {
   if (!formula.startsWith('=')) return formula;
   const body = formula.slice(1);
@@ -72,7 +72,7 @@ export function mapFormulaReferences(
     const replacement = replace(token.ref, {
       sheet: body.slice(token.start, refStart),
       ref: body.slice(refStart, token.end),
-    });
+    }, token.start + 1);
     if (replacement === null) continue;
     out += body.slice(last, token.start) + replacement;
     last = token.end;
@@ -218,7 +218,28 @@ export function formatReference(ref: RefInfo): string {
  * @returns The shifted formula
  */
 export function shiftFormulaReferences(formula: string, rowOffset: number, colOffset: number): string {
-  if (!formula.startsWith('=')) return formula;
+  return mapFormulaReferences(formula, (ref, text) => shiftReference(ref, text.sheet, rowOffset, colOffset));
+}
+
+/** `shiftFormulaReferences()` for many places: the formula is taken apart only once. */
+export function formulaShifter(formula: string): (rowOffset: number, colOffset: number) => string {
+  const refs: Array<{ ref: RefInfo; sheet: string }> = [];
+  /** What is around the references */
+  const texts: string[] = [];
+  let last = 0;
+  mapFormulaReferences(formula, (ref, text, start) => {
+    // The text before a reference starts after `=` for the first one
+    texts.push(formula.slice(last, start));
+    refs.push({ ref, sheet: text.sheet });
+    last = start + text.sheet.length + text.ref.length;
+    return null;
+  });
+  const end = formula.slice(last);
+  return (rowOffset, colOffset) => refs.map(({ ref, sheet }, i) => texts[i] + shiftReference(ref, sheet, rowOffset, colOffset)).join('') + end;
+}
+
+/** A reference moved by an offset, as text. */
+function shiftReference(ref: RefInfo, sheet: string, rowOffset: number, colOffset: number): string {
   const shift = (end: RefEnd): RefEnd => ({
     ...end,
     row: end.row < 0 || end.rowAbs ? end.row : end.row + rowOffset,
@@ -228,12 +249,10 @@ export function shiftFormulaReferences(formula: string, rowOffset: number, colOf
   const valid = (before: RefEnd, after: RefEnd) =>
     (before.row < 0 || (after.row >= 0 && after.row < MAX_ROWS)) &&
     (before.col < 0 || (after.col >= 0 && after.col < MAX_COLS));
-  return mapFormulaReferences(formula, (ref, text) => {
-    const start = shift(ref.start);
-    const end = shift(ref.end);
-    if (!valid(ref.start, start) || !valid(ref.end, end)) return '#REF!';
-    return text.sheet + formatReference({ ...ref, start, end });
-  });
+  const start = shift(ref.start);
+  const end = shift(ref.end);
+  if (!valid(ref.start, start) || !valid(ref.end, end)) return '#REF!';
+  return sheet + formatReference({ ...ref, start, end });
 }
 
 /**

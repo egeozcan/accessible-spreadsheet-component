@@ -6,6 +6,14 @@ export interface SharedText {
   text: string;
   /** Parts of it had formats of their own */
   rich: boolean;
+  /** As a cell stores it, once one does: a million of them can have the same one */
+  literal?: Literal;
+}
+
+export interface Literal {
+  raw: string;
+  /** It was too long */
+  cut: boolean;
 }
 
 /**

@@ -9,7 +9,9 @@ import type { SheetMemo } from '../memo.js';
 import { tooLarge } from '../errors.js';
 import { type PackageReader, type Relation, relationById } from './package.js';
 import type { CellStyle, StyleReader } from './styles.js';
-import type { SharedText } from './strings.js';
+import type { Literal, SharedText } from './strings.js';
+import { DayCells, hasDayNumber } from './days.js';
+import type { ReadFormula } from './formulas.js';
 import type { BookNames } from './names.js';
 import type { XmlAttributes, XmlNode } from './xml.js';
 
@@ -36,6 +38,8 @@ export interface BookReading {
   readonly goneTables: Set<string>;
   /** Cells read so far, in all sheets */
   cells: number;
+  /** Characters of formulas made from those the file has only once */
+  made: number;
 }
 
 /** What deals with some of what a worksheet has. Every feature is one of these (`parts.ts`). */
@@ -56,6 +60,8 @@ export interface SheetPart {
   finish?(sheet: SheetReading): void | Promise<void>;
 }
 
+/** Characters shared formulas may come to, written out: 128 for each of a million cells */
+const MAX_MADE = 1 << 27;
 const DEFAULT_ROWS = 100;
 const DEFAULT_COLS = 26;
 
@@ -69,6 +75,8 @@ export class SheetReading {
   /** Whether to remember the values the file has for formulas: filters go by them */
   keepsValues = false;
   readonly values = new Map<string, string>();
+  /** In a file that counts days from 1904 */
+  readonly days = new DayCells();
   /** The tables here, as cells ask for them */
   tableAt: (row: number, col: number) => string | undefined = () => undefined;
   /** The text of parts related to this one, in the order they were read, for `SheetMemo.hash` */
@@ -156,25 +164,34 @@ export class SheetReading {
   }
 
   /** Text as a cell stores it, cut when it is too long. */
-  literal(text: string, place: ReportPlace): string {
+  literal(text: string | SharedText, place: ReportPlace): string {
+    const { raw, cut } = typeof text === 'string' ? this._literalOf(text) : (text.literal ??= this._literalOf(text.text));
+    if (cut) this.add('long-text', place);
+    return raw;
+  }
+
+  private _literalOf(text: string): Literal {
     const { rawValueLength } = this.book.limits;
     const raw = literalFor(text, 'text');
     const max = raw === text ? rawValueLength : Math.min(rawValueLength, MAX_FORMULA_LENGTH);
-    if (raw.length <= max) return raw;
-    this.add('long-text', place);
+    if (raw.length <= max) return { raw, cut: false };
     let cut = text.slice(0, max);
     for (let over = raw.length - max; literalFor(cut, 'text').length > max; over = literalFor(cut, 'text').length - max) cut = cut.slice(0, Math.max(0, cut.length - Math.max(over, 1)));
-    return literalFor(cut, 'text');
+    return { raw: literalFor(cut, 'text'), cut: true };
   }
 
-  /**
-   * A formula of the file as the grid has it, or null when its value has to
-   * do. What is wrong with it is reported.
-   */
-  formula(text: string, as: 'plain' | 'array' | 'cell', place: ReportPlace = {}): string | null {
-    const { names, unknownFunctions } = this.book;
-    const table = place.row === undefined ? undefined : this.tableAt(place.row, place.col!);
-    const read = names.read(text, { sheet: this.fileName, as, table });
+  /** A formula of the file as the grid has it, or null when its value has to do. */
+  formula(text: string, as: 'plain' | 'array' | 'cell', row: number, col: number): string | null {
+    return this.accept(this.read(text, as, row, col), { row, col });
+  }
+
+  read(text: string, as: 'plain' | 'array' | 'cell', row: number, col: number): ReadFormula {
+    return this.book.names.read(text, { sheet: this.fileName, as, table: this.tableAt(row, col) });
+  }
+
+  /** What was read, for a cell that has it: null when it can't be used. What is wrong with it is reported. */
+  accept(read: ReadFormula, place: ReportPlace): string | null {
+    const { unknownFunctions, date1904 } = this.book;
     if (read.formula === null) {
       this.add(read.reason === 'external' ? 'external-links' : 'unsupported-formulas', place);
       return null;
@@ -187,7 +204,15 @@ export class SheetReading {
       this.add('unsupported-formulas', place);
       return null;
     }
+    if (date1904 && hasDayNumber(read.formula)) this.add('date-formulas', place);
     return read.formula;
+  }
+
+  /** Count a formula made from one of another cell. */
+  spend(formula: string): string {
+    this.book.made += formula.length;
+    if (this.book.made > MAX_MADE) throw tooLarge('shared formulas over too many cells');
+    return formula;
   }
 
   /** The size the grid gets: what it had when it was written, or room for what is there. */

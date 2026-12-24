@@ -7,7 +7,7 @@ import { MAX_INDENT, isFontFamily } from '../../engine/workbook.js';
 import { hasOwn } from '../../utils/json.js';
 import { BORDER_STYLES } from '../../formats/borders.js';
 import { type Issue, FONT_KINDS } from '../styles.js';
-import { type FormatMemo, codeOfId, readCode } from '../number-formats.js';
+import { type FormatMemo, type ShowsDay, codeOfId, daysOf, readCode } from '../number-formats.js';
 import { pointsToPixels } from '../units.js';
 import { blend } from '../colors.js';
 import { type XmlNode, boolAttr, child, children, indexAttr, numberAttr } from './xml.js';
@@ -25,17 +25,17 @@ export interface CellStyle {
   unlocked: boolean;
   /** The formula isn't to be seen while the sheet is protected */
   hidden: boolean;
-  /** Numbers are shown as dates or times */
-  date: boolean;
+  /** Which numbers are shown as days */
+  days: ShowsDay | null;
   issues: Issue[];
 }
 
 const MIN_FONT = 6;
 const MAX_FONT = 96;
 
-function readNumberFormat(code: string, memo?: FormatMemo, known = true): Read & { date: boolean } {
-  const { options, exact, date } = readCode(code, memo);
-  return { format: options ? { numberFormat: options } : {}, issues: exact && known ? [] : [{ code: 'number-formats', name: code }], date };
+function readNumberFormat(code: string, memo?: FormatMemo, known = true): Read & Pick<CellStyle, 'days'> {
+  const { options, exact } = readCode(code, memo);
+  return { format: options ? { numberFormat: options } : {}, issues: exact && known ? [] : [{ code: 'number-formats', name: code }], days: options ? daysOf(options) : null };
 }
 
 /** A font of a file as CSS has it: with its kind after it, for readers who don't have the font. */
@@ -175,7 +175,7 @@ export class StyleReader {
     const fontsRead = fonts.map((f) => readFont(f, normal, this._palette));
     const fills = children(child(sheet, 'fills'), 'fill').map((f) => readFill(f, this._palette));
     const borders = children(child(sheet, 'borders'), 'border').map((b) => readBorder(b, this._palette));
-    const numbers = new Map<number, Read & { date: boolean }>();
+    const numbers = new Map<number, Read & Pick<CellStyle, 'days'>>();
     const numberFormat = (id: number) => {
       let read = numbers.get(id);
       if (!read) {
@@ -199,11 +199,11 @@ export class StyleReader {
         format: isEmpty(format) ? undefined : format,
         unlocked: !boolAttr(protection?.attrs.locked, true),
         hidden: boolAttr(protection?.attrs.hidden),
-        date: number.date,
+        days: number.days,
         issues: parts.flatMap((p) => p.issues),
       };
     });
-    if (this._cells.length === 0) this._cells.push({ unlocked: false, hidden: false, date: false, issues: [] });
+    if (this._cells.length === 0) this._cells.push({ unlocked: false, hidden: false, days: null, issues: [] });
     this._differential = children(child(sheet, 'dxfs'), 'dxf');
   }
 

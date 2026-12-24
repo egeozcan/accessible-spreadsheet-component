@@ -7,6 +7,7 @@ import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
 import { ERRORS } from '../cells.js';
 import type { Issue } from '../styles.js';
+import { daysOf } from '../number-formats.js';
 import { type WriteNames, dataTableOf, writeFormula } from './formulas.js';
 import type { StringWriter } from './strings.js';
 import type { StyleWriter } from './styles.js';
@@ -109,6 +110,8 @@ export async function writeCells(cells: CellsToWrite, target: CellTarget): Promi
       if (numberFormat && !format?.numberFormat) format = { ...format, numberFormat };
     }
     if (!format && !stored?.unlocked) return 0;
+    // Excel has a 29 February 1900, and so its days before it are one less
+    if (typeof cell.value === 'number' && cell.value < 61 && cell.value >= 0 && format?.numberFormat && daysOf(format.numberFormat)?.(cell.value)) add('dates-1900', { row, col });
     const { index, issues } = styles.cell(format, stored?.unlocked);
     reportIssues(issues, (issue) => add(issue.code, { row, col, name: issue.name }));
     return index;

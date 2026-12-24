@@ -116,6 +116,7 @@ class BookReader {
       tableNames: new Set(),
       goneTables: new Set(),
       cells: 0,
+      made: 0,
     };
     await pace.progress(1);
 

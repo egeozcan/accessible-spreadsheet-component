@@ -1,6 +1,9 @@
 /** Reads scenarios: named values for cells of the sheet. */
 import type { ScenarioCell, SheetScenario } from '../../types.js';
 import { MAX_SCENARIO_CELLS, MAX_SCENARIO_COMMENT, MAX_SCENARIO_NAME, SCENARIOS } from '../../whatif/scenarios.js';
+import { hasOwn } from '../../utils/json.js';
+import { daysOf } from '../number-formats.js';
+import { DAYS_1904 } from './days.js';
 import { type SheetPart, type SheetReading, parseCell } from './sheet.js';
 import { boolAttr, children, decodeXString } from './xml.js';
 
@@ -41,6 +44,14 @@ export const SCENARIOS_PART: SheetPart = {
 
   finish(sheet) {
     const out = found.get(sheet) ?? [];
+    if (sheet.book.date1904) {
+      for (const input of out.flatMap((s) => s.cells)) {
+        const key = `${input.cell.row}:${input.cell.col}`;
+        const options = hasOwn(sheet.out.cells, key) ? sheet.out.cells[key].format?.numberFormat : undefined;
+        const value = input.value.trim() === '' ? NaN : Number(input.value);
+        if (options && daysOf(options)?.(value)) input.value = String(value + DAYS_1904);
+      }
+    }
     if (out.length > 0) sheet.out.scenarios = out;
   },
 };

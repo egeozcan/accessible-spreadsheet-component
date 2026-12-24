@@ -2,7 +2,9 @@
 import type { NumberFormatOptions } from '../types.js';
 import { builtinFormatCode } from '../formats/builtin.js';
 import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../engine/workbook.js';
-import { formatCodeOf, isStorableCode, numberFormatKind, optionsForCode } from '../formats/options.js';
+import { parseFormatCode } from '../formats/code.js';
+import { sectionFor } from '../formats/render.js';
+import { formatCodeOf, isStorableCode, optionsForCode } from '../formats/options.js';
 import { hasOwn } from '../utils/json.js';
 
 /** Simple formats that read back as another kind of format, by the code they were written with (`Memo.formats`). */
@@ -22,12 +24,27 @@ export function codeOfId(id: number): { code: string; known: boolean } {
   return { code: [33, 35, 56].includes(id) ? 'h:mm:ss' : 'm/d/yyyy', known: false };
 }
 
+/** Whether a number is shown as a day. */
+export type ShowsDay = (value: number) => boolean;
+
+/**
+ * What a format shows as a day: not a time, nor how long something takes,
+ * and only where the section for a number does so. Null when it never does.
+ */
+export function daysOf(options: NumberFormatOptions): ShowsDay | null {
+  const sections = parseFormatCode(formatCodeOf(options))?.numbers ?? [];
+  const days = new Set(sections.filter((s) => s.tokens.some((t) => t.t === 'date' && !t.elapsed && !['hour', 'minute', 'second'].includes(t.unit))));
+  if (days.size === 0) return null;
+  return (value) => {
+    const section = value >= 0 ? sectionFor(value, sections) : null;
+    return section !== null && days.has(section);
+  };
+}
+
 /** A format code as the grid has it. */
 export interface ReadFormat {
   /** Undefined: shown as it is */
   options?: NumberFormatOptions;
-  /** Whether it shows a date or a time */
-  date: boolean;
   /** False for a code nobody can read */
   exact: boolean;
 }
@@ -46,10 +63,10 @@ function remembered(stored: unknown, code: string): NumberFormatOptions | undefi
 export function readCode(code: string, memo?: FormatMemo): ReadFormat {
   const own = memo && hasOwn(memo, code) ? remembered(memo[code], code) : undefined;
   const options = own ?? optionsForCode(code);
-  if (options === null || (options?.type === 'custom' && !isStorableCode(options.code))) return { date: false, exact: false };
-  if (options === undefined) return { date: false, exact: true };
+  if (options === null || (options?.type === 'custom' && !isStorableCode(options.code))) return { exact: false };
+  if (options === undefined) return { exact: true };
   const plain = own ?? (Object.fromEntries(Object.entries(options).filter(([key, value]) => USUAL[key] !== value)) as unknown as NumberFormatOptions);
-  return { options: plain, date: numberFormatKind(plain) === 'date', exact: true };
+  return { options: plain, exact: true };
 }
 
 /** The code of a format, or null when it is longer than a file can have. */
