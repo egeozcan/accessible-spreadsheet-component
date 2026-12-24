@@ -5,7 +5,7 @@
  * fine, running out of memory can't be caught and takes the program along,
  * and an abort has to be heard at any time.
  *
- * `npm test` runs a tenth of it (see `SCALE`). A wide run:
+ * `npm test` runs a sixteenth of it (see `SCALE`). A wide run:
  * `XLSX_SCALE=1 XLSX_FILES=1000 FC_SEED=1 npx vitest run src/xlsx/__tests__/memory.test.ts`;
  * `XLSX_FILE` takes the recipe of one random file.
  */

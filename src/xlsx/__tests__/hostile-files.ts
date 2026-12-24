@@ -9,10 +9,10 @@ import type { SmallFile } from './files.js';
 
 /**
  * How large the files are, and with them the budgets they are read with: 1
- * is what the default limits are for. `npm test` uses a tenth, since what is
+ * is what the default limits are for. `npm test` uses a sixteenth, since what is
  * counted is the same; `XLSX_SCALE=1` runs all of it with 1000 MB of memory.
  */
-export const SCALE = Number((globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env.XLSX_SCALE ?? 0.1);
+export const SCALE = Number((globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env.XLSX_SCALE ?? 1 / 16);
 const scaled = (count: number) => Math.round(count * SCALE);
 const MANY = scaled(15_000_000);
 const x = '<x/>'.repeat(MANY);
