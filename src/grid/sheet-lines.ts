@@ -146,3 +146,10 @@ export function lineChanges(
   }
   return out;
 }
+
+/** Two sets of custom column widths are the same. */
+export function sameWidths(a: ReadonlyMap<number, number>, b: ReadonlyMap<number, number>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [col, width] of a) if (b.get(col) !== width) return false;
+  return true;
+}

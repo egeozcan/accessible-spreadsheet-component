@@ -583,7 +583,7 @@ export class Y11nSheetTabs extends LitElement {
 
   // ─── Lifecycle ─────────────────────────────────────────
 
-  protected willUpdate(): void {
+  protected willUpdate(changed: PropertyValues<this>): void {
     // Whatever was open for a sheet that is gone, or can't be edited any more, closes; the focus stays in the bar
     const toTabs = () => this._focusedElement() && this._runAfterRender(() => this.focusActiveTab());
     if (this._renamingId !== null && (this.readOnly || !this._sheet(this._renamingId))) {
@@ -599,6 +599,8 @@ export class Y11nSheetTabs extends LitElement {
     const renaming = this._renamingId === null ? undefined : this._sheet(this._renamingId);
     if (renaming && (!this._renameInput() || this._renameInput()!.value === this._renamedFrom)) this._renamedFrom = renaming.name;
     if (this.readOnly) this._menuOpen = false;
+    // The buttons for changing sheets go
+    if (this.readOnly && changed.has('readOnly') && !this._focusedElement()?.closest('[role="tab"]')) toTabs();
     if (this._drag && (this.readOnly || this._renamingId !== null || !this._sheet(this._drag.id))) this._endDrag();
 
     const focused = this._focusedElement();

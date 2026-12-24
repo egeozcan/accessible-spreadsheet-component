@@ -33,7 +33,8 @@ export interface DialogsHost {
   finishEdit(): void;
   /** What is being typed for a cell; null for nothing */
   readonly typed: string | null;
-  focusCells(): void;
+  /** With `kept` the page isn't scrolled */
+  focusCells(kept?: boolean): void;
   announce(text: string): void;
   requestUpdate(): void;
 }
@@ -45,7 +46,7 @@ export interface OpenPart {
   readonly isCurrent: boolean;
   /** Told when rows or columns moved */
   followed?(): void;
-  close(focus: boolean): void;
+  close(focus: boolean | 'held'): void;
 }
 
 type DialogElement = LitElement & Partial<Follows> & { focusInitial(): void };
@@ -86,9 +87,9 @@ export class GridDialogs {
     return this.shown || this._parts.some((part) => part.isOpen);
   }
 
-  /** Cells of the sheet shown, where they are from now on. */
-  hold(range: SelectionRange, options?: PlaceOptions): Place {
-    return this._places.hold(this._host.sheet, range, options);
+  /** Cells of the sheet shown (or of another), where they are from now on. */
+  hold(range: SelectionRange, options?: PlaceOptions, sheet = this._host.sheet): Place {
+    return this._places.hold(sheet, range, options);
   }
 
   /** What had the focus before a popup is opened, so that it gets it back; closes whatever is open. */
@@ -98,12 +99,12 @@ export class GridDialogs {
     this._opener = this._host.focusedOutside;
   }
 
-  /** Close every popup and dialog, one that is being loaded too. A feature's own keeps the focus from getting lost with `'held'` (see `close()`). */
-  closeAll({ names = true, objects = false }: { names?: boolean; objects?: false | 'held' } = {}): void {
+  /** Close every popup and dialog, one that is being loaded too. With `'held'` the focus that is in one isn't lost (see `close()`). */
+  closeAll({ names = true, focus = false }: { names?: boolean; focus?: false | 'held' } = {}): void {
     this._asked = null;
     this._movedMeanwhile = null;
-    for (const part of this._parts) if (names || part !== this._names) part.close(false);
-    this.close(objects);
+    for (const part of this._parts) if (names || part !== this._names) part.close(focus);
+    this.close(focus);
   }
 
   /** Open a feature's dialog or menu in place of any other, once its element is loaded. */
@@ -170,18 +171,24 @@ export class GridDialogs {
     this._dialog = null;
     this._host.requestUpdate();
     closed?.();
-    if (focus === true || (focus === 'held' && held)) this.returnFocus();
+    if (focus === true || (focus === 'held' && held)) this.returnFocus(focus === 'held');
   }
 
-  /** After a dialog closes: focus what opened it, if that was outside the grid (a toolbar button), otherwise the active cell. */
-  returnFocus(): void {
+  /**
+   * After a dialog closes: focus what opened it, if that was outside the grid
+   * (a toolbar button), otherwise the active cell.
+   *
+   * @param kept - Only so that the focus isn't lost, since the user did nothing: not from where it is outside the grid by then, and without scrolling the page
+   */
+  returnFocus(kept = false): void {
     const opener = this._opener;
     this._opener = null;
     this._returningTo = opener;
     void this._host.updateComplete.then(() => {
       this._returningTo = null;
-      if (opener?.isConnected) opener.focus();
-      else this._host.focusCells();
+      if (kept && this._host.focusedOutside) return;
+      if (opener?.isConnected) opener.focus({ preventScroll: kept });
+      else this._host.focusCells(kept);
     });
   }
 
@@ -226,9 +233,10 @@ export class GridDialogs {
    * has moved too.
    *
    * @param reason - The change in words, with who made it
+   * @param n - Its number when it is the user's own (`CommandBatch.n`)
    */
-  move(change: PlaceChange, reason: () => string): void {
-    this._places.follow(change, reason);
+  move(change: PlaceChange, reason: () => string, n?: number): void {
+    this._places.follow(change, reason, n);
   }
 
   /**
@@ -275,7 +283,7 @@ export class GridDialogs {
     const host = this._host;
     if (host.root?.activeElement && !host.focusOnCells) {
       host.lostEdit.begin();
-      void host.updateComplete.then(() => host.focusedOutside || host.focusCells());
+      void host.updateComplete.then(() => host.focusedOutside || host.focusCells(true));
     }
     message ??= this._dialog?.lost?.(reason) ?? host.l10n.t(host.l10n.strings.collab.dialogClosed, { reason });
     this.closeAll();

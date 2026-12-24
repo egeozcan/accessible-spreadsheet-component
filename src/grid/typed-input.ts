@@ -6,6 +6,7 @@
 import { type CellData, type CellFormat, formatNumber } from '../types.js';
 import { editingFormat, numberFormatKind } from '../formats/options.js';
 import type { LocaleDefinition } from '../locale/locale.js';
+import { todaySerial } from '../utils/date-serial.js';
 import { canonicalizeFormula, localizeFormula } from '../utils/formula-locale.js';
 import { parseInput, parseLocalInput } from '../utils/input-parse.js';
 import { lineBreaks, plainBreaks } from '../utils/line-breaks.js';
@@ -162,4 +163,22 @@ function editedNumber(cell: CellData, shownText: () => string, locale: LocaleDef
   const value = Number(cell.rawValue);
   const plain = editingFormat(format, value, locale ?? undefined);
   return plain ? formatNumber(value, plain, locale ?? undefined) : null;
+}
+
+/**
+ * Today's date as `YYYY-MM-DD` (or a locale's typed pattern, tr
+ * `DD.MM.YYYY`), which typed input reads back as a date (Ctrl+;).
+ */
+export function todayText(locale?: LocaleDefinition | null): string {
+  const d = new Date();
+  if (locale) return formatNumber(todaySerial(), { type: 'date', datePattern: locale.date.pattern });
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** The current time as `HH:mm`, which typed input reads back as a time (Ctrl+Shift+;). */
+export function currentTimeText(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }

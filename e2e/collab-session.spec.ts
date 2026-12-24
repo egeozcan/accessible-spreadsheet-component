@@ -97,6 +97,54 @@ test.describe('co-editing through a sequencer', () => {
     await converged(page);
   });
 
+  test('a row deleted while another deletion waits is the one that was seen', async ({ page }) => {
+    for (const row of [1, 3]) {
+      await cell(page, 'a', row, 0).click();
+      await page.keyboard.press('Shift+Space');
+      await page.keyboard.press('Control+-');
+    }
+    // Both wait: Pen and Cap are still there
+    expect([await raw(page, 'a', '1:0'), await raw(page, 'a', '3:0')]).toEqual(['Pen', 'Cap']);
+    await settle(page);
+    for (const grid of ['a', 'b'] as const) {
+      expect([await raw(page, grid, '1:0'), await raw(page, grid, '2:0'), await raw(page, grid, '3:1')]).toEqual(['Ink', '', '=SUM(B2:B2)']);
+    }
+    await converged(page);
+    for (let i = 0; i < 2; i++) await page.keyboard.press('ControlOrMeta+z');
+    await settle(page);
+    expect([await raw(page, 'a', '1:0'), await raw(page, 'a', '2:0'), await raw(page, 'a', '3:0')]).toEqual(['Pen', 'Ink', 'Cap']);
+    await converged(page);
+  });
+
+  test('the same key twice deletes two rows', async ({ page }) => {
+    await cell(page, 'a', 1, 0).click();
+    await page.keyboard.press('Shift+Space');
+    await page.keyboard.press('Control+-');
+    await page.keyboard.press('Control+-');
+    await settle(page);
+    for (const grid of ['a', 'b'] as const) expect([await raw(page, grid, '1:0'), await raw(page, grid, '2:0')]).toEqual(['Cap', '']);
+    await converged(page);
+  });
+
+  test('a sort asked for while a column waits keeps the records together', async ({ page }) => {
+    await cell(page, 'a', 1, 1).click();
+    await page.keyboard.press('Control+Space');
+    await page.keyboard.press('Control+Shift+=');
+    await cell(page, 'a', 2, 1).click();
+    await page.keyboard.press('Alt+Shift+ArrowUp');
+    // What is typed meanwhile in the column that is still empty goes along
+    await cell(page, 'a', 3, 2).click();
+    await page.keyboard.type('red');
+    await page.keyboard.press('Enter');
+    await settle(page);
+    for (const grid of ['a', 'b'] as const) {
+      const rows = [];
+      for (const row of [0, 1, 2, 3]) rows.push([await raw(page, grid, `${row}:0`), await raw(page, grid, `${row}:2`), await raw(page, grid, `${row}:3`)]);
+      expect(rows).toEqual([['Item', 'Qty', ''], ['Cap', '7', 'red'], ['Pen', '12', ''], ['Ink', '30', '']]);
+    }
+    await converged(page);
+  });
+
   test('has no axe violations with a co-editor shown', async ({ page }) => {
     await cell(page, 'b', 1, 1).click();
     await cell(page, 'a', 2, 1).click();

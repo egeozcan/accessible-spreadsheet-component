@@ -35,8 +35,8 @@ export class PasteSpecial extends Popup<Required<PasteSpecialOptions>, PasteSpec
     await this._focus('.ls-paste-special input:checked');
   }
 
-  protected _giveFocusBack(): void {
-    this._host.returnFocus();
+  protected _giveFocusBack(kept: boolean): void {
+    this._host.returnFocus(kept);
   }
 
   private readonly _apply = (): void => {

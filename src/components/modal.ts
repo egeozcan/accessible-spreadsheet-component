@@ -37,6 +37,11 @@ export function bringIntoView(focused: EventTarget | null | undefined): void {
 /** For `focusin`: browsers bring in only the line of a text field the caret is in. */
 export const showWhole = (e: FocusEvent): void => bringIntoView(e.composedPath()[0]);
 
+/** Whether what had the focus (`before` it was drawn again) can't have it any more: it is gone, or disabled. */
+export function lostControl(before: Element | null | undefined): boolean {
+  return !!before && (!before.isConnected || before.matches(':disabled'));
+}
+
 /** Why a dialog's changes were not made, with the id of the field to correct when there is one. A new object for each attempt. */
 export interface FormProblem {
   text: string;
@@ -275,7 +280,16 @@ export abstract class ModalDialog extends LitElement implements Follows {
     (on || first)?.focus();
   }
 
+  /** What has the focus while it is drawn again */
+  private _focused: Element | null | undefined;
+
+  protected update(changed: PropertyValues): void {
+    this._focused = this.shadowRoot?.activeElement;
+    super.update(changed);
+  }
+
   protected updated(changed: PropertyValues): void {
+    if (changed.has('readOnly') && lostControl(this._focused)) this.focusInitial();
     if (!changed.has('problem')) return;
     this._repeated = '';
     const { problem } = this;

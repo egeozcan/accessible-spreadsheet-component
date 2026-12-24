@@ -3,7 +3,7 @@
  * headless workbook and the workbook JSON.
  */
 import { mergeBorders } from '../formats/borders.js';
-import { type CellBorders, type CellData, type CellFormat, keepsEmptyCell, keptCellFlags, parseKey } from '../types.js';
+import { type CellBorders, type CellData, type CellFormat, type SelectionRange, cellKey, keepsEmptyCell, keptCellFlags, parseKey } from '../types.js';
 import { MAX_COLS, MAX_ROWS } from '../engine/parser.js';
 import { jsonClone } from './json.js';
 
@@ -105,4 +105,11 @@ export function sheetSizeFor(
     rows: Math.min(MAX_ROWS, Math.max(extent.rows, pick(given.rows, current.rows))),
     cols: Math.min(MAX_COLS, Math.max(extent.cols, pick(given.cols, current.cols))),
   };
+}
+
+/** The keys of all cells of a range, row by row. */
+export function keysOf({ start, end }: SelectionRange): string[] {
+  const keys: string[] = [];
+  for (let r = start.row; r <= end.row; r++) for (let c = start.col; c <= end.col; c++) keys.push(cellKey(r, c));
+  return keys;
 }

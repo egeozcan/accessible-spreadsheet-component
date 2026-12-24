@@ -19,7 +19,7 @@ import type {
   SheetTable,
   SheetValidation,
 } from '../types.js';
-import type { Operation } from '../collab/operation-types.js';
+import type { Operation, RenameTableColumnOperation } from '../collab/operation-types.js';
 import type { LineRange } from '../utils/line-ranges.js';
 import type { StructureChange } from '../utils/references.js';
 
@@ -91,4 +91,6 @@ export interface Command {
   plan(view: WorkbookView): Operation[] | null;
   /** The command after rows or columns were inserted or deleted, when it holds cells of its own; null when they are gone */
   follow?(sheet: string, change: StructureChange): Command | null;
+  /** The command after a column was renamed, when it names columns */
+  renamed?(op: RenameTableColumnOperation): Command;
 }

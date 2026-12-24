@@ -2,31 +2,81 @@
  * The user's sequenced actions in collaborative mode while they wait for the
  * server: what each means to do, and how it follows what co-editors do first.
  */
-import type { AddSheetOperation, MoveSheetOperation, Operation, RemoveSheetOperation, RenameSheetOperation, SortOperation } from '../collab/operation-types.js';
+import type {
+  AddSheetOperation,
+  MoveSheetOperation,
+  Operation,
+  RemoveSheetOperation,
+  RenameNameOperation,
+  RenameSheetOperation,
+  RenameTableColumnOperation,
+  SortOperation,
+} from '../collab/operation-types.js';
+import { DEFAULT_WORKBOOK_LIMITS } from '../engine/workbook.js';
+import { foldCase } from '../engine/values.js';
 import type { CollabStrings } from '../i18n/strings.js';
-import type { SortDetail } from '../types.js';
-import { type StructureChange, shiftIndex } from '../utils/references.js';
+import type { SelectionRange, SortDetail } from '../types.js';
+import { type StructureChange, adjustFormulaForStructureChange, formatReference, mapFormulaReferences, shiftIndex } from '../utils/references.js';
 import { validateSheetName } from '../utils/sheet-names.js';
+import type { Cells, Chosen } from './chosen.js';
 import { type CommandRun, followRun } from './commands.js';
+import { sortedRange } from './held-places.js';
 import type { CellDelta, CommandBatch, SheetState } from './state-types.js';
 
 /**
  * A sequenced user action in collaborative mode: what it means to do, so it
  * can be proposed again on the workbook as it is when the server refused it.
- * `stale` marks one that can no longer be made; `at` is what was selected;
- * `n` its number among the recorded batches (`CommandBatch.n`).
+ * `stale` marks one that can no longer be made; `cells` are what was selected
+ * or what it names itself; `n` is its number among the recorded batches
+ * (`CommandBatch.n`).
  */
-export type Intent = { stale?: boolean; at?: string; n?: number } & (
-  | { kind: 'structure'; sheet: number; change: StructureChange; done?: () => void }
+export type Intent = { stale?: boolean; cells?: Chosen; n?: number } & (
+  /** `after`: an insertion below or right of its cells */
+  | { kind: 'structure'; sheet: number; change: StructureChange; after?: boolean; done?: () => void }
   | { kind: 'sort'; sheet: number; spec: Omit<SortDetail, 'source'>; targets: number[]; order: number[]; recompute?: boolean }
   /** Undo or redo of a row or column change or a sort, which stays recorded until it is confirmed */
   | { kind: 'history'; step: 'undo' | 'redo'; batch: CommandBatch }
   /** An undo or redo asked for while something waited: what it is for is known when its turn comes */
   | { kind: 'step'; step: 'undo' | 'redo' }
-  | { kind: 'sheet'; op: AddSheetOperation | RemoveSheetOperation | RenameSheetOperation | MoveSheetOperation; done?(): void }
+  /** The same with a row or column change or a sort: the user's checks are made and its data is looked at in its turn */
+  | ({ kind: 'again' } & Later)
+  /** `to`: where a sheet moves in the order there is then; `free`: gives a new one a name that is not taken */
+  | { kind: 'sheet'; op: AddSheetOperation | RemoveSheetOperation | RenameSheetOperation | MoveSheetOperation; to?: SheetTarget; free?(taken: string[]): string; done?(): void }
   | { kind: 'names'; ops: Operation[] }
   | { kind: 'command'; run: CommandRun }
 );
+
+/** An action that is asked for again when its turn comes, with its cells where they are then. */
+export interface Later {
+  action: 'actionStructure' | 'actionSort';
+  /** It deletes its cells, and must not delete what the user hasn't seen among them */
+  deletes?: boolean;
+  run(cells: Cells): boolean;
+}
+
+/** Where a user moves a sheet: by so many places, or to right after another (null: to the front). */
+export type SheetTarget = { by: number } | { after: string | null };
+
+/** What the user meant by moving a sheet to `index` in the order they saw. */
+export function sheetTarget(order: readonly string[], sheet: string, index: number): SheetTarget {
+  const by = index - order.indexOf(sheet);
+  return Math.abs(by) <= 1 ? { by } : { after: order.filter((id) => id !== sheet)[index - 1] ?? null };
+}
+
+function sheetIndex(order: readonly string[], sheet: string, to: SheetTarget): number | null {
+  if ('by' in to) return Math.max(0, Math.min(order.indexOf(sheet) + to.by, order.length - 1));
+  return to.after === null ? 0 : order.includes(to.after) ? order.filter((id) => id !== sheet).indexOf(to.after) + 1 : null;
+}
+
+/**
+ * What is still meant after an action that was not made: no undo or redo,
+ * which was meant for the workbook with it, and nothing for what would have
+ * been selected after it.
+ */
+export function stillMeant(waiting: readonly Intent[], { kind, cells }: Intent): Intent[] {
+  const selects = kind === 'structure' || kind === 'sort' || kind === 'again' || kind === 'step' || kind === 'history';
+  return waiting.filter((i) => i.kind !== 'step' && !(selects && i.kind === 'again' && i.cells === cells));
+}
 
 /** An intent sent to the server: the operations sent, and what was written here since. */
 export interface Proposal {
@@ -132,6 +182,7 @@ export interface ProposalHost {
   /** What undoing or redoing a row or column change or a sort sends */
   step(batch: CommandBatch, step: 'undo' | 'redo'): Operation[];
   plan(run: CommandRun): Operation[] | null;
+  isName(name: string): boolean;
 }
 
 /** The operations an intent sends on the workbook as it is now, or null when it no longer fits. */
@@ -176,19 +227,30 @@ export function intentOperations(intent: Intent, host: ProposalHost): Operation[
     case 'history':
       return sheets.some((s) => s.id === intent.batch.sheetId) ? host.step(intent.batch, intent.step) : null;
     case 'sheet': {
-      const { op } = intent;
+      const { op, to, free } = intent;
       const state = sheets.find((s) => s.uid === op.sheet);
       const wrongName = (name: string) => validateSheetName(name, sheets.filter((s) => s !== state).map((s) => s.name));
-      if (op.type === 'addSheet') return state || wrongName(op.name) ? null : [{ ...op }];
+      if (op.type === 'addSheet') {
+        if (free) Object.assign(op, { name: free(sheets.map((s) => s.name)), index: sheets.length });
+        return state || wrongName(op.name) || sheets.length >= DEFAULT_WORKBOOK_LIMITS.sheets ? null : [{ ...op }];
+      }
       if (!state) return null;
       if (op.type === 'removeSheet') return sheets.length > 1 ? [{ ...op }] : null;
+      if (op.type === 'moveSheet' && to) {
+        const order = sheets.map((s) => s.uid);
+        const index = sheetIndex(order, op.sheet, to);
+        if (index === null || index === order.indexOf(op.sheet)) return null;
+        op.index = index;
+      }
       return op.type === 'renameSheet' && (state.name === op.name || wrongName(op.name)) ? null : [{ ...op }];
     }
     case 'names':
+      if (intent.ops.some((op) => (op.type === 'removeName' || op.type === 'renameName') && !host.isName(op.name))) return null;
       return intent.ops.map((op) => ({ ...op }));
     case 'command':
       return host.plan(intent.run);
     case 'step':
+    case 'again':
       return null;
   }
 }
@@ -200,6 +262,8 @@ export function intentAction(intent: Intent): keyof CollabStrings {
       return 'actionStructure';
     case 'sort':
       return 'actionSort';
+    case 'again':
+      return intent.action;
     case 'history':
     case 'step':
       return intent.step === 'undo' ? 'actionUndo' : 'actionRedo';
@@ -241,11 +305,16 @@ export function transformStructureChange(mine: StructureChange, over: StructureC
 }
 
 /**
- * An action after a co-editor's row/column change or sort on a sheet: a row
- * change moves with its rows, a sort is computed again, or it can no longer
- * be made (`stale`).
+ * An action after a row/column change or a sort on a sheet that was made
+ * before it, a co-editor's or the user's own: it moves with its cells, a sort
+ * is computed again, or it can no longer be made (`stale`).
  */
-export function moveIntent(intent: Intent, state: Pick<SheetState, 'id' | 'uid'>, over: { change: StructureChange } | { sort: SortOperation }, names: Parameters<typeof followRun>[2]): void {
+export function moveIntent(
+  intent: Intent,
+  state: Pick<SheetState, 'id' | 'uid' | 'name'>,
+  over: { change: StructureChange } | { sort: SortOperation },
+  names: Parameters<typeof followRun>[2]
+): void {
   if (intent.kind === 'history') {
     if (intent.batch.sheetId === state.id) intent.stale = true;
     return;
@@ -254,9 +323,28 @@ export function moveIntent(intent: Intent, state: Pick<SheetState, 'id' | 'uid'>
     if (!followRun(intent.run, 'change' in over ? { sheet: state.uid, change: over.change } : over.sort, names)) intent.stale = true;
     return;
   }
+  if (intent.kind === 'names') {
+    intent.ops = intent.ops.map((op) => {
+      if (op.type !== 'setName') return op;
+      const own = (op.sheet !== null && names.sheetName(op.sheet)) || '';
+      const refersTo =
+        'change' in over
+          ? adjustFormulaForStructureChange(op.refersTo, over.change, { formulaSheet: own, changedSheet: state.name })
+          : sortedReferences(op.refersTo, over.sort, own, state.name);
+      if (refersTo.split('#REF!').length > op.refersTo.split('#REF!').length) intent.stale = true;
+      return { ...op, refersTo };
+    });
+    return;
+  }
   if ((intent.kind !== 'structure' && intent.kind !== 'sort') || intent.sheet !== state.id) return;
   if (!('change' in over)) {
     if (intent.kind === 'sort') intent.recompute = true;
+    else if (intent.change.axis === 'row' && intent.cells) {
+      // Its rows are where the sort took them, if that is side by side
+      const { start, end } = intent.cells.range;
+      if (intent.cells.gone) intent.stale = true;
+      else intent.change = { ...intent.change, index: intent.after ? end.row + 1 : start.row };
+    }
     return;
   }
   if (intent.kind === 'structure') {
@@ -290,4 +378,35 @@ export function moveIntent(intent: Intent, state: Pick<SheetState, 'id' | 'uid'>
       });
   if (intent.spec.keys.length === 0) intent.stale = true;
   intent.recompute = true;
+}
+
+/** References to cells of a sheet that is sorted, where the sort takes them; `#REF!` where they are not side by side any more. */
+function sortedReferences(formula: string, sort: SortOperation, own: string, sorted: string): string {
+  return mapFormulaReferences(formula, (ref, text) => {
+    if (foldCase(ref.sheet ?? own) !== foldCase(sorted) || ref.start.row < 0 || ref.start.col < 0) return null;
+    const rows = [ref.start.row, ref.end.row].sort((a, b) => a - b);
+    const cols = [ref.start.col, ref.end.col].sort((a, b) => a - b);
+    const range: SelectionRange = { start: { row: rows[0], col: cols[0] }, end: { row: rows[1], col: cols[1] } };
+    const now = sortedRange(range, sort);
+    if (now === null) return '#REF!';
+    if (now.start.row === range.start.row) return null;
+    const by = now.start.row - range.start.row;
+    const moved = (end: typeof ref.start) => ({ ...end, row: end.row + by });
+    return text.sheet + formatReference({ ...ref, start: moved(ref.start), end: moved(ref.end) });
+  });
+}
+
+/** Names that wait, after another was renamed: an action on the one that the user saw is for the one it is now. */
+export function followRename(waiting: readonly Intent[], { name, newName }: RenameNameOperation): void {
+  for (const intent of waiting) {
+    if (intent.kind !== 'names') continue;
+    intent.ops = intent.ops.map((op) =>
+      (op.type === 'setName' || op.type === 'removeName' || op.type === 'renameName') && foldCase(op.name) === foldCase(name) ? { ...op, name: newName } : op
+    );
+  }
+}
+
+/** The same for commands on the column of a table. */
+export function followColumn(waiting: readonly Intent[], op: RenameTableColumnOperation): void {
+  for (const intent of waiting) if (intent.kind === 'command' && !intent.run.batch) intent.run.command = intent.run.command.renamed?.(op) ?? intent.run.command;
 }

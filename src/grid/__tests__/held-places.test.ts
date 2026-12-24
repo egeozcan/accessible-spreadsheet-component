@@ -42,6 +42,36 @@ describe('held places', () => {
     expect([content.cell.row, place.cell.row, outside.cell.row]).toEqual([2, 1, 1]);
   });
 
+  it('are gone when a sort takes their rows apart, and go along when it does not', () => {
+    const places = new HeldPlaces();
+    const range = { start: { row: 0, col: 0 }, end: { row: 3, col: 1 } };
+    const of = (from: number, to: number, col = 0) => ({ start: { row: from, col }, end: { row: to, col } });
+    const [pair, apart, all, beside, below] = [of(2, 3), of(0, 1), of(0, 3), of(0, 1, 4), of(3, 5)].map((r) => places.hold('s1', r, { sorted: true, returns: true }));
+    const sort = { type: 'sort', sheet: 's1', range, keys: [{ col: 0, direction: 'ascending' }], hasHeader: false, targets: [0, 1, 2, 3], order: [0, 3, 2, 1] } as PlaceChange;
+    places.follow(sort, () => 'sorted', 1);
+    expect([pair.range, all.range, beside.range]).toEqual([of(1, 2), of(0, 3), of(0, 1, 4)]);
+    expect([apart.gone, below.gone]).toEqual(['sorted', 'sorted']);
+    // Undone: 0 3 2 1 is its own opposite
+    places.follow(sort, () => 'sorted', 1);
+    expect([pair, apart, below].map((p) => [p.gone, p.range])).toEqual([['', of(2, 3)], ['', of(0, 1)], ['', of(3, 5)]]);
+  });
+
+  it('come back with their cells when what deleted them is undone', () => {
+    const places = new HeldPlaces();
+    const of = (from: number, to: number, col = 0) => ({ start: { row: from, col }, end: { row: to, col } });
+    const held = [of(4, 4), of(3, 5), of(4, 7), of(1, 5), of(8, 9)].map((r) => places.hold('s1', r, { returns: true }));
+    const other = places.hold('s1', of(4, 4));
+    places.follow(rows(3, 3, 'delete'), why, 7);
+    expect(held.map((p) => p.gone !== '')).toEqual([true, true, false, false, false]);
+    expect(held.slice(2).map((p) => p.range)).toEqual([of(3, 4), of(1, 2), of(5, 6)]);
+    // Someone else's rows and columns meanwhile: what was deleted comes back two rows further down, a column to the right
+    places.follow(rows(0, 2), why);
+    places.follow({ type: 'structure', sheet: 's1', kind: 'insert', axis: 'col', index: 0, count: 1 }, why);
+    places.follow(rows(5, 3), why, 7);
+    expect(held.map((p) => [p.gone, p.range])).toEqual([of(6, 6, 1), of(5, 7, 1), of(6, 9, 1), of(3, 7, 1), of(10, 11, 1)].map((r) => ['', r]));
+    expect(other.gone).toBe('Bo deleted it');
+  });
+
   it('stay in a reloaded workbook where it still has such cells', () => {
     const places = new HeldPlaces();
     const [there, outside, missing] = [places.hold('s1', cell(1, 1)), places.hold('s1', cell(50, 1)), places.hold('s3', cell(0, 0))];

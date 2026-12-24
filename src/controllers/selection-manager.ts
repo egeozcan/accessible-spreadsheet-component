@@ -31,6 +31,9 @@ export class SelectionManager implements ReactiveController {
    */
   private _active: CellCoord | null = null;
 
+  /** How often something was selected: tells whether it was chosen anew, the same cells included */
+  times = 0;
+
   /** Whether a drag selection is in progress */
   private _isDragging = false;
 
@@ -138,6 +141,7 @@ export class SelectionManager implements ReactiveController {
    * @param extend - If true (Shift+click), keeps the anchor and moves the head
    */
   startSelection(row: number, col: number, extend = false): void {
+    this.times++;
     this._active = null;
     if (extend) {
       // Shift+click: keep anchor, move head
@@ -159,6 +163,7 @@ export class SelectionManager implements ReactiveController {
    */
   extendSelection(row: number, col: number): void {
     if (!this._isDragging) return;
+    this.times++;
     this.head = this.clamp({ row, col });
     this.host.requestUpdate();
   }
@@ -182,6 +187,7 @@ export class SelectionManager implements ReactiveController {
    * @param extend - If true, keeps the anchor and extends the selection (Shift+arrow)
    */
   move(dRow: number, dCol: number, extend = false): void {
+    this.times++;
     // Extending grows the range from its head; plain moves start from the
     // active cell, which can differ from the head after a row/column select.
     const newHead = this.stepFrom(extend ? this.head : this.point, dRow, dCol, extend);
@@ -202,6 +208,7 @@ export class SelectionManager implements ReactiveController {
    * @param extend - If true, keeps the anchor and extends the selection
    */
   moveTo(row: number, col: number, extend = false): void {
+    this.times++;
     const clamped = this.clamp({ row, col });
     this.head = clamped;
     if (!extend) {
@@ -219,6 +226,7 @@ export class SelectionManager implements ReactiveController {
    * @param active - Active-cell override; omit or pass `null` for the head
    */
   setSelection(anchor: CellCoord, head: CellCoord, active?: CellCoord | null): void {
+    this.times++;
     this.anchor = this.clamp(anchor);
     this.head = this.clamp(head);
     this._active = active ? this.clamp(active) : null;
@@ -228,6 +236,7 @@ export class SelectionManager implements ReactiveController {
 
   /** Select all cells */
   selectAll(): void {
+    this.times++;
     this._active = null;
     this.anchor = { row: 0, col: 0 };
     this.head = { row: this._maxRows - 1, col: this._maxCols - 1 };
@@ -243,6 +252,7 @@ export class SelectionManager implements ReactiveController {
    * @param active - Cell to keep active; defaults to the current active row in `toCol`
    */
   selectColumns(fromCol: number, toCol: number, active?: CellCoord): void {
+    this.times++;
     const nextActive = active ?? { row: this.activeCell.row, col: toCol };
     this.anchor = this.clamp({ row: 0, col: fromCol });
     this.head = this.clamp({ row: this._maxRows - 1, col: toCol });
@@ -260,6 +270,7 @@ export class SelectionManager implements ReactiveController {
    * @param active - Cell to keep active; defaults to the current active column in `toRow`
    */
   selectRows(fromRow: number, toRow: number, active?: CellCoord): void {
+    this.times++;
     const nextActive = active ?? { row: toRow, col: this.activeCell.col };
     this.anchor = this.clamp({ row: fromRow, col: 0 });
     this.head = this.clamp({ row: toRow, col: this._maxCols - 1 });
@@ -270,6 +281,7 @@ export class SelectionManager implements ReactiveController {
 
   /** Clear selection (collapse to active cell) */
   clearSelection(): void {
+    this.times++;
     const active = this.activeCell;
     this._active = null;
     this.anchor = { ...active };

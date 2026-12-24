@@ -63,10 +63,16 @@ export interface CollabStrings {
   proposalDiscarded: Message;
   /** A proposal the server refused for the user's rights */
   proposalDenied: Message;
+  /** One whose cells were deleted, or taken apart by a sort, before its turn came (`reason`: "Ana deleted row 5") */
+  proposalCellsGone: Message;
+  /** `reason` when rows were sorted by the user */
+  rowsSorted: Message;
   /** A proposal given up on after being refused again and again */
   proposalGivenUp: Message;
   /** One of the three messages above (`{message}`), when an undo or redo was asked for after it */
   stepsDropped: Message;
+  /** The same when there was more than undo and redo after it that is not done */
+  actionsDropped: Message;
   /** An undo or redo asked for while a change waits for the server's answer (`{action}`: undo or redo) */
   stepWaits: Message;
   /** Cell changes the server refused, written back: plural on `count` */
@@ -138,7 +144,10 @@ export const collabEn: CollabStrings = {
 
   proposalDiscarded: '{action}: not done, the workbook changed in a way that rules it out',
   proposalDenied: '{action}: not done, the server refused it',
+  proposalCellsGone: '{action}: not done, its cells are not there any more: {reason}',
+  rowsSorted: 'the rows were sorted',
   proposalGivenUp: '{action}: not done, the server could not take it in time',
+  actionsDropped: '{message}. What was asked for after it was not done either',
   stepsDropped: '{message}. What was to be undone or redone after it was left as it is',
   stepWaits: '{action}: waits until the server has answered to the change before it',
   changesRefused: {
@@ -221,7 +230,10 @@ export const collabTr: CollabStrings = {
 
   proposalDiscarded: '{action}: yapılamadı, çalışma kitabı bu arada buna izin vermeyecek şekilde değişti',
   proposalDenied: '{action}: yapılamadı, sunucu izin vermedi',
+  proposalCellsGone: '{action}: yapılamadı, hücreleri artık orada değil: {reason}',
+  rowsSorted: 'satırlar sıralandı',
   proposalGivenUp: '{action}: yapılamadı, sunucu değişikliği zamanında kabul edemedi',
+  actionsDropped: '{message}. Ardından istenenler de yapılmadı',
   stepsDropped: '{message}. Ardından geri alınacak veya yinelenecek değişiklikler olduğu gibi bırakıldı',
   stepWaits: '{action}: sunucu önceki değişikliğe yanıt verene kadar bekliyor',
   changesRefused: {

@@ -54,3 +54,12 @@ export function selectionText(
     cols: t('selectionColumns', { count: cols }),
   });
 }
+
+/** The refusal message for inserting or deleting rows or columns. */
+export function structureRefusal(kind: 'insert' | 'delete', axis: 'row' | 'col'): keyof GridStrings {
+  if (kind === 'insert') return axis === 'row' ? 'cannotInsertRows' : 'cannotInsertColumns';
+  return axis === 'row' ? 'cannotDeleteRows' : 'cannotDeleteColumns';
+}
+
+/** What `data-change` calls it. */
+export const structureOperation = (kind: 'insert' | 'delete', axis: 'row' | 'col') => `${kind}-${axis === 'row' ? 'rows' : 'columns'}` as const;

@@ -1,4 +1,4 @@
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, type PropertyValues, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { inlineStyle } from '../directives/inline-style.js';
@@ -35,7 +35,7 @@ import { DEFAULT_LOCALIZATION, type Localization, type Message } from '../i18n/m
 import type { ConditionalDialogStrings } from '../i18n/ns/conditionalDialog.js';
 import { conditionalIcon, conditionalIconStyles } from './conditional-icons.js';
 import { type Follows, type MoveText, followTyped } from './follow.js';
-import { showWhole } from './modal.js';
+import { lostControl, showWhole } from './modal.js';
 
 /** Detail for the dialog's `cf-save` event: a new rule (`id: null`) or a changed one. */
 export interface ConditionalFormatSaveDetail {
@@ -711,8 +711,17 @@ export class Y11nConditionalFormatDialog extends LitElement implements Follows {
     this.requestUpdate();
   }
 
-  protected updated(): void {
+  /** What has the focus while it is drawn again */
+  private _focused: Element | null | undefined;
+
+  protected update(changed: PropertyValues): void {
+    this._focused = this.shadowRoot?.activeElement;
+    super.update(changed);
+  }
+
+  protected updated(changed: PropertyValues): void {
     const pending = this._pendingFocus;
+    if (!pending && changed.has('readOnly') && lostControl(this._focused)) this.focusInitial();
     if (!pending) return;
     this._pendingFocus = null;
     const root = this.renderRoot;

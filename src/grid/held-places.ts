@@ -8,7 +8,7 @@
 import type { MoveText, TextKind } from '../components/follow.js';
 import type { SortOperation, StructureOperation } from '../collab/operation-types.js';
 import type { LocaleDefinition } from '../locale/locale.js';
-import { inRange, moveRange } from '../objects/collection.js';
+import { moveRange } from '../objects/collection.js';
 import type { CellCoord, SelectionRange } from '../types.js';
 import { adjustRulesForStructureChange } from '../utils/conditional-format.js';
 import { canonicalizeFormula } from '../utils/formula-locale.js';
@@ -23,8 +23,10 @@ export type PlaceChange =
   | { type: 'renameSheet'; sheet: string; from: string; name: string };
 
 export interface PlaceOptions {
-  /** One cell, which goes with its content when that is sorted */
+  /** They go with their content when that is sorted, and are gone when it is not side by side any more */
   sorted?: boolean;
+  /** They are there again when what deleted them or took them apart is undone */
+  returns?: boolean;
   /** Told once its cells are deleted */
   gone?(place: Place): void;
 }
@@ -33,6 +35,9 @@ export interface PlaceOptions {
 export type Place = Readonly<Pick<HeldPlace, 'sheet' | 'range' | 'cell' | 'gone'>>;
 
 class HeldPlace {
+  /** Where they were before the user's own changes that took some of them away, the last one last */
+  private readonly _before: Taken[] = [];
+
   constructor(
     readonly sheet: string,
     private _range: SelectionRange,
@@ -52,21 +57,32 @@ class HeldPlace {
   /** Why they are gone ("Ana deleted row 5"); empty while they are there */
   gone = '';
 
-  /** Whether its cells are deleted by the change. */
-  follow(change: PlaceChange): boolean {
-    if (this.gone || change.sheet !== this.sheet) return false;
-    if (change.type === 'removeSheet') return true;
-    if (change.type === 'sort' && this._options.sorted) {
-      const { row, col } = this._range.start;
-      const from = inRange(change.range, row, col) ? change.order.indexOf(row) : -1;
-      if (from >= 0) this._range = one({ row: change.targets[from], col });
+  /** Whether nobody needs to tell it of changes any more. */
+  get isOver(): boolean {
+    return this.gone !== '' && this._before.length === 0;
+  }
+
+  /** Whether its cells are deleted by the change, or taken apart. `n`: the number of a change of the user's own, and of the one that undoes it. */
+  follow(change: PlaceChange, n?: number): boolean {
+    if (this.isOver || change.sheet !== this.sheet) return false;
+    if (change.type === 'removeSheet') {
+      this._before.length = 0;
+      return !this.gone;
     }
-    if (change.type === 'structure') {
-      const moved = moveRange(this._range, change);
-      if (!moved) return true;
-      this._range = moved;
+    if (change.type === 'renameSheet') return false;
+    const taken = this._before[this._before.length - 1];
+    if (taken && taken.n === n) {
+      this._before.pop();
+      this._range = broughtBack(taken, change, this._range);
+      this.gone = '';
+      return false;
     }
-    return false;
+    const before = this._range;
+    const after = change.type === 'structure' ? moveRange(before, change) : this._options.sorted ? sortedRange(before, change) : before;
+    for (const earlier of this._before) earlier.range = followed(earlier, change);
+    if (this._options.returns && n !== undefined && !this.gone && (!after || isCut(before, change))) this._before.push({ n, change, range: before });
+    if (after) this._range = after;
+    return !after && !this.gone;
   }
 
   /** The workbook was replaced: it stays where it is, if there is such a place. */
@@ -81,7 +97,59 @@ class HeldPlace {
   }
 }
 
-const one = (cell: CellCoord): SelectionRange => ({ start: cell, end: cell });
+/** Where a sort takes the rows of a range; null when they are not side by side any more. */
+export function sortedRange(range: SelectionRange, { range: sorted, targets, order }: SortOperation): SelectionRange | null {
+  const { start, end } = range;
+  if (end.col < sorted.start.col || start.col > sorted.end.col) return range;
+  const moved = new Set(targets);
+  // The first and the last that stay where they are, if any do
+  let first = start.row;
+  let last = end.row;
+  while (first <= last && moved.has(first)) first++;
+  while (first <= last && moved.has(last)) last--;
+  if (first > last) [first, last] = [Infinity, -1];
+  order.forEach((from, i) => {
+    if (from < start.row || from > end.row) return;
+    first = Math.min(first, targets[i]);
+    last = Math.max(last, targets[i]);
+  });
+  return last - first === end.row - start.row ? { start: { row: first, col: start.col }, end: { row: last, col: end.col } } : null;
+}
+
+/** Cells that a change took away, all of them or some, and where they were before it. */
+interface Taken {
+  readonly n: number;
+  readonly change: StructureOperation | SortOperation;
+  range: SelectionRange;
+}
+
+const linesOf = ({ start, end }: SelectionRange, axis: 'row' | 'col'): [number, number] => [start[axis], end[axis]];
+
+/** Whether a change deletes lines of a range. */
+function isCut(range: SelectionRange, change: StructureOperation | SortOperation): boolean {
+  if (change.type === 'sort' || change.kind !== 'delete') return false;
+  const [first, last] = linesOf(range, change.axis);
+  return change.index <= last && change.index + change.count > first;
+}
+
+/** Where cells that were taken away would be now, but for the lines deleted with them: those are known by where they were in the deletion. */
+function followed({ change: by, range }: Taken, change: StructureOperation | SortOperation): SelectionRange {
+  if (change.type === 'sort' || (by.type === 'structure' && by.axis === change.axis)) return range;
+  return moveRange(range, change) ?? range;
+}
+
+/** A range once what took cells of it away is undone. */
+function broughtBack({ change: by, range }: Taken, back: StructureOperation | SortOperation, now: SelectionRange): SelectionRange {
+  if (by.type === 'sort' || back.type === 'sort') return range;
+  const { axis, index, count } = by;
+  const [first, last] = linesOf(range, axis);
+  const [start, end] = linesOf(now, axis);
+  const from = first >= index ? back.index + first - index : start;
+  const to = last < index + count ? back.index + last - index : end + back.count;
+  return axis === 'row'
+    ? { start: { row: from, col: now.start.col }, end: { row: to, col: now.end.col } }
+    : { start: { row: now.start.row, col: from }, end: { row: now.end.row, col: to } };
+}
 
 export class HeldPlaces {
   private _places: Array<WeakRef<HeldPlace>> = [];
@@ -92,9 +160,9 @@ export class HeldPlaces {
     return place;
   }
 
-  /** Move them all; those whose cells are gone are told why. */
-  follow(change: PlaceChange, reason: () => string): void {
-    this._each((place) => place.follow(change), reason);
+  /** Move them all; those whose cells are gone are told why. `n`: see `HeldPlace.follow()`. */
+  follow(change: PlaceChange, reason: () => string, n?: number): void {
+    this._each((place) => place.follow(change, n), reason);
   }
 
   /** The workbook was replaced by one with these sheets. */
@@ -106,7 +174,7 @@ export class HeldPlaces {
     const there = this._places.flatMap((ref) => ref.deref() ?? []);
     const lost = there.filter(isLost);
     for (const place of lost) place.lose(reason());
-    this._places = this._places.filter((ref) => ref.deref()?.gone === '');
+    this._places = this._places.filter((ref) => ref.deref()?.isOver === false);
   }
 }
 

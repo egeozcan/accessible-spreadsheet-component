@@ -357,11 +357,17 @@ function totalWrite(sheet: SheetView, table: SheetTable, col: number, row: numbe
 
 /** What the totals row says for a column. */
 export function setTotal(sheetId: string, tableId: string, column: string, total: TableTotal): Command {
-  return onTable(sheetId, tableId, (sheet, table) => {
+  const plan = (sheet: SheetView, table: SheetTable) => {
     const i = columnIndex(columnsOf(sheet, table), column);
     if (i < 0 || !table.totalsRow) return null;
     return writeCells(sheetId, [totalWrite(sheet, table, table.range.start.col + i, table.range.end.row, total)]);
-  });
+  };
+  return onTable(sheetId, tableId, plan, { renamed: (op) => setTotal(sheetId, tableId, nameAfter(op, tableId, column), total) });
+}
+
+/** A column's name after a column was renamed. */
+function nameAfter(op: RenameTableColumnOperation, tableId: string, column: string): string {
+  return op.table === tableId && foldCase(op.from) === foldCase(column) ? op.to : column;
 }
 
 /**
@@ -369,7 +375,7 @@ export function setTotal(sheetId: string, tableId: string, column: string, total
  * name another column has gets a number, a blank one the default name.
  */
 export function renameColumns(sheetId: string, tableId: string, names: ReadonlyArray<{ from: string; to: string }>): Command {
-  return onTable(sheetId, tableId, (sheet, table) => {
+  const plan = (sheet: SheetView, table: SheetTable) => {
     const current = columnsOf(sheet, table);
     const wanted = [...current];
     for (const { from, to } of names) {
@@ -413,6 +419,9 @@ export function renameColumns(sheetId: string, tableId: string, names: ReadonlyA
       waiting.delete(free);
     }
     return ops.length > 0 ? ops : null;
+  };
+  return onTable(sheetId, tableId, plan, {
+    renamed: (op) => renameColumns(sheetId, tableId, names.map(({ from, to }) => ({ from: nameAfter(op, tableId, from), to }))),
   });
 }
 

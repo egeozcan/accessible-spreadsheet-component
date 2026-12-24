@@ -21,10 +21,10 @@ export interface PartHost {
   /** Said by the assertive live region */
   announce(text: string): void;
   requestUpdate(): void;
-  /** Focus the active cell after the update */
-  focusCell(): void;
+  /** Focus the active cell after the update; with `kept`, only so that the focus isn't lost: not from outside the grid, and the page isn't scrolled */
+  focusCell(kept?: boolean): void;
   /** Focus what opened a dialog, when that is outside the grid, else the active cell */
-  returnFocus(): void;
+  returnFocus(kept?: boolean): void;
   /** Cells of the sheet shown that go along with rows and columns (see `ObjectsHost.hold()`) */
   hold(range: SelectionRange): Place;
   /** Where a popup under a cell goes */
@@ -61,19 +61,20 @@ export abstract class Popup<State extends object, Host extends PartHost> {
     return true;
   }
 
-  /** Close it; with `focus`, its focus goes back to where it belongs. */
-  close(focus: boolean): void {
+  /** Close it. The focus goes back to where it belongs: always, never, or only when it is in here, so it is not lost (`'held'`). */
+  close(focus: boolean | 'held'): void {
     this._unlisten?.();
     this._unlisten = null;
     if (!this._state) return;
+    const held = focus === 'held' && !!this._element()?.contains((this._host.renderRoot as ShadowRoot).activeElement);
     this._state = null;
     this._about = null;
     this._host.requestUpdate();
-    if (focus) this._giveFocusBack();
+    if (focus === true || held) this._giveFocusBack(held);
   }
 
-  protected _giveFocusBack(): void {
-    this._host.focusCell();
+  protected _giveFocusBack(kept: boolean): void {
+    this._host.focusCell(kept);
   }
 
   protected _show(state: State, about?: SelectionRange): void {
@@ -126,8 +127,8 @@ export abstract class ManagerPopup<Host extends PartHost> extends Popup<{ status
     dialog?.focusInitial();
   }
 
-  protected _giveFocusBack(): void {
-    this._host.returnFocus();
+  protected _giveFocusBack(kept: boolean): void {
+    this._host.returnFocus(kept);
   }
 
   protected get _status(): string {
