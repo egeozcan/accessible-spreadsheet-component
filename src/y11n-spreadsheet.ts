@@ -4756,9 +4756,9 @@ export class Y11nSpreadsheet extends LitElement {
     };
   }
 
-  /** The active cell and the one before it, for what is said on entering and leaving a table */
   /** What is said of the active cell; as it was while the focus is in a dialog or slicer, which says what is done there */
   private _announcement = '';
+  /** The active cell and the one before it, for what is said on entering and leaving a table */
   private _spoken: { at: string; cell: CellCoord; from: CellCoord | null } = { at: '', cell: { row: 0, col: 0 }, from: null };
 
   /** The dialog or menu of a feature that is open */
