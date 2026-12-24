@@ -1,4 +1,5 @@
 import {
+  type CellCoord,
   type CellData,
   type CellFormat,
   type GridData,
@@ -47,6 +48,8 @@ export interface PasteOptions {
   transpose?: boolean;
   /** Source formulas actually cleared by Cut, checked after the async clipboard read. */
   movedFormulas?: () => ReadonlySet<string> | undefined;
+  /** Told for each cell of a copy made here where it goes */
+  placed?: (from: CellCoord, to: CellCoord) => void;
 }
 
 /** Swap the rows and columns of a ragged 2-D array, padding short rows with `empty`. */
@@ -373,6 +376,7 @@ export class ClipboardManager {
           }
         }
 
+        options.placed?.({ row: r, col: c }, { row: newRow, col: newCol });
         const update: PasteUpdate = { id: cellKey(newRow, newCol), value };
         if (cell?.format) {
           update.format = { ...cell.format };

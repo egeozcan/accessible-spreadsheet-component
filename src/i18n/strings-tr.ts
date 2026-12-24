@@ -15,6 +15,8 @@ import { chartsTr } from './ns/charts.js';
 import { whatifTr } from './ns/whatif.js';
 import { formatTr } from './ns/format.js';
 import { menuTr } from './ns/menu.js';
+import { commentsTr } from './ns/comments.js';
+import { validationTr } from './ns/validation.js';
 
 export const trStrings: SpreadsheetStrings = {
   grid: gridTr,
@@ -32,4 +34,6 @@ export const trStrings: SpreadsheetStrings = {
   whatif: whatifTr,
   format: formatTr,
   menu: menuTr,
+  comments: commentsTr,
+  validation: validationTr,
 };

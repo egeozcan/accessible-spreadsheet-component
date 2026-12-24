@@ -67,9 +67,9 @@ describe('threads', () => {
     expect(threadsAt(list, { row: 0, col: 0 })).toEqual([]);
   });
 
-  it('show a reply without its first comment as one of its own', () => {
-    const list = [comment('b', 2, 2, { parent: 'gone' }), comment('c', 2, 2, { parent: 'b' })];
-    expect(commentThreads(list).map((t) => t.first.id)).toEqual(['b', 'c']);
+  it('show a reply without its first comment as one of its own, which can be replied to', () => {
+    const list = [comment('b', 2, 2, { parent: 'gone' }), comment('c', 2, 2, { parent: 'b' }), comment('d', 2, 2, { parent: 'gone' })];
+    expect(commentThreads(list).map((t) => [t.first.id, t.replies.map((r) => r.id)])).toEqual([['b', ['c']], ['d', []]]);
   });
 
   it('are where their first comment is, also for a reply left elsewhere', () => {

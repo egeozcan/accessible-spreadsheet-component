@@ -18,6 +18,8 @@ interface Shortcut {
 export const SHORTCUTS = {
   /** Opens the Format cells dialog */
   formatCells: { keys: 'Ctrl+1', code: 'Digit1', ctrl: true },
+  /** Opens the comments of the active cell */
+  comments: { keys: 'Shift+F2', code: 'F2', shift: true },
 } as const satisfies Record<string, Shortcut>;
 
 /** The shortcuts that can be switched off, by id. */

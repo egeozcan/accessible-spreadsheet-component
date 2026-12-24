@@ -39,8 +39,19 @@ function isChoice(choice: string, value: Item): boolean {
   return literalValue(parseInput(choice)?.value ?? choice) === value;
 }
 
-function isSame(a: Item, b: Item): boolean {
-  return typeof a === 'string' && typeof b === 'string' ? foldCase(a) === foldCase(b) : a === b;
+const folded = (value: Item): Item => (typeof value === 'string' ? foldCase(value) : value);
+
+/** The values of a list's source, read once for all the cells that share it. */
+const SOURCES = new WeakMap<RangeValue, { blank: boolean; items: ReadonlySet<Item> }>();
+
+function sourceItems(source: RangeValue): { blank: boolean; items: ReadonlySet<Item> } {
+  let read = SOURCES.get(source);
+  if (!read) {
+    const items = flattenDeep(source).filter((v) => v !== undefined && v !== '') as Item[];
+    read = { blank: items.length === 0, items: new Set(items.filter((v) => !isErrorCode(v)).map(folded)) };
+    SOURCES.set(source, read);
+  }
+  return read;
 }
 
 function compare(n: number, operator: SheetValidationOperator = 'between', a: number, b: number): boolean {
@@ -103,9 +114,10 @@ export function isAllowed(rule: SheetValidation, cell: CellCoord, value: CellVal
   if (rule.type === 'list') {
     if (blank) return false;
     if (rule.values) return rule.values.some((choice) => isChoice(choice, single));
-    const source = computed(rule, rule.formula1, cell, formulas);
-    if (ignoreBlank && nothing(source)) return true;
-    return source !== null && source.some((v) => v !== undefined && v !== '' && !isErrorCode(v) && isSame(v as Item, single));
+    const result = rule.formula1 === undefined ? '' : formulas.evaluate(formulaAt(rule, rule.formula1, cell), cell);
+    if (typeof result === 'string') return false;
+    const source = sourceItems(result);
+    return (ignoreBlank && source.blank) || source.items.has(folded(single));
   }
 
   let n: number;
