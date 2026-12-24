@@ -63,6 +63,10 @@ What your code may notice:
 ### Fixed
 
 - A grid larger than about 590 px high or 1,450 px wide, or made larger later, drew nothing below row 20 or right of column N until it was scrolled or something else changed.
+- The keyboard focus was lost when a co-editor deleted the row, column or sheet of the cell being edited. It goes to the active cell.
+- A chart moved with the keyboard, and a chart jumped to from far away, could end up outside the window or the visible part of the grid.
+- The find bar ran out of a window 320 px wide, and dialogs could draw their buttons over their fields in small ones.
+- `registerFunction()` left conditional formats as they were until something else was drawn.
 
 
 ## [2.3.0] - 2026-12-23
