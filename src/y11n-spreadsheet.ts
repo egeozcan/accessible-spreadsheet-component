@@ -172,6 +172,22 @@ import {
   newSheetState,
 } from './grid/state-types.js';
 import { gridStyles } from './grid/styles.js';
+import { AxisLayout, type AxisLines, AxisMemo } from './grid/axis-layout.js';
+import {
+  type Pane,
+  frozenSize,
+  gridTemplateColumns,
+  isLineInView,
+  layoutWithGaps,
+  linesInView,
+  pageStep,
+  placeOf,
+  popupStyle,
+  renderedLines,
+  scrollToShow,
+  stickyLeft,
+  stickyTop,
+} from './grid/window.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
 import { type ChoiceRule, type InputRule, choiceInput, numberInstruction, prepareRules, ruleError } from './grid/validation.js';
 import {
@@ -249,49 +265,6 @@ import type { NameGoDetail, NameRemoveDetail, NameSaveDetail, Y11nNameManager } 
 import type { ToolbarAction, ToolbarItem } from './components/y11n-toolbar.js';
 
 type ChangeSource = NonNullable<DataChangeDetail['source']>;
-
-/**
- * Lay out a sorted list of rendered indices across `total` slots, emitting
- * a spacer for every run of unrendered slots so the CSS grid keeps its geometry.
- */
-function layoutWithGaps<T>(
-  indices: number[],
-  total: number,
-  item: (index: number) => T,
-  gap: (start: number, size: number) => T
-): T[] {
-  const out: T[] = [];
-  let next = 0;
-  for (const i of indices) {
-    if (i > next) out.push(gap(next, i - next));
-    out.push(item(i));
-    next = i + 1;
-  }
-  if (total > next) out.push(gap(next, total - next));
-  return out;
-}
-
-/** Index of the first element of a sorted array that is >= `value` (its length if none). */
-function lowerBound(sorted: ArrayLike<number>, value: number): number {
-  let lo = 0;
-  let hi = sorted.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (sorted[mid] < value) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-/** Contiguous `[start, end)` indices plus any `extras` outside that window, sorted. */
-function windowWithExtras(start: number, end: number, extras: number[]): number[] {
-  const out: number[] = [];
-  for (let i = start; i < end; i++) out.push(i);
-  for (const e of extras) {
-    if ((e < start || e >= end) && !out.includes(e)) out.push(e);
-  }
-  return out.sort((a, b) => a - b);
-}
 
 /** The text of one value of a cell that holds several, as shown in the values popup and the filter menu. */
 function arrayItemText(item: CellArrayItem): string {
@@ -911,21 +884,19 @@ export class Y11nSpreadsheet extends LitElement {
   /** Column widths set by the user or API, in px; other columns use `_cellSize.width` */
   private _colWidths = new Map<number, number>();
   /** Live widths while a header border is dragged, before the resize is committed */
-  private _resizePreview: { cols: number[]; width: number } | null = null;
-  /** Bumped whenever a column width (or preview) changes, to invalidate `_colLayout` */
+  private _resizePreview: AxisLines['preview'] = null;
+  /** Bumped whenever a column width changes (`_colWidths` is changed in place), for `_colAxis` */
   private _colWidthsRevision = 0;
-  /** Cached left offsets of every column (`cols + 1` entries), see `_colOffsets()` */
-  private _colLayout: { key: string; offsets: Float64Array } | null = null;
+  private readonly _rowMemo = new AxisMemo();
+  private readonly _colMemo = new AxisMemo();
   private _measureCanvas: CanvasRenderingContext2D | null | undefined;
 
   /** The filter, if any (see `FilterState`) */
   private _filter: FilterState | null = null;
-  /** Bumped whenever the filter changes, to invalidate `_rowLayout` and stale async work */
+  /** Bumped whenever the filter changes, so stale async work can tell */
   private _filterRevision = 0;
   /** Bumped when any sheet's values or formats may have changed */
   private _contentRevision = 0;
-  /** Cached ascending list of the rows not hidden by the filter, see `_visibleRowList()` */
-  private _rowLayout: { key: string; visible: Int32Array | null } | null = null;
   /** Removes the filter menu's outside-click listener */
   private _filterMenuCleanup: (() => void) | null = null;
   private _pasteSpecialCleanup: (() => void) | null = null;
@@ -2156,7 +2127,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._filterRevision++;
       const cell = this._selection.activeCell;
       if (this._isRowHidden(cell.row)) {
-        const visible = { row: this._nearestVisibleRow(cell.row), col: cell.col };
+        const visible = { row: this._rowAxis.nearest(cell.row), col: cell.col };
         this._selection.setSelection(visible, visible, null);
       }
       this._summaryCache = null;
@@ -2414,28 +2385,14 @@ export class Y11nSpreadsheet extends LitElement {
    * at. Accounts for scroll position, custom column widths and filtered rows.
    */
   getViewport(): ViewportRange {
-    const cellHeight = this._cellSize.height;
-    const cellWidth = this._cellSize.width;
-    const gridEl = this._grid;
-    const bodyHeight = gridEl?.clientHeight
-      ? Math.max(cellHeight, gridEl.clientHeight - cellHeight)
-      : cellHeight * Y11nSpreadsheet.INITIAL_VIEW_ROWS;
-    const viewWidth = gridEl?.clientWidth || cellWidth * Y11nSpreadsheet.INITIAL_VIEW_COLS;
-
-    const visible = this._visibleRowList();
-    const rowCount = visible ? visible.length : this.rows;
-    const maxRowIdx = Math.max(0, rowCount - 1);
-    const startVis = Math.max(0, Math.min(maxRowIdx, Math.floor(this._scrollTop / cellHeight)));
-    const endVis = Math.max(
-      startVis,
-      Math.min(maxRowIdx, Math.ceil((this._scrollTop + bodyHeight) / cellHeight) - 1)
+    const rows = this._rowPane;
+    const cols = this._colPane;
+    const { first: startRow, last: endRow } = linesInView(
+      rows,
+      rows.view ? Math.max(rows.header, rows.view - rows.header) : rows.initial
     );
-    const startRow = visible ? (visible[startVis] ?? 0) : startVis;
-    const endRow = visible ? (visible[endVis] ?? startRow) : endVis;
-
-    const maxCol = Math.max(0, this.cols - 1);
-    const startCol = Math.max(0, Math.min(maxCol, this._colAt(this._scrollLeft)));
-    const endCol = Math.max(startCol, Math.min(maxCol, this._colAt(this._scrollLeft + Math.max(0, viewWidth - 1))));
+    const startCol = cols.axis.at(cols.scroll);
+    const endCol = cols.axis.at(cols.scroll + Math.max(0, (cols.view || cols.initial) - 1));
 
     return {
       sheetId: this._activeState.uid,
@@ -3158,18 +3115,16 @@ export class Y11nSpreadsheet extends LitElement {
   private _scrollAnchor(): { row: number; col: number; dy: number; dx: number } | null {
     const grid = this._grid;
     if (!grid) return null;
-    const visible = this._visibleRowList();
-    const i = Math.floor(grid.scrollTop / this._cellSize.height);
-    const row = visible ? (visible[Math.min(i, visible.length - 1)] ?? 0) : Math.min(i, this.rows - 1);
-    const col = this._colAt(grid.scrollLeft);
-    return { row, col, dy: grid.scrollTop - this._rowTop(row), dx: grid.scrollLeft - this._colLeft(col) };
+    const row = this._rowAxis.at(grid.scrollTop);
+    const col = this._colAxis.at(grid.scrollLeft);
+    return { row, col, dy: grid.scrollTop - this._rowAxis.start(row), dx: grid.scrollLeft - this._colAxis.start(col) };
   }
 
   /** After a remote row/column change: scroll so the content that was at the top left stays there. */
   private _followScroll(anchor: { row: number; col: number; dy: number; dx: number }, change: StructureChange): void {
     const move = (p: number, size: number) => Math.max(0, Math.min(shiftIndex(p, change) ?? change.index, size - 1));
-    const top = change.axis === 'row' ? this._rowTop(move(anchor.row, this.rows)) + anchor.dy : null;
-    const left = change.axis === 'col' ? this._colLeft(move(anchor.col, this.cols)) + anchor.dx : null;
+    const top = change.axis === 'row' ? this._rowAxis.start(move(anchor.row, this.rows)) + anchor.dy : null;
+    const left = change.axis === 'col' ? this._colAxis.start(move(anchor.col, this.cols)) + anchor.dx : null;
     this.updateComplete.then(() => {
       const grid = this._grid;
       if (!grid) return;
@@ -4494,20 +4449,15 @@ export class Y11nSpreadsheet extends LitElement {
         return { width: Y11nSpreadsheet.ROW_HEADER_WIDTH, height: grid._cellSize.height };
       },
       get frozen() {
-        return { width: grid._frozenWidth, height: grid._frozenHeight, rows: grid._frozenRowCount, cols: grid._frozenColCount };
+        return { width: frozenSize(grid._colPane), height: frozenSize(grid._rowPane), rows: grid._frozenRowCount, cols: grid._frozenColCount };
       },
       get rowHeight() {
         return grid._cellSize.height;
       },
-      left: (col) => grid._colLeft(col),
-      top: (row) => grid._rowTop(row),
-      colAt: (x) => grid._colAt(x),
-      rowAt(y) {
-        const visible = grid._visibleRowList();
-        const count = visible ? visible.length : grid.rows;
-        const index = Math.max(0, Math.min(count - 1, Math.floor(y / grid._cellSize.height)));
-        return visible ? (visible[index] ?? 0) : index;
-      },
+      left: (col) => grid._colAxis.start(col),
+      top: (row) => grid._rowAxis.start(row),
+      colAt: (x) => grid._colAxis.at(x),
+      rowAt: (y) => grid._rowAxis.at(y),
       get focused() {
         return grid._isEditing || grid._gridHasFocus();
       },
@@ -4584,7 +4534,7 @@ export class Y11nSpreadsheet extends LitElement {
   private _openMenu(label: string, entries: MenuEntry[]): boolean {
     if (entries.length === 0) return false;
     const { row, col } = this._selection.activeCell;
-    const { top, left } = this._getFilterMenuStyle(col, row);
+    const { top, left } = this._popupStyle({ row, col });
     void this._openObjectDialog({
       selector: 'y11n-menu',
       load: () => import('./components/y11n-menu.js'),
@@ -6592,7 +6542,7 @@ export class Y11nSpreadsheet extends LitElement {
     const active = this._selection.activeCell;
     if (this._isRowHidden(active.row)) {
       // The active cell must be on a visible row (it holds the focus)
-      const cell = { row: this._nearestVisibleRow(active.row), col: active.col };
+      const cell = { row: this._rowAxis.nearest(active.row), col: active.col };
       this._selection.setSelection(cell, cell, null);
     }
     beforeNotify?.();
@@ -7689,7 +7639,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._selection.setSelection(next.anchor, next.head, next.active);
     const active = this._selection.activeCell;
     if (this._isRowHidden(active.row)) {
-      const cell = { row: this._nearestVisibleRow(active.row), col: active.col };
+      const cell = { row: this._rowAxis.nearest(active.row), col: active.col };
       this._selection.setSelection(cell, cell, null);
     }
     this._dispatchSelectionChange();
@@ -8127,7 +8077,7 @@ export class Y11nSpreadsheet extends LitElement {
     const active = this._selection.activeCell;
     if (next?.hidden.has(active.row)) {
       // The active cell's row is about to hide: move to the nearest visible row
-      const cell = { row: this._nearestVisibleRow(active.row, next.hidden), col: active.col };
+      const cell = { row: this._rowAxisWith(next.hidden).nearest(active.row), col: active.col };
       selectionAfter = { anchor: { ...cell }, head: { ...cell }, active: null };
     }
     this._commitBatch(
@@ -8485,7 +8435,7 @@ export class Y11nSpreadsheet extends LitElement {
         role="dialog"
         aria-modal="true"
         aria-labelledby="validation-title"
-        style=${inlineStyle(this._getFilterMenuStyle(col, row))}
+        style=${inlineStyle(this._popupStyle({ row, col }))}
         @keydown=${this._handleChoiceKeydown}
       >
         <label id="validation-title" for="validation-choices">${this._t('validationTitle', { ref: coordToRef({ row, col }) })}</label>
@@ -8626,7 +8576,7 @@ export class Y11nSpreadsheet extends LitElement {
         role="dialog"
         aria-modal="true"
         aria-label="${this._t('valuesIn', { title })}"
-        style=${inlineStyle(this._getFilterMenuStyle(col, row))}
+        style=${inlineStyle(this._popupStyle({ row, col }))}
         @keydown="${this._handleArrayCardKeydown}"
       >
         <div class="ls-array-card-head">
@@ -8847,41 +8797,52 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Whether the filter hides a row. */
   private _isRowHidden(row: number): boolean {
-    return this._filter !== null && this._filter.hidden.has(row);
+    return this._filter !== null && this._rowAxis.isHidden(row);
   }
 
-  /** The rows not hidden by the filter, ascending, or null when no row is hidden. */
-  private _visibleRowList(): Int32Array | null {
-    const hidden = this._filter?.hidden;
-    if (!hidden || hidden.size === 0) return null;
-    const key = `${this.rows}|${this._filterRevision}`;
-    if (this._rowLayout?.key !== key) {
-      const visible: number[] = [];
-      for (let r = 0; r < this.rows; r++) if (!hidden.has(r)) visible.push(r);
-      this._rowLayout = { key, visible: Int32Array.from(visible) };
-    }
-    return this._rowLayout.visible;
+  /** Where the rows are; those the filter hides take no height. */
+  private get _rowAxis(): AxisLayout {
+    return this._rowAxisWith(this._filter?.hidden);
   }
 
-  /** Number of visible rows before `row`: its position in the laid-out grid. */
-  private _visibleIndex(row: number): number {
-    const visible = this._visibleRowList();
-    const r = Math.max(0, Math.min(row, this.rows));
-    return visible ? lowerBound(visible, r) : r;
+  private _rowAxisWith(hidden: ReadonlySet<number> | undefined): AxisLayout {
+    const lines = { count: this.rows, size: this._cellSize.height, hidden: [hidden] };
+    return hidden === this._filter?.hidden ? this._rowMemo.get(lines) : new AxisLayout(lines);
   }
 
-  /** Top offset in px of a row within the data area; hidden rows take no height. */
-  private _rowTop(row: number): number {
-    return this._visibleIndex(row) * this._cellSize.height;
+  /** Where the columns are, with the widths of a resize in progress. */
+  private get _colAxis(): AxisLayout {
+    const lines = { count: this.cols, size: this._cellSize.width, sizes: this._colWidths, preview: this._resizePreview };
+    return this._colMemo.get(lines, this._colWidthsRevision);
+  }
+
+  /** The scrolled view on the rows and on the columns, for `grid/window.ts`. */
+  private get _rowPane(): Pane {
+    const { height } = this._cellSize;
+    return {
+      axis: this._rowAxis,
+      scroll: this._scrollTop,
+      view: this._grid?.clientHeight ?? 0,
+      initial: height * Y11nSpreadsheet.INITIAL_VIEW_ROWS,
+      header: height,
+      frozen: this._frozenRowCount,
+    };
+  }
+
+  private get _colPane(): Pane {
+    return {
+      axis: this._colAxis,
+      scroll: this._scrollLeft,
+      view: this._grid?.clientWidth ?? 0,
+      initial: this._cellSize.width * Y11nSpreadsheet.INITIAL_VIEW_COLS,
+      header: Y11nSpreadsheet.ROW_HEADER_WIDTH,
+      frozen: this._frozenColCount,
+    };
   }
 
   /** The visible rows from `from` to `to` (inclusive), ascending. */
   private _visibleRowsBetween(from: number, to: number): number[] {
-    const rows: number[] = [];
-    for (let r = Math.max(0, from); r <= Math.min(to, this.rows - 1); r++) {
-      if (!this._isRowHidden(r)) rows.push(r);
-    }
-    return rows;
+    return this._rowAxis.visibleBetween(from, to);
   }
 
   /** The visible rows of a range, or undefined when none of them is hidden. */
@@ -8889,20 +8850,6 @@ export class Y11nSpreadsheet extends LitElement {
     if (!this._filter || this._filter.hidden.size === 0) return undefined;
     const rows = this._visibleRowsBetween(range.start.row, range.end.row);
     return rows.length === range.end.row - range.start.row + 1 ? undefined : rows;
-  }
-
-  /** `row` if it is visible, else the nearest visible row below it, else above it. */
-  private _nearestVisibleRow(row: number, hidden: Set<number> | undefined = this._filter?.hidden): number {
-    if (!hidden?.has(row)) return row;
-    for (let r = row + 1; r < this.rows; r++) if (!hidden.has(r)) return r;
-    for (let r = row - 1; r >= 0; r--) if (!hidden.has(r)) return r;
-    return row;
-  }
-
-  /** `row` if it is visible, else the nearest visible row in direction `dir` (falling back to the other way). */
-  private _visibleRowToward(row: number, dir: 1 | -1): number {
-    for (let r = row; r >= 0 && r < this.rows; r += dir) if (!this._isRowHidden(r)) return r;
-    return this._nearestVisibleRow(row);
   }
 
   // ─── Frozen Panes ───────────────────────────────────
@@ -8916,16 +8863,6 @@ export class Y11nSpreadsheet extends LitElement {
   private get _frozenColCount(): number {
     const n = Math.floor(Number(this.frozenCols));
     return Number.isFinite(n) ? Math.max(0, Math.min(n, this.cols - 1)) : 0;
-  }
-
-  /** Height in px of the frozen rows (those not hidden by a filter), below the column header. */
-  private get _frozenHeight(): number {
-    return this._rowTop(this._frozenRowCount);
-  }
-
-  /** Width in px of the frozen columns, right of the row header. */
-  private get _frozenWidth(): number {
-    return this._colLeft(this._frozenColCount);
   }
 
   private _setFrozen(
@@ -9006,8 +8943,8 @@ export class Y11nSpreadsheet extends LitElement {
     // Leave at least two rows (one column) of scrolling area, when the grid has a size
     if (
       gridEl?.clientHeight &&
-      (this._rowTop(row) > gridEl.clientHeight - 3 * h ||
-        this._colLeft(col) > gridEl.clientWidth - Y11nSpreadsheet.ROW_HEADER_WIDTH - this._colWidth(col))
+      (this._rowAxis.start(row) > gridEl.clientHeight - 3 * h ||
+        this._colAxis.start(col) > gridEl.clientWidth - Y11nSpreadsheet.ROW_HEADER_WIDTH - this._colWidth(col))
     ) {
       this._modeAnnouncement = this._t('freezeNoRoom');
       return false;
@@ -9022,7 +8959,6 @@ export class Y11nSpreadsheet extends LitElement {
     return changed;
   }
 
-
   /**
    * The grid's scroll padding: the sticky header row and frozen rows at the
    * top, the row header and frozen columns at the left. Scroll snapping then
@@ -9032,14 +8968,9 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _scrollPadding(): Record<string, string> {
     return {
-      'scroll-padding-top': `calc(var(--_cell-height) * ${1 + this._visibleIndex(this._frozenRowCount)})`,
-      'scroll-padding-left': this._stickyLeft(this._frozenColCount),
+      'scroll-padding-top': stickyTop(this._rowAxis, this._frozenRowCount),
+      'scroll-padding-left': stickyLeft(this._colAxis, this._frozenColCount),
     };
-  }
-
-  /** CSS for a frozen row's sticky top offset: below the header and the (visible) frozen rows above it. */
-  private _stickyTop(row: number): string {
-    return `calc(var(--_cell-height) * ${this._visibleIndex(row) + 1})`;
   }
 
   /** Classes marking a cell or header as frozen (pass -1 for a header's other axis). */
@@ -9050,82 +8981,16 @@ export class Y11nSpreadsheet extends LitElement {
     // Headers pass -1 for the other axis, which must never match an edge
     if (row >= 0 && row < fr) classes.push('frozen-row');
     // The freeze line goes under the last frozen row a filter leaves visible
-    if (row >= 0 && row < fr && row === this._visibleRowToward(fr - 1, -1)) classes.push('frozen-row-edge');
+    if (row >= 0 && row < fr && row === this._rowAxis.toward(fr - 1, -1)) classes.push('frozen-row-edge');
     if (col >= 0 && col < fc) classes.push('frozen-col');
     if (col >= 0 && col === fc - 1) classes.push('frozen-col-edge');
     return classes.join(' ');
   }
 
-  /**
-   * CSS for a frozen column's sticky left offset: the row header plus the
-   * widths of the columns before it, with default-width columns kept as
-   * `var(--_cell-width)` so the offset follows the CSS variable exactly.
-   */
-  private _stickyLeft(col: number): string {
-    let px = 0;
-    let defaults = 0;
-    for (let c = 0; c < col; c++) {
-      const custom = this._resizePreview?.cols.includes(c) ? this._resizePreview.width : this._colWidths.get(c);
-      if (custom === undefined) defaults++;
-      else px += custom;
-    }
-    return `calc(var(--_row-header-width) + ${px}px + ${defaults} * var(--_cell-width))`;
-  }
-
   // ─── Column Widths ──────────────────────────────────
 
   private _colWidth(col: number): number {
-    if (this._resizePreview?.cols.includes(col)) return this._resizePreview.width;
-    return this._colWidths.get(col) ?? this._cellSize.width;
-  }
-
-  /** Left offset of every column within the data area, plus the total width at `[cols]`. */
-  private _colOffsets(): Float64Array {
-    const key = `${this.cols}|${this._cellSize.width}|${this._colWidthsRevision}`;
-    if (this._colLayout?.key !== key) {
-      const offsets = new Float64Array(this.cols + 1);
-      for (let c = 0; c < this.cols; c++) offsets[c + 1] = offsets[c] + this._colWidth(c);
-      this._colLayout = { key, offsets };
-    }
-    return this._colLayout.offsets;
-  }
-
-  private _colLeft(col: number): number {
-    return this._colOffsets()[Math.max(0, Math.min(col, this.cols))];
-  }
-
-  /** The column at `x` px into the data area (clamped to the grid). */
-  private _colAt(x: number): number {
-    const offsets = this._colOffsets();
-    let lo = 0;
-    let hi = this.cols - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (offsets[mid] <= x) lo = mid;
-      else hi = mid - 1;
-    }
-    return lo;
-  }
-
-  /** `grid-template-columns`, with runs of default-width columns kept as `repeat()`. */
-  private _gridTemplateColumns(): string {
-    const parts = ['var(--_row-header-width)'];
-    let run = 0;
-    const flush = () => {
-      if (run > 0) parts.push(run === 1 ? 'var(--_cell-width)' : `repeat(${run}, var(--_cell-width))`);
-      run = 0;
-    };
-    for (let c = 0; c < this.cols; c++) {
-      const custom = this._resizePreview?.cols.includes(c) ? this._resizePreview.width : this._colWidths.get(c);
-      if (custom === undefined) {
-        run++;
-      } else {
-        flush();
-        parts.push(`${custom}px`);
-      }
-    }
-    flush();
-    return parts.join(' ');
+    return this._colAxis.size(col);
   }
 
   private _clampWidth(width: number): number {
@@ -9227,21 +9092,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Whether any part of a cell is inside the scrolled data viewport. */
   private _isCellInView(row: number, col: number): boolean {
-    const gridEl = this._grid;
-    if (!gridEl) return false;
-    const left = this._colLeft(col);
-    const right = left + this._colWidth(col);
-    const top = this._rowTop(row);
-    const viewWidth = gridEl.clientWidth - Y11nSpreadsheet.ROW_HEADER_WIDTH;
-    const viewHeight = gridEl.clientHeight - this._cellSize.height;
-    // Frozen cells are always in view; the others scroll beside the frozen area
-    const inX =
-      col < this._frozenColCount ||
-      (right > this._scrollLeft + this._frozenWidth && left < this._scrollLeft + viewWidth);
-    const inY =
-      row < this._frozenRowCount ||
-      (top + this._cellSize.height > this._scrollTop + this._frozenHeight && top < this._scrollTop + viewHeight);
-    return inX && inY;
+    return !!this._grid && isLineInView(this._colPane, col) && isLineInView(this._rowPane, row);
   }
 
   /** The columns a resize of `col` applies to: all selected whole columns, if `col` is one of them. */
@@ -9348,16 +9199,15 @@ export class Y11nSpreadsheet extends LitElement {
     const { signal } = controller;
     const setPreview = (preview: typeof this._resizePreview) => {
       this._resizePreview = preview;
-      this._colWidthsRevision++;
       this.requestUpdate();
     };
 
     const onMove = (ev: PointerEvent) => {
-      setPreview({ cols, width: this._clampWidth(startWidth + ev.clientX - startX) });
+      setPreview({ lines: cols, size: this._clampWidth(startWidth + ev.clientX - startX) });
     };
     const finish = (commit: boolean) => {
       controller.abort();
-      const width = this._resizePreview?.width;
+      const width = this._resizePreview?.size;
       setPreview(null);
       if (commit && width !== undefined) {
         this._announceWidths(cols, this._resizeColumns(cols.map((c) => ({ col: c, width })), 'user'));
@@ -10517,7 +10367,7 @@ export class Y11nSpreadsheet extends LitElement {
         e.preventDefault();
         if (ctrl) {
           // With frozen panes, the top-left of the scrolling area (as in Excel)
-          this._selection.moveTo(this._visibleRowToward(this._frozenRowCount, 1), this._frozenColCount, shift);
+          this._selection.moveTo(this._rowAxis.toward(this._frozenRowCount, 1), this._frozenColCount, shift);
         } else {
           this._selection.moveTo(this._selection.activeCell.row, 0, shift);
         }
@@ -10528,7 +10378,7 @@ export class Y11nSpreadsheet extends LitElement {
       case 'End':
         e.preventDefault();
         if (ctrl) {
-          this._selection.moveTo(this._visibleRowToward(this.rows - 1, -1), this.cols - 1, shift);
+          this._selection.moveTo(this._rowAxis.toward(this.rows - 1, -1), this.cols - 1, shift);
         } else {
           this._selection.moveTo(this._selection.activeCell.row, this.cols - 1, shift);
         }
@@ -10536,25 +10386,12 @@ export class Y11nSpreadsheet extends LitElement {
         this.updateComplete.then(() => this._focusActiveCell());
         break;
 
-      case 'PageDown': {
-        e.preventDefault();
-        const cellHeight = this._cellSize.height;
-        const gridEl = this._grid;
-        const viewHeight = gridEl?.clientHeight || cellHeight * Y11nSpreadsheet.INITIAL_VIEW_ROWS;
-        const pageRows = Math.max(1, Math.floor((viewHeight - this._frozenHeight) / cellHeight) - 1);
-        this._selection.move(pageRows, 0, shift);
-        this._dispatchSelectionChange();
-        this.updateComplete.then(() => this._focusActiveCell());
-        break;
-      }
-
+      case 'PageDown':
       case 'PageUp': {
         e.preventDefault();
-        const cellHeight = this._cellSize.height;
-        const gridEl = this._grid;
-        const viewHeight = gridEl?.clientHeight || cellHeight * Y11nSpreadsheet.INITIAL_VIEW_ROWS;
-        const pageRows = Math.max(1, Math.floor((viewHeight - this._frozenHeight) / cellHeight) - 1);
-        this._selection.move(-pageRows, 0, shift);
+        const dir = key === 'PageDown' ? 1 : -1;
+        const from = shift ? this._selection.head : this._selection.activeCell;
+        this._selection.move(dir * pageStep(this._rowPane, from.row, dir), 0, shift);
         this._dispatchSelectionChange();
         this.updateComplete.then(() => this._focusActiveCell());
         break;
@@ -10838,7 +10675,7 @@ export class Y11nSpreadsheet extends LitElement {
       const last = rows[rows.length - 1];
       let lastEmpty = rows.length > 1;
       for (let c = start.col; c <= end.col && lastEmpty; c++) lastEmpty = !this._isCellFilled(last, c);
-      const target = lastEmpty ? last : this._visibleRowToward(end.row + 1, 1);
+      const target = lastEmpty ? last : this._rowAxis.toward(end.row + 1, 1);
       const sumEnd = lastEmpty ? rows[rows.length - 2] : end.row;
       if (!lastEmpty && (end.row + 1 >= this.rows || target <= end.row)) {
         this._modeAnnouncement = this._t('noRoomBelow');
@@ -12263,102 +12100,22 @@ export class Y11nSpreadsheet extends LitElement {
   // ─── Virtual Rendering ──────────────────────────────
 
   /**
-   * Compute which rows and columns are visible based on scroll position.
-   * We add a buffer of extra rows/cols for smooth scrolling.
+   * The rows and columns to render. The active cell (the roving tab stop) and
+   * the reference cursor must be in the DOM wherever the view is.
    */
   private _getVisibleRange(): { rows: number[]; cols: number[] } {
-    const cellHeight = this._cellSize.height;
-    const cellWidth = this._cellSize.width;
-    const gridEl = this._grid;
-    const viewHeight =
-      gridEl?.clientHeight || cellHeight * Y11nSpreadsheet.INITIAL_VIEW_ROWS;
-    const viewWidth =
-      gridEl?.clientWidth || cellWidth * Y11nSpreadsheet.INITIAL_VIEW_COLS;
-
-    const buffer = 5;
-
-    // Rows are laid out by visible index: hidden (filtered-out) rows take no space
-    const visible = this._visibleRowList();
-    const rowCount = visible ? visible.length : this.rows;
-    const startRow = Math.max(0, Math.floor(this._scrollTop / cellHeight) - buffer);
-    const endRow = Math.min(rowCount, Math.ceil((this._scrollTop + viewHeight) / cellHeight) + buffer);
-    const startCol = Math.max(0, this._colAt(this._scrollLeft) - buffer);
-    const endCol = Math.min(this.cols, this._colAt(this._scrollLeft + viewWidth) + 1 + buffer);
-
-    // The active cell (roving tabindex target) and the reference cursor must
-    // always be in the DOM. Render them individually rather than stretching
-    // the window, which would render every row between the viewport and a
-    // far-away active cell after the user scrolls with the mouse.
-    const { row: activeRow, col: activeCol } = this._selection.activeCell;
-    const extraRows = [activeRow];
-    const extraCols = [activeCol];
-    // Frozen rows and columns are always on screen, those that start inside
-    // the viewport: the rest sit under its edge whatever the scroll, and a
-    // workbook freezing a million rows would otherwise render them all
-    for (let r = 0; r < this._frozenRowCount && this._rowTop(r) < viewHeight; r++) extraRows.push(r);
-    for (let c = 0; c < this._frozenColCount && this._colLeft(c) < viewWidth; c++) extraCols.push(c);
-    if (this._refMode) {
-      extraRows.push(this._refCursorRow);
-      extraCols.push(this._refCursorCol);
-    }
-
-    if (visible) {
-      const rows = new Set<number>();
-      for (let i = startRow; i < endRow; i++) rows.add(visible[i]);
-      for (const r of extraRows) if (!this._isRowHidden(r)) rows.add(r);
-      return { rows: [...rows].sort((a, b) => a - b), cols: windowWithExtras(startCol, endCol, extraCols) };
-    }
+    const { row, col } = this._selection.activeCell;
     return {
-      rows: windowWithExtras(startRow, endRow, extraRows),
-      cols: windowWithExtras(startCol, endCol, extraCols),
+      rows: renderedLines(this._rowPane, this._refMode ? [row, this._refCursorRow] : [row]),
+      cols: renderedLines(this._colPane, this._refMode ? [col, this._refCursorCol] : [col], true),
     };
   }
 
   private _ensureCellVisible(row: number, col: number): void {
     const gridEl = this._grid;
     if (!gridEl) return;
-
-    const cellHeight = this._cellSize.height;
-    const cellWidth = this._cellSize.width;
-    const viewHeight =
-      gridEl.clientHeight || cellHeight * Y11nSpreadsheet.INITIAL_VIEW_ROWS;
-    const viewWidth =
-      gridEl.clientWidth || cellWidth * Y11nSpreadsheet.INITIAL_VIEW_COLS;
-    const dataViewportWidth = Math.max(
-      this._colWidth(col),
-      viewWidth - Y11nSpreadsheet.ROW_HEADER_WIDTH
-    );
-    // Subtract the sticky column header height so cells aren't scrolled
-    // behind it (mirrors how dataViewportWidth subtracts the row header).
-    const dataViewportHeight = Math.max(cellHeight, viewHeight - cellHeight);
-
-    const cellTop = this._rowTop(row);
-    const cellBottom = cellTop + cellHeight;
-    const cellLeft = this._colLeft(col);
-    const cellRight = cellLeft + this._colWidth(col);
-
-    // Frozen rows/columns never need scrolling; the others must clear the
-    // frozen area, which covers the start of the viewport
-    const frozenHeight = this._frozenHeight;
-    const frozenWidth = this._frozenWidth;
-    let nextScrollTop = this._scrollTop;
-    if (row < this._frozenRowCount) {
-      // stays put
-    } else if (cellTop - frozenHeight < nextScrollTop) {
-      nextScrollTop = Math.max(0, cellTop - frozenHeight);
-    } else if (cellBottom > nextScrollTop + dataViewportHeight) {
-      nextScrollTop = cellBottom - dataViewportHeight;
-    }
-
-    let nextScrollLeft = this._scrollLeft;
-    if (col < this._frozenColCount) {
-      // stays put
-    } else if (cellLeft - frozenWidth < nextScrollLeft) {
-      nextScrollLeft = Math.max(0, cellLeft - frozenWidth);
-    } else if (cellRight > nextScrollLeft + dataViewportWidth) {
-      nextScrollLeft = cellRight - dataViewportWidth;
-    }
-
+    const nextScrollTop = scrollToShow(this._rowPane, row);
+    const nextScrollLeft = scrollToShow(this._colPane, col);
     if (nextScrollTop !== this._scrollTop || nextScrollLeft !== this._scrollLeft) {
       this._scrollTop = nextScrollTop;
       this._scrollLeft = nextScrollLeft;
@@ -12426,28 +12183,21 @@ export class Y11nSpreadsheet extends LitElement {
     }
 
     const { row, col } = this._selection.activeCell;
-    const cellHeight = this._cellSize.height;
-    const cellWidth = this._colWidth(col);
-    const headerWidth = Y11nSpreadsheet.ROW_HEADER_WIDTH;
-
     // Below the header row; frozen cells don't move with the scroll position
-    const top = cellHeight + this._rowTop(row) - (row < this._frozenRowCount ? 0 : this._scrollTop);
-    const left = headerWidth + this._colLeft(col) - (col < this._frozenColCount ? 0 : this._scrollLeft);
-
+    const y = placeOf(this._rowPane, row);
+    const x = placeOf(this._colPane, col);
     const styles: Record<string, string> = {
       display: 'block',
       position: 'absolute',
-      top: `${top}px`,
-      left: `${left}px`,
-      width: `${cellWidth}px`,
-      height: `${cellHeight}px`,
+      top: `${y.start}px`,
+      left: `${x.start}px`,
+      width: `${x.size}px`,
+      height: `${y.size}px`,
       'z-index': '10',
     };
     // A scrolling cell can slide under the headers and frozen panes: clip the
     // editor to what's left of the cell, so it never covers them
-    const clipTop = row < this._frozenRowCount ? 0 : Math.max(0, cellHeight + this._frozenHeight - top);
-    const clipLeft = col < this._frozenColCount ? 0 : Math.max(0, headerWidth + this._frozenWidth - left);
-    if (clipTop > 0 || clipLeft > 0) styles['clip-path'] = `inset(${clipTop}px 0 0 ${clipLeft}px)`;
+    if (y.covered > 0 || x.covered > 0) styles['clip-path'] = `inset(${y.covered}px 0 0 ${x.covered}px)`;
 
     // Inherit cell formatting into the editor (via inlineStyle for safety)
     const fmtStyles = this._getCellStyles(row, col);
@@ -12463,9 +12213,8 @@ export class Y11nSpreadsheet extends LitElement {
   /** Position the validation message just below the editor. */
   private _getValidationMessageStyle(): Record<string, string> {
     const editor = this._getEditorStyle();
-    const cellHeight = this._cellSize.height;
     return {
-      top: `${parseFloat(editor.top) + cellHeight}px`,
+      top: `${parseFloat(editor.top) + parseFloat(editor.height)}px`,
       left: editor.left,
     };
   }
@@ -12580,7 +12329,7 @@ export class Y11nSpreadsheet extends LitElement {
             aria-multiselectable="true"
             style=${inlineStyle({
               '--cols': String(this.cols),
-              'grid-template-columns': this._gridTemplateColumns(),
+              'grid-template-columns': gridTemplateColumns(this._colAxis),
               ...this._scrollPadding(),
             })}
             tabindex="-1"
@@ -12666,30 +12415,9 @@ export class Y11nSpreadsheet extends LitElement {
     `;
   }
 
-  /**
-   * Place the filter menu (or the values popup) under its header cell,
-   * inside the grid area. On a grid smaller than the menu it takes the whole
-   * area and its content scrolls, so every control stays reachable.
-   */
-  private _getFilterMenuStyle(col: number, headerRow: number): Record<string, string> {
-    const h = this._cellSize.height;
-    const gridEl = this._grid;
-    const shellWidth = gridEl?.clientWidth ?? 0;
-    const shellHeight = gridEl?.clientHeight ?? 0;
-    const margin = 4;
-    const width = shellWidth ? Math.max(0, Math.min(260, shellWidth - 2 * margin)) : 260;
-    // The bottom of the header cell; frozen cells don't move with the scroll position
-    let top = h + this._rowTop(headerRow) + h - (headerRow < this._frozenRowCount ? 0 : this._scrollTop);
-    let left =
-      Y11nSpreadsheet.ROW_HEADER_WIDTH + this._colLeft(col) - (col < this._frozenColCount ? 0 : this._scrollLeft);
-    if (shellWidth) left = Math.max(margin, Math.min(left, shellWidth - width - margin));
-    // Room for 200px when the grid has it, moving up if needed; the whole height when it has not
-    const wanted = shellHeight ? Math.min(200, shellHeight - 2 * margin) : 200;
-    if (shellHeight && top + wanted > shellHeight - margin) top = shellHeight - wanted - margin;
-    top = Math.max(shellHeight ? margin : 0, top);
-    const styles: Record<string, string> = { top: `${top}px`, left: `${Math.max(0, left)}px`, width: `${width}px` };
-    if (shellHeight) styles['max-height'] = `${Math.max(0, shellHeight - top - margin)}px`;
-    return styles;
+  /** Place a menu or popup under a cell. */
+  private _popupStyle({ row, col }: CellCoord): Record<string, string> {
+    return popupStyle(this._rowPane, this._colPane, row, col);
   }
 
   private _renderFilterMenu(menu: FilterMenuState, filter: FilterState) {
@@ -12712,7 +12440,7 @@ export class Y11nSpreadsheet extends LitElement {
         role="dialog"
         aria-modal="true"
         aria-label="${this._t('filterMenuLabel', { column: name })}"
-        style=${inlineStyle(this._getFilterMenuStyle(col, filter.range.start.row))}
+        style=${inlineStyle(this._popupStyle({ row: filter.range.start.row, col }))}
         @keydown="${this._handleFilterMenuKeydown}"
       >
         <div class="ls-filter-row">
@@ -12825,7 +12553,7 @@ export class Y11nSpreadsheet extends LitElement {
             return html`
             <div
               class="ls-col-header ${c >= range.start.col && c <= range.end.col ? 'in-selection' : ''} ${this._frozenClasses(-1, c)}"
-              style=${inlineStyle(c < this._frozenColCount ? { left: this._stickyLeft(c) } : {})}
+              style=${inlineStyle(c < this._frozenColCount ? { left: stickyLeft(this._colAxis, c) } : {})}
               role="columnheader"
               aria-colindex="${c + 2}"
               aria-label="${this._t('columnHeader', { col: colToLetter(c) })}${name ? `, ${name}` : ''}"
@@ -12858,7 +12586,7 @@ export class Y11nSpreadsheet extends LitElement {
       this.rows,
       (row) => ({ key: `r${row}`, row, gap: 0 }),
       // A gap is as tall as the visible rows in it: hidden rows take no space
-      (start, size) => ({ key: `g${start}`, row: start, gap: this._rowTop(start + size) - this._rowTop(start) })
+      (start, size) => ({ key: `g${start}`, row: start, gap: this._rowAxis.start(start + size) - this._rowAxis.start(start) })
     ).filter((seg) => seg.key.startsWith('r') || seg.gap > 0);
 
     return html`
@@ -12896,8 +12624,8 @@ export class Y11nSpreadsheet extends LitElement {
 
     const cf = this._cf.resultFor(row, c);
     const cellStyles = this._getCellStyles(row, c, cf?.format);
-    if (row < this._frozenRowCount) cellStyles.top = this._stickyTop(row);
-    if (c < this._frozenColCount) cellStyles.left = this._stickyLeft(c);
+    if (row < this._frozenRowCount) cellStyles.top = stickyTop(this._rowAxis, row);
+    if (c < this._frozenColCount) cellStyles.left = stickyLeft(this._colAxis, c);
     const filterHeader = this._isFilterHeader(row, c);
     const filtered = filterHeader && this._filter!.criteria.has(c);
     const array = this._internalData.get(key)?.array;
@@ -12989,7 +12717,7 @@ export class Y11nSpreadsheet extends LitElement {
       <div class="ls-row" role="row" aria-rowindex="${row + 2}">
         <div
           class="ls-row-header ${inSelection ? 'in-selection' : ''} ${filteredRow ? 'filtered-row' : ''} ${this._frozenClasses(row, -1)}"
-          style=${inlineStyle(row < this._frozenRowCount ? { top: this._stickyTop(row) } : {})}
+          style=${inlineStyle(row < this._frozenRowCount ? { top: stickyTop(this._rowAxis, row) } : {})}
           role="rowheader"
           aria-colindex="1"
           aria-label="${this._t('rowHeader', { row: row + 1 })}"
