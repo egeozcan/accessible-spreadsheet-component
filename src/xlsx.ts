@@ -1,0 +1,129 @@
+/**
+ * `y11n-spreadsheet/xlsx`: Excel files to and from a workbook. An entry of
+ * its own, so only who uses it loads it; it needs no DOM and also runs in a
+ * worker or in Node.
+ */
+import type { HeadlessLoadOptions } from './engine/headless.js';
+import type { Workbook, WorkbookLimits } from './engine/workbook.js';
+import { resolveLocalization } from './i18n/messages.js';
+import { XlsxError } from './xlsx/errors.js';
+import { Pace } from './xlsx/pace.js';
+import type { AbortSignalLike, BlobLike } from './xlsx/platform.js';
+import { readBook } from './xlsx/read.js';
+import { Report, type XlsxReportEntry, xlsxStrings } from './xlsx/report.js';
+import { writeBook } from './xlsx/write.js';
+
+export { XlsxError, type XlsxErrorCode } from './xlsx/errors.js';
+export type { XlsxReportCode, XlsxReportEntry, XlsxSeverity } from './xlsx/report.js';
+export type { AbortSignalLike, BlobLike } from './xlsx/platform.js';
+export type { Workbook, WorkbookLimits } from './engine/workbook.js';
+
+/** Bounds for a file that may come from anyone. */
+export interface XlsxLimits extends WorkbookLimits {
+  /** Files in the archive (10,000) */
+  entries: number;
+  /** Bytes it may unpack to (256 MB) */
+  unpackedBytes: number;
+  /** How many times larger than packed a part of more than a megabyte may be (500) */
+  ratio: number;
+}
+
+interface XlsxOptions {
+  /** The language of the report and of errors, as a BCP 47 tag. Default: English */
+  locale?: string;
+  /** Stops the work: the promise rejects with the signal's reason */
+  signal?: AbortSignalLike;
+  /** Called with how much is done, from 0 to 1 */
+  onProgress?: (done: number) => void;
+}
+
+export interface ReadXlsxOptions extends XlsxOptions {
+  limits?: Partial<XlsxLimits>;
+  /**
+   * What to do with formulas that use functions there are none of: `keep`
+   * (default) keeps them, showing `#NAME?`; `values` takes the values the
+   * file has for them. Both are reported.
+   */
+  unknownFunctions?: 'keep' | 'values';
+  /** Names of functions the grid has registered (`registerFunction()`), which are not unknown then */
+  functions?: Iterable<string>;
+  /** Sheets hidden in the file: `include` (default) shows them, `skip` leaves them out. Both are reported. */
+  hiddenSheets?: 'include' | 'skip';
+}
+
+export interface ReadXlsxResult {
+  /** For `loadWorkbook()`, or `HeadlessWorkbook.load()` */
+  workbook: Workbook;
+  /** The name of the sheet that was shown, for `activeSheet` */
+  activeSheet: string;
+  /** What of the file is not in the workbook, or is there in another way */
+  report: XlsxReportEntry[];
+}
+
+export interface WriteXlsxOptions extends XlsxOptions, Pick<HeadlessLoadOptions, 'functions' | 'sheetCells' | 'now' | 'deadline'> {
+  /** The name of the sheet to show when the file is opened. Default: the first */
+  activeSheet?: string;
+  limits?: Partial<WorkbookLimits>;
+}
+
+export interface WriteXlsxResult {
+  /** The file */
+  bytes: Uint8Array;
+  /** What of the workbook is not in the file, or is there in another way */
+  report: XlsxReportEntry[];
+}
+
+/** Errors in the language of the person who chose the file. */
+async function worded<T>(options: XlsxOptions, work: () => Promise<T>, unexpected?: (error: unknown) => XlsxError): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    const known = error instanceof XlsxError ? error : options.signal?.aborted ? undefined : unexpected?.(error);
+    if (!known) throw error;
+    const l10n = resolveLocalization(options.locale);
+    throw new XlsxError(known.code, l10n.t(xlsxStrings(l10n).error[known.code]), known.detail, known.cause);
+  }
+}
+
+/** Whatever a file nobody foresaw does to us, it is the file that can't be read. */
+const unreadable = (error: unknown) => new XlsxError('damaged', 'The file cannot be read', error instanceof Error ? error.message : String(error), error);
+
+/**
+ * Read an Excel file.
+ *
+ * Works in slices of 20 ms, but checking the result at the end is one step:
+ * for files of many thousand cells use a worker.
+ *
+ * @param input - The bytes of the file, or the `File` itself
+ * @throws {XlsxError} If it can't be read
+ */
+export async function readXlsx(input: ArrayBuffer | Uint8Array | BlobLike, options: ReadXlsxOptions = {}): Promise<ReadXlsxResult> {
+  const { limits = {}, unknownFunctions = 'keep', functions = [], hiddenSheets = 'include', signal, onProgress, locale } = options;
+  return worded(options, async () => {
+    const pace = new Pace(signal, onProgress);
+    pace.check();
+    const data = 'arrayBuffer' in input ? await input.arrayBuffer() : input;
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    const report = new Report();
+    const { workbook, activeSheet } = await readBook(bytes, { limits, unknownFunctions, functions, hiddenSheets }, report, pace);
+    return { workbook, activeSheet, report: report.entries(locale) };
+  }, unreadable);
+}
+
+/**
+ * Write a workbook as an Excel file. It is computed first (`HeadlessWorkbook`),
+ * so programs that don't calculate show its values too.
+ *
+ * @param workbook - From `getWorkbook()`, or stored
+ * @throws {XlsxError} With the code `invalid-workbook` if it isn't one
+ */
+export async function writeXlsx(workbook: Workbook, options: WriteXlsxOptions = {}): Promise<WriteXlsxResult> {
+  const { limits = {}, activeSheet, functions, sheetCells, now, deadline, signal, onProgress, locale } = options;
+  return worded(options, async () => {
+    const pace = new Pace(signal, onProgress);
+    pace.check();
+    const report = new Report();
+    const bytes = await writeBook(workbook, { limits, activeSheet, functions, sheetCells, now, deadline }, report, pace);
+    return { bytes, report: report.entries(locale) };
+  });
+}

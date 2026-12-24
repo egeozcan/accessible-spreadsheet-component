@@ -62,6 +62,7 @@ const SEVERITY: Partial<Record<XlsxReportCode, XlsxSeverity>> = {
   'chart-details': 'changed',
   'sparkline-details': 'changed',
   'pivot-tables': 'changed',
+  properties: 'info',
 };
 
 const MAX_CELLS = 100;
@@ -112,6 +113,11 @@ export class Report {
       entry.runs.push(run);
       entry.last.set(col, run);
     }
+  }
+
+  /** Take back what was said of a sheet: it was about something that is known better. */
+  forget(sheet: string, codes: readonly XlsxReportCode[]): void {
+    for (const code of codes) this._entries.delete(`${code} ${sheet}`);
   }
 
   /** The entries, what is lost first, worded for a locale. */

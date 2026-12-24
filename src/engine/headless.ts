@@ -14,6 +14,7 @@ import {
   type FormulaFunction,
   type FormulaFunctionOptions,
   type GridData,
+  type NumberFormatOptions,
   type SelectionRange,
   type SheetChart,
   type SheetSizeOptions,
@@ -24,12 +25,12 @@ import {
 } from '../types.js';
 import type { ChartData } from '../charts/data.js';
 import { chartTitle, describeChart } from '../charts/describe.js';
-import { sourceChart } from '../charts/source.js';
+import { type ChartCells, sourceChart } from '../charts/source.js';
 import { resolveLocalization } from '../i18n/messages.js';
 import { engineChartCells } from './chart-cells.js';
 import { sheetSizeFor } from '../utils/cells.js';
 import { parseA1Range } from '../utils/conditional-format.js';
-import { applyDisplay, prepareCells, setPivotFormats } from './display.js';
+import { applyDisplay, numberFormatOf, prepareCells, setPivotFormats } from './display.js';
 import { filteredRows } from './filter.js';
 import { FormulaEngine } from './formula-engine.js';
 import { type SheetObjects, fitSheetObjects, objectsOf } from '../sheet-objects.js';
@@ -295,6 +296,44 @@ export class HeadlessWorkbook {
       }
       return { chart: copy, title: chartTitle(read.data, chart, l10n), data: read.data, description: describeChart(read.data, chart, l10n, read.left) };
     });
+  }
+
+  /**
+   * The rows the filter of a sheet hides.
+   *
+   * @throws {RangeError} If there is no sheet with that id
+   */
+  hiddenRows(sheetId: string): ReadonlySet<number> {
+    return new Set(this._hidden.get(this._require(sheetId, 'hiddenRows').name));
+  }
+
+  /**
+   * The number format a cell is shown in: its own, or the one a pivot table
+   * gives its field.
+   *
+   * @throws {RangeError} If there is no sheet with that id
+   */
+  numberFormat(sheetId: string, key: string): NumberFormatOptions | undefined {
+    const { name } = this._require(sheetId, 'numberFormat');
+    const cell = this._engine.getSheetData(name).get(key);
+    return cell && numberFormatOf(this._engine, key, cell, name);
+  }
+
+  /**
+   * What `sourceChart()` reads the sources of a sheet's charts with, filtered rows included.
+   *
+   * @throws {RangeError} If there is no sheet with that id
+   * @internal
+   */
+  chartCells(sheetId: string): ChartCells {
+    return engineChartCells(this._engine, this._require(sheetId, 'chartCells').name, () => undefined);
+  }
+
+  /**
+   * The names of the functions formulas can use, the custom ones included.
+   */
+  functionNames(): string[] {
+    return this._engine.functionNames();
   }
 
   private _require(sheetId: string, method: string): HeadlessSheet {

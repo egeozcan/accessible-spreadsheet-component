@@ -16,6 +16,8 @@ const writing: WriteNames = {
   isMany: reading.isMany,
   hasName: reading.hasName,
   isTable: (name) => name === 'Sales',
+  hasColumns: (table) => table === 'Sales',
+  hasSheet: () => true,
   nameFor: (name) => (name === 'Rate_2' ? 'Rate2' : null),
 };
 const read = (text: string, as: 'plain' | 'array' = 'plain', table?: string) => {

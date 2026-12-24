@@ -1,0 +1,337 @@
+/** From a file to a workbook. */
+import { FormulaEngine } from '../engine/formula-engine.js';
+import { DEFAULT_WORKBOOK_LIMITS, type Workbook, WorkbookError, type WorkbookLimits, type WorkbookName, parseWorkbook } from '../engine/workbook.js';
+import type { SelectionRange, SheetPivot } from '../types.js';
+import { isRecord } from '../objects/collection.js';
+import { readCells } from './cells.js';
+import { Palette } from './colors.js';
+import { XlsxError, damaged, tooLarge } from './errors.js';
+import { type Memo, type SheetMemo, hashOf, readMemo, sheetMemo } from './memo.js';
+import { dynamicMetadata } from './metadata.js';
+import { BookNames, sheetNames } from './names.js';
+import type { Pace } from './pace.js';
+import { PackageReader, type Relation } from './package.js';
+import { READERS } from './parts.js';
+import { decodeText } from './platform.js';
+import { type BookReading, type SheetPart, SheetReading } from './reading.js';
+import type { Report, XlsxReportCode } from './report.js';
+import { readStrings } from './strings.js';
+import { StyleReader } from './styles.js';
+import { leaveElement, leaveExtension, leaveRelations, leaveUnseen, leaveWorkbook } from './unsupported.js';
+import { type XmlNode, XmlReader, alternative, boolAttr, child, children, decodeXString, indexAttr, relationAttr } from './xml.js';
+import { type ZipLimits, ZipReader } from './zip.js';
+
+export interface ReadSettings {
+  limits: Partial<WorkbookLimits & ZipLimits>;
+  unknownFunctions: 'keep' | 'values';
+  /** Names of functions of the host */
+  functions: Iterable<string>;
+  hiddenSheets: 'include' | 'skip';
+}
+
+const ZIP_LIMITS: ZipLimits = { entries: 10_000, unpackedBytes: 256 * 1024 * 1024, ratio: 500 };
+/** The first bytes of the container of `.xls` files and of encrypted ones */
+const COMPOUND = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+/** How often what isn't allowed is taken out of the result: each time all that was found */
+const MAX_REPAIRS = 50;
+
+function open(bytes: Uint8Array, limits: ReadSettings['limits']): PackageReader {
+  if (COMPOUND.every((byte, i) => bytes[i] === byte)) {
+    const start = decodeText(bytes.subarray(0, 1 << 20), 'utf-16le') + decodeText(bytes.subarray(1, 1 << 20), 'utf-16le');
+    const encrypted = start.includes('EncryptedPackage') || start.includes('EncryptionInfo');
+    throw new XlsxError(encrypted ? 'encrypted' : 'xls', encrypted ? 'The file is encrypted' : 'The file is in the .xls format');
+  }
+  const { entries, unpackedBytes, ratio } = { ...ZIP_LIMITS, ...limits };
+  return new PackageReader(new ZipReader(bytes, { entries, unpackedBytes, ratio }));
+}
+
+interface FileSheet {
+  /** As the file calls it */
+  name: string;
+  hidden: boolean;
+  target: string | undefined;
+}
+
+/** What is claimed by the parts, by element, extension and kind of relation. */
+function claims(parts: readonly SheetPart[]): { elements: Map<string, SheetPart>; extensions: Map<string, SheetPart>; relations: Set<string> } {
+  const elements = new Map<string, SheetPart>();
+  const extensions = new Map<string, SheetPart>();
+  const relations = new Set<string>();
+  for (const part of parts) {
+    for (const name of part.elements ?? []) elements.set(name, part);
+    for (const uri of part.extensions ?? []) extensions.set(uri.toUpperCase(), part);
+    for (const type of part.relations ?? []) relations.add(type);
+  }
+  return { elements, extensions, relations };
+}
+
+class BookReader {
+  private readonly _claims = claims(READERS);
+
+  constructor(
+    private readonly _pkg: PackageReader,
+    private readonly _settings: ReadSettings,
+    private readonly _report: Report,
+    private readonly _pace: Pace
+  ) {}
+
+  async read(): Promise<{ workbook: Workbook; activeSheet: string }> {
+    const { _pkg: pkg, _report: report, _pace: pace } = this;
+    const packageRelations = await pkg.relations('');
+    const path = packageRelations.find((r) => r.type === 'officeDocument' && !r.external)?.target;
+    if (path === undefined || !pkg.zip.has(path)) throw new XlsxError('not-xlsx', 'The archive has no workbook');
+    if (/\.bin$/i.test(path)) throw new XlsxError('xlsb', 'The workbook is in the .xlsb format');
+    const root = (await pkg.xml(path))!;
+    if (root.name !== 'workbook') throw new XlsxError('not-xlsx', `The document is a "${root.name}"`);
+    const relations = await pkg.relations(path);
+    const related = (type: string) => relations.find((r) => r.type === type && !r.external)?.target;
+    const optional = async (type: string) => {
+      const target = related(type);
+      return target === undefined ? null : pkg.xml(target);
+    };
+
+    const theme = await optional('theme');
+    const stylesheet = await optional('styles');
+    const strings = related('sharedStrings');
+    const memo = await readMemo(pkg, relations);
+    pace.stage(0, 0.2);
+    const book: BookReading = {
+      pkg,
+      report,
+      pace,
+      limits: { ...DEFAULT_WORKBOOK_LIMITS, ...this._settings.limits },
+      styles: new StyleReader(stylesheet, new Palette(theme, stylesheet)),
+      strings: await readStrings(strings === undefined ? null : await pkg.text(strings), pace),
+      names: undefined as unknown as BookNames,
+      date1904: boolAttr(child(root, 'workbookPr')?.attrs.date1904),
+      dynamic: dynamicMetadata(await optional('sheetMetadata')),
+      unknownFunctions: this._settings.unknownFunctions,
+      tableNames: new Set(),
+      cells: 0,
+    };
+    await pace.progress(1);
+
+    const { all, kept } = await this._sheets(root, relations);
+    const names = sheetNames(kept.map((s) => s.name), report);
+    const ids = this._ids(names, memo);
+    const sheets: SheetReading[] = [];
+    for (const [i, { name, target }] of kept.entries()) {
+      sheets.push(new SheetReading(book, name, target!, await pkg.relations(target!), sheetMemo(memo, names[i]), ids[i], names[i]));
+    }
+    for (const sheet of sheets) for (const part of READERS) await part.prepare?.(sheet);
+
+    const functions = new Set(new FormulaEngine().functionNames());
+    for (const name of this._settings.functions) functions.add(name.toUpperCase());
+    const here = all.map((s) => ({ name: s.name, as: kept.includes(s) ? names[kept.indexOf(s)] : null }));
+    book.names = new BookNames(children(child(root, 'definedNames'), 'definedName'), here, book.tableNames, functions, report);
+
+    const trusted = new Set<SheetReading>();
+    for (const [i, sheet] of sheets.entries()) {
+      pace.stage(0.2 + (0.7 * i) / sheets.length, 0.2 + (0.7 * (i + 1)) / sheets.length);
+      const text = await pkg.text(sheet.path);
+      if (text === null) throw damaged(`the sheet "${sheet.name}" is missing`);
+      await this._readSheet(text, sheet);
+      if (sheet.memo && sheet.memo.hash === hashOf([text, ...sheet.related])) trusted.add(sheet);
+      await leaveRelations(sheet, this._claims.relations);
+    }
+    for (const sheet of sheets) {
+      for (const part of READERS) await part.finish?.(sheet);
+      Object.assign(sheet.out, sheet.size());
+      if (sheet.memo) recall(sheet, sheet.memo, trusted.has(sheet));
+      await pace.progress(1);
+    }
+
+    const protection = child(root, 'workbookProtection');
+    if (protection && Object.keys(protection.attrs).some((key) => /password$|HashValue$/i.test(key))) report.add('sheet-passwords');
+    await leaveWorkbook(root, relations, packageRelations, pkg, report);
+    leaveUnseen(pkg, report);
+
+    const workbook: Workbook = { format: 'y11n-workbook', version: 1, sheets: sheets.map((s) => s.out) };
+    const definedNames = book.names.names(here.map((s) => (s.as === null ? null : ids[names.indexOf(s.as)])), all.map((s) => s.name), isRecord(memo?.names) ? memo.names : undefined);
+    if (definedNames.length > 0) workbook.names = definedNames;
+    if (boolAttr(protection?.attrs.lockStructure)) workbook.protection = { structure: true };
+    if (typeof memo?.calcLocale === 'string') workbook.calcLocale = memo.calcLocale;
+    uniqueTableIds(workbook);
+    const active = all[indexAttr(child(child(root, 'bookViews'), 'workbookView')?.attrs.activeTab) ?? 0];
+    pace.stage(0.9, 1);
+    await pace.pause();
+    const out = { workbook: this._parse(workbook), activeSheet: names[Math.max(0, kept.indexOf(active))] };
+    await pace.progress(1);
+    return out;
+  }
+
+  /** The sheets with cells in the file, and those of them that are read. */
+  private async _sheets(root: XmlNode, relations: readonly Relation[]): Promise<{ all: FileSheet[]; kept: FileSheet[] }> {
+    const { _report: report } = this;
+    const all: FileSheet[] = [];
+    const kept: FileSheet[] = [];
+    for (const { attrs } of children(child(root, 'sheets'), 'sheet')) {
+      const relation = relations.find((r) => r.id === relationAttr(attrs) && !r.external);
+      const sheet: FileSheet = { name: decodeXString(attrs.name ?? ''), hidden: (attrs.state ?? 'visible') !== 'visible', target: relation?.target };
+      all.push(sheet);
+      const place = { name: sheet.name };
+      if (relation?.type !== 'worksheet') {
+        report.add('other-sheets', undefined, place);
+        if (relation) await this._markSheet(relation.target);
+      } else if (sheet.hidden && this._settings.hiddenSheets === 'skip') {
+        report.add('sheets-skipped', undefined, place);
+        await this._markSheet(relation.target);
+      } else {
+        if (sheet.hidden) report.add('hidden-sheets', undefined, place);
+        kept.push(sheet);
+      }
+    }
+    const limit = this._settings.limits.sheets ?? DEFAULT_WORKBOOK_LIMITS.sheets;
+    if (kept.length === 0) throw new XlsxError('not-xlsx', 'The workbook has no sheet with cells');
+    if (kept.length > limit) throw tooLarge(`more than ${limit} sheets`);
+    if (new Set(kept.map((s) => s.target)).size < kept.length) throw damaged('two of its sheets are the same');
+    return { all, kept };
+  }
+
+  /** A sheet that is left out takes what belongs to it along. */
+  private async _markSheet(target: string): Promise<void> {
+    this._pkg.mark(target);
+    for (const relation of await this._pkg.relations(target)) {
+      if (relation.external || this._pkg.seen.has(relation.target.toLowerCase())) continue;
+      await this._markSheet(relation.target);
+    }
+  }
+
+  private _ids(names: readonly string[], memo: Memo | null): string[] {
+    const ids: string[] = names.map((name) => {
+      const id: unknown = sheetMemo(memo, name)?.id;
+      return typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : '';
+    });
+    const taken = new Set<string>();
+    return ids.map((id, i) => {
+      let free = id;
+      if (free === '' || taken.has(free)) for (let n = i + 1; free === '' || taken.has(free) || ids.includes(free); n++) free = `sheet${n}`;
+      taken.add(free);
+      return free;
+    });
+  }
+
+  private async _readSheet(text: string, sheet: SheetReading): Promise<void> {
+    const reader = new XmlReader(text);
+    reader.next();
+    const { name }: { name: string } = reader;
+    if (name !== 'worksheet') throw damaged(`"${sheet.name}" is not a worksheet`);
+    const rowReaders = READERS.filter((part) => part.readRow);
+    for (;;) {
+      const event = reader.next();
+      if (event === 'end') return;
+      if (event !== 'open') continue;
+      if (reader.name === 'sheetData') {
+        await readCells(reader, sheet, rowReaders);
+        continue;
+      }
+      for (const node of alternative(reader.node())) {
+        if (node.name === 'extLst') await this._readExtensions(node, sheet);
+        else {
+          const part = this._claims.elements.get(node.name);
+          if (part) await part.read?.(node, sheet);
+          else leaveElement(node, sheet);
+        }
+      }
+    }
+  }
+
+  private async _readExtensions(list: XmlNode, sheet: SheetReading): Promise<void> {
+    for (const ext of children(list, 'ext')) {
+      const uri = (ext.attrs.uri ?? '').toUpperCase();
+      const part = this._claims.extensions.get(uri);
+      if (part) await part.read?.(ext, sheet, uri);
+      else leaveExtension(ext, sheet);
+    }
+  }
+
+  /** Check the result as any stored workbook; what a file has that isn't allowed is left out, one by one. */
+  private _parse(workbook: Workbook): Workbook {
+    for (let round = 0; ; round++) {
+      try {
+        return parseWorkbook(workbook, this._settings.limits);
+      } catch (error) {
+        if (!(error instanceof WorkbookError) || round >= MAX_REPAIRS || !repair(workbook, error, this._report)) {
+          throw error instanceof WorkbookError ? new XlsxError('invalid-workbook', error.message, error.message, error) : error;
+        }
+      }
+    }
+  }
+}
+
+/** What of a sheet a memo has, when what the file has is still what was written with it. */
+function recall(sheet: SheetReading, memo: SheetMemo, trusted: boolean): void {
+  const { out } = sheet;
+  if (memo.local === true) out.local = true;
+  // A pivot table is where its formula is
+  const pivots = (Array.isArray(memo.pivots) ? memo.pivots : []).filter((p: SheetPivot | null) => {
+    const { row, col } = p?.cell ?? {};
+    const key = `${row}:${col}`;
+    return Object.prototype.hasOwnProperty.call(out.cells, key) && /^=(GROUPBY|PIVOTBY)\(/i.test(out.cells[key].rawValue);
+  });
+  if (pivots.length > 0) out.pivots = pivots;
+  if (!trusted) return;
+  if (Array.isArray(memo.charts)) out.charts = memo.charts;
+  if (Array.isArray(memo.sparklines)) out.sparklines = memo.sparklines;
+  if (Array.isArray(memo.conditionalFormats)) out.conditionalFormats = memo.conditionalFormats;
+  sheet.book.report.forget(sheet.name, ['charts', 'chart-details', 'sparklines', 'sparkline-details', 'conditional-formats', 'conditional-details']);
+}
+
+function uniqueTableIds({ sheets }: Workbook): void {
+  const taken = new Set<unknown>();
+  let n = 0;
+  for (const sheet of sheets) {
+    for (const table of sheet.tables ?? []) {
+      while (taken.has(table.id)) table.id = `table${++n}`;
+      taken.add(table.id);
+    }
+  }
+}
+
+const REPAIRS: Readonly<Record<string, XlsxReportCode>> = {
+  conditionalFormats: 'conditional-formats', tables: 'tables', charts: 'charts', sparklines: 'sparklines', pivots: 'pivot-tables', filter: 'filters', colWidths: 'default-sizes', protection: 'protection-options',
+};
+
+/** Take out what an error is about. Whether there was something to take out. */
+function repair(workbook: Workbook, error: WorkbookError, report: Report): boolean {
+  const gone = new Set<string>();
+  for (const { path } of error.problems) {
+    const name = /^names\[(\d+)\]/.exec(path);
+    const part = /^sheets\[(\d+)\]\.([A-Za-z]+)(?:\[(\d+)\])?/.exec(path);
+    const key = name?.[0] ?? part?.[0] ?? '';
+    if (key === '' || gone.has(key)) continue;
+    if (name) {
+      const names = workbook.names as Array<WorkbookName | null>;
+      report.add('names', undefined, { name: names[Number(name[1])]?.name });
+      names[Number(name[1])] = null;
+    } else {
+      const [, index, field, at] = part!;
+      const sheet = workbook.sheets[Number(index)];
+      const code = Object.prototype.hasOwnProperty.call(REPAIRS, field) ? REPAIRS[field] : undefined;
+      if (!code) return false;
+      const holder = sheet as unknown as Record<string, unknown>;
+      const list = holder[field];
+      if (at !== undefined && Array.isArray(list)) {
+        const item = list[Number(at)] as { name?: unknown; range?: SelectionRange } | null;
+        report.add(code, sheet.name, { ...item?.range?.start, name: typeof item?.name === 'string' ? item.name : undefined });
+        list[Number(at)] = null;
+      } else {
+        report.add(code, sheet.name);
+        delete holder[field];
+      }
+    }
+    gone.add(key);
+  }
+  if (workbook.names) workbook.names = workbook.names.filter((n) => n !== null);
+  for (const sheet of workbook.sheets) {
+    for (const key of ['conditionalFormats', 'tables', 'charts', 'sparklines', 'pivots'] as const) {
+      const list = sheet[key] as unknown[] | undefined;
+      if (list?.includes(null)) (sheet as unknown as Record<string, unknown>)[key] = list.filter((item) => item !== null);
+    }
+  }
+  return gone.size > 0;
+}
+
+export function readBook(bytes: Uint8Array, settings: ReadSettings, report: Report, pace: Pace): Promise<{ workbook: Workbook; activeSheet: string }> {
+  return new BookReader(open(bytes, settings.limits), settings, report, pace).read();
+}

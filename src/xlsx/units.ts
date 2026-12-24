@@ -2,8 +2,9 @@
 
 /** Width of a digit in the font widths are counted in (Calibri 11 at 96 dpi). */
 const DIGIT = 7;
-/** Default sizes of the grid (`--ls-cell-width`) and of Excel, in px. */
+/** Default size of the grid's cells (`--ls-cell-width`, `--ls-cell-height`), in px. */
 export const GRID_COLUMN = 100;
+export const GRID_ROW = 28;
 const EMU_PER_PIXEL = 9525;
 
 /** Column widths are counted in digits of the default font, padding included. */

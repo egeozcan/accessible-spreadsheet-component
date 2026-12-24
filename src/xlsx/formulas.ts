@@ -127,6 +127,8 @@ interface Finding {
    * `constant`: an array constant whose values all reach the result.
    */
   kind: 'one' | 'dynamic' | 'constant';
+  /** Whether several values here would be several in the result */
+  shown: boolean;
 }
 
 /** Goes through a formula's tokens once, knowing what every operand is used for. */
@@ -204,7 +206,7 @@ class Analysis {
         many = true;
         i++;
       }
-      if (many && here === 'value') this.findings.push({ from, to: i, kind: 'one' });
+      if (many && here === 'value') this.findings.push({ from, to: i, kind: 'one', shown });
     }
   }
 
@@ -232,7 +234,7 @@ class Analysis {
       case 'LBRACE': {
         const { close, segments } = this.brackets.get(i)!;
         if (segments.some((s) => !constants(tokens, s))) this.invalid = true;
-        if (shown && close > i + 2) this.findings.push({ from: i, to: close + 1, kind: 'constant' });
+        if (shown && close > i + 2) this.findings.push({ from: i, to: close + 1, kind: 'constant', shown });
         return [close + 1, false];
       }
       case 'LPAREN': {
@@ -280,12 +282,12 @@ class Analysis {
       this._walk(s, passed, shown && (takes === 'inherit' || takes === 'value'), scope);
     });
     if (name === 'LET' || name === 'LAMBDA') {
-      this.findings.push({ from: i, to: i + 1, kind: 'dynamic' });
+      this.findings.push({ from: i, to: i + 1, kind: 'dynamic', shown });
       return false;
     }
     if (!DYNAMIC.has(name)) return MANY.has(name) && !this._givesOne(name, segments);
     if (name === 'XLOOKUP' && this._line(segments[2])) return false;
-    if (here !== 'value') this.findings.push({ from: i, to: i + 1, kind: 'dynamic' });
+    if (here !== 'value') this.findings.push({ from: i, to: i + 1, kind: 'dynamic', shown });
     return true;
   }
 
@@ -391,8 +393,8 @@ export interface ReadPlace {
   sheet: string;
   /** The table the cell is in, by name */
   table?: string;
-  /** `plain`: gives one value; `array`: calculates with arrays */
-  as: 'plain' | 'array';
+  /** `plain`: gives one value; `array`: calculates with arrays; `cell`: does so too, but shows only the first value */
+  as: 'plain' | 'array' | 'cell';
 }
 
 export type ReadFormula =
@@ -527,7 +529,8 @@ export function readFormula(text: string, place: ReadPlace, names: ReadNames): R
     }
   }
   let formula = out.text();
-  if (place.as === 'plain' && analysis.findings.some((f) => f.kind === 'constant') && !isIntersection(tokens[0])) formula = `@(${formula})`;
+  const several = analysis.findings.some((f) => (place.as === 'cell' ? f.shown && f.kind !== 'dynamic' : place.as === 'plain' && f.kind === 'constant'));
+  if (several && !isIntersection(tokens[0])) formula = `@(${formula})`;
   try {
     parseFormula(formula);
   } catch {
@@ -573,6 +576,9 @@ export interface WriteNames {
   isMany(name: string): boolean;
   hasName(name: string): boolean;
   isTable(name: string): boolean;
+  /** Whether a table has these columns: Excel refuses a file with a formula that names others */
+  hasColumns(table: string, columns: readonly string[]): boolean;
+  hasSheet(name: string): boolean;
   /** What a name is called in the file; null when it is the same */
   nameFor(name: string): string | null;
 }
@@ -628,9 +634,12 @@ export function writeFormula(formula: string, names: WriteNames, table?: string,
       else if (names.hasFunction(key)) out.replaced.set(i, `_xleta.${key}`);
     } else if (token.type === 'STRUCT') {
       const named = tokens[i - 1]?.type === 'NAME' && tokens[i - 1].end === token.start;
-      if (!named && table === undefined) return refused('unsupported');
+      const of = named ? tokens[i - 1].value : table;
+      const { from, to } = token.struct!;
+      if (of === undefined || !names.hasColumns(of, [from, to].filter((c) => c !== undefined))) return refused('unsupported');
       out.replaced.set(i, (named ? '' : table!) + fileStruct(token));
     } else if (token.type === 'REF') {
+      if (token.ref?.sheet !== undefined && !names.hasSheet(token.ref.sheet)) return refused('unsupported');
       out.replaced.set(i, body.slice(token.start, token.refStart) + token.value);
       if (next === 'HASH') {
         out.before.set(i, '_xlfn.ANCHORARRAY(');
@@ -687,4 +696,13 @@ function fileStruct({ struct }: Token): string {
   if (from === undefined) return '[#This Row]';
   const column = (name: string) => `[${name.replace(/['[\]#@]/g, "'$&")}]`;
   return `[[#This Row],${column(from)}${from === to ? '' : `:${column(to!)}`}]`;
+}
+
+/** Whether what a name stands for is several cells or values, and so not one wherever one is wanted. */
+export function standsForMany(formula: string, isMany: (name: string) => boolean): boolean {
+  try {
+    return new Analysis(tokenizeFormula(formula.replace(/^=/, '')), isMany).findings.some((f) => f.shown && f.kind !== 'dynamic');
+  } catch {
+    return false;
+  }
 }

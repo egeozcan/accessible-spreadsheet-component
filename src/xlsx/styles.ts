@@ -10,7 +10,7 @@ import { builtinCode, builtinId, formatCodeOf, optionsForCode } from './number-f
 import { NS } from './package.js';
 import type { XlsxReportCode } from './report.js';
 import { pixelsToPoints, pointsToPixels } from './units.js';
-import { type XmlNode, boolAttr, child, children, descend, element, indexAttr, numberAttr } from './xml.js';
+import { type XmlNode, boolAttr, child, children, element, indexAttr, numberAttr } from './xml.js';
 
 /** Something of a format that has no counterpart, for the report. */
 export interface Issue {
@@ -61,8 +61,11 @@ function readFont(font: XmlNode | undefined, normal: XmlNode | undefined, palett
   if (kind !== 'none') format.underline = true;
   const raised = child(font, 'vertAlign')?.attrs.val ?? 'baseline';
   if ((kind !== 'none' && kind !== 'single') || raised !== 'baseline' || on('outline') || on('shadow')) issues.push({ code: 'font-effects' });
-  const color = palette.color(child(font, 'color'));
-  if (color && color !== (palette.color(child(normal, 'color')) ?? palette.theme(1))) format.textColor = `#${color}`;
+  // The colour text has anyway, said in the same way, is that of the grid; black that was picked is black
+  const picked = child(font, 'color');
+  const usual = child(normal, 'color')?.attrs ?? { theme: '1' };
+  const color = normal && (['rgb', 'theme', 'indexed', 'tint'] as const).every((key) => picked?.attrs[key] === usual[key]) ? null : palette.color(picked);
+  if (color) format.textColor = `#${color}`;
   const size = numberAttr(child(font, 'sz')?.attrs.val);
   if (size !== undefined && size !== numberAttr(child(normal, 'sz')?.attrs.val)) {
     const px = pointsToPixels(size);
@@ -195,12 +198,11 @@ export class StyleReader {
   drawing(node: XmlNode | undefined): string | null {
     return this._palette.drawing(node);
   }
-}
 
-/** Whether a font of a cell's text has several formats in it (`<r>`), or readings above it. */
-export function isRich(text: XmlNode): boolean {
-  const runs = children(text, 'r');
-  return runs.length > 1 || (runs.length === 1 && !!child(runs[0], 'rPr') && !!descend(runs[0], 'rPr')?.children.length);
+  /** A colour of the theme, by the index cells refer to it with. */
+  theme(index: number): string {
+    return this._palette.theme(index);
+  }
 }
 
 // ─── Writing ────────────────────────────────────────────

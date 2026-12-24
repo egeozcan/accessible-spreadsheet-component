@@ -6,6 +6,8 @@ const SLICE = 20;
 export class Pace {
   private _since = Date.now();
   private _done = 0;
+  private _from = 0;
+  private _to = 1;
 
   constructor(
     private readonly _signal?: AbortSignalLike,
@@ -29,10 +31,17 @@ export class Pace {
     this._since = Date.now();
   }
 
-  /** Say how much is done, 0 to 1 (it never goes back), and pause when it is time to. */
+  /** The share of all the work that comes next: `progress()` is about it from now on. */
+  stage(from: number, to: number): void {
+    this._from = from;
+    this._to = to;
+  }
+
+  /** Say how much of the stage is done, 0 to 1, and pause when it is time to. What is reported never goes back. */
   async progress(done: number): Promise<void> {
     this.check();
-    if (done > this._done) this._onProgress?.((this._done = Math.min(1, done)));
+    const all = Math.min(1, this._from + (this._to - this._from) * done);
+    if (all > this._done) this._onProgress?.((this._done = all));
     if (this.due) await this.pause();
   }
 }

@@ -98,6 +98,8 @@ export interface XlsxReportStrings {
   /** Connections, queries and the data model */
   queries: Message;
   'custom-data': Message;
+  /** Title, subject and other properties of the document */
+  properties: Message;
   /** `{names}`: the names of elements or files we know nothing of */
   unknown: Message;
 }
@@ -189,6 +191,7 @@ export const xlsxEn: XlsxStrings = {
     macros: 'Macros were left out',
     queries: 'Data connections, queries and the data model were left out; the data they last brought is kept',
     'custom-data': 'Data that another program keeps in the file was left out',
+    properties: 'The properties of the document, such as its title, were left out',
     unknown: { one: '{count} part of the file is not known here and was left out: {names}', other: '{count} parts of the file are not known here and were left out: {names}' },
   },
   error: {
@@ -273,6 +276,7 @@ export const xlsxTr: XlsxStrings = {
     macros: 'Makrolar alınmadı',
     queries: 'Veri bağlantıları, sorgular ve veri modeli alınmadı; son getirdikleri veriler korundu',
     'custom-data': 'Başka bir programın dosyada sakladığı veriler alınmadı',
+    properties: 'Belgenin başlığı gibi özellikleri alınmadı',
     unknown: 'Dosyanın burada bilinmeyen {count} bölümü alınmadı: {names}',
   },
   error: {
