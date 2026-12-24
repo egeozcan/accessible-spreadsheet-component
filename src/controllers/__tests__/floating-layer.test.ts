@@ -104,8 +104,7 @@ describe('floating layer', () => {
     expect(layer.insert().map(({ id, separate }) => [id, separate])).toEqual([['note-top', true], ['list-mid', false], ['note-low', false]]);
     for (const key of [...wanted, wanted[0]]) {
       expect(layer.key(altShiftJ())).toBe(true);
-      await settle();
-      expect(focusedBox()).toBe(key);
+      await vi.waitFor(() => expect(focusedBox()).toBe(key));
       expect(layer.holdsFocus()).toBe(true);
     }
   });
