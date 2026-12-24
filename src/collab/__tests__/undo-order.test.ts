@@ -223,3 +223,76 @@ describe('what a confirmed step changes', () => {
     converged(w, INITIAL);
   });
 });
+
+describe('a proposal that nobody answers', () => {
+  /** An edit, and an insertion that waits. */
+  const waiting = async () => {
+    const world_ = await start();
+    write(world_.g, 3, 1, 'mine');
+    await world_.w.settle();
+    await select(world_.g, 1, 0);
+    world_.g.insertRowsAtSelection('above');
+    expect([world_.g.rows, world_.g.pendingProposal === null]).toEqual([20, false]);
+    return world_;
+  };
+
+  it('is made at once when `collaborative` is turned off, and undone like any other change', async () => {
+    const { w, g, me } = await waiting();
+    me.session.dispose();
+    const sent: boolean[] = [];
+    g.onOperation(({ transaction }) => sent.push(transaction.applied));
+    g.collaborative = false;
+    expect([g.rows, g.pendingProposal, sent]).toEqual([21, null, [true]]);
+    expect([raw(w, 0, '2:0'), raw(w, 0, '4:1')]).toEqual(['Pen', 'mine']);
+    expect(said(w)).toBe('Inserted row 2');
+    expect([g.undo(), g.rows, raw(w, 0, '3:1')]).toEqual([true, 20, 'mine']);
+    expect([g.undo(), raw(w, 0, '3:1')]).toEqual([true, '7']);
+    expect([g.canUndo, g.redo(), g.redo(), g.rows]).toEqual([false, true, true, 21]);
+  });
+
+  it('is followed by the steps that wait behind it', async () => {
+    const { w, g, me } = await waiting();
+    g.undo();
+    expect(said(w)).toBe('Undo: waits until the server has answered to the change before it');
+    g.undo();
+    me.session.dispose();
+    g.collaborative = false;
+    expect([g.rows, raw(w, 0, '3:1'), g.pendingProposal, g.canUndo]).toEqual([20, '7', null, false]);
+  });
+
+  it('is made once for everyone when the session goes on', async () => {
+    for (const answer of ['taken', 'refused'] as const) {
+      const { w, g } = await waiting();
+      if (answer === 'refused') w.sequencer.rejectNext('DENIED');
+      g.collaborative = false;
+      await w.settle();
+      expect([g.rows, w.clients[1].grid.rows]).toEqual([21, 21]);
+      converged(w, INITIAL);
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('is refused by a session that stopped, with a word, and nothing waits behind it', async () => {
+    const w = await world(INITIAL, ['Ana'], { onError: () => {} });
+    const { grid: g, session } = w.clients[0];
+    write(g, 3, 1, 'mine');
+    await w.settle();
+    await select(g, 1, 0);
+    g.insertRowsAtSelection('above');
+    g.undo();
+    session.receive({ type: 'tx', seq: session.head + 1, base: 0, txId: 'z', sequenced: false, ops: [{ type: 'nonsense' }] as never, author: 'x' });
+    expect(session.error).not.toBeNull();
+    expect([g.pendingProposal, said(w)]).toEqual([null, 'Inserting or deleting rows or columns: not done, the server could not take it in time. What was to be undone or redone after it was left as it is']);
+    expect([g.undo(), raw(w, 0, '3:1')]).toEqual([true, '7']);
+    // So is one made now
+    g.insertRowsAtSelection('above');
+    expect([g.pendingProposal, g.rows]).toEqual([null, 20]);
+    expect(said(w)).toContain('not done');
+    session.resync(w.sequencer.snapshot());
+    g.insertRowsAtSelection('above');
+    await w.settle();
+    // The first one had reached the server: it is there after all, with the workbook as the server has it
+    expect(g.rows).toBe(22);
+    converged(w, INITIAL);
+  });
+});

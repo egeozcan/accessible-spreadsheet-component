@@ -672,8 +672,22 @@ export class Y11nSpreadsheet extends LitElement {
    * server accepted them; another sequenced action waits behind one that is
    * proposed. Cell edits, formats, widths, frozen panes and rules still apply
    * at once. Programmatic calls always apply at once (`applied: true`).
+   * Turned off, what still waits is made at once and emitted as applied.
    */
-  @property({ type: Boolean, reflect: true }) collaborative = false;
+  @property({ type: Boolean, reflect: true })
+  get collaborative(): boolean {
+    return this._collaborative;
+  }
+  set collaborative(value: boolean) {
+    this._collaborative = value;
+    // Nobody may answer the proposal any more: it is made as any other change is now, and what waits behind it after it
+    const proposal = value ? null : this._proposal;
+    if (!proposal) return;
+    this._proposal = null;
+    this._emitProposal(proposal.intent);
+    this._nextProposal();
+  }
+  private _collaborative = false;
   /**
    * Where co-editors are: each gets an outline and a name tag on their
    * active cell when their sheet is shown, read to screen readers on landing
@@ -2193,10 +2207,9 @@ export class Y11nSpreadsheet extends LitElement {
     this._redoStack = options.preserveHistory ? this._redoStack.filter((b) => b.sheetId === undefined || kept.has(b.sheetId)) : [];
     // A proposal made on the workbook that was replaced no longer fits it
     if (this._proposal || this._intents.length > 0) {
-      const intent = this._proposal?.intent ?? this._intents[0];
+      const discarded = this._notMade(this._proposal?.intent ?? this._intents[0], 'proposalDiscarded');
       this._proposal = null;
       this._intents = [];
-      const discarded = this._tc('proposalDiscarded', { action: this._tc(intentAction(intent)) });
       lost = lost ? `${lost}. ${discarded}` : discarded;
       this._modeAnnouncement = this._lostEdit.said(lost);
     }
@@ -2642,18 +2655,20 @@ export class Y11nSpreadsheet extends LitElement {
       ops,
       sequenced: true,
       source: intent.kind === 'history' ? intent.step : intent.kind === 'command' ? intent.run.source : 'user',
-      applied: false,
+      applied: !this.collaborative,
     };
     this.dispatchEvent(new CustomEvent<OperationDetail>('operation', { detail: { transaction }, bubbles: true, composed: true }));
+    if (transaction.applied) this.confirmTransaction(id);
     return true;
   }
 
   /** Say that an action was not made. An undo or redo asked for after it is not either: it was meant for the workbook with it. */
-  private _notMade(intent: Intent, why: 'proposalDiscarded' | 'proposalDenied' | 'proposalGivenUp'): void {
+  private _notMade(intent: Intent, why: 'proposalDiscarded' | 'proposalDenied' | 'proposalGivenUp'): string {
     const message = this._tc(why, { action: this._tc(intentAction(intent)) });
     const left = this._intents.filter((i) => i.kind !== 'step');
     this._modeAnnouncement = left.length < this._intents.length ? this._tc('stepsDropped', { message }) : message;
     this._intents = left;
+    return this._modeAnnouncement;
   }
 
   /** An undo or redo whose turn has come: made as what the server said is, since the user may be doing something else by now. */
@@ -9041,7 +9056,10 @@ export class Y11nSpreadsheet extends LitElement {
   private _step(step: 'undo' | 'redo', asked?: number): boolean {
     if (this.readOnly || this._pasteInProgress) return false;
     const last = this._nextStep(step, asked);
-    if (!last && asked === undefined && this._stepsLeft[step] > 0) return this._propose({ kind: 'step', step });
+    if (!last && asked === undefined && this._stepsLeft[step] > 0) {
+      this._modeAnnouncement = this._tc('stepWaits', { action: this._tc(step === 'undo' ? 'actionUndo' : 'actionRedo') });
+      return this._propose({ kind: 'step', step });
+    }
     // Left on the stack: it can be undone once the protection allows it again
     if (!last || this._refuseHistoryStep(last, step)) return false;
     this.requestUpdate();

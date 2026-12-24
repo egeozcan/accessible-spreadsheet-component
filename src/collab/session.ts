@@ -208,8 +208,9 @@ export class CollabSession {
 
   /**
    * Why the session stopped, or null. A stopped session applies nothing it
-   * receives and sends nothing (changes made meanwhile wait), until
-   * `resync()` gives it a snapshot it can read.
+   * receives and sends nothing (changes made meanwhile wait, and proposals
+   * are refused with `'gave-up'`), until `resync()` gives it a snapshot it
+   * can read.
    */
   get error(): Error | null {
     return this._error;
@@ -289,8 +290,22 @@ export class CollabSession {
       this._applying = outer;
     }
     if (!this._error) this._pump();
-    else if (this._options.onError) this._options.onError(this._error);
+    else this._refuseProposals();
+    if (!this._error) return;
+    if (this._options.onError) this._options.onError(this._error);
     else throw this._error;
+  }
+
+  /**
+   * Nothing is sent while the session is stopped, and a snapshot drops what
+   * was proposed: the grid makes none of it and says so, instead of letting
+   * all that comes after wait.
+   */
+  private _refuseProposals(): void {
+    const waiting = this._waiting().filter((e) => e.proposal);
+    this._queue = this._queue.filter((e) => !e.proposal);
+    // The one in flight is known until it is answered: a resync leaves it out
+    for (const entry of waiting) this.grid.rejectTransaction(entry.gridIds[0], { reason: 'gave-up' });
   }
 
   /** A snapshot made before transactions that the grid has, with them, as far as they are remembered. */
@@ -416,7 +431,8 @@ export class CollabSession {
         retries: transaction.applied ? 0 : (this._retryOf ?? 0),
       });
     }
-    this._pump();
+    if (this._error) this._refuseProposals();
+    else this._pump();
   }
 
   private _pump(): void {
