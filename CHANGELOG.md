@@ -70,6 +70,8 @@ What your code may notice:
 - Formulas with thousands of brackets that aren't closed no longer block a grid with a locale.
 - A grid larger than about 590 px high or 1,450 px wide, or made larger later, drew nothing below row 20 or right of column N until it was scrolled or something else changed.
 - The keyboard focus was lost when a co-editor deleted the row, column or sheet of the cell being edited. It goes to the active cell.
+- When code showed another sheet, loaded a workbook or set `readOnly` while a popup or dialog was open, or the focus was on a button for sheets, the focus could be lost. It goes to the active cell or what opened the popup, or stays in the dialog, and is not taken from a control outside.
+- A grid in a hidden tab panel, or out of the document for a while, lost its scroll position or was blank when it was shown again after code had loaded a workbook, changed the sheet or gone to a cell.
 - A chart moved with the keyboard, and a chart jumped to from far away, could end up outside the window or the visible part of the grid.
 - The find bar ran out of a window 320 px wide, and dialogs could draw their buttons over their fields in small ones.
 - `registerFunction()` left conditional formats as they were until something else was drawn.
@@ -112,6 +114,7 @@ In co-editing (the first five left grids with different content and no error):
 - An edit made while an own row or column change or a sort waited for the server was undone after it, though it was made later. An edit undone meanwhile can be redone (README: Collaboration has the limits). Undoing everything gives the workbook as it was at the start.
 - `goTo()`, `goToCollaborator()` and `goToInvalidCell()` from a button of the page didn't scroll to a cell far away, and `undo()` and `redo()` from there not at all.
 - `canRedo` was `false` for an edit undone while the redo of a row or column change or a sort waited.
+- With `collaborative`, a row, column, sort, sheet or name change asked for while another one waited for the server acted on the cells as they were before that one: deleting two rows one after the other deleted a wrong one, a sort after an inserted column left a column behind, and text typed meanwhile in an empty column was not sorted along. It comes out as with a server that answers at once now, or is not done and says why (README: Collaboration).
 - Undo waited without a word, and for good, behind a change that nobody answered. It says that it waits; turning `collaborative` off makes what waits, and a session that stopped refuses it.
 
 ## [2.3.0] - 2026-12-23
