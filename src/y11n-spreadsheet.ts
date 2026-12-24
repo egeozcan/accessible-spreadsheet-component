@@ -925,7 +925,7 @@ export class Y11nSpreadsheet extends LitElement {
     () => this.renderRoot?.querySelector<HTMLElement>('.ls-cell-probe') ?? null,
     () => {
       this._fitter.reset();
-      this.requestUpdate();
+      queueMicrotask(() => this.requestUpdate()); // Not within the drawing it is measured in
     }
   );
   /** Heights of the rows with wrapped or large text, as they are on this screen */
@@ -1143,6 +1143,7 @@ export class Y11nSpreadsheet extends LitElement {
   registerFunction(name: string, fn: FormulaFunction, options?: FormulaFunctionOptions): void {
     this._formulaEngine.registerFunction(name, fn, options);
     this._recalcAll();
+    this.requestUpdate();
   }
 
   /**
@@ -3172,7 +3173,8 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** End an edit whose cell a co-editor deleted, without committing it, and say so (assertively). */
   private _cancelEditByRemote(message: string): void {
-    const hadFocus = this._gridHasFocus();
+    // The editor is beside the grid, not in it
+    const hadFocus = this._gridHasFocus() || this.shadowRoot?.activeElement?.id === 'editor';
     this._refMode = false;
     this._isEditing = false;
     this._editingCellKey = null;
@@ -5404,7 +5406,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._runOperations(ops, source, emit, (commands) => {
       recorded = batch
         ? { ...batch, commands }
-        : { sheetId, deltas: [], selectionBefore: selection, selectionAfter: selection, operation: 'edit', commands, ...(run.stays && sheetId !== this._activeSheetId ? { shows: this._activeSheetId } : {}) };
+        : { sheetId, deltas: [], selectionBefore: selection, selectionAfter: selection, operation: run.operation ?? 'edit', commands, ...(run.stays && sheetId !== this._activeSheetId ? { shows: this._activeSheetId } : {}) };
       if (emit) recorded.txId = `${this._clientId}:${count + 1}`;
       else delete recorded.txId;
       if (source === 'undo') this._redoStack.push(recorded);
@@ -5416,7 +5418,8 @@ export class Y11nSpreadsheet extends LitElement {
     if (recorded && this._transactionCount === count) delete (recorded as CommandBatch).txId;
     if (batch) {
       this._restoreSelection(source === 'undo' ? batch.selectionBefore : batch.selectionAfter, undefined, !this._extensions.holdsFocus());
-      const what = this._extensions.names(ops);
+      const { operation: by } = batch;
+      const what = by === 'paste' || by === 'fill' ? this._t(by === 'paste' ? 'aPaste' : 'aFill') : this._extensions.names(ops);
       if (what) this._sayStep(source as 'undo' | 'redo', what);
     }
     if (run.announce) this._modeAnnouncement = typeof run.announce === 'string' ? run.announce : run.announce();
@@ -7280,14 +7283,14 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** Make commands, with checked cells of the sheet shown, in one step. */
-  private _runWithCells(batch: CommandBatch | null, along: readonly Command[], announce?: string): boolean {
+  private _runWithCells(batch: CommandBatch | null, along: readonly Command[], operation = batch?.operation): boolean {
     const state = this._activeState;
     const cells = batch ? this._cellOps(batch, 'after', state) : [];
     const plan = (view: WorkbookView) => {
       const ops = [...cells, ...along.flatMap((command) => command.plan(view) ?? [])];
       return ops.length > 0 ? ops : null;
     };
-    return this._runCommand({ command: { sheet: state.uid, plan }, source: 'user', vetted: true, announce });
+    return this._runCommand({ command: { sheet: state.uid, plan }, source: 'user', vetted: true, operation });
   }
 
   /** Take what needs a command of its own (a table's header) out of a user's batch. */
@@ -10930,7 +10933,7 @@ export class Y11nSpreadsheet extends LitElement {
     const batch = this._buildCellBatch(cellUpdates, 'paste', selection);
     // Pasting onto identical cells is a completed paste. A veto can still be retried.
     if (!batch && this._pendingCut === cut) this._pendingCut = null;
-    if (!batch && along.length > 0) this._runWithCells(null, along);
+    if (!batch && along.length > 0) this._runWithCells(null, along, 'paste');
     this._modeAnnouncement = left;
     const vetted = batch && this._vetUserBatch(batch, { along, left });
     if (!vetted) return;

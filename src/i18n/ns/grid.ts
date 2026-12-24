@@ -146,6 +146,9 @@ export interface GridStrings {
   /** `what`: a table, chart, ... by name */
   undone: Message;
   redone: Message;
+  /** `what` of a paste or a fill, with whatever it brought along */
+  aPaste: Message;
+  aFill: Message;
   sheetShown: Message;
   sheetShownProtected: Message;
   /** Another sheet is shown while a formula is edited */
@@ -520,6 +523,8 @@ export const gridEn: GridStrings = {
   sheetDeleted: 'Deleted {name}',
   undone: 'Undone: {what}',
   redone: 'Redone: {what}',
+  aPaste: 'paste',
+  aFill: 'fill',
   sheetShown: '{name}, sheet {position} of {total}',
   sheetShownProtected: '{name}, sheet {position} of {total}, protected',
   sheetStillEditing: '{name}, still editing {ref}',
@@ -820,6 +825,8 @@ export const gridTr: GridStrings = {
   sheetDeleted: '{name} silindi',
   undone: 'Geri alındı: {what}',
   redone: 'Yinelendi: {what}',
+  aPaste: 'yapıştırma',
+  aFill: 'doldurma',
   sheetShown: '{name}, {total} sayfanın {position}. sayfası',
   sheetShownProtected: '{name}, {total} sayfanın {position}. sayfası, korumalı',
   sheetStillEditing: '{name}, {ref} hâlâ düzenleniyor',
