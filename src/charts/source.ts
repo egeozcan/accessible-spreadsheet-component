@@ -17,8 +17,9 @@ export interface ChartCells {
   text(sheet: string, row: number, col: number): string;
   valueText(value: unknown): string;
   format(sheet: string, row: number, col: number): NumberFormatOptions | null;
-  /** The rows a filter hides */
+  /** The rows that are hidden, by a filter or by hand */
   hidden(sheet: string): ReadonlySet<number> | undefined;
+  hiddenCols?(sheet: string): ReadonlySet<number> | undefined;
 }
 
 export interface CellPlace {
@@ -87,6 +88,7 @@ export function sourceChart(
   const layout = array.layout ?? (ref && cells.layout(ref.sheet, ref.start.row, ref.start.col));
   const whole = layout && layout.headerRows + layout.rows.length === array.rows && layout.labelCols + layout.cols.length === array.cols;
   const hidden = ref ? cells.hidden(ref.sheet) : undefined;
+  const hiddenCols = ref ? cells.hiddenCols?.(ref.sheet) : undefined;
   const source: ChartSource = {
     rows: Math.min(rows, MAX_CHART_POINTS + 2 + (hidden?.size ?? 0)),
     cols: array.cols,
@@ -94,6 +96,7 @@ export function sourceChart(
     text,
     format: (row, col) => (ref ? cells.format(ref.sheet, ref.start.row + row, ref.start.col + col) : null),
     ...(hidden && hidden.size > 0 ? { hidden: (row: number) => hidden.has(ref!.start.row + row) } : {}),
+    ...(hiddenCols && hiddenCols.size > 0 ? { hiddenCol: (col: number) => hiddenCols.has(ref!.start.col + col) } : {}),
     ...(whole ? { groups: groupsOf(layout, value, text) } : {}),
   };
   const read = readChart(source, chart, names);

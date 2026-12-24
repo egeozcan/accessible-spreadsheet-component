@@ -9,6 +9,7 @@
  * Worker with a timeout and `resourceLimits` when the workbook is untrusted.
  */
 import {
+  type CellBorders,
   type CellData,
   type CellValue,
   type FormulaFunction,
@@ -17,6 +18,7 @@ import {
   type SelectionRange,
   type SheetChart,
   type SheetSizeOptions,
+  type SheetValidation,
   type TableInfo,
   coordToRef,
   parseKey,
@@ -27,6 +29,9 @@ import { chartTitle, describeChart } from '../charts/describe.js';
 import { sourceChart } from '../charts/source.js';
 import { resolveLocalization } from '../i18n/messages.js';
 import { engineChartCells } from './chart-cells.js';
+import { sheetFilters } from './sheet-filters.js';
+import { engineValidationFormulas } from './validation-cells.js';
+import { MergeIndex, effectiveMerges } from '../merges/merge.js';
 import { sheetSizeFor } from '../utils/cells.js';
 import { parseA1Range } from '../utils/conditional-format.js';
 import { applyDisplay, displayText, hasTextFormat, prepareCells, setPivotFormats } from './display.js';
@@ -34,6 +39,10 @@ import { filteredRows } from './filter.js';
 import { FormulaEngine } from './formula-engine.js';
 import { type SheetObjects, fitSheetObjects, objectsOf } from '../sheet-objects.js';
 import { jsonClone } from '../utils/json.js';
+import { type LineRange, effectiveLines, fitLines, hasLine, lineSet, linesOf, normalizeLines } from '../utils/line-ranges.js';
+import { mayNeedHeight } from '../utils/row-fit.js';
+import { isAllowed } from '../validation/check.js';
+import { ruleAt } from '../validation/rule.js';
 import { type WorkbookCell, type WorkbookLimits, cellEntries, parseWorkbook } from './workbook.js';
 
 /** A sheet's cells as given to `load({ sheetCells })` or `setSheetCells()`: a `GridData` map or the JSON form. */
@@ -81,6 +90,19 @@ export interface RenderedCell {
   spilledFrom?: string;
   /** For a formula that spills: the size of the range */
   spill?: { rows: number; cols: number };
+  borders?: CellBorders;
+  /** For a merged cell: how many rows and columns it covers, hidden ones included */
+  rowSpan?: number;
+  colSpan?: number;
+}
+
+/** A row that isn't as tall as the others. */
+export interface RenderedRow {
+  row: number;
+  /** In px: a height set by hand */
+  height?: number;
+  /** It is as tall as its cells need (wrapped or large text), which takes a font to tell */
+  fit?: true;
 }
 
 /** A sheet as `render()` gives it: every cell that shows something or is stored, row by row. */
@@ -89,7 +111,28 @@ export interface RenderedSheet {
   name: string;
   rows: number;
   cols: number;
+  /** Without those a merged cell covers */
   cells: RenderedCell[];
+  /** Merged cells, also those that show nothing and are not in `cells` */
+  merges?: SelectionRange[];
+  /** Rows with a height of their own. The others have the default one */
+  rowHeights?: RenderedRow[];
+  /** Columns with a width of their own, in px */
+  colWidths?: Array<{ col: number; width: number }>;
+  /** In px, when the sheet sets them */
+  defaultRowHeight?: number;
+  defaultColWidth?: number;
+  /** Rows a filter leaves out or that were hidden by hand, as `[from, to]` pairs */
+  hiddenRows?: LineRange[];
+  hiddenCols?: LineRange[];
+}
+
+/** A cell whose value breaks its validation rule. */
+export interface InvalidCell {
+  /** Id of the sheet */
+  sheet: string;
+  cell: RenderedCell;
+  rule: SheetValidation;
 }
 
 /** A chart as `charts()` gives it. */
@@ -111,6 +154,26 @@ interface HeadlessSheet {
   name: string;
   rows: number;
   cols: number;
+  rowHeights: ReadonlyArray<readonly [row: number, height: number]>;
+  colWidths: ReadonlyArray<readonly [col: number, width: number]>;
+  defaultRowHeight?: number;
+  defaultColWidth?: number;
+  /** Hidden by hand, not by a filter */
+  hiddenRows: readonly LineRange[];
+  hiddenCols: readonly LineRange[];
+  /** Made when first asked for */
+  merges?: MergeIndex;
+}
+
+function sizesOf(sizes: Record<string, number> = {}, count: number): Array<readonly [number, number]> {
+  return Object.entries(sizes)
+    .map(([line, size]) => [Number(line), size] as const)
+    .filter(([line]) => line < count)
+    .sort(([a], [b]) => a - b);
+}
+
+function mergesOf(sheet: HeadlessSheet): MergeIndex {
+  return (sheet.merges ??= new MergeIndex(sheet.objects.merges, sheet));
 }
 
 function compareKeys(a: string, b: string): number {
@@ -138,9 +201,14 @@ export class HeadlessWorkbook {
   static load(json: unknown, options: HeadlessLoadOptions = {}): HeadlessWorkbook {
     const workbook = parseWorkbook(json, options.limits);
     const hidden = new Map<string, Set<number>>();
+    const byHand = new Map<string, readonly LineRange[]>();
     const engine = new FormulaEngine({
       now: options.now, calcLocale: workbook.calcLocale, deadline: options.deadline,
       filteredRows: (name) => hidden.get(name),
+      hiddenRows: (name) => {
+        const lines = byHand.get(name);
+        return lines && { has: (row) => hasLine(lines, row) };
+      },
     });
     for (const [name, entry] of Object.entries(options.functions ?? {})) {
       if (typeof entry === 'function') engine.registerFunction(name, entry);
@@ -153,7 +221,9 @@ export class HeadlessWorkbook {
     const sheets = workbook.sheets.map((s) => {
       const data = prepareCells(engine, cellEntries(sheetCells[s.id] ?? s.cells));
       const size = sheetSizeFor(data, s);
-      return { id: s.id, name: s.name, data, ...size, objects: objectsOf(s) };
+      const hiddenRows = effectiveLines(s.hiddenRows ?? [], size.rows);
+      if (hiddenRows.length > 0) byHand.set(s.name, hiddenRows);
+      return { data, id: s.id, name: s.name, ...size, objects: objectsOf(s), hiddenRows, stored: s };
     });
     const nameOf = new Map(workbook.sheets.map((s) => [s.id, s.name]));
     engine.replaceSheets(
@@ -167,20 +237,30 @@ export class HeadlessWorkbook {
     );
     for (const s of sheets) {
       engine.setTables(s.objects.tables, s.name);
+      engine.setMerges(s.objects.merges, s.name);
       setPivotFormats(engine, s.objects.pivots, s.name, []);
     }
     const book = new HeadlessWorkbook(
       engine,
-      sheets.map(({ id, name, rows, cols, objects }) => ({ id, name, rows, cols, objects })),
+      sheets.map(({ data: _data, stored, ...s }): HeadlessSheet => ({
+        ...s,
+        rowHeights: sizesOf(stored.rowHeights, s.rows),
+        colWidths: sizesOf(stored.colWidths, s.cols),
+        defaultRowHeight: stored.defaultRowHeight,
+        defaultColWidth: stored.defaultColWidth,
+        hiddenCols: effectiveLines(stored.hiddenCols ?? [], s.cols),
+      })),
       hidden
     );
     book._recalculate();
     // Like a grid load, apply the saved criteria once, after formulas and formats are ready.
-    workbook.sheets.forEach(({ filter }, i) => {
-      if (!filter) return;
+    workbook.sheets.forEach((stored, i) => {
       const { name, data, rows } = sheets[i];
-      const criteria = new Map(filter.columns.map((c) => [c.col, new Set(c.values)]));
-      const excluded = filteredRows(data, rows, filter.range, criteria);
+      const excluded = new Set<number>();
+      for (const { range, columns } of sheetFilters(stored)) {
+        const criteria = new Map(columns.map((c) => [c.col, new Set(c.values)]));
+        for (const row of filteredRows(data, rows, range, criteria)) excluded.add(row);
+      }
       if (excluded.size) hidden.set(name, excluded);
     });
     if (hidden.size && engine.recalculateFilters([...hidden.keys()])) book._applyChangedDisplay();
@@ -208,7 +288,13 @@ export class HeadlessWorkbook {
     sheet.cols = next.cols;
     this._engine.setSheetSize(next.rows, next.cols, sheet.name);
     sheet.objects = fitSheetObjects(sheet.objects, next.rows, next.cols);
+    sheet.merges = undefined;
+    sheet.rowHeights = sheet.rowHeights.filter(([row]) => row < next.rows);
+    sheet.colWidths = sheet.colWidths.filter(([col]) => col < next.cols);
+    sheet.hiddenRows = fitLines(sheet.hiddenRows, next.rows);
+    sheet.hiddenCols = fitLines(sheet.hiddenCols, next.cols);
     this._engine.setTables(sheet.objects.tables, sheet.name);
+    this._engine.setMerges(sheet.objects.merges, sheet.name);
     setPivotFormats(this._engine, sheet.objects.pivots, sheet.name, []);
     this._engine.replaceSheet(data, sheet.name);
     this._applyChangedDisplay();
@@ -216,6 +302,7 @@ export class HeadlessWorkbook {
 
   /**
    * One cell, by key (`"2:0"`) or reference (`"A3"`); null when it is blank.
+   * One that a merged cell covers is given as it is stored.
    *
    * @throws {RangeError} If there is no sheet with that id, or the cell is not a key or reference
    */
@@ -238,7 +325,8 @@ export class HeadlessWorkbook {
   /**
    * The cells of a sheet that show something or are stored, row by row; with
    * a range (`"A1:C20"` or a `SelectionRange`), only those inside it, so a
-   * large sheet can be read a page at a time.
+   * large sheet can be read a page at a time. Cells that a merged cell
+   * covers are left out: they show nothing.
    *
    * @throws {RangeError} If there is no sheet with that id, or the range is not one
    */
@@ -247,11 +335,11 @@ export class HeadlessWorkbook {
     const area = typeof range === 'string' ? parseA1Range(range) : range;
     if (range !== undefined && !area) throw new RangeError(`cells: "${String(range)}" is not a range`);
     const out: Array<[string, CellData]> = [];
+    const merges = mergesOf(sheet);
     for (const [key, cell] of this._engine.getSheetData(sheet.name)) {
-      if (area) {
-        const { row, col } = parseKey(key);
-        if (row < area.start.row || row > area.end.row || col < area.start.col || col > area.end.col) continue;
-      }
+      const { row, col } = parseKey(key);
+      if (area && (row < area.start.row || row > area.end.row || col < area.start.col || col > area.end.col)) continue;
+      if (merges.isCovered({ row, col })) continue;
       out.push([key, cell]);
     }
     out.sort(([a], [b]) => compareKeys(a, b));
@@ -260,7 +348,53 @@ export class HeadlessWorkbook {
 
   /** Every sheet with every cell, as the grid shows them. */
   render(): RenderedSheet[] {
-    return this.sheets.map((s) => ({ ...s, cells: this.cells(s.id) }));
+    return this._sheets.map((sheet) => {
+      const { id, name, rows, cols, defaultRowHeight, defaultColWidth } = sheet;
+      const out: RenderedSheet = { id, name, rows, cols, cells: this.cells(id) };
+      const merges = effectiveMerges(sheet.objects.merges);
+      if (merges.length > 0) out.merges = merges.map((m) => jsonClone(m.range));
+      const heights = this._heightsOf(sheet, out.cells);
+      if (heights.length > 0) out.rowHeights = heights;
+      if (sheet.colWidths.length > 0) out.colWidths = sheet.colWidths.map(([col, width]) => ({ col, width }));
+      if (defaultRowHeight !== undefined) out.defaultRowHeight = defaultRowHeight;
+      if (defaultColWidth !== undefined) out.defaultColWidth = defaultColWidth;
+      const hidden = normalizeLines([...sheet.hiddenRows, ...linesOf(this._hidden.get(name) ?? [])]);
+      if (hidden.length > 0) out.hiddenRows = [...hidden];
+      if (sheet.hiddenCols.length > 0) out.hiddenCols = [...sheet.hiddenCols];
+      return out;
+    });
+  }
+
+  /** The rows with a height of their own, and those whose cells may need more than the default. */
+  private _heightsOf(sheet: HeadlessSheet, cells: readonly RenderedCell[]): RenderedRow[] {
+    const rows = new Map(sheet.rowHeights.map(([row, height]): [number, RenderedRow] => [row, { row, height }]));
+    const data = this._engine.getSheetData(sheet.name);
+    for (const { key, display, rowSpan = 1 } of cells) {
+      if (display === '' || rowSpan > 1 || !mayNeedHeight(data.get(key)?.format, sheet.defaultRowHeight)) continue;
+      const { row } = parseKey(key);
+      if (!rows.has(row)) rows.set(row, { row, fit: true });
+    }
+    return [...rows.values()].sort((a, b) => a.row - b.row);
+  }
+
+  /**
+   * The cells with a value their validation rule doesn't allow, on one sheet
+   * or all of them. Cells without a value are not looked at.
+   *
+   * @throws {RangeError} If there is no sheet with that id
+   */
+  validate(sheetId?: string): InvalidCell[] {
+    const sheets = sheetId === undefined ? this._sheets : [this._require(sheetId, 'validate')];
+    return sheets.flatMap((sheet) => {
+      const { validations } = sheet.objects;
+      if (validations.length === 0) return [];
+      const formulas = engineValidationFormulas(this._engine, sheet.name);
+      return this.cells(sheet.id).flatMap((cell): InvalidCell[] => {
+        const at = parseKey(cell.key);
+        const rule = cell.value === null ? null : ruleAt(validations, at);
+        return rule && !isAllowed(rule, at, cell.value, formulas) ? [{ sheet: sheet.id, cell, rule: jsonClone(rule) }] : [];
+      });
+    });
   }
 
   /**
@@ -286,7 +420,10 @@ export class HeadlessWorkbook {
     const sheet = this._require(sheetId, 'charts');
     const l10n = resolveLocalization(locale, null);
     const { strings } = l10n;
-    const cells = engineChartCells(this._engine, sheet.name, (name) => this._hidden.get(name), l10n.explicit ? l10n.locale : null);
+    const cells = engineChartCells(this._engine, sheet.name, (name) => this._hiddenRowsOf(name), l10n.explicit ? l10n.locale : null, (name) => {
+      const hiddenCols = this._sheets.find((s) => s.name === name)?.hiddenCols ?? [];
+      return hiddenCols.length > 0 ? lineSet(hiddenCols) : undefined;
+    });
     return sheet.objects.charts.map((chart) => {
       const read = sourceChart(chart, cells, { series: (number) => l10n.t(strings.charts.defaultSeries, { number }) });
       const copy = jsonClone(chart);
@@ -295,6 +432,13 @@ export class HeadlessWorkbook {
       }
       return { chart: copy, title: chartTitle(read.data, chart, l10n), data: read.data, description: describeChart(read.data, chart, l10n, read.left) };
     });
+  }
+
+  /** Hidden by a filter or by hand. */
+  private _hiddenRowsOf(name: string): ReadonlySet<number> | undefined {
+    const filtered = this._hidden.get(name);
+    const byHand = this._sheets.find((s) => s.name === name)?.hiddenRows ?? [];
+    return byHand.length > 0 ? lineSet(normalizeLines([...linesOf(filtered ?? []), ...byHand])) : filtered;
   }
 
   private _require(sheetId: string, method: string): HeadlessSheet {
@@ -332,6 +476,13 @@ export class HeadlessWorkbook {
     if (cell.type === 'error') rendered.error = cell.displayValue;
     if (cell.spilledFrom !== undefined) rendered.spilledFrom = cell.spilledFrom;
     if (cell.spill) rendered.spill = { ...cell.spill };
+    if (cell.format?.borders) rendered.borders = jsonClone(cell.format.borders);
+    const { row, col } = parseKey(key);
+    const merge = mergesOf(sheet).mergeAt({ row, col })?.range;
+    if (merge && merge.start.row === row && merge.start.col === col) {
+      rendered.rowSpan = merge.end.row - row + 1;
+      rendered.colSpan = merge.end.col - col + 1;
+    }
     return rendered;
   }
 }

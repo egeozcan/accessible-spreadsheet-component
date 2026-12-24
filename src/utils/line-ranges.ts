@@ -44,6 +44,13 @@ export function fitLines(lines: readonly LineRange[], count: number): LineRange[
   return lines.flatMap(([from, to]): LineRange[] => (from >= count ? [] : [[from, Math.min(to, count - 1)]]));
 }
 
+/** The numbers pairs stand for, for those who have to go through them. */
+export function lineSet(lines: readonly LineRange[]): Set<number> {
+  const out = new Set<number>();
+  for (const [from, to] of lines) for (let i = from; i <= to; i++) out.add(i);
+  return out;
+}
+
 /** Neighbouring numbers of a sorted list or set as pairs. */
 export function linesOf(numbers: Iterable<number>): LineRange[] {
   const out: LineRange[] = [];

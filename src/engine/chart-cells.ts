@@ -10,7 +10,8 @@ export function engineChartCells(
   engine: FormulaEngine,
   sheet: string,
   hidden: (sheet: string) => ReadonlySet<number> | undefined,
-  locale: LocaleDefinition | null = null
+  locale: LocaleDefinition | null = null,
+  hiddenCols?: (sheet: string) => ReadonlySet<number> | undefined
 ): ChartCells {
   return {
     evaluate: (formula) => engine.evaluateArray(formula, sheet, { blanks: true }),
@@ -32,5 +33,6 @@ export function engineChartCells(
       return (cell && numberFormatOf(engine, key, cell, name)) ?? null;
     },
     hidden,
+    ...(hiddenCols ? { hiddenCols } : {}),
   };
 }
