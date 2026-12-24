@@ -68,13 +68,16 @@ export interface WriteXlsxOptions extends XlsxOptions, Pick<HeadlessLoadOptions,
    * Keep what Excel has no place for, so that `readXlsx()` gives it back:
    * labels of rules, names of pivot tables, charts and rules that go by a
    * table, and all objects exactly as they were. Default: `false`, and the
-   * report says what is lost.
+   * report says what is lost. A sheet gets them back only if it is as it was
+   * written: once another program has changed it, what the file itself says
+   * counts. Has no effect when a name or table had to be renamed for Excel
+   * (`renamed` in the report).
    *
    * This stores texts of the workbook a second time, in a part of the file
    * Excel doesn't show or change: names, lists of allowed values, rules,
    * scenarios, titles. **They stay in the file after someone deletes them in
-   * Excel**, for anyone who looks inside. Use it for files that come back to
-   * you, not for files you pass on.
+   * Excel**, for anyone who looks inside. Use it for files you store and read
+   * again yourself, not for files you pass on.
    */
   keepDetails?: boolean;
 }
