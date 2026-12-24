@@ -5,6 +5,8 @@ export type { Y11nChart, ChartAction, ChartPointDetail } from './components/y11n
 export type { PivotInfo } from './grid/extensions/pivots.js';
 export type { GoalSeekOptions, ScenarioChanges, ScenarioInput, SheetCell } from './grid/extensions/whatif.js';
 export type { FormatTab } from './components/y11n-format-dialog.js';
+export type { SizeDialogSaveDetail, SizeDialogStart } from './components/y11n-size-dialog.js';
+export type { LineCommand } from './lines/commands.js';
 export type { ShortcutId } from './grid/shortcuts.js';
 export { Y11nFormulaBar } from './components/y11n-formula-bar.js';
 export {
@@ -74,4 +76,5 @@ export type {
   WhatIfStrings,
   FormatStrings,
   MenuStrings,
+  SizesStrings,
 } from './i18n/strings.js';

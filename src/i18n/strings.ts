@@ -18,6 +18,7 @@ import type { ChartsStrings } from './ns/charts.js';
 import type { WhatIfStrings } from './ns/whatif.js';
 import type { FormatStrings } from './ns/format.js';
 import type { MenuStrings } from './ns/menu.js';
+import type { SizesStrings } from './ns/sizes.js';
 
 export type {
   GridStrings,
@@ -35,6 +36,7 @@ export type {
   WhatIfStrings,
   FormatStrings,
   MenuStrings,
+  SizesStrings,
 };
 
 export interface SpreadsheetStrings {
@@ -68,6 +70,8 @@ export interface SpreadsheetStrings {
   format: FormatStrings;
   /** The menu of a cell */
   menu: MenuStrings;
+  /** Row heights, column widths, hidden rows and columns */
+  sizes: SizesStrings;
 }
 
 /** Messages to replace, by part: `{ grid: { editCommitted: 'Saved' } }`. */

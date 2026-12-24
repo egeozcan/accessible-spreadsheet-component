@@ -18,6 +18,10 @@ interface Shortcut {
 export const SHORTCUTS = {
   /** Opens the Format cells dialog */
   formatCells: { keys: 'Ctrl+1', code: 'Digit1', ctrl: true },
+  /** Hides the selected rows. No key hides columns: Ctrl+0 is the browser's, for the size of the page */
+  hideRows: { keys: 'Ctrl+9', code: 'Digit9', ctrl: true },
+  /** Shows the hidden rows among the selected ones, or beside them */
+  unhideRows: { keys: 'Ctrl+Shift+9', code: 'Digit9', ctrl: true, shift: true },
 } as const satisfies Record<string, Shortcut>;
 
 /** The shortcuts that can be switched off, by id. */

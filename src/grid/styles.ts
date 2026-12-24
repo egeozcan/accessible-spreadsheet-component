@@ -56,6 +56,10 @@ export const gridStyles = css`
     overflow: hidden;
   }
 
+  .ls-status-note {
+    margin-right: auto;
+  }
+
   .ls-validation-hint {
     margin-right: auto;
     overflow: hidden;
@@ -181,6 +185,72 @@ export const gridStyles = css`
 
   .ls-col-resizer:hover {
     background: linear-gradient(to right, transparent 2px, var(--ls-resizer-color, #1a73e8) 2px, var(--ls-resizer-color, #1a73e8) 4px, transparent 4px);
+  }
+
+  /* On a row header's lower edge */
+  .ls-row-resizer {
+    position: absolute;
+    left: 0;
+    bottom: -1px;
+    width: 100%;
+    height: 7px;
+    cursor: row-resize;
+    touch-action: none;
+    z-index: 1;
+  }
+
+  .ls-row-resizer:hover {
+    background: linear-gradient(to bottom, transparent 2px, var(--ls-resizer-color, #1a73e8) 2px, var(--ls-resizer-color, #1a73e8) 4px, transparent 4px);
+  }
+
+  /* Large enough for a finger, and half of the header left to select the row with */
+  @media (pointer: coarse) {
+    .ls-row-resizer {
+      left: 50%;
+      width: 50%;
+      height: 24px;
+      max-height: 100%;
+    }
+
+    .ls-row-resizer:hover {
+      background: none;
+    }
+  }
+
+  /* Rows or columns are hidden beside this one: a double line, which forced colors keep */
+  .ls-row-header.gap-before::before,
+  .ls-row-header.gap-after::after,
+  .ls-col-header.gap-before::before,
+  .ls-col-header.gap-after::after {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    border: 0 double var(--ls-hidden-line-color, #5f6368);
+  }
+
+  .ls-row-header.gap-before::before { inset: 0 0 auto; border-top-width: 3px; }
+  .ls-row-header.gap-after::after { inset: auto 0 0; border-bottom-width: 3px; }
+  .ls-col-header.gap-before::before { inset: 0 auto 0 0; border-left-width: 3px; }
+  .ls-col-header.gap-after::after { inset: 0 0 0 auto; border-right-width: 3px; }
+
+  /* Shows them again. In one header, so that it leaves the edge of the other to resize it */
+  .ls-gap {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    cursor: pointer;
+    z-index: 2;
+  }
+
+  .ls-gap.before { top: 0; left: 0; }
+  .ls-gap.after { bottom: 0; right: 0; }
+  .ls-row-header .ls-gap.after { right: auto; left: 0; }
+
+  .ls-gap:hover {
+    background: var(--ls-header-selected-bg, #dbe7fb);
+    border: 1px solid var(--ls-hidden-line-color, #5f6368);
+    border-radius: 3px;
+    opacity: 0.6;
   }
 
   .ls-col-header.in-selection,

@@ -1,10 +1,16 @@
+import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { test, expect, type SpreadsheetPage } from './fixtures';
 
-/** Rows of different heights: fitted to their text, set, and moving among them. */
+/** Rows of different heights: fitted to their text, dragged, set in the dialog, and moving among them. */
 
 type Host = any;
 const onHost = <T>(s: SpreadsheetPage, run: (el: Host) => T) => s.host.evaluate(run as (el: Element) => T);
+const violations = async (s: SpreadsheetPage) => {
+  const { violations } = await new AxeBuilder({ page: s.page }).include('y11n-spreadsheet').analyze();
+  return violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
+};
+const menu = (page: Page) => page.getByRole('menu');
 const frames = (page: Page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done)))));
 
 /** 400 rows; every third one has text that wraps, of growing length. */
@@ -182,6 +188,49 @@ test.describe('Row heights', () => {
     expect(await cut(spreadsheet)).toEqual([]);
   });
 
+  test('drags the lower edge of a header, and a double click fits the row again', async ({ spreadsheet, page }) => {
+    await fill(spreadsheet);
+    const fitted = await onHost(spreadsheet, (el) => el.getRowHeight(1));
+    const edge = spreadsheet.shadow('[data-resize-row="1"]');
+    const box = (await edge.boundingBox())!;
+    await page.mouse.move(box.x + 20, box.y + 3);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 20, box.y + 43, { steps: 4 });
+    await expect(spreadsheet.cell(1, 0)).toHaveCSS('height', `${fitted + 40}px`);
+    await page.mouse.up();
+    expect(await onHost(spreadsheet, (el) => el.getRowHeights())).toEqual({ 1: fitted + 40 });
+    // The row was not selected by it
+    await expect(spreadsheet.cell(0, 0)).toHaveClass(/active-cell/);
+    await edge.dblclick();
+    await expect.poll(() => onHost(spreadsheet, (el) => [el.getRowHeight(1), el.getRowHeights()])).toEqual([fitted, {}]);
+  });
+
+  test('sets a height from the keyboard alone', async ({ spreadsheet, page }) => {
+    await fill(spreadsheet);
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Shift+Space');
+    await page.keyboard.press('Shift+F10');
+    await expect(menu(page).getByRole('menuitem', { name: 'Row height…' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Row height' });
+    await expect(dialog.getByRole('textbox', { name: 'Height in pixels' })).toBeFocused();
+    expect(await violations(spreadsheet)).toEqual([]);
+    await page.keyboard.type('4');
+    await page.keyboard.press('Enter');
+    await expect(dialog.getByRole('textbox')).toHaveAccessibleDescription(/Enter a number from 12 to 2000/);
+    await expect(dialog.getByRole('textbox')).toBeFocused();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('64');
+    await page.keyboard.press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(spreadsheet.cell(2, 0)).toHaveCSS('height', '64px');
+    await expect(spreadsheet.cell(2, 0)).toBeFocused();
+    await expect(spreadsheet.shadow('[role=log]')).toHaveText('Row 3 height 64 pixels');
+    await page.keyboard.press('Control+Z');
+    await expect(spreadsheet.cell(2, 0)).toHaveCSS('height', '28px');
+  });
+
   test('works in a window 320 px wide (400% zoom) with forced colors', async ({ spreadsheet, page }) => {
     await page.setViewportSize({ width: 320, height: 256 });
     await page.emulateMedia({ forcedColors: 'active' });
@@ -193,5 +242,24 @@ test.describe('Row heights', () => {
       await frames(page);
       expect(await activeInView(spreadsheet), key).toBe(true);
     }
+    await onHost(spreadsheet, (el) => el.openSizeDialog('row'));
+    const box = (await page.getByRole('dialog', { name: 'Row height' }).boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(320);
+  });
+
+  test('gives touch a target of 24 px that leaves room to select the row', async ({ browser }) => {
+    const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 800, height: 700 } });
+    const page = await context.newPage();
+    await page.goto('/');
+    const header = page.locator('y11n-spreadsheet [data-header-row="2"]');
+    await expect(header).toBeVisible();
+    const box = (await header.boundingBox())!;
+    const edge = (await header.locator('.ls-row-resizer').boundingBox())!;
+    expect(Math.round(edge.height)).toBeGreaterThanOrEqual(24);
+    expect(edge.width).toBeGreaterThanOrEqual(24);
+    await page.touchscreen.tap(box.x + 12, box.y + box.height / 2);
+    await expect(header).toHaveAttribute('aria-selected', 'true');
+    await context.close();
   });
 });
