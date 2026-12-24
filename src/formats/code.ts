@@ -6,7 +6,7 @@
  */
 import { languageOf } from './language.js';
 import { formatColor, type FormatColor } from './colors.js';
-import { CANONICAL_CODE_SYNTAX, COLOR_NAMES, type FormatCodeSyntax, hasEnglishLetters } from './syntax.js';
+import { CANONICAL_CODE_SYNTAX, COLOR_NAMES, type FormatCodeSyntax } from './syntax.js';
 
 /** The longest code Excel (and so a workbook) accepts. */
 export const MAX_FORMAT_CODE_LENGTH = 255;
@@ -147,8 +147,8 @@ function bracket(content: string, raw: string, at: number, syntax: FormatCodeSyn
 
 function scan(code: string, syntax: FormatCodeSyntax): RawToken[] {
   const out: RawToken[] = [];
-  const english = hasEnglishLetters(syntax);
-  const letters = new Map<string, DateUnit>();
+  // A locale's own letters go before the ones for Excel's other years
+  const letters = new Map<string, DateUnit>([['e', 'year'], ['b', 'buddhist'], ['g', 'era']]);
   // The month last, so that a letter shared with the minutes is the month until its section says otherwise
   for (const unit of ['year', 'day', 'hour', 'minute', 'second', 'month'] as const) letters.set(syntax[unit].toLowerCase(), unit);
   let i = 0;
@@ -188,12 +188,12 @@ function scan(code: string, syntax: FormatCodeSyntax): RawToken[] {
     else if (startsWith(code, i, 'A/P')) push(3, { t: 'dayPeriod', short: true, upper: c === 'A' });
     else if (lower === 'e' && /[-+]/.test(code[i + 1] ?? '')) push(2, { t: 'exp', plus: code[i + 1] === '+' });
     else {
-      const unit = letters.get(lower) ?? (english ? ({ e: 'year', b: 'buddhist', g: 'era' } as const)[lower] : undefined);
+      const unit = letters.get(lower);
       if (unit) {
         let length = 1;
         while (code[i + length]?.toLowerCase() === lower) length++;
         // `e` is the year in full
-        push(length, { t: 'date', unit, length: lower === 'e' ? 4 : length, elapsed: false });
+        push(length, { t: 'date', unit, length: lower === 'e' && unit === 'year' && syntax.year.toLowerCase() !== 'e' ? 4 : length, elapsed: false });
       } else push(c.length, /[a-z]/i.test(c) ? { t: 'letter' } : { t: 'text', text: c, bare: true });
     }
   }

@@ -248,8 +248,10 @@ export function defineLocale(tag: string, def: Omit<LocaleDefinition, 'tag'>): L
   const words = def.formatCode;
   if (words) {
     const letters = [words.year, words.month, words.day, words.hour, words.minute, words.second].map((l) => l.toLowerCase());
-    if (letters.some((l) => !/^\p{L}$/u.test(l)) || new Set(letters).size !== letters.length) {
-      throw new RangeError('Each date unit of the number format codes must be one letter of its own');
+    // Months and minutes may share theirs, as in English: which one it is follows from what is around it
+    const own = letters.filter((_, i) => i !== 4 || letters[4] !== letters[1]);
+    if (letters.some((l) => !/^\p{L}$/u.test(l)) || new Set(own).size !== own.length) {
+      throw new RangeError('Each date unit of the number format codes must be one letter, and only month and minute may share theirs');
     }
   }
   const copy = JSON.parse(JSON.stringify({ ...def, tag })) as LocaleDefinition;

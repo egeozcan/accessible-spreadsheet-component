@@ -17,11 +17,10 @@ export function parseColor(color: string): Rgb | null {
     const pairs = hex.length <= 4 ? [...hex].map((c) => c + c) : hex.match(/../g)!;
     return [parseInt(pairs[0], 16), parseInt(pairs[1], 16), parseInt(pairs[2], 16)];
   }
-  const rgb = /^rgba?\(\s*([\d.]+%?)[\s,]+([\d.]+%?)[\s,]+([\d.]+%?)\s*([,/]\s*[\d.]+%?\s*)?\)$/.exec(text);
+  const rgb = /^rgba?\(\s*(\d*\.?\d+%?)[\s,]+(\d*\.?\d+%?)[\s,]+(\d*\.?\d+%?)\s*([,/]\s*\d*\.?\d+%?\s*)?\)$/.exec(text);
   if (!rgb) return null;
   const channel = (value: string) => Math.min(255, Math.round(value.endsWith('%') ? parseFloat(value) * 2.55 : parseFloat(value)));
-  const parsed: Rgb = [channel(rgb[1]), channel(rgb[2]), channel(rgb[3])];
-  return parsed.some(Number.isNaN) ? null : parsed;
+  return [channel(rgb[1]), channel(rgb[2]), channel(rgb[3])];
 }
 
 const toHex = (color: Rgb): string => `#${color.map((c) => c.toString(16).padStart(2, '0')).join('')}`;

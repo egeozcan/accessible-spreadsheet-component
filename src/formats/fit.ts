@@ -57,10 +57,11 @@ function roundedToFit(value: number, fits: (text: string) => boolean, locale: Lo
     const short = text.endsWith(separator) ? text.slice(0, -separator.length) : text;
     return short === '-0' ? '0' : short;
   };
-  const decimals = Math.max(0, digits.length - point);
-  const rounded = Math.abs(value) < 1e15 ? longest(Math.min(decimals, 20), (n) => tidy(shown(n === 0 ? '0' : `0.${'#'.repeat(n)}`)), fits) : null;
-  // 0.00001 is not 0 while there is room to say so
-  if (rounded !== null && rounded !== '0') return rounded;
-  const scientific = longest(Math.max(0, digits.length - 1), (n) => shown(n === 0 ? '0E+00' : `0.${'0'.repeat(n)}E+00`), fits);
-  return scientific ?? rounded;
+  const decimals = Math.min(20, Math.max(0, digits.length - point));
+  const rounded = () => (Math.abs(value) < 1e15 ? longest(decimals, (n) => tidy(shown(n === 0 ? '0' : `0.${'#'.repeat(n)}`)), fits) : null);
+  const scientific = () => longest(Math.max(0, digits.length - 1), (n) => shown(n === 0 ? '0E+00' : `0.${'0'.repeat(n)}E+00`), fits);
+  // 0.00001234 keeps more of its digits in scientific form, and is not 0 while there is room to say so
+  if (Math.abs(value) < 1e-4) return scientific() ?? rounded();
+  const text = rounded();
+  return text === null || text === '0' ? (scientific() ?? text) : text;
 }

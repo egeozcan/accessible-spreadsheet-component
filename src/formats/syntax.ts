@@ -28,8 +28,3 @@ export const CANONICAL_CODE_SYNTAX: FormatCodeSyntax = {
 export function codeSyntaxOf(locale: LocaleDefinition): FormatCodeSyntax {
   return { ...CANONICAL_CODE_SYNTAX, ...locale.formatCode, decimal: locale.number.decimal, group: locale.number.group };
 }
-
-/** Whether dates are written with the English letters, where `e`, `b` and `g` mean something too. */
-export function hasEnglishLetters(syntax: FormatCodeSyntax): boolean {
-  return (['year', 'month', 'day', 'hour', 'minute', 'second'] as const).every((unit) => syntax[unit] === CANONICAL_CODE_SYNTAX[unit]);
-}

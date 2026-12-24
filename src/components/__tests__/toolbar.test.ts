@@ -177,6 +177,19 @@ describe('Y11nToolbar', () => {
       for (const select of selects) expect(select.disabled).toBe(true);
     });
 
+    it('offers Custom only while the cells have a number format code', async () => {
+      const options = () => [...toolbar.shadowRoot!.querySelectorAll('option')].map((o) => o.value);
+      expect(options()).not.toContain('custom');
+      toolbar.numberFormat = { type: 'custom', code: '0.0" kg"' };
+      await toolbar.updateComplete;
+      const select = [...toolbar.shadowRoot!.querySelectorAll('select')].find((el) => el.value === 'custom')!;
+      expect(select.selectedOptions[0].textContent).toBe('Custom');
+      toolbar.numberFormat = { type: 'percent' };
+      await toolbar.updateComplete;
+      expect(options()).not.toContain('custom');
+      expect(select.value).toBe('percent');
+    });
+
     it('disables color inputs when readOnly is true', async () => {
       toolbar.readOnly = true;
       await toolbar.updateComplete;

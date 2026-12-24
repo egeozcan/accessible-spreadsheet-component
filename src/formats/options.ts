@@ -85,11 +85,11 @@ function simpleNumber(section: FormatSection): NumberFormatOptions | null {
   const [first] = section.tokens;
   const symbol = isCurrencySymbol(first) ? first.text : null;
   const shape = (symbol === null ? section.tokens : section.tokens.slice(1)).map((t) => (t.t === 'text' || t.t === 'symbol' ? 'x' : t.raw)).join('');
-  const m = /^(#,##)?0(?:\.(0{1,20}))?(%|E\+00)?$/i.exec(shape);
+  const m = /^(#,##)?0(?:\.(0{1,20}))?(%)?$/.exec(shape);
   if (!m) return null;
-  const [, group, fraction = '', ending] = m;
+  const [, group, fraction = '', percent] = m;
   const decimals = fraction.length;
-  if (ending) return group || symbol !== null ? null : { type: ending === '%' ? 'percent' : 'scientific', decimals };
+  if (percent) return group || symbol !== null ? null : { type: 'percent', decimals };
   if (symbol !== null) return { type: 'currency', decimals, currencySymbol: symbol, ...(group ? {} : { thousandsSep: false }) };
   return { type: 'number', decimals, thousandsSep: Boolean(group) };
 }
@@ -102,8 +102,10 @@ function sameWithMinus(first: FormatSection, second: FormatSection): boolean {
 
 /**
  * The number format for a code: a simple type where one says the same
- * (`0.00%` is `percent`), else `custom` with the code. Undefined for
- * `General`, which is no number format; null for a code that can't be read.
+ * (`0.00%` is `percent`), else `custom` with the code. `0.00E+00` stays a
+ * code: the `scientific` type writes `1.23e+3`, not `1.23E+03`. The simple
+ * types keep their own rounding of an exact half and of parts of a second.
+ * Undefined for `General`, which is no number format; null for a code that can't be read.
  */
 export function optionsForCode(code: string): NumberFormatOptions | undefined | null {
   const parsed = parseFormatCode(code);

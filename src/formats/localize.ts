@@ -6,15 +6,17 @@
  */
 import { EN_US, type LocaleDefinition } from '../locale/locale.js';
 import { type FormatCodeProblem, type FormatSection, type FormatToken, readFormatCode } from './code.js';
-import { CANONICAL_CODE_SYNTAX, type FormatCodeSyntax, codeSyntaxOf, hasEnglishLetters } from './syntax.js';
+import { CANONICAL_CODE_SYNTAX, type FormatCodeSyntax, codeSyntaxOf } from './syntax.js';
 
 /** Characters that mean something in a code of any syntax. */
 const SPECIAL = /[0#?%@/;"\\_*[\]]/;
 
+const dateLetters = ({ year, month, day, hour, minute, second }: FormatCodeSyntax): string[] =>
+  [year, month, day, hour, minute, second].map((letter) => letter.toLowerCase());
+
 /** Text that was unquoted in one syntax, for another: escaped where it would mean something there. */
 function bareText(text: string, section: FormatSection, syntax: FormatCodeSyntax): string {
-  const { year, month, day, hour, minute, second } = syntax;
-  const letters = [year, month, day, hour, minute, second, ...(hasEnglishLetters(syntax) ? ['e', 'b', 'g'] : [])];
+  const letters = [...dateLetters(syntax), 'e', 'b', 'g'];
   return [...text]
     .map((c) => {
       const digits = section.kind === 'number' || section.kind === 'scientific' || section.kind === 'fraction';
@@ -40,7 +42,9 @@ function print(token: FormatToken, section: FormatSection, syntax: FormatCodeSyn
     case 'dayPeriod':
       return token.short ? token.raw : syntax.dayPeriod;
     case 'date': {
-      if (token.unit === 'buddhist' || token.unit === 'era') return token.raw;
+      // An era shows nothing, so nothing is lost where its letter is a day (Turkish `g`)
+      if (token.unit === 'era') return dateLetters(syntax).includes('g') ? '' : token.raw;
+      if (token.unit === 'buddhist' || (/^e/i.test(token.raw) && !dateLetters(syntax).includes('e'))) return token.raw;
       const letters = syntax[token.unit].repeat(token.length);
       return token.elapsed ? `[${letters}]` : letters;
     }
