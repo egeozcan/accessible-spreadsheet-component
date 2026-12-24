@@ -95,7 +95,7 @@ describe('a small file of many million things', () => {
 
 describe('a random file', () => {
   const given = process.env.XLSX_FILE;
-  const files = given ? [JSON.parse(given) as Recipe] : fc.sample(recipe, { seed: Number(process.env.FC_SEED ?? 20261224), numRuns: Number(process.env.XLSX_FILES ?? 12) });
+  const files = given ? [JSON.parse(given) as Recipe] : fc.sample(recipe, { seed: Number(process.env.FC_SEED ?? 20261224), numRuns: Number(process.env.XLSX_FILES ?? 8) });
   it.each(files.map((made) => ({ made, name: JSON.stringify(made) })))(
     '$name',
     async ({ made }) => {

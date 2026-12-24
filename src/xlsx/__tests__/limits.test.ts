@@ -5,7 +5,7 @@ import type { Workbook } from '../../engine/workbook.js';
 import { Budget } from '../budget.js';
 import { checkWorkbook } from '../write/check.js';
 import { Pace } from '../pace.js';
-import { smallFile } from './files.js';
+import { smallFile, unpack } from './files.js';
 
 const book = (cells: Workbook['sheets'][0]['cells'], more: Partial<Workbook['sheets'][0]> = {}): Workbook => ({ format: 'y11n-workbook', version: 1, sheets: [{ id: 'a', name: 'One', rows: 2000, cols: 100, cells, ...more }] });
 const problem = (work: Promise<unknown>): Promise<XlsxError> => work.then(() => Promise.reject(new Error('It worked')), (error: unknown) => (error instanceof XlsxError ? error : Promise.reject(error)));
@@ -94,33 +94,54 @@ describe('an abort', () => {
 });
 
 describe('text that a cell stores as a formula', () => {
-  const read = async (text: string) => {
-    const { workbook, report } = await readXlsx(await smallFile({ sheets: [`<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${text.replace(/&/g, '&amp;')}</t></is></c></row></sheetData>`] }));
-    return { cell: workbook.sheets[0].cells['0:0'], report };
+  const read = async (text: string, limits = {}) => {
+    const { workbook, report } = await readXlsx(await smallFile({ sheets: [`<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${text.replace(/&/g, '&amp;')}</t></is></c></row></sheetData>`] }), { limits });
+    return { workbook, cell: workbook.sheets[0].cells['0:0'], report };
   };
-  const MOST = 8192;
+  const MOST = 32_768;
 
-  it.each([
-    ['fits', 8000, 8000], ['is a little over', 8300, MOST - 3], ['is over', 10_000, MOST - 3], ['is twice as long', 16_000, MOST - 3], ['is longer still', 17_000, MOST - 3], ['is as long as a cell can have', 32_767, MOST - 3],
-  ])('keeps as much as a formula can have when it %s', async (_name, length, kept) => {
+  it.each([8000, 10_000, 17_000, 32_765])('is kept whole, %i characters of it, and written as it was', async (length) => {
     const text = `=${'x'.repeat(length - 1)}`;
-    const { cell, report } = await read(text);
-    expect(cell.rawValue).toBe(`="${text.slice(0, kept)}"`);
-    expect(report).toEqual(length === kept ? [] : [expect.objectContaining({ code: 'long-text', cells: ['A1'], count: 1, characters: length - kept, message: expect.stringContaining(String(length - kept)) })]);
+    const { workbook, cell, report } = await read(text);
+    expect([cell.rawValue, report]).toEqual([`="${text}"`, []]);
+    const again = await readXlsx((await writeXlsx(workbook)).bytes);
+    expect([again.workbook.sheets[0].cells['0:0'], again.report]).toEqual([cell, []]);
   });
 
-  it('counts each quote twice, and cuts no character in two', async () => {
-    const quotes = await read(`="${'"'.repeat(9000)}`);
-    expect(quotes.cell.rawValue.length).toBeGreaterThanOrEqual(MOST - 1);
-    expect(quotes.report[0].characters).toBe(9002 - (1 + (quotes.cell.rawValue.length - 4) / 2));
-    const { cell } = await read(`=${'\u{1f600}'.repeat(5000)}`);
+  it('is cut only where its quotes, each there twice, make it too long, and the report says by how much', async () => {
+    const { cell, report } = await read(`="${'"'.repeat(20_000)}`);
+    expect(cell.rawValue.length).toBeGreaterThanOrEqual(MOST - 1);
+    const kept = 1 + (cell.rawValue.length - 4) / 2;
+    expect(report).toEqual([expect.objectContaining({ code: 'long-text', cells: ['A1'], count: 1, characters: 20_002 - kept, message: expect.stringContaining(String(20_002 - kept)) })]);
+  });
+
+  it('cuts no character in two, and keeps to limits of its own', async () => {
+    const { cell, report } = await read(`=${'\u{1f600}'.repeat(5000)}`, { formulaLength: 8192 });
     expect(cell.rawValue.slice(-3)).toBe('\u{1f600}"');
-    expect(cell.rawValue.length).toBeGreaterThan(MOST - 4);
+    expect(cell.rawValue.length).toBeGreaterThan(8192 - 4);
+    expect(report[0].characters).toBe(10_001 - (cell.rawValue.length - 3));
   });
 
   it('is not cut when it is only long', async () => {
     const { cell, report } = await read('x'.repeat(32_000));
     expect([cell.rawValue.length, report]).toEqual([32_000, []]);
+  });
+});
+
+describe('formulas longer than Excel takes', () => {
+  it('are in no part of the file, and each is reported', async () => {
+    const long = `=SUM(${'One!$A$1:$A$2,'.repeat(700)}1)`;
+    const place = { row: 0, col: 0 };
+    const range = { start: place, end: place };
+    const wanted = book({ '0:0': { rawValue: long.replace('One!$A$1', '1') } }, {
+      conditionalFormats: [{ id: 'c', range, condition: { type: 'formula', formula: long }, format: { bold: true } }],
+      validations: [{ id: 'v', ranges: [range], type: 'custom', formula1: long }],
+      charts: [{ id: 'h', type: 'line', source: long, seriesIn: 'auto', headers: 'auto', legend: 'bottom', dataLabels: false, anchor: { row: 1, col: 1, dx: 0, dy: 0, width: 300, height: 200 } }],
+    });
+    const { bytes, report } = await writeXlsx({ ...wanted, version: 3, names: [{ name: 'Long', refersTo: long, sheet: null }] });
+    const formulas = Object.values(await unpack(bytes)).flatMap((xml) => [...xml.matchAll(/<(?:\w+:)?(?:f|formula\d?|definedName)\b[^>]*>([^<]*)/g)].map((m) => m[1].length));
+    expect(Math.max(0, ...formulas)).toBeLessThanOrEqual(8192);
+    expect(report.map((e) => e.code)).toEqual(expect.arrayContaining(['conditional-formats', 'names', 'unsupported-formulas', 'validations']));
   });
 });
 

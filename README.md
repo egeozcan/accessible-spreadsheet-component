@@ -1179,7 +1179,6 @@ const file = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedoc
 **What is not** is listed in `report`, for the person who chose the file. Each entry is `{ code, severity, sheet?, cells?, count, characters?, message }`: `severity` is `lost`, `changed` or `info`, `cells` the first hundred, `characters` how many are missing from texts that were too long, and `message` a sentence in the language of `locale`. Among what a file loses here:
 
 - images, shapes, text boxes, form controls, macros, data connections and the data model; print setup, headers and footers; zoom and other view options; the title and other properties of the document
-- the end of a text of more than 8,189 characters that a cell would read as something else (`=…`, `"…`, `0012…`), since it is stored as a formula
 - links (their text stays), text with parts in different formats (it becomes plain), superscript, rotated and justified text, shrinking to fit, diagonal borders, gradients
 - formulas that read other files or ask other programs (`CUBEVALUE`, `RTD`, `WEBSERVICE`), and `GETPIVOTDATA` on a pivot table of the file, which become their last values, and array formulas over a fixed range, which spill
 - pivot tables, which become their values, with their slicers; timelines; the grouping of rows and columns; sheets without cells, such as chart sheets

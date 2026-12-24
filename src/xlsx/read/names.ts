@@ -6,7 +6,7 @@
 import { CACHE_NAME } from '../slicers.js';
 import { MAX_SHEET_NAME_LENGTH, freeSheetName, sheetNameProblem } from '../../utils/sheet-names.js';
 import { foldCase } from '../../engine/values.js';
-import { MAX_FORMULA_LENGTH, isValidName } from '../../engine/parser.js';
+import { MAX_STORED_FORMULA_LENGTH, isValidName } from '../../engine/parser.js';
 import type { WorkbookName } from '../../engine/workbook.js';
 import { mapFormulaReferences } from '../../utils/references.js';
 import type { Pace } from '../pace.js';
@@ -139,7 +139,7 @@ export class BookNames implements ReadNames {
     await pace.each(this._names, (n) => {
       this._user = n;
       const read = this.read(n.text, { sheet: this._all[n.sheet ?? 0]?.name ?? '', as: 'array' });
-      n.read = read.formula !== null && read.formula.length > MAX_FORMULA_LENGTH ? { formula: null, reason: 'unsupported' } : read;
+      n.read = read.formula !== null && read.formula.length > MAX_STORED_FORMULA_LENGTH ? { formula: null, reason: 'unsupported' } : read;
     });
     this._user = null;
     const gone = this._names.filter((n) => n.read.formula === null);

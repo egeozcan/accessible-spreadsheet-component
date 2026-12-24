@@ -1,4 +1,5 @@
 /** Names of sheets that Excel keeps for itself. */
+import { MAX_STORED_FORMULA_LENGTH } from '../../engine/parser.js';
 import type { Workbook, WorkbookSheet } from '../../engine/workbook.js';
 import { mapSheetObjectFormulas, objectsOf, storeObjects } from '../../sheet-objects.js';
 import { mapRuleFormulas } from '../../utils/conditional-format.js';
@@ -20,7 +21,7 @@ export async function withFileSheetNames(workbook: Workbook, report: Report, pac
   report.add('renamed', undefined, { name: `${name} → ${as}` });
   const rename = (formula: string): string => {
     pace.step(WORK.formula * formula.length);
-    return renameSheetInFormula(formula, name, as);
+    return renameSheetInFormula(formula, name, as, MAX_STORED_FORMULA_LENGTH);
   };
   const sheets: WorkbookSheet[] = [];
   await pace.each(workbook.sheets, async (sheet) => {

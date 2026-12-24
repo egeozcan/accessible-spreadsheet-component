@@ -1,7 +1,7 @@
 /** What the parts of a file are read into: the workbook as a whole, and one sheet of it. */
 import type { WorkbookLimits, WorkbookSheet } from '../../engine/workbook.js';
 import { type SelectionRange, type WorkbookCell, colToLetter } from '../../types.js';
-import { MAX_COLS, MAX_FORMULA_LENGTH, MAX_ROWS } from '../../engine/parser.js';
+import { MAX_COLS, MAX_ROWS, MAX_STORED_FORMULA_LENGTH } from '../../engine/parser.js';
 import { literalFor } from '../../utils/literal.js';
 import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
@@ -221,12 +221,12 @@ export class SheetReading {
 
   /**
    * Text that reads as something else (`=A1`, `007`) is stored as a formula
-   * (`="=A1"`), and formulas are shorter than texts: nothing else holds it.
+   * (`="=A1"`), where one with many quotes can get too long.
    */
   private _literalOf(text: string): Literal {
-    const { rawValueLength } = this.book.limits;
+    const { rawValueLength, formulaLength } = this.book.limits;
     const raw = literalFor(text, 'text');
-    const max = raw === text ? rawValueLength : Math.min(rawValueLength, MAX_FORMULA_LENGTH);
+    const max = raw === text ? rawValueLength : Math.min(formulaLength, MAX_STORED_FORMULA_LENGTH);
     if (raw.length <= max) return { raw, cut: 0 };
     let end = 0;
     // Bound: the length of a formula. `=""` around it, and each quote in it twice

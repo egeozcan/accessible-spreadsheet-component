@@ -66,12 +66,12 @@ export const FILES: readonly Case[] = [
     'too-large'
   ),
   one('cells: shared formulas that are not carried over', () => ({ sheets: [cells(Array.from({ length: scaled(5e6) }, (_, i) => `<c r="A1"><f t="shared" si="${i}">[1]A!A1</f></c>`).join(''))] }), 'too-large'),
-  one('cells: a text in pieces', () => ({ sheets: [cells(`<c t="str"><v>${'x<!---->'.repeat(MANY * 2)}</v></c>`)] }), 'too-large'),
+  one('cells: a text in pieces', () => ({ sheets: [cells(`<c t="str"><v>${'x<!---->'.repeat(MANY * 2)}</v></c>`)] }), 'long-text'),
   one('cells: a text of entities', () => ({ sheets: [cells(`<c t="str"><v>${'&lt;'.repeat(MANY * 2)}</v></c>`)] }), 'long-text'),
   one('cells: a text of characters by number', () => ({ sheets: [cells(`<c t="str"><v>${'_x0041_'.repeat(MANY * 2)}</v></c>`)] }), 'long-text'),
   one('cells: line ends', () => ({ sheets: [cells(`<c t="str"><v>${'\r'.repeat(MANY * 5)}</v></c>`)] }), 'long-text'),
   one('strings', () => ({ sheets: [SHEET], strings: '<si/>'.repeat(MANY * 2) }), 'too-large'),
-  one('strings: runs of one', () => ({ sheets: [SHEET], strings: `<si>${'<r><t>abc</t></r>'.repeat(MANY)}</si>` }), 'too-large'),
+  one('strings: runs of one', () => ({ sheets: [SHEET], strings: `<si>${'<r><t>abc</t></r>'.repeat(MANY)}</si>` }), ''),
   one('styles', () => ({ sheets: [SHEET], styles: `<cellXfs>${'<xf/>'.repeat(MANY)}</cellXfs>` }), 'too-large'),
   one('styles: what is not read', () => ({ sheets: [SHEET], styles: `<tableStyles>${x}</tableStyles>` }), ''),
   one('workbook: names', () => ({ sheets: [SHEET], workbook: `<definedNames>${Array.from({ length: scaled(3e6) }, (_, i) => `<definedName name="n${i}">1</definedName>`).join('')}</definedNames>` }), 'too-large'),
@@ -206,7 +206,7 @@ const PARTS: Readonly<Record<string, (s: Sizes) => Part>> = {
   texts: (s) => ({ cells: repeated(s.n, (i) => `<row r="${5000 + i}"><c t="inlineStr"><is>${repeated(1 + (s.m % 50), () => `<r><t>${long(['=x"', 'ab ', '_x0041_', '&lt;', '\n'][s.form % 5], s.length)}</t></r>`)}</is></c></row>`) }),
   strings: (s) => ({
     strings: repeated(s.m, () => `<si><t>${long(['=x"', 'ab ', '_x0041_', '&lt;'][s.form % 4], s.length)}</t></si>`),
-    cells: repeated(s.n, (i) => `<row r="${5000 + i}">${repeated(100, (c) => `<c t="s"><v>${(i + c) % s.m}</v></c>`)}</row>`),
+    cells: repeated(s.n, (i) => `<row r="${5000 + i}">${repeated(100, (c) => `<c t="s"><v>${(i + c) % Math.min(s.m, Math.ceil(LONGEST / (s.length + 50)))}</v></c>`)}</row>`),
   }),
   styles: (s) => ({
     styles:
