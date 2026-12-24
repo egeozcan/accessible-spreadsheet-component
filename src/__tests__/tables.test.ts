@@ -168,6 +168,30 @@ describe('tables in the grid', () => {
       expect(shown(el, '9:0')).toBe('30');
     });
 
+    it('brings a filtered table back with its filter, also beside one on a plain range', async () => {
+      const { el, id } = await salesTable();
+      el.setFilter(range(0, 0, 3, 2), [{ col: 0, values: ['South'] }]);
+      el.setFilter(range(5, 0, 7, 1), [{ col: 1, values: [''] }]);
+      const before = [el.getFilters(), el.getWorkbook()];
+      expect(before[0]).toHaveLength(2);
+      el.removeTable(id);
+      expect(el.getFilters()).toHaveLength(1);
+      el.undo();
+      expect([el.getFilters(), el.getWorkbook()]).toEqual(before);
+      el.redo();
+      expect(el.getFilters()).toHaveLength(1);
+      // A co-editor's column before it: the filter is on the column it was on
+      el.applyRemote({ id: 'b:1', ops: [{ type: 'structure', sheet: el.getWorkbook().sheets[0].id, axis: 'col', kind: 'insert', index: 0, count: 1 }], sequenced: true, source: 'user', applied: true });
+      el.undo();
+      expect(el.getFilters().find((f) => f.table)).toMatchObject({ range: range(0, 1, 3, 3), columns: [{ col: 1, values: ['South'] }] });
+      // Without the other one, it stays on the range meanwhile
+      el.removeFilter({ table: null });
+      el.removeTable(id);
+      expect(el.getFilters()).toMatchObject([{ columns: [{ col: 1, values: ['South'] }] }]);
+      el.undo();
+      expect(el.getFilters()).toMatchObject([{ table: id }]);
+    });
+
     it('shows the header an inserted column gets', async () => {
       const { el } = await salesTable();
       const header = () => [raw(el, '0:1'), el.getData().get('0:1')?.displayValue, el.toCSV().split('\n')[0].trim(), cellEl(el, '0:1')?.textContent];

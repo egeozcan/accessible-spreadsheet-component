@@ -181,7 +181,7 @@ import {
   newSheetState,
 } from './grid/state-types.js';
 import { FilterCommands, type FilterHost } from './grid/filter-commands.js';
-import { type FilterList, asCriteria, filterAt, filterChanges, filterDetail, filterHeaderAt, filterInfo, filterOf, followTables, hiddenByFilters, moveFilters, sameFilters, stepFilters } from './grid/filters.js';
+import { type FilterList, asCriteria, filterAt, filterChanges, filterDetail, filterHeaderAt, filterInfo, filterOf, followTables, hiddenByFilters, lostFilters, moveLostFilters, moveFilters, sameFilters, stepFilters } from './grid/filters.js';
 import { type SheetLines, fittedLines, lineChanges, movedLines, restoreLines, storedLines, writtenLines } from './grid/sheet-lines.js';
 import { addLines, effectiveLines, hasLine, lineSet, linesOf } from './utils/line-ranges.js';
 import { LinesExtension } from './grid/extensions/lines.js';
@@ -5421,6 +5421,8 @@ export class Y11nSpreadsheet extends LitElement {
     const sheetId = batch?.sheetId ?? this._sheets.find((s) => s.uid === run.command.sheet)?.id;
     const count = this._transactionCount;
     let recorded: CommandBatch | null = null;
+    const state = this._sheets.find((s) => s.id === sheetId);
+    const filters = state?.filters ?? [];
     this._runOperations(ops, source, emit, (commands) => {
       recorded = batch
         ? { ...batch, commands }
@@ -5432,6 +5434,9 @@ export class Y11nSpreadsheet extends LitElement {
       else this._pushHistory(recorded, this._generationOf(sheetId ?? this._activeSheetId));
       while (this._undoStack.length > this._maxHistory) this._undoStack.shift();
     });
+    const lost = lostFilters(filters, state?.filters ?? [], state?.objects.tables ?? []);
+    if (source === 'undo' && batch?.filter) this._applyFilterBatch(batch, 'before', 'undo');
+    else if (recorded) (recorded as CommandBatch).filter = lost.length > 0 ? { before: lost, after: [] } : undefined;
     // Nothing went out (a local sheet's): the number is the next transaction's
     if (recorded && this._transactionCount === count) delete (recorded as CommandBatch).txId;
     // The selection is another by now, or something is being typed: it stays
@@ -9364,7 +9369,8 @@ export class Y11nSpreadsheet extends LitElement {
       if (b.commands) {
         if (i <= newest && (b.sheetId === sid || JSON.stringify(b.commands).includes(state.uid))) return;
         const commands = follow(b.commands);
-        if (commands) kept.push({ ...b, commands });
+        const filter = b.sheetId === sid && b.filter && 'change' in over ? { before: moveLostFilters(b.filter.before, over.change), after: [] } : b.filter;
+        if (commands) kept.push({ ...b, commands, filter });
         return;
       }
       if (b.sheetId === sid) {
