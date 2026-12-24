@@ -29,7 +29,7 @@ export class MergesExtension implements GridExtension {
   }
 
   private get _sheet(): SheetView {
-    return this._host.view.sheet(this._host.selection.sheet)!;
+    return this._host.sheet;
   }
 
   /** A sentence about merged cells, with their first and last one. */

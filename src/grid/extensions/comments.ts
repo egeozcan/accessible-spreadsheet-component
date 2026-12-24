@@ -74,7 +74,7 @@ export class CommentsExtension implements GridExtension {
   }
 
   private get _sheet(): SheetView {
-    return this._host.view.sheet(this._host.selection.sheet)!;
+    return this._host.sheet;
   }
 
   private get _user(): CommentAuthor {

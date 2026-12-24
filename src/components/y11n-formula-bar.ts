@@ -1,12 +1,15 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
-import { growField, insertText, isComposing, isEnterInput, isLineBreakKey, pasteLine } from '../controllers/text-field.js';
+import { growField, insertText, isComposing, isEnterInput, isLineBreakKey, pasteLine, shrinkField } from '../controllers/text-field.js';
 import { DEFAULT_LOCALIZATION, type Localization } from '../i18n/messages.js';
 import { plainBreaks } from '../utils/line-breaks.js';
 
 /** Display mode for the formula bar input. */
 export type FormulaBarMode = 'raw' | 'formatted';
+
+/** Characters that fit one line of the field, unless it is hardly there */
+const ONE_LINE = 40;
 
 /** Detail for the `formula-bar-commit` event. */
 interface FormulaBarCommitDetail {
@@ -137,6 +140,9 @@ export class Y11nFormulaBar extends LitElement {
       position: absolute;
       inset: 0 0 auto;
       height: 100%;
+      /* One line in the middle, as in an input: 6px where the browser can't work it out */
+      padding-block: 6px;
+      padding-block: max(0px, round(down, (30px - 1lh) / 2, 1px));
       resize: none;
       scrollbar-width: thin;
     }
@@ -183,9 +189,15 @@ export class Y11nFormulaBar extends LitElement {
     }
   }
 
-  protected updated(): void {
+  protected updated(changed: Map<string, unknown>): void {
     const field = this._field;
     if (!field) return;
+    // Measuring is a layout with every move to another cell: not for what takes one line anyway
+    if (!this._focused && field.value.length <= ONE_LINE && !field.value.includes('\n')) {
+      shrinkField(field);
+      if (changed.get('_focused')) field.scrollTop = 0;
+      return;
+    }
     growField(field, this._focused ? this.maxFieldHeight : 0);
     if (!this._focused) field.scrollTop = 0;
   }

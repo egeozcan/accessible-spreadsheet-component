@@ -145,12 +145,12 @@ export class InputCheck {
     return { rule, list: () => rule.values.map((label) => ({ label, rawValue: rule.literals.get(label)! })) };
   }
 
-  /** What to say of a cell's rule: a number's limits, or `keys` that open its list. */
-  hint(cell: CellCoord, keys: () => string): string {
+  /** What to say of a cell's rule: a number's limits, or `keys` that open its list. `offers`: whether it has one, where that is known. */
+  hint(cell: CellCoord, keys: () => string, offers = this.choicesAt(cell) !== null): string {
     const rule = this.ruleAt(cell);
     const { l10n } = this._host;
     if (rule?.type === 'number') return numberInstruction(rule, l10n);
-    return this.choicesAt(cell) ? l10n.t(l10n.strings.grid.validationShortcut, { keys: keys() }) : '';
+    return offers ? l10n.t(l10n.strings.grid.validationShortcut, { keys: keys() }) : '';
   }
 
   /** What is wrong with one value for a cell; null when nothing is. */

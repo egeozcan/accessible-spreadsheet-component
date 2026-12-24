@@ -1041,8 +1041,7 @@ export class Y11nSpreadsheet extends LitElement {
     // (scrolling, editor placement) already use the real size. The re-render
     // with it is left to the ResizeObserver's initial callback: requesting an
     // update from firstUpdated trips Lit's change-in-update warning.
-    this._measureCellSize();
-    this._probe.connect();
+    this._probe.connect(() => this._measureCellSize());
     if (this._fitter.unmet) this.updateComplete.then(() => this.requestUpdate());
     if (!this._observeCellSize() && this._cellSize !== this._renderedCellSize) this.requestUpdate();
   }
@@ -4767,6 +4766,9 @@ export class Y11nSpreadsheet extends LitElement {
     return {
       get view() {
         return grid._view;
+      },
+      get sheet() {
+        return grid._view.sheet(grid._activeState.uid)!;
       },
       get l10n() {
         return grid._l10n;
@@ -8573,8 +8575,8 @@ export class Y11nSpreadsheet extends LitElement {
   // ─── Single-choice validation ────────────────────────────
 
   /** What is said of a cell's rule: its limits, or the keys that open its list. */
-  private _validationHint({ row, col }: CellCoord): string {
-    return this._input.hint({ row, col }, () => (this._isFilterHeader(row, col) || this._getCell(row, col)?.array ? 'Alt+Shift+L' : 'Alt+Down'));
+  private _validationHint({ row, col }: CellCoord, offers?: boolean): string {
+    return this._input.hint({ row, col }, () => (this._isFilterHeader(row, col) || this._getCell(row, col)?.array ? 'Alt+Shift+L' : 'Alt+Down'), offers);
   }
 
   private _activeValidationHint(): string {
@@ -11950,7 +11952,8 @@ export class Y11nSpreadsheet extends LitElement {
     const at = merge?.anchor ?? place;
     const cf = this._cf.resultFor(at.row, at.col);
     const filter = filterHeaderAt(this._activeState.filters, place.row, place.col);
-    const writable = !this.readOnly && !this._isCellLocked(key);
+    const locked = this._isCellLocked(key);
+    const writable = !this.readOnly && !locked;
     const choice = writable && this._input.choicesAt(at) !== null;
     const added = this._extensions.cell(at, stored);
     const format = stored?.format;
@@ -11962,7 +11965,7 @@ export class Y11nSpreadsheet extends LitElement {
       font: (cf?.format ? { ...format, ...cf.format } : format) ?? {},
     });
     const edges = merge ? mergedEdges(merge, this._borders!, this._rowAxis, this._colAxis) : edgesOf(place.row, place.col, this._borders!);
-    return { cf, filter, writable, choice, added, look: { room, edges }, text, span, width };
+    return { cf, filter, locked, writable, choice, added, look: { room, edges }, text, span, width };
   }
 
   private _renderCell(row: number, c: number) {
@@ -11974,8 +11977,8 @@ export class Y11nSpreadsheet extends LitElement {
     const isRefTarget = this._refMode && row === this._refCell.row && c === this._refCell.col;
     const at = merge?.anchor ?? { row, col: c };
     const key = cellKey(at.row, at.col);
-    const locked = this._isCellLocked(key);
     const stored = this._internalData.get(key);
+    const { cf, filter, locked, writable, choice, added, look, text, span } = this._inCell({ row, col: c }, key, stored, merge);
     const corner = this._merges.displayOf(this._selection.range.end);
     // Not on a locked cell: what it would fill starts there
     const showFillHandle =
@@ -11989,22 +11992,21 @@ export class Y11nSpreadsheet extends LitElement {
       c >= preview.start.col &&
       c <= preview.end.col;
 
-      const { cf, filter, writable, choice, added, look, text, span } = this._inCell({ row, col: c }, key, stored, merge);
-      const filterHeader = filter !== undefined;
-      const format = stored?.format;
+    const filterHeader = filter !== undefined;
+    const format = stored?.format;
     const apart = saidApart(text);
     const color = text.color && this._texts.colorOn(
       text.color,
       `${added?.classes ?? ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''}`,
       cf?.format.backgroundColor ?? format?.backgroundColor ?? added?.style?.['background-color']
     );
-      const styles = cellStyles(format, cf?.format, { ...look, color });
-      Object.assign(styles, span ?? this._rowHeightStyle(row));
+    const styles = cellStyles(format, cf?.format, { ...look, color });
+    Object.assign(styles, span ?? this._rowHeightStyle(row));
     if (row < this._frozenRowCount) styles.top = this._stickyTop(row);
     if (c < this._frozenColCount) styles.left = stickyLeft(this._colAxis, c);
     const filtered = filter?.criteria.has(c) === true;
     const array = stored?.array;
-    const hint = writable ? this._validationHint(at) : '';
+    const hint = writable ? this._validationHint(at, choice) : '';
     const hasPopup = filterHeader || !!array || choice;
     const expanded = (filterHeader && this._filterMenu.isOpenFor(filter, c)) ||
       this._valuesCard.state?.key === key || this._choicePicker.state?.key === key;

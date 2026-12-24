@@ -112,7 +112,7 @@ export class ValidationExtension implements GridExtension {
   }
 
   private get _sheet(): SheetView {
-    return this._host.view.sheet(this._host.selection.sheet)!;
+    return this._host.sheet;
   }
 
   private _rule(cell: CellCoord): SheetValidation | null {
