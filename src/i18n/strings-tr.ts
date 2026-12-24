@@ -12,6 +12,8 @@ import { collabTr } from './ns/collab.js';
 import { tablesTr } from './ns/tables.js';
 import { pivotTr } from './ns/pivot.js';
 import { chartsTr } from './ns/charts.js';
+import { formatTr } from './ns/format.js';
+import { menuTr } from './ns/menu.js';
 
 export const trStrings: SpreadsheetStrings = {
   grid: gridTr,
@@ -26,4 +28,6 @@ export const trStrings: SpreadsheetStrings = {
   tables: tablesTr,
   pivot: pivotTr,
   charts: chartsTr,
+  format: formatTr,
+  menu: menuTr,
 };

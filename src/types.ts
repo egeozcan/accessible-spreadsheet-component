@@ -53,6 +53,12 @@ export interface CellFormat {
   numberFormat?: NumberFormatOptions;
 }
 
+/**
+ * A number too wide for its column: `fit` rounds it, or shows `####` where
+ * that could be misread, as Excel does; `clip` cuts its text off.
+ */
+export type OverflowNumbers = 'fit' | 'clip';
+
 /** How a border line is drawn, from the lightest to the heaviest: `hair`, `dotted`, `dashed`, `thin`, `medium`, `double`, `thick`. */
 export type BorderStyle = 'thin' | 'medium' | 'thick' | 'dashed' | 'dotted' | 'double' | 'hair';
 

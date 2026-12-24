@@ -12,6 +12,8 @@ import { collabEn } from './ns/collab.js';
 import { tablesEn } from './ns/tables.js';
 import { pivotEn } from './ns/pivot.js';
 import { chartsEn } from './ns/charts.js';
+import { formatEn } from './ns/format.js';
+import { menuEn } from './ns/menu.js';
 
 export const enStrings: SpreadsheetStrings = {
   grid: gridEn,
@@ -26,4 +28,6 @@ export const enStrings: SpreadsheetStrings = {
   tables: tablesEn,
   pivot: pivotEn,
   charts: chartsEn,
+  format: formatEn,
+  menu: menuEn,
 };

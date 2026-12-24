@@ -62,6 +62,7 @@ import {
   type Collaborator,
   type PresenceChangeDetail,
   type ObjectsChangeDetail,
+  type OverflowNumbers,
   type AddChartOptions,
   type AddSparklinesOptions,
   type AddTableOptions,
@@ -103,7 +104,7 @@ import { arrayToFormula, listItemsOf, listToFormula, listToText, parseListText }
 import { formatSeriesNumber } from './utils/series.js';
 import { EvalTimeoutError, FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
 import { filterCellMatches, filteredRows } from './engine/filter.js';
-import { applyDisplay, displayText, hasTextFormat, numberFormatOf, plainNumber, prepareCells, setPivotFormats } from './engine/display.js';
+import { applyDisplay, displayText, numberFormatOf, plainNumber, prepareCells, setPivotFormats } from './engine/display.js';
 import { changeCodeDecimals } from './formats/decimals.js';
 import {
   type Workbook,
@@ -191,7 +192,11 @@ import {
 import { conditionalIconStyles } from './components/conditional-icons.js';
 import { remoteStructureText, selectionText, structureText } from './grid/announcements.js';
 import { describeArray } from './grid/array-text.js';
-import { cellStyles, conditionalClasses, conditionalGraphics, conditionalHidesValue } from './grid/cell-look.js';
+import { CellProbe } from './controllers/cell-probe.js';
+import { type BorderGrid, borderGrid, edgesOf } from './grid/cell-borders.js';
+import { CellTexts, type TextHost, drawnText, saidApart, textClasses } from './grid/cell-text.js';
+import { fitWidths } from './grid/fit-widths.js';
+import { cellRoom, cellStyles, conditionalClasses, conditionalGraphics, conditionalHidesValue } from './grid/cell-look.js';
 import {
   type FillSheet,
   fillDownTarget,
@@ -540,6 +545,12 @@ export class Y11nSpreadsheet extends LitElement {
     this._dispatchProtectionChange({ kind: 'structure', sheet: null, protection: null });
   }
   private _structureProtected = false;
+  /**
+   * A number too wide for its column is rounded, or shown as `####` where
+   * that could be misread (`fit`, the default), or cut off (`clip`). What is
+   * said, copied, found and filtered is the whole number either way.
+   */
+  @property({ type: String, attribute: 'overflow-numbers' }) overflowNumbers: OverflowNumbers = 'fit';
   /** Accessible label for the grid. Default: 'Spreadsheet' */
   @property({ type: String, attribute: 'grid-label' }) gridLabel = 'Spreadsheet';
   /** Zero-based row containing column headings for Alt+Shift+H. */
@@ -810,7 +821,11 @@ export class Y11nSpreadsheet extends LitElement {
   private _colWidthsRevision = 0;
   private readonly _rowMemo = new AxisMemo();
   private readonly _colMemo = new AxisMemo();
-  private _measureCanvas: CanvasRenderingContext2D | null | undefined;
+  private readonly _probe = new CellProbe(
+    () => this.renderRoot?.querySelector<HTMLElement>('.ls-cell-probe') ?? null,
+    () => this.requestUpdate()
+  );
+  private readonly _texts: CellTexts = new CellTexts(this._createTextHost());
 
   /** The filter, if any (see `FilterState`) */
   private _filter: FilterState | null = null;
@@ -912,13 +927,16 @@ export class Y11nSpreadsheet extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     // Re-attach after a move in the DOM; the first attach happens in firstUpdated
-    if (this.hasUpdated) this._observeCellSize();
+    if (!this.hasUpdated) return;
+    this._observeCellSize();
+    this._probe.connect();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this._cellSizeObserver?.disconnect();
     this._viewObserver?.disconnect();
+    this._probe.disconnect();
     this._choicePicker.close(false);
     this._closeDialogs();
     if (this._remoteTimer !== null) clearTimeout(this._remoteTimer);
@@ -931,6 +949,7 @@ export class Y11nSpreadsheet extends LitElement {
     // with it is left to the ResizeObserver's initial callback: requesting an
     // update from firstUpdated trips Lit's change-in-update warning.
     this._measureCellSize();
+    this._probe.connect();
     if (!this._observeCellSize() && this._cellSize !== this._renderedCellSize) this.requestUpdate();
   }
 
@@ -5273,7 +5292,7 @@ export class Y11nSpreadsheet extends LitElement {
     const { row, col } = this._selection.activeCell;
     const { headerRow, labelColumn } = this;
     const labels = new Set<string>();
-    const value = this._getCellDisplay(row, col);
+    const value = this._saidText({ row, col });
     const addLabel = (label: string) => {
       const text = label.trim();
       if (text && text !== value.trim()) labels.add(text);
@@ -6029,6 +6048,12 @@ export class Y11nSpreadsheet extends LitElement {
     return this._shownText(key, this._internalData.get(key));
   }
 
+  /** `_getCellDisplay()` for those who hear it: with the minus that a color or brackets stand for. */
+  private _saidText({ row, col }: CellCoord): string {
+    const key = cellKey(row, col);
+    return this._texts.said(key, this._internalData.get(key));
+  }
+
   // ─── Localisation ───────────────────────────────────
 
   private _l10nMemo: { locale: string | undefined; strings: SpreadsheetStringsOverride | undefined; value: Localization } | null =
@@ -6061,16 +6086,25 @@ export class Y11nSpreadsheet extends LitElement {
     return l10n.t(l10n.strings.collab[key], params);
   }
 
+  private _createTextHost(): TextHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
+    return {
+      get engine() { return grid._formulaEngine; },
+      get l10n() { return grid._l10n; },
+      get locale() { return grid._loc; },
+      get overflowNumbers() { return grid.overflowNumbers; },
+      get probe() { return grid._probe; },
+    };
+  }
+
   /**
    * What `cell` shows the reader: its canonical `displayValue`, or with a
    * locale, its numbers, dates and values in that locale (`1.234,5`, `%15`).
    * Every place that shows a cell's value to the user goes through here.
    */
   private _shownText(key: string, cell: CellData | undefined, sheet?: string): string {
-    if (!cell) return '';
-    const locale = this._loc;
-    if (cell.displayValue === '' || (!locale && !hasTextFormat(cell))) return cell.displayValue;
-    return displayText(this._formulaEngine, key, cell, sheet, { locale: locale ?? undefined });
+    return this._texts.shown(key, cell, sheet);
   }
 
   /** A canonical number as the reader writes it, ungrouped (`1.5` → tr `1,5`). */
@@ -8379,41 +8413,8 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _fitWidths(cols: number[]): Array<{ col: number; width: number | null }> {
     if (!cols.length) return [];
-    const widest = new Map<number, number>();
-    for (const col of cols) widest.set(col, 0);
-    const host = getComputedStyle(this);
-    const family = host.fontFamily || 'sans-serif';
-    const baseSize = parseFloat(host.fontSize) || 13;
-    if (this._measureCanvas === undefined) {
-      try {
-        this._measureCanvas = document.createElement('canvas').getContext('2d');
-      } catch {
-        this._measureCanvas = null;
-      }
-    }
-    const ctx = this._measureCanvas;
-    for (const [key, cell] of this._internalData) {
-      if (!cell.displayValue) continue;
-      const pos = parseKey(key);
-      const current = widest.get(pos.col);
-      if (current === undefined || pos.row >= this.rows) continue;
-      const fmt = cell.format;
-      const size = fmt?.fontSize ?? baseSize;
-      const shown = this._shownText(key, cell);
-      let width: number;
-      if (ctx) {
-        ctx.font = `${fmt?.italic ? 'italic ' : ''}${fmt?.bold ? 'bold ' : ''}${size}px ${family}`;
-        width = ctx.measureText(shown).width;
-      } else {
-        width = shown.length * size * 0.6; // no canvas (e.g. a test DOM): estimate
-      }
-      if (width > current) widest.set(pos.col, width);
-    }
-    // Cell padding (2 x 4px), right border, and a little room so text isn't cut off
-    return Array.from(widest, ([col, width]) => ({
-      col,
-      width: width === 0 ? null : this._clampWidth(Math.ceil(width) + 15),
-    }));
+    const widest = fitWidths(this._internalData, cols, this.rows, (key, cell) => this._shownText(key, cell), this._probe, this);
+    return Array.from(widest, ([col, width]) => ({ col, width: width === 0 ? null : this._clampWidth(width) }));
   }
 
   /** Pointer drag on a column header's right border: resize with a live preview. */
@@ -10907,12 +10908,16 @@ export class Y11nSpreadsheet extends LitElement {
 
   static styles = [conditionalIconStyles, gridStyles, tableStyles, pivotStyles, chartStyles];
 
+  /** Where the borders of the cells being drawn come from */
+  private _borders: BorderGrid | null = null;
+
   protected render() {
     // Conditional formats evaluate formulas for the cells about to be drawn: within the budget
     const budget = this._budgetMs;
     this._cfDeadline = budget === null ? null : Date.now() + budget;
     this._renderedCellSize = this._cellSize;
     const { rows, cols } = this._getVisibleRange();
+    this._borders = borderGrid(this._internalData, this._rowAxis, this._colAxis);
     const activeCell = this._selection.activeCell;
     const at = `${this._activeSheetId}:${cellKey(activeCell.row, activeCell.col)}`;
     if (this._spoken.at !== at) this._spoken = { at, cell: activeCell, from: at.startsWith(`${this._spoken.at.split(':')[0]}:`) ? this._spoken.cell : null };
@@ -10943,6 +10948,7 @@ export class Y11nSpreadsheet extends LitElement {
 
         <div class="ls-grid-shell">
           <div class="ls-size-probe" aria-hidden="true"></div>
+          <div class="ls-cell-probe" aria-hidden="true" @transitionend="${this._probe.themeChanged}"></div>
           <input
             id="editor"
             part="editor"
@@ -11106,7 +11112,6 @@ export class Y11nSpreadsheet extends LitElement {
     const isSelected = this._selection.isCellSelected(row, c);
     const isActive = this._selection.isCellActive(row, c);
     const isRefTarget = this._refMode && row === this._refCursorRow && c === this._refCursorCol;
-    const display = this._getCellDisplay(row, c);
     const key = cellKey(row, c);
     const locked = this._isCellLocked(key);
     const stored = this._internalData.get(key);
@@ -11124,20 +11129,30 @@ export class Y11nSpreadsheet extends LitElement {
       c <= preview.end.col;
 
     const cf = this._cf.resultFor(row, c);
-    const styles = cellStyles(stored?.format, cf?.format);
+    const filterHeader = this._isFilterHeader(row, c);
+    const rule = locked || this.readOnly ? undefined : this._ruleAt(row, c);
+    const choice = rule?.type === 'list';
+    const added = this._extensions.cell({ row, col: c }, stored);
+    const format = stored?.format;
+    const room = cellRoom(format, filterHeader || choice ? (filterHeader && choice ? 48 : 26) : 0);
+    const textWidth = this._colWidth(c) - room.left - room.right - (cf?.icon ? 20 : 2);
+    const text = this._texts.view(key, stored, { width: textWidth, font: (cf?.format ? { ...format, ...cf.format } : format) ?? {} });
+    const apart = saidApart(text);
+    const color = text.color && this._texts.colorOn(
+      text.color,
+      `${added?.classes ?? ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''}`,
+      cf?.format.backgroundColor ?? format?.backgroundColor ?? added?.style?.['background-color']
+    );
+    const styles = cellStyles(format, cf?.format, { color, room, edges: edgesOf(row, c, this._borders!) });
     if (row < this._frozenRowCount) styles.top = stickyTop(this._rowAxis, row);
     if (c < this._frozenColCount) styles.left = stickyLeft(this._colAxis, c);
-    const filterHeader = this._isFilterHeader(row, c);
     const filtered = filterHeader && this._filter!.criteria.has(c);
     const array = stored?.array;
-    const rule = locked || this.readOnly ? undefined : this._ruleAt(row, c);
     const hint = rule ? this._validationHint(rule, row, c) : '';
-    const choice = rule?.type === 'list';
     const hasPopup = filterHeader || !!array || choice;
     const expanded = (filterHeader && this._filterMenu.column === c) ||
       this._valuesCard.state?.key === key || this._choicePicker.state?.key === key;
     const presence = this._presenceAt(key);
-    const added = this._extensions.cell({ row, col: c }, stored);
     if (added?.style) for (const [name, value] of Object.entries(added.style)) styles[name] ??= value;
 
     return html`
@@ -11169,7 +11184,12 @@ export class Y11nSpreadsheet extends LitElement {
               @dblclick="${(e: Event) => e.stopPropagation()}"
             >${array.cols === 1 || array.rows === 1 ? LIST_ICON : ARRAY_ICON}</span>`
           : nothing}
-        <span class="cell-text ${cf && conditionalHidesValue(cf) ? 'sr-only' : ''}">${display}</span>
+        <span
+          class="cell-text ${textClasses(text)} ${cf && conditionalHidesValue(cf) ? 'sr-only' : ''}"
+          aria-hidden="${apart ? 'true' : nothing}"
+          title="${text.title ?? nothing}"
+        >${drawnText(text)}</span>
+        ${apart ? html`<span class="sr-only ls-spoken">${text.said}</span>` : nothing}
         ${array ? html`<span class="sr-only ls-array-label">, ${describeArray(array, this._l10n)}</span>` : nothing}
         ${hint ? html`<span class="sr-only">, ${hint}</span>` : nothing}
         ${choice
@@ -11243,7 +11263,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _getAnnouncement(activeCell: CellCoord): string {
     const ref = `${colToLetter(activeCell.col)}${activeCell.row + 1}`;
-    const display = this._getCellDisplay(activeCell.row, activeCell.col);
+    const display = this._saidText(activeCell);
     let base = display ? this._t('cellValue', { ref, value: display }) : ref;
     const { before, after, placed } = this._extensions.announce(activeCell, this._spoken.from) ?? {};
     if (before) base = `${before}, ${base}`;

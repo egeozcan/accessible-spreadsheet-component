@@ -68,4 +68,6 @@ export type {
   TablesStrings,
   PivotStrings,
   ChartsStrings,
+  FormatStrings,
+  MenuStrings,
 } from './i18n/strings.js';
