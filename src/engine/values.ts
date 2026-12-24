@@ -37,6 +37,8 @@ export class RangeValue {
   readonly cols: number;
   /** What its rows and columns are, when a pivot function made it. Whatever is computed from it is a new array without one */
   layout?: import('./arrays.js').ArrayLayout;
+  /** About how many bytes it takes, once that was counted (`arrayBytes()`) */
+  bytes?: number;
 
   constructor(values: unknown[], rows: number, cols: number) {
     this.values = values;

@@ -21,11 +21,13 @@ function book(rows: number) {
 const ROWS = SCALE < 1 ? 0.25 : 1;
 const HEAVY: Record<string, [rows: number, cell: (row: number, all: number) => string[]]> = {
   'running totals': [20_000, (r) => [String(r), `=SUM(A$1:A${r})`]],
+  'long running totals': [100_000, (r) => [String(r / 3), `=SUM(A$1:A${r})`]],
   'how often each number is there': [20_000, (r, all) => [String(r % 5000), `=COUNTIF(A$1:A$${all},A${r})`]],
   'which texts are there again': [20_000, (r) => [`name ${r % 5000}`, `=IF(COUNTIF(A$1:A${r},A${r})>1,"again","")`]],
   'sums by two criteria': [50_000, (r, all) => [`k${r % 3000}`, String(r % 12), String(r), ...(r <= 3000 * ROWS ? [`=SUMIFS(C$1:C$${all},A$1:A$${all},"k${r}",B$1:B$${all},">3")`] : [])]],
   lookups: [20_000, (r, all) => [String(r), `v${r}`, `=VLOOKUP(${(r * 7919) % all},A$1:B$${all},2,FALSE)`, `=INDEX(B:B,MATCH(${(r * 7919) % all},A:A,0))`]],
   'lookups of texts': [10_000, (r, all) => [`item ${r}`, `v${r}`, `=VLOOKUP("item ${(r * 7919) % all}",A$1:B$${all},2,FALSE)`]],
+  'lookups of texts in a long list': [100_000, (r, all) => [`item ${(r * 7919) % all}`, `=INDEX(A:A,MATCH("Item ${r - 1}",A:A,0))`]],
   'products of conditions': [10_000, (r, all) => [String(r % 50), String(r), ...(r <= 2000 * ROWS ? [`=SUMPRODUCT((A$1:A$${all}=${r % 50})*(B$1:B$${all}>${r})*B$1:B$${all})`] : [])]],
   ranks: [20_000, (r, all) => [String((r * 7919) % 20_011), `=RANK(A${r},A$1:A$${all})`]],
   'a quarter million of small formulas': [25_000, (r) => [String(r), ...[...'ABCDEFGHI'].map((col, i) => `=${col}${r}*1.1+${i}`)]],

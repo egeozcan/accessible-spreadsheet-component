@@ -1,6 +1,7 @@
 /** Logical, information and lookup built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
 import { type Registrar, ArgumentError, asArray, checkArraySize } from './functions.js';
 import { RangeValue, flattenDeep, foldText, isErrorCode, textNumber, toBoolean, toNumber } from './values.js';
+import { type Line, firstColumn, firstRow, lineOf } from './value-index.js';
 import { tick } from './watch.js';
 
 /** A captured argument error: thrown only by the function that uses the argument. */
@@ -22,6 +23,25 @@ function orderOf(a: unknown, b: unknown): number {
   }
   if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b);
   return NaN;
+}
+
+/** Where the last value <= `wanted` is before the first larger one, as LOOKUP goes: errors and arrays are skipped, logicals have an order. */
+function lastNotLarger(line: Line, wanted: unknown): number {
+  const { values, length, index } = line;
+  const byIndex = typeof wanted === 'number' ? !isNaN(wanted) : typeof wanted === 'string' && !index?.hasOthers;
+  if (index && byIndex) return index.lastBelow(typeof wanted === 'string' ? foldText(wanted) : (wanted as number), length);
+  let found = -1;
+  let i = 0;
+  for (; i < length; i++) {
+    tick();
+    if (isErrorCode(values[i])) continue;
+    const cmp = orderOf(values[i], wanted);
+    if (Number.isNaN(cmp)) continue;
+    if (cmp > 0) break;
+    found = i;
+  }
+  line.spent(i);
+  return found;
 }
 
 /** Error numbers returned by ERROR.TYPE. */
@@ -259,29 +279,21 @@ export function registerLogicalInfoBuiltins(reg: Registrar): void {
   // the array is wider than it is tall, the first column otherwise.
   def('LOOKUP', 'naa', (_ctx, lookupValue, vector, resultArg?) => {
     const source = asArray(vector);
-    let keys: unknown[];
-    let results: unknown[];
+    let keys: Line;
+    let resultAt: (i: number) => unknown;
     if (resultArg === undefined) {
       const wide = source.cols > source.rows;
-      keys = wide ? source.getRow(0) : source.getCol(0);
-      results = wide ? source.getRow(source.rows - 1) : source.getCol(source.cols - 1);
+      keys = wide ? firstRow(source) : firstColumn(source);
+      resultAt = (i) => (wide ? source.get(source.rows - 1, i) : source.get(i, source.cols - 1));
     } else {
-      keys = source.values;
-      results = asArray(resultArg).values;
+      keys = lineOf(source.values);
+      const results = asArray(resultArg).values;
       if (results.length !== keys.length) throw new Error('#N/A');
+      resultAt = (i) => results[i];
     }
-    let found = -1;
-    tick(keys.length / 4);
-    for (let i = 0; i < keys.length; i++) {
-      tick();
-      if (isErrorCode(keys[i])) continue; // errors in the lookup vector are skipped
-      const cmp = orderOf(keys[i], lookupValue);
-      if (Number.isNaN(cmp)) continue;
-      if (cmp > 0) break;
-      found = i;
-    }
+    const found = lastNotLarger(keys, lookupValue);
     if (found === -1) throw new Error('#N/A');
-    const result = results[found];
+    const result = resultAt(found);
     if (isErrorCode(result)) throw new Error(result);
     return result;
   }, { arity: [2, 3] });

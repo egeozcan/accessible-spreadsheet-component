@@ -40,6 +40,26 @@ const LONG_FORMATS = ['0'.repeat(250), `0.${'0'.repeat(240)}`, `${'#,'.repeat(10
 const formatted = (codes: readonly string[]) => `<numFmts>${codes.map((code, i) => `<numFmt numFmtId="${164 + i}" formatCode="${code}"/>`).join('')}</numFmts><cellXfs>${codes.map((_, i) => `<xf numFmtId="${164 + i}"/>`).join('')}</cellXfs>`;
 /** Variables in each other: `LET(a0,1,LET(a1,1,...a0))` */
 const nested = (count: number, name = 'LET') => `${list(count, (i) => (name === 'LET' ? `LET(a${i},1,` : `LAMBDA(a${i},`)).join('')}a0${')'.repeat(count)}`;
+const escaped = (formula: string) => formula.replace(/&/g, () => '&amp;').replace(/"/g, () => '&quot;').replace(/>/g, () => '&gt;');
+/** Formulas that hold several arrays of `size` values, `depth` of them or so deep in each other, all needed until the end. */
+const HOLDING: ReadonlyArray<(size: number, depth: number, i: number) => string> = [
+  (size, depth, i) => `LET(x_0,SEQUENCE(${size})+${i},${list(depth, (k) => `x_${k + 1},x_0/${k + 3},`).join('')}${list(depth, (k) => `ROWS(x_${k + 1})`).join('+')})`,
+  (size, depth, i) => `LET(x_0,SEQUENCE(${size})+${i},${list(depth, (k) => `x_${k + 1},x_0&"abcdefghijklmnop${k}",`).join('')}${list(depth, (k) => `ROWS(x_${k + 1})`).join('+')})`,
+  (size, depth, i) => `LET(x_0,SEQUENCE(${size})/7,${list(depth, (k) => `x_${k + 1},x_${k}+${i},`).join('')}SUM(x_${depth}))`,
+  // Functions keep what they were made with
+  (size, depth, i) => `LET(${list(depth, (k) => `f_${k},LET(a,SEQUENCE(${size})/${k + 3},LAMBDA(b,SUM(a)+b)),`).join('')}${list(depth, (k) => `f_${k}(${i})`).join('+')})`,
+  // Each call has its own, inside the one before
+  (size, depth, i) => `${list(depth, (k) => `SUM(MAP(SEQUENCE(2),LAMBDA(a${k},LET(y${k},SEQUENCE(${size})/3+a${k},`).join('')}${i}${list(depth, (k) => `+SUM(y${depth - 1 - k})))))`).join('')}`,
+  // Arrays in an array, and one that grows
+  (size, depth, i) => `ROWS(MAP(SEQUENCE(${depth * 10}),LAMBDA(a,TRANSPOSE(SEQUENCE(${Math.ceil(size / 10)})/7)+a+${i})))`,
+  (size, depth, i) => `SUM(REDUCE(${i},SEQUENCE(${depth}),LAMBDA(a,b,VSTACK(a,SEQUENCE(${size})/b))))`,
+  (size, depth, i) => `REDUCE("${i}",SEQUENCE(${depth}),LAMBDA(a,b,CONCAT(a,REPT("abc",9000))&SUM(SEQUENCE(${size})/b)))`,
+  (size, depth, i) => `ROWS(UNIQUE(SEQUENCE(${size})&"abcdefghijkl${i}"))+${depth}`,
+  (size, depth, i) => `SUM(${list(depth, (k) => `SEQUENCE(${size})/${k + 2 + i}`).join()})`,
+  (size, depth, i) => `ROWS(SORT(VSTACK(${list(depth, (k) => `SEQUENCE(${Math.ceil(size / depth)})/${k + 2 + i}`).join()})))`,
+  (size, depth, i) => `ROWS(GROUPBY(SEQUENCE(${size}),SEQUENCE(${size})+${i},SUM))+${depth}`,
+  (size, depth, i) => `SUM(BYROW(SEQUENCE(${Math.ceil(size / 10)},10)/${i + 3},LAMBDA(r,SUM(SCAN(0,r,LAMBDA(a,b,a+b))))))+${depth}`,
+];
 const same = (count: number, f: string) => `<sheetData>${list(count, (i) => `<row><c><f t="array" ref="A${i + 1}">${f}</f></c></row>`).join('')}</sheetData>`;
 const SHEET_RELATIONS = 'xl/worksheets/_rels/sheet1.xml.rels';
 
@@ -143,6 +163,9 @@ export const FILES: readonly Case[] = [
   one('formulas: variables in each other', () => ({ sheets: [`<sheetData>${`<row><c><f>${nested(600)}</f></c></row>`.repeat(scaled(12_000))}</sheetData>`] }), ''),
   one('formulas: interest of a million periods', () => ({ sheets: [same(scaled(15_000), 'CUMIPMT(0.01,1000000,1000,1,1000000,0)')] }), '', ''),
   one('formulas: numbers as long texts', () => ({ sheets: [same(scaled(1500), 'SUM(LEN(TEXT(SEQUENCE(20000),REPT("0",250))))')] }), ''),
+  // Each reads all those below it, which would all wait for the last one with their values
+  one('formulas: ranges read for each other', () => ({ sheets: [`<sheetData>${list(100, (i) => `<row r="${i + 1}"><c r="A${i + 1}"><f>SUM(A${i + 2}:J${scaled(900_000)})</f></c></row>`).join('')}<row r="${scaled(900_000)}"><c><v>1</v></c></row></sheetData>`] }), ''),
+  ...HOLDING.map((make, i) => one(`formulas: arrays held at once (${i + 1})`, () => ({ sheets: [`<sheetData><row><c><f>${escaped(make(scaled(10_000_000), 40, i))}</f></c></row></sheetData>`] }), '')),
   ...(['comments', 'pivotTable', 'slicer', 'table'] as const).map((type) =>
     one(`relationships: of ${type}`, () => ({ sheets: [SHEET], parts: { [SHEET_RELATIONS]: relationships(scaled(400_000), (i) => `<Relationship Id="a${i}" Type="x/${type}" Target="${i}.xml"/>`) } }), type === 'pivotTable' ? 'pivot-tables' : '')
   ),
@@ -216,6 +239,8 @@ const FORMULAS: ReadonlyArray<(s: Sizes, i: number) => string> = [
   ({ length }) => nested(length % 800),
   ({ length }) => nested(length % 800, 'LAMBDA'),
   ({ length }, i) => `TEXT(SEQUENCE(${(length * 7) % 30_000}),"${LONG_FORMATS[i % LONG_FORMATS.length]}")`,
+  (_, i) => `SUM(A${i + 2}:J${900_000 + (i % 7)})`,
+  ({ n, m, depth, length }, i) => HOLDING[(length + i) % HOLDING.length](1 + ((n * m) % 10_000_000), 1 + Math.floor(depth / 4), i),
   (s, i) => extreme(s, i),
   (s, i) => extreme({ ...s, depth: s.depth + 1 }, i),
 ];
@@ -226,7 +251,7 @@ function extreme({ n, m, length, depth }: Sizes, i: number): string {
   const name = FUNCTIONS[(length + i * 7) % FUNCTIONS.length];
   return `${name}(${list(1 + (depth % 6), (k) => ARGUMENTS[(n + m * (k + 1) + i * (k + 3) + k * k) % ARGUMENTS.length]).join()})`.replace(/&gt;/g, '>');
 }
-const formula = (s: Sizes, i: number): string => FORMULAS[s.form % FORMULAS.length](s, i).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+const formula = (s: Sizes, i: number): string => escaped(FORMULAS[s.form % FORMULAS.length](s, i));
 /** Many ranges, or few large ones, some over each other */
 const ranges = ({ m, form }: Sizes, i = 0): string => repeated(m, (k) => (form % 3 === 0 ? `${ref(2 * k + i)} ` : form % 3 === 1 ? `A${1 + k}:XFD${9999 - (k % 5000)} ` : `B${1 + k * 2}:C${1 + k * 2} `), LONGEST / 10).trim();
 const TABLE_STYLE = '<tableStyleInfo name="TableStyleMedium2"/>';
@@ -328,6 +353,9 @@ const PARTS: Readonly<Record<string, (s: Sizes) => Part>> = {
   names: (s) => ({
     workbook: `<definedNames>${repeated(s.n * s.m, (i) => `<definedName name="${s.form % 3 ? `n${i}` : 'same'}"${s.form % 4 ? '' : ` localSheetId="${i % 5}"`}>${s.depth % 3 === 0 ? `n${i + 1}+n${i + 2}` : s.depth % 3 === 1 ? `n${i - 1}*2` : formula(s, i)}</definedName>`)}</definedNames>`,
     cells: `<row r="9000">${repeated(100, (i) => `<c><f>n${i}+SUM(n1)</f></c>`)}</row>`,
+  }),
+  arrays: (s) => ({
+    cells: repeated(Math.min(s.sheets * 3, 100), (i) => `<row r="${1 + i}"><c><f>${escaped(HOLDING[(s.form + i) % HOLDING.length](1 + ((s.n * s.m) % 10_000_000), 1 + (s.depth % 40), i))}</f></c>${s.form % 2 ? `<c><f>SUM(A${2 + i}:J${1 + ((s.n * 7) % 1_000_000)})</f></c>` : ''}</row>`),
   }),
   relationships: (s) => ({ parts: { [SHEET_RELATIONS]: root('Relationships', repeated(s.n * s.m, (i) => `<Relationship Id="r${s.form % 2 ? i : 0}" Type="x/${['comments', 'drawing', 'table', 'slicer', 'pivotTable', 'threadedComment', 'vmlDrawing', 'hyperlink'][s.length % 8]}" Target="../../xl/worksheets/sheet1.xml"${s.form % 5 ? '' : ' TargetMode="External"'}/>`)) } }),
   unknown: (s) => ({ sheet: repeated(s.n, () => `<novelty a="${long('x', s.length)}">${'<y>'.repeat(s.depth)}${repeated(s.m, () => '<z/>', 1e5)}${'</y>'.repeat(s.depth)}</novelty>`) }),

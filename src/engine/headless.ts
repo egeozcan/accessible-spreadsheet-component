@@ -566,6 +566,21 @@ export class HeadlessWorkbook {
   }
 
   /**
+   * The cells of a sheet as the engine has them, with their value and what they show: what filters go by.
+   *
+   * @throws {RangeError} If there is no sheet with that id
+   * @internal
+   */
+  shownCells(sheetId: string): { cells: GridData; value(key: string): CellValue; text(key: string, cell: CellData): string } {
+    const { name } = this._require(sheetId, 'shownCells');
+    return {
+      cells: this._engine.getSheetData(name),
+      value: (key) => this._engine.cellValue(key, name),
+      text: (key, cell) => this._text(name, key, cell),
+    };
+  }
+
+  /**
    * What `sourceChart()` reads the sources of a sheet's charts with, filtered rows included.
    *
    * @throws {RangeError} If there is no sheet with that id

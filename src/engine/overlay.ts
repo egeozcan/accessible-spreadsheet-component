@@ -39,6 +39,8 @@ export interface Reach {
   spillers: number[];
   /** Ranges read, by sheet and corners; null for one that is mostly affected */
   ranges: Map<string, RangeTemplate | null>;
+  /** About how many bytes these take, counted when there is a limit */
+  bytes: number;
 }
 
 export class Overlay<Pass> {

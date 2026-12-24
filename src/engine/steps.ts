@@ -11,6 +11,17 @@ const COUNTED = new Set(
   QUARTILE QUARTILE.EXC QUARTILE.INC RANK RANK.AVG RANK.EQ SMALL SUMIF SUMIFS VLOOKUP XLOOKUP XMATCH`.split(/\s+/)
 );
 
+/** Functions that note every value they are given, to find it again. */
+const NOTING = new Set('HAS HASALL HASANY MODE MODE.MULT MODE.SNGL UNIQUE'.split(' '));
+
+/** Bytes a call of a built-in function takes until it ends, beside its arguments and its result: a copy of each value, or a note about it. */
+export function callBytes(name: string, args: readonly unknown[]): number {
+  if (COUNTED.has(name)) return 0;
+  let values = 0;
+  for (const arg of args) if (arg instanceof RangeValue) values += arg.values.length;
+  return values * (NOTING.has(name) ? 150 : 16);
+}
+
 export function callSteps(name: string, args: readonly unknown[]): number {
   let steps = 1;
   const counted = COUNTED.has(name);
