@@ -1,0 +1,832 @@
+/** The styles of `<y11n-spreadsheet>` itself. What a feature draws brings its own (`grid/extensions/`). */
+import { css } from 'lit';
+
+export const gridStyles = css`
+  :host {
+    display: block;
+    height: 100%;
+    position: relative;
+    font-family: var(--ls-font-family, system-ui, -apple-system, sans-serif);
+    font-size: var(--ls-font-size, 13px);
+    color: var(--ls-text-color, #333);
+    --_cell-width: var(--ls-cell-width, 100px);
+    --_cell-height: var(--ls-cell-height, 28px);
+    --_header-bg: var(--ls-header-bg, #f3f3f3);
+    --_border-color: var(--ls-border-color, #e0e0e0);
+    --_selection-border: var(--ls-selection-border, 2px solid #1a73e8);
+    --_selection-bg: var(--ls-selection-bg, rgba(26, 115, 232, 0.2));
+    --_focus-ring: var(--ls-focus-ring, 2px solid #1a73e8);
+    --_editor-bg: var(--ls-editor-bg, #fff);
+    /* Background of frozen cells, which must be opaque over scrolled cells */
+    --_cell-bg: var(--ls-cell-bg, #fff);
+    --_frozen-line: var(--ls-frozen-line-color, #9aa0a6);
+    --_editor-shadow: var(--ls-editor-shadow, 0 2px 6px rgba(0,0,0,0.2));
+    --_row-header-width: 50px;
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  .ls-wrapper {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .ls-status {
+    flex: 0 0 auto;
+    display: flex;
+    justify-content: flex-end;
+    gap: 16px;
+    min-height: 22px;
+    padding: 2px 12px;
+    font-size: 12px;
+    color: var(--ls-status-color, #555);
+    background: var(--ls-status-bg, #f8fafc);
+    border-top: 1px solid var(--_border-color);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .ls-validation-hint {
+    margin-right: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ls-grid-shell {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  /* Sized like a cell so the component can read the resolved px size */
+  .ls-size-probe {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: var(--_cell-width);
+    height: var(--_cell-height);
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .ls-grid {
+    display: grid;
+    grid-template-columns: var(--_row-header-width) repeat(var(--cols), var(--_cell-width));
+    align-content: start;
+    overflow: auto;
+    position: relative;
+    width: 100%;
+    height: round(down, 100%, var(--_cell-height));
+    scroll-snap-type: y mandatory;
+    outline: none;
+  }
+
+  .ls-header-row {
+    display: contents;
+  }
+
+  .ls-row {
+    display: contents;
+  }
+
+  /*
+   * Stacking, bottom to top: cells (focused/active: 1), frozen cells (2),
+   * cells frozen on both axes (3), row headers (4), frozen row headers (5),
+   * column headers (6), frozen column headers (7), the corner (8).
+   */
+  .ls-corner-header,
+  .ls-col-header {
+    position: sticky;
+    top: 0;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: var(--_cell-height);
+    background: var(--_header-bg);
+    border-right: 1px solid var(--_border-color);
+    border-bottom: 2px solid var(--_border-color);
+    font-weight: 600;
+    user-select: none;
+  }
+
+  .ls-corner-header {
+    position: sticky;
+    left: 0;
+    z-index: 8;
+    scroll-snap-align: start;
+  }
+
+  .ls-col-header,
+  .ls-row-header {
+    cursor: pointer;
+  }
+
+  /* Drag handle on a column header's right border */
+  .ls-col-resizer {
+    position: absolute;
+    top: 0;
+    right: -1px;
+    width: 7px;
+    height: 100%;
+    cursor: col-resize;
+    touch-action: none;
+    z-index: 1;
+  }
+
+  .ls-col-resizer:hover {
+    background: linear-gradient(to right, transparent 2px, var(--ls-resizer-color, #1a73e8) 2px, var(--ls-resizer-color, #1a73e8) 4px, transparent 4px);
+  }
+
+  .ls-col-header.in-selection,
+  .ls-row-header.in-selection {
+    background: var(--ls-header-selected-bg, #dbe7fb);
+  }
+
+  .ls-row-header {
+    position: sticky;
+    left: 0;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: var(--_cell-height);
+    background: var(--_header-bg);
+    border-right: 2px solid var(--_border-color);
+    border-bottom: 1px solid var(--_border-color);
+    font-weight: 600;
+    user-select: none;
+    scroll-snap-align: start;
+  }
+
+  .ls-cell {
+    display: flex;
+    align-items: center;
+    padding: 0 4px;
+    height: var(--_cell-height);
+    border-right: 1px solid var(--_border-color);
+    border-bottom: 1px solid var(--_border-color);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    cursor: cell;
+    outline: none;
+    user-select: none;
+    position: relative;
+    /* Contain the fill handle's z-index, so it can't rise above frozen cells */
+    isolation: isolate;
+  }
+
+  .ls-cell.read-only-cell:not([aria-selected='true']) {
+    background: var(--ls-readonly-cell-bg, transparent);
+  }
+
+  /* On a protected sheet: the cells the user can change */
+  .ls-cell.unlocked-cell:not([aria-selected='true']) {
+    background: var(--ls-unlocked-cell-bg, transparent);
+  }
+
+  .ls-cell.fill-preview {
+    background: var(--ls-fill-preview-bg, rgba(26, 115, 232, 0.08));
+    outline: 1px dashed var(--ls-fill-preview-border, #1a73e8);
+    outline-offset: -1px;
+  }
+
+  .ls-fill-handle {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 7px;
+    height: 7px;
+    background: var(--ls-fill-handle-color, #1a73e8);
+    border: 1px solid #fff;
+    cursor: crosshair;
+    touch-action: none;
+    z-index: 2;
+  }
+
+  .ls-cell:focus {
+    outline: var(--_focus-ring);
+    outline-offset: -2px;
+    z-index: 1;
+  }
+
+  .ls-cell[aria-selected="true"] {
+    background: var(--_selection-bg);
+  }
+
+  /*
+   * A cell with a fill of its own (a format or a conditional format) sets
+   * its background inline, which hides the selection tint: lay it over the fill
+   */
+  .ls-cell.has-fill[aria-selected='true'] {
+    box-shadow: inset 0 0 0 100vmax var(--_selection-bg);
+  }
+
+  /* The range a formula's result spills over, outlined while the active cell is in it */
+  .ls-cell.in-spill::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border: 0 solid var(--ls-spill-border, #1a73e8);
+  }
+  .ls-cell.spill-top::after { border-top-width: 1px; }
+  .ls-cell.spill-bottom::after { border-bottom-width: 1px; }
+  .ls-cell.spill-left::after { border-left-width: 1px; }
+  .ls-cell.spill-right::after { border-right-width: 1px; }
+
+  /* A cell that holds several values: an icon that opens them */
+  .ls-array-button {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    margin-right: 4px;
+    border-radius: 3px;
+    color: var(--ls-array-icon-color, #5f6368);
+    cursor: pointer;
+  }
+  .ls-array-button:hover {
+    background: var(--ls-array-icon-hover-bg, rgba(0, 0, 0, 0.08));
+  }
+
+  .ls-array-card {
+    position: absolute;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    background: var(--ls-filter-menu-bg, #fff);
+    border: 1px solid var(--_border-color);
+    border-radius: 4px;
+    box-shadow: var(--_editor-shadow);
+    font-size: 13px;
+    overflow: hidden;
+  }
+  .ls-array-card-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--_border-color);
+  }
+  .ls-array-card-title {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ls-array-back,
+  .ls-array-close,
+  .ls-array-nested {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 1px solid var(--_border-color);
+    border-radius: 3px;
+    padding: 1px 6px;
+    cursor: pointer;
+  }
+  .ls-array-close {
+    border-color: transparent;
+    font-size: 16px;
+    line-height: 1;
+  }
+  .ls-array-nested {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+  }
+  .ls-array-back:focus-visible,
+  .ls-array-close:focus-visible,
+  .ls-array-nested:focus-visible,
+  .ls-array-card-body:focus-visible {
+    outline: var(--_focus-ring);
+    outline-offset: -2px;
+  }
+  .ls-array-card-body {
+    overflow: auto;
+    padding: 6px 8px;
+    min-height: 0;
+  }
+  .ls-array-list {
+    margin: 0;
+    padding-left: 2.2em;
+  }
+  .ls-array-list li {
+    padding: 1px 0;
+  }
+  .ls-array-table {
+    border-collapse: collapse;
+  }
+  .ls-array-table th,
+  .ls-array-table td {
+    border: 1px solid var(--_border-color);
+    padding: 2px 6px;
+    text-align: left;
+    white-space: nowrap;
+  }
+  .ls-array-table th {
+    background: var(--_header-bg);
+    font-weight: 600;
+  }
+  .ls-array-blank,
+  .ls-array-more {
+    color: var(--ls-array-icon-color, #5f6368);
+    font-style: italic;
+  }
+  .ls-array-more {
+    margin: 6px 0 0;
+  }
+
+  .ls-cell.active-cell {
+    outline: var(--_selection-border);
+    outline-offset: -2px;
+    z-index: 1;
+  }
+
+  .ls-cell.ref-highlight {
+    outline: 2px dashed var(--ls-ref-highlight-border, #1a73e8);
+    outline-offset: -2px;
+    background: var(--ls-ref-highlight-bg, rgba(26, 115, 232, 0.15));
+    z-index: 1;
+  }
+
+  .ls-cell .cell-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Frozen panes: sticky (top/left set inline), opaque, above scrolled cells */
+  .ls-cell.frozen-row,
+  .ls-cell.frozen-col {
+    position: sticky;
+    z-index: 2;
+    background-color: var(--_cell-bg);
+  }
+
+  .ls-cell.frozen-row.frozen-col {
+    z-index: 3;
+  }
+
+  /* Translucent states are layered over the opaque background */
+  .ls-cell.frozen-row[aria-selected='true'],
+  .ls-cell.frozen-col[aria-selected='true'] {
+    background: linear-gradient(var(--_selection-bg), var(--_selection-bg)), var(--_cell-bg);
+  }
+
+  .ls-cell.frozen-row.read-only-cell:not([aria-selected='true']),
+  .ls-cell.frozen-col.read-only-cell:not([aria-selected='true']) {
+    background: linear-gradient(var(--ls-readonly-cell-bg, transparent), var(--ls-readonly-cell-bg, transparent)), var(--_cell-bg);
+  }
+
+  .ls-cell.frozen-row.unlocked-cell:not([aria-selected='true']),
+  .ls-cell.frozen-col.unlocked-cell:not([aria-selected='true']) {
+    background: linear-gradient(var(--ls-unlocked-cell-bg, transparent), var(--ls-unlocked-cell-bg, transparent)), var(--_cell-bg);
+  }
+
+  .ls-cell.frozen-row.fill-preview,
+  .ls-cell.frozen-col.fill-preview {
+    background: linear-gradient(var(--ls-fill-preview-bg, rgba(26, 115, 232, 0.08)), var(--ls-fill-preview-bg, rgba(26, 115, 232, 0.08))), var(--_cell-bg);
+  }
+
+  .ls-cell.frozen-row.ref-highlight,
+  .ls-cell.frozen-col.ref-highlight {
+    background: linear-gradient(var(--ls-ref-highlight-bg, rgba(26, 115, 232, 0.15)), var(--ls-ref-highlight-bg, rgba(26, 115, 232, 0.15))), var(--_cell-bg);
+  }
+
+  .ls-row-header.frozen-row {
+    z-index: 5;
+    /* Sticky snap areas would fight the scrolling rows' snap points */
+    scroll-snap-align: none;
+  }
+
+  .ls-col-header.frozen-col {
+    z-index: 7;
+  }
+
+  /* The freeze lines */
+  .frozen-row-edge {
+    border-bottom: 2px solid var(--_frozen-line);
+  }
+
+  .ls-cell.frozen-col-edge,
+  .ls-col-header.frozen-col-edge {
+    border-right: 2px solid var(--_frozen-line);
+  }
+
+  #editor {
+    position: absolute;
+    box-sizing: border-box;
+    padding: 0 4px;
+    border: var(--_selection-border);
+    background: var(--_editor-bg);
+    box-shadow: var(--_editor-shadow);
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+    outline: none;
+    z-index: 10;
+  }
+
+  .ls-validation-message {
+    position: absolute;
+    z-index: 11;
+    max-width: 280px;
+    padding: 4px 8px;
+    background: var(--ls-validation-bg, #fdecea);
+    color: var(--ls-validation-color, #8a1c12);
+    border: 1px solid var(--ls-validation-border, #d93025);
+    font-size: 12px;
+    white-space: normal;
+    pointer-events: none;
+  }
+
+  .ls-find {
+    position: absolute;
+    top: 4px;
+    right: 20px;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    background: var(--ls-find-bg, #fff);
+    border: 1px solid var(--_border-color);
+    border-radius: 4px;
+    box-shadow: var(--_editor-shadow);
+  }
+
+  .ls-find-input {
+    width: 160px;
+    padding: 2px 4px;
+    font: inherit;
+    border: 1px solid var(--_border-color);
+    border-radius: 2px;
+  }
+
+  .ls-find-input:focus-visible,
+  .ls-find-button:focus-visible {
+    outline: var(--_focus-ring);
+    outline-offset: 1px;
+  }
+
+  .ls-find-status {
+    min-width: 5em;
+    font-size: 12px;
+    color: var(--ls-find-status-color, #555);
+    text-align: center;
+  }
+
+  .ls-find-button {
+    min-width: 24px;
+    height: 24px;
+    padding: 0 4px;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    cursor: pointer;
+  }
+
+  .ls-find-button:hover {
+    background: var(--_header-bg);
+    border-color: var(--_border-color);
+  }
+
+  /* A validation dropdown and a filter button can share a cell. */
+  .ls-cell.filter-header,
+  .ls-cell.choice-cell {
+    padding-right: 26px;
+  }
+
+  .ls-cell.filter-header.choice-cell {
+    padding-right: 48px;
+  }
+
+  .ls-cell.filter-header .ls-choice-button {
+    right: 29px;
+  }
+
+  .ls-choice-button,
+  .ls-filter-button {
+    position: absolute;
+    top: 50%;
+    /* Clear of the fill handle in the corner */
+    right: 7px;
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    color: var(--ls-filter-button-color, #555);
+    background: var(--ls-filter-button-bg, #fff);
+    border: 1px solid var(--_border-color);
+    border-radius: 3px;
+    cursor: pointer;
+  }
+
+  .ls-choice-button:hover,
+  .ls-filter-button:hover {
+    border-color: var(--ls-filter-active-color, #1a73e8);
+  }
+
+  .ls-filter-button.filtered {
+    color: #fff;
+    background: var(--ls-filter-active-color, #1a73e8);
+    border-color: var(--ls-filter-active-color, #1a73e8);
+  }
+
+  /* Row numbers of a filtered table, which skip the hidden rows */
+  .ls-row-header.filtered-row {
+    color: var(--ls-filtered-row-header-color, #1a73e8);
+  }
+
+  .ls-choice-picker,
+  .ls-filter-menu {
+    position: absolute;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    overflow: auto;
+    background: var(--ls-filter-menu-bg, #fff);
+    border: 1px solid var(--_border-color);
+    border-radius: 4px;
+    box-shadow: var(--_editor-shadow);
+    font-size: 13px;
+  }
+
+  .ls-choice-picker select {
+    flex: 0 0 auto;
+    font: inherit;
+  }
+
+  .ls-choice-picker option {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding: 4px;
+  }
+
+  .ls-paste-special {
+    position: absolute;
+    top: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 220px;
+    /* A short or narrow grid: it scrolls rather than being cut off */
+    max-width: calc(100% - 16px);
+    max-height: calc(100% - 16px);
+    overflow: auto;
+    padding: 10px;
+    background: var(--ls-filter-menu-bg, #fff);
+    border: 1px solid var(--_border-color);
+    border-radius: 4px;
+    box-shadow: var(--_editor-shadow);
+    font-size: 13px;
+  }
+
+  .ls-paste-special-title {
+    font-weight: 600;
+  }
+
+  .ls-paste-special-group {
+    margin: 0;
+    padding: 4px 8px;
+    border: 1px solid var(--_border-color);
+    border-radius: 3px;
+  }
+
+  .ls-filter-row {
+    display: flex;
+    gap: 6px;
+  }
+
+  .ls-filter-row > button {
+    flex: 1 1 0;
+  }
+
+  .ls-filter-buttons {
+    justify-content: flex-end;
+  }
+
+  .ls-filter-action,
+  .ls-filter-ok {
+    min-height: 26px;
+    padding: 2px 8px;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    background: transparent;
+    border: 1px solid var(--_border-color);
+    border-radius: 3px;
+    cursor: pointer;
+  }
+
+  .ls-filter-row > button,
+  .ls-filter-ok {
+    text-align: center;
+  }
+
+  .ls-filter-action:hover:not(:disabled) {
+    background: var(--_header-bg);
+  }
+
+  .ls-filter-ok {
+    color: #fff;
+    background: var(--ls-filter-active-color, #1a73e8);
+    border-color: var(--ls-filter-active-color, #1a73e8);
+  }
+
+  .ls-filter-action:disabled,
+  .ls-filter-ok:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .ls-filter-search {
+    padding: 3px 6px;
+    font: inherit;
+    border: 1px solid var(--_border-color);
+    border-radius: 3px;
+  }
+
+  .ls-filter-list {
+    display: flex;
+    flex-direction: column;
+    min-height: 60px;
+    max-height: 220px;
+    overflow: auto;
+    padding: 2px 0;
+    border: 1px solid var(--_border-color);
+    border-radius: 3px;
+  }
+
+  .ls-filter-option {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 6px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .ls-filter-option > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ls-filter-note {
+    font-size: 12px;
+    color: var(--ls-find-status-color, #555);
+  }
+
+  .ls-choice-picker :focus-visible,
+  .ls-filter-menu button:focus-visible,
+  .ls-filter-menu input:focus-visible {
+    outline: var(--_focus-ring);
+    outline-offset: 1px;
+  }
+
+  /*
+   * Conditional formats. Bars and icons are decorative (the cell's hidden
+   * label says what they mean); forced-colors mode drops fills, so there
+   * highlighted cells get an edge marker and scales and bars a meter line.
+   */
+  .ls-cf-bar {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    z-index: -1;
+    border-radius: 1px;
+    background-color: var(--ls-data-bar-color, #8fb8ea);
+    pointer-events: none;
+  }
+
+  .ls-cf-bar.negative {
+    background-color: var(--ls-data-bar-negative-color, #f0a1a1);
+  }
+
+  .ls-cf-icon {
+    display: inline-flex;
+    flex: 0 0 auto;
+    margin-right: 4px;
+  }
+
+  .ls-cf-meter {
+    display: none;
+  }
+
+  @media (forced-colors: active) {
+    .ls-cell.cf-highlight::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 3px;
+      background: Highlight;
+      forced-color-adjust: none;
+    }
+
+    .ls-cf-bar,
+    .ls-cf-meter {
+      display: block;
+      position: absolute;
+      top: auto;
+      bottom: 1px;
+      height: 3px;
+      z-index: 0;
+      border-radius: 0;
+      background: CanvasText;
+      forced-color-adjust: none;
+      pointer-events: none;
+    }
+
+    .ls-cf-meter {
+      left: 0;
+    }
+
+    /* Negative bars are dashed, so the sign survives without color */
+    .ls-cf-bar.negative {
+      background: repeating-linear-gradient(90deg, CanvasText 0 2px, transparent 2px 4px);
+    }
+  }
+
+  /*
+   * Co-editors (\`collaborators\`): an outline in their colour and a name tag
+   * inside the cell, so neither is clipped by headers or frozen panes. The
+   * tag carries who it is (never the colour alone); the cell's hidden
+   * label says it to screen readers.
+   */
+  .ls-presence {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    border: 2px solid var(--_presence-color);
+    pointer-events: none;
+  }
+
+  .ls-presence-tag {
+    position: absolute;
+    top: 0;
+    right: 0;
+    max-width: 100%;
+    padding: 0 3px;
+    font-size: 10px;
+    line-height: 12px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #fff;
+    background-color: var(--_presence-color);
+  }
+
+  @media (forced-colors: active) {
+    .ls-presence {
+      border-style: dashed;
+      border-color: CanvasText;
+    }
+
+    .ls-presence-tag {
+      border: 1px solid CanvasText;
+    }
+  }
+
+  /* Visually hidden live region for screen reader announcements */
+  /* Co-editors' changes (applyRemote()): a live region of its own, apart from the grid's two */
+  .sr-only,
+  .ls-remote-live {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    border: 0;
+  }
+`;

@@ -1206,3 +1206,13 @@ export class ConditionalFormatEvaluator {
     return stats.counts;
   }
 }
+
+/** The rules with one moved to `index` (clamped), or null when there is no rule with that id. */
+export function moveRule(rules: readonly ConditionalFormatRule[], id: string, index: number): ConditionalFormatRule[] | null {
+  const from = rules.findIndex((r) => r.id === id);
+  if (from === -1) return null;
+  const next = [...rules];
+  const [rule] = next.splice(from, 1);
+  next.splice(Math.max(0, Math.min(Math.trunc(index) || 0, next.length)), 0, rule);
+  return next;
+}

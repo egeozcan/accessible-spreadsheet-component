@@ -14,6 +14,7 @@ import type {
   SheetComment,
   SheetMerge,
   SheetPivot,
+  SheetScenario,
   SheetSlicer,
   SheetSparkline,
   SheetTable,
@@ -27,8 +28,8 @@ import type { StructureChange } from '../utils/references.js';
 /**
  * Which operations a release knows, for hosts to compare when a client
  * connects: 1 is 2.2, 2 adds tables and sheet objects, 3 adds borders, row
- * heights, hidden lines, default sizes, merges, validation, comments and
- * slicers. A client or server refuses the operations of a newer version.
+ * heights, hidden lines, default sizes, merges, validation, comments,
+ * slicers and scenarios. A client or server refuses the operations of a newer version.
  */
 export const OPERATIONS_VERSION = 3;
 
@@ -235,13 +236,13 @@ export interface RenameTableColumnOperation {
   to: string;
 }
 
-/** Add an object (a pivot table, chart, merge, comment, ...) to a sheet, or replace the one with its id. */
+/** Add an object (a pivot table, chart, merge, comment, scenario, ...) to a sheet, or replace the one with its id. */
 export interface SetObjectOperation {
   type: 'setObject';
   sheet: string;
   /** Which of the sheet's lists of objects */
   list: SharedObjectKind;
-  object: SheetPivot | SheetChart | SheetSparkline | SheetMerge | SheetValidation | SheetComment | SheetSlicer;
+  object: SheetPivot | SheetChart | SheetSparkline | SheetMerge | SheetValidation | SheetComment | SheetSlicer | SheetScenario;
 }
 
 export interface RemoveObjectOperation {

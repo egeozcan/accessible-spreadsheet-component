@@ -12,6 +12,7 @@ import { collabEn } from './ns/collab.js';
 import { tablesEn } from './ns/tables.js';
 import { pivotEn } from './ns/pivot.js';
 import { chartsEn } from './ns/charts.js';
+import { whatifEn } from './ns/whatif.js';
 
 export const enStrings: SpreadsheetStrings = {
   grid: gridEn,
@@ -26,4 +27,5 @@ export const enStrings: SpreadsheetStrings = {
   tables: tablesEn,
   pivot: pivotEn,
   charts: chartsEn,
+  whatif: whatifEn,
 };

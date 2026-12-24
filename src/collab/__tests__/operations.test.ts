@@ -12,7 +12,9 @@ import {
   transformContext,
   transformOperation,
 } from '../operations.js';
+import { OPERATIONS_VERSION } from '../operation-types.js';
 import { applyOperations } from '../apply.js';
+import { OBJECT_KEYS, isSharedKind } from '../../sheet-objects.js';
 import { compactOperations, freshOperations } from '../batch.js';
 import { workbookView } from '../../objects/__tests__/view.js';
 import type { Workbook, WorkbookSheet } from '../../engine/workbook.js';
@@ -89,8 +91,17 @@ const EVERY_OP: Operation[] = [
     list: 'slicers',
     object: { id: 'l', source: { table: 't' }, field: '=T[City]', anchor: { row: 0, col: 0, dx: 0, dy: 0, width: 100, height: 100 }, columns: 1, sort: 'ascending' },
   },
+  { type: 'setObject', sheet: 's1', list: 'scenarios', object: { id: 'b', name: 'Best case', cells: [{ cell: { row: 0, col: 0 }, value: '=B1*2' }] } },
   { type: 'removeObject', sheet: 's1', list: 'comments', id: 'c' },
 ];
+
+describe('OPERATIONS_VERSION', () => {
+  it('is 3, for what merges, validation, comments, slicers and scenarios added', () => {
+    expect(OPERATIONS_VERSION).toBe(3);
+    // As old clients know them: `sheet-objects.ts` and this list change together with the version
+    expect([...new Set(EVERY_OP.flatMap((op) => (op.type === 'setObject' ? [op.list] : [])))]).toEqual(OBJECT_KEYS.filter((key) => isSharedKind(key) && !['pivots', 'charts', 'sparklines'].includes(key)));
+  });
+});
 
 describe('isSequenced', () => {
   it('separates last-writer-wins operations from sequenced ones', () => {
@@ -110,6 +121,7 @@ describe('isSequenced', () => {
       'setHidden',
       'setHidden',
       'setDefaultSizes',
+      'setObject',
       'setObject',
       'setObject',
       'setObject',

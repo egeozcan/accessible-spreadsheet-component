@@ -46,3 +46,6 @@ jobs:
 
       - name: Chart entry holds the chart alone
         run: node scripts/check-chart-dist.mjs
+
+      - name: Excel converter loads in plain Node and within its budget
+        run: node scripts/check-xlsx-dist.mjs

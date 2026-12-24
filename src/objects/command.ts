@@ -13,6 +13,7 @@ import type {
   SheetComment,
   SheetMerge,
   SheetPivot,
+  SheetScenario,
   SheetSlicer,
   SheetSparkline,
   SheetTable,
@@ -32,6 +33,7 @@ export interface SheetObjects {
   readonly validations: readonly SheetValidation[];
   readonly comments: readonly SheetComment[];
   readonly slicers: readonly SheetSlicer[];
+  readonly scenarios: readonly SheetScenario[];
 }
 
 /** A sheet as commands and inverses read it: stored state, one thing at a time. */

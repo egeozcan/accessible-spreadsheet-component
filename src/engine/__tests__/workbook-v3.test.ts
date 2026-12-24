@@ -39,6 +39,7 @@ const NEW: Array<[string, object]> = [
   ['a validation rule', { validations: [{ id: 'v', ranges: [range(1, 1, 2, 2)], type: 'list', values: ['a'] }] }],
   ['a comment', { comments: [{ id: 'c', cell: { row: 1, col: 1 }, author: { name: 'Ann' }, text: 'Hi', at: '2026-01-05T14:30:00Z' }] }],
   ['a slicer', { slicers: [{ id: 'x', source: { table: 'a' }, field: '=T_a[Column1]', anchor }] }],
+  ['a scenario', { scenarios: [{ id: 'b', name: 'Best case', cells: [{ cell: { row: 1, col: 1 }, value: '=A1' }] }] }],
   ['comments on a protected sheet', { protection: { allowComments: true } }],
   ['a border', { cells: { '0:0': { rawValue: '1', format: { borders: { top: { style: 'thin' } } } } } }],
   ['a font', { cells: { '0:0': { rawValue: '1', format: { fontFamily: 'Arial' } } } }],

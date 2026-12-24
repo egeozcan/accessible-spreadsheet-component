@@ -1,0 +1,226 @@
+/** Single parts, from XML as Excel writes it. */
+import { describe, expect, it } from 'vitest';
+import { type ReadXlsxOptions, readXlsx, writeXlsx } from '../../xlsx.js';
+import type { Workbook } from '../../engine/workbook.js';
+import { type SmallFile, smallFile, unpack } from './files.js';
+
+async function read(file: SmallFile, options?: ReadXlsxOptions) {
+  const { workbook, report, activeSheet } = await readXlsx(await smallFile(file), options);
+  return { workbook, activeSheet, sheet: workbook.sheets[0], raw: (key: string) => workbook.sheets[0].cells[key]?.rawValue, said: report.map((e) => `${e.code}${e.cells ? ` ${e.cells.join(' ')}` : ''}`), report };
+}
+const row = (...cells: string[]) => `<sheetData><row r="1">${cells.join('')}</row></sheetData>`;
+const book = (sheet: Partial<Workbook['sheets'][0]>, more: Partial<Workbook> = {}): Workbook => ({ format: 'y11n-workbook', version: 2, sheets: [{ id: 'a', name: 'One', rows: 30, cols: 12, cells: {}, ...sheet }], ...more });
+
+describe('cells', () => {
+  it('of every type', async () => {
+    const { sheet, said } = await read({
+      strings: '<si><t xml:space="preserve"> kept </t></si><si><r><t>two </t></r><r><rPr><b/></rPr><t>parts</t></r><rPh sb="0" eb="1"><t>no</t></rPh></si><si><t>a_x000A_b_x005F_x0041_</t></si>',
+      sheets: [
+        row('<c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c t="s"><v>2</v></c><c r="E1" t="b"><v>1</v></c><c t="e"><v>#DIV/0!</v></c><c t="str"><v>text</v></c><c t="n"><v>1.5E3</v></c><c t="d"><v>2026-01-05T12:00:00</v></c>') +
+          '',
+      ],
+    });
+    expect(Object.fromEntries(Object.entries(sheet.cells).map(([k, c]) => [k, c.rawValue]))).toEqual({ '0:0': ' kept ', '0:1': 'two parts', '0:2': 'a\nb_x0041_', '0:4': 'TRUE', '0:5': '#DIV/0!', '0:6': 'text', '0:7': '1500', '0:8': '46027.5' });
+    expect(said).toEqual(['rich-text B1']);
+  });
+
+  it('that look like something else stay text', async () => {
+    const { raw } = await read({ sheets: [row('<c r="A1" t="inlineStr"><is><t>=1+1</t></is></c><c r="B1" t="str"><v>0012</v></c><c r="C1" t="str"><v>TRUE</v></c>')] });
+    expect([raw('0:0'), raw('0:1'), raw('0:2')]).toEqual(['="=1+1"', '="0012"', '="TRUE"']);
+  });
+
+  it('with formulas shared, in arrays, dynamic or of data tables', async () => {
+    const { sheet, said } = await read({
+      sheets: [
+        '<sheetData><row r="1"><c r="A1"><f t="shared" ref="A1:B2" si="0">C1+$D$1</f><v>1</v></c><c r="B1"><f t="shared" si="0"/><v>1</v></c><c r="E1"><f t="array" ref="E1:E2">C1:C2*2</f><v>1</v></c><c r="F1"><f>_xlfn.CONCAT(_xlfn.ANCHORARRAY(E1))</f><v>1</v></c></row>' +
+          '<row r="2"><c r="B2"><f t="shared" si="0"/><v>1</v></c><c r="E2"><v>4</v></c><c r="H2"><f t="dataTable" ref="H2:H3" dt2D="0" dtr="0" r1="A1"/><v>5</v></c></row><row r="3"><c r="H3"><v>6</v></c></row></sheetData>',
+      ],
+    });
+    const raw = Object.fromEntries(Object.entries(sheet.cells).map(([k, c]) => [k, c.rawValue]));
+    expect(raw).toMatchObject({ '0:0': '=C1+$D$1', '0:1': '=D1+$D$1', '1:1': '=D2+$D$1', '0:4': '=C1:C2*2', '0:5': '=CONCAT(E1#)', '1:7': '5', '2:7': '6' });
+    expect(raw).not.toHaveProperty('1:4');
+    expect(said).toContain('array-formulas E1');
+    expect(said).toContain('data-tables H2');
+  });
+
+  it('with unknown functions keep the formula, or the value where asked to', async () => {
+    const file = { sheets: [row('<c r="A1"><f>CUBEVALUE("x")</f><v>12</v></c><c r="B1"><f>MYFUNC(1)</f><v>13</v></c>')] };
+    expect((await read(file)).raw('0:0')).toBe('=CUBEVALUE("x")');
+    const values = await read(file, { unknownFunctions: 'values', functions: ['MYFUNC'] });
+    expect([values.raw('0:0'), values.raw('0:1')]).toEqual(['12', '=MYFUNC(1)']);
+    expect(values.said).toEqual(['unknown-functions A1']);
+  });
+
+  it('counts days from 1904 where the file does', async () => {
+    const { raw } = await read({ before: '<workbookPr date1904="1"/>', styles: '<cellXfs><xf numFmtId="14"/></cellXfs>', sheets: [row('<c r="A1" s="0"><v>44565</v></c>')] });
+    expect(raw('0:0')).toBe('46027');
+  });
+});
+
+describe('styles', () => {
+  it('resolves theme colours, tints, indexed colours and named styles', async () => {
+    const { sheet, said } = await read({
+      styles:
+        '<numFmts><numFmt numFmtId="164" formatCode="#,##0.000"/></numFmts>' +
+        '<fonts><font><sz val="11"/><color theme="1"/></font><font><b/><sz val="11"/><color theme="4" tint="-0.249977111117893"/></font><font><b val="0"/><u val="double"/><sz val="11"/><color indexed="10"/></font></fonts>' +
+        '<fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF00FF00"/></patternFill></fill></fills>' +
+        '<cellStyleXfs><xf/><xf numFmtId="9" fontId="1" fillId="2"/></cellStyleXfs>' +
+        '<cellXfs><xf/><xf fontId="1"/><xf fontId="2" xfId="0"/><xf xfId="1"/><xf numFmtId="164" applyProtection="1"><protection locked="0"/></xf></cellXfs>',
+      sheets: [row('<c r="A1" s="1"><v>1</v></c><c r="B1" s="2"><v>1</v></c><c r="C1" s="3"><v>1</v></c><c r="D1" s="4"><v>1</v></c><c r="E1" s="99"><v>1</v></c>')],
+    });
+    expect(Object.values(sheet.cells)).toEqual([
+      { rawValue: '1', format: { bold: true, textColor: '#2f5597' } },
+      { rawValue: '1', format: { underline: true, textColor: '#ff0000' } },
+      { rawValue: '1', format: { bold: true, textColor: '#2f5597', backgroundColor: '#00ff00', numberFormat: { type: 'percent', decimals: 0 } } },
+      { rawValue: '1', format: { numberFormat: { type: 'number', decimals: 3 } }, unlocked: true },
+      { rawValue: '1' },
+    ]);
+    expect(said).toEqual(['font-effects B1']);
+  });
+
+  it('writes each once', async () => {
+    const format = { bold: true, backgroundColor: '#ff0000' };
+    const cells = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`${i % 20}:${i % 2}`, { rawValue: '1', format: { ...format } }]));
+    const styles = (await unpack((await writeXlsx(book({ cells }))).bytes))['xl/styles.xml'];
+    expect(styles).toContain('<cellXfs count="2">');
+    expect(styles).toContain('<fonts count="2">');
+    expect(styles).toContain('<fills count="3">');
+  });
+});
+
+describe('filters', () => {
+  const rows = (hidden: number[]) => `<sheetData>${['Name', 'b', 'a', 'c', ''].map((v, i) => `<row r="${i + 1}"${hidden.includes(i + 1) ? ' hidden="1"' : ''}>${v ? `<c r="A${i + 1}" t="str"><v>${v}</v></c>` : ''}<c r="B${i + 1}"><v>${i}</v></c></row>`).join('')}</sheetData>`;
+
+  it('of values, with blanks', async () => {
+    const { sheet, said } = await read({ sheets: [`${rows([4])}<autoFilter ref="A1:B5"><filterColumn colId="0"><filters blank="1"><filter val="a"/><filter val="b"/></filters></filterColumn></autoFilter>`] });
+    expect(sheet.filter).toEqual({ range: { start: { row: 0, col: 0 }, end: { row: 4, col: 1 } }, columns: [{ col: 0, values: ['a', 'b', ''] }] });
+    expect(said).toEqual([]);
+  });
+
+  it('of what there is no way to say become the values shown', async () => {
+    const { sheet, said } = await read({ sheets: [`${rows([2, 5])}<autoFilter ref="A1:B5"><filterColumn colId="1"><top10 val="2"/></filterColumn></autoFilter>`] });
+    expect(sheet.filter!.columns).toEqual([{ col: 1, values: ['2', '3'] }]);
+    expect(said).toEqual(['filter-criteria']);
+  });
+});
+
+describe('conditional formats', () => {
+  const dxfs = '<cellXfs><xf/></cellXfs><dxfs><dxf><font><b/><color rgb="FF9C0006"/></font><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf></dxfs>';
+  const rules = async (xml: string, after = '') => {
+    const { sheet, said } = await read({ styles: dxfs, sheets: [`<sheetData/>${xml}${after}`] });
+    return { rules: sheet.conditionalFormats ?? [], said };
+  };
+
+  it('keeps the order of the priorities, not of the file', async () => {
+    const { rules: list } = await rules(
+      '<conditionalFormatting sqref="A1:A9"><cfRule type="cellIs" dxfId="0" priority="3" operator="lessThan"><formula>5</formula></cfRule><cfRule type="duplicateValues" dxfId="0" priority="1"/></conditionalFormatting>' +
+        '<conditionalFormatting sqref="B1:B9"><cfRule type="timePeriod" dxfId="0" priority="2" timePeriod="lastWeek"><formula>x</formula></cfRule></conditionalFormatting>'
+    );
+    expect(list.map((r) => r.condition)).toEqual([{ type: 'duplicates' }, { type: 'date', period: 'lastWeek' }, { type: 'cellValue', operator: 'lessThan', value: 5 }]);
+    expect(list[0].format).toEqual({ bold: true, textColor: '#9c0006', backgroundColor: '#ffc7ce' });
+  });
+
+  it('reads the newer half of a data bar and rules only the extension has', async () => {
+    const main = 'xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"';
+    const { rules: list, said } = await rules(
+      '<conditionalFormatting sqref="A1:A5"><cfRule type="dataBar" priority="1"><dataBar showValue="0"><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar><extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}"><id>{A}</id></ext></extLst></cfRule></conditionalFormatting>',
+      `<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}"><conditionalFormattings ${main}>` +
+        '<conditionalFormatting><cfRule type="dataBar" id="{A}"><dataBar minLength="0" maxLength="100" gradient="0"><cfvo type="num"><xm:f>10</xm:f></cfvo><cfvo type="autoMax"/><negativeFillColor rgb="FF112233"/><axisColor rgb="FF000000"/></dataBar></cfRule><xm:sqref>A1:A5</xm:sqref></conditionalFormatting>' +
+        '<conditionalFormatting><cfRule type="iconSet" priority="2" id="{B}"><iconSet iconSet="5Boxes"><cfvo type="percent"><xm:f>0</xm:f></cfvo><cfvo type="percent"><xm:f>20</xm:f></cfvo><cfvo type="percent"><xm:f>40</xm:f></cfvo><cfvo type="percent"><xm:f>60</xm:f></cfvo><cfvo type="percent"><xm:f>80</xm:f></cfvo></iconSet></cfRule><xm:sqref>B1:B5</xm:sqref></conditionalFormatting>' +
+        '<conditionalFormatting><cfRule type="expression" priority="3" id="{C}"><xm:f>Sheet1!A1&gt;1</xm:f><dxf><font><i/></font></dxf></cfRule><xm:sqref>C1</xm:sqref></conditionalFormatting>' +
+        '</conditionalFormattings></ext></extLst>'
+    );
+    expect(list.map((r) => r.condition)).toMatchObject([
+      { type: 'dataBar', color: '#638ec6', negativeColor: '#112233', min: { type: 'number', value: 10 }, showValue: false },
+      { type: 'iconSet', icons: 'bars5' },
+      { type: 'formula' },
+    ]);
+    expect(list[2].format).toEqual({ italic: true });
+    expect(said).toEqual(['conditional-details B1']);
+  });
+
+  it('says which it can not have', async () => {
+    const { rules: list, said } = await rules('<conditionalFormatting sqref="A1"><cfRule type="expression" priority="1" dxfId="0"><formula>[1]X!A1</formula></cfRule><cfRule type="somethingNew" priority="2"/></conditionalFormatting>');
+    expect(list).toEqual([]);
+    expect(said.some((s) => s.startsWith('conditional-formats'))).toBe(true);
+  });
+});
+
+describe('tables', () => {
+  const table = (attrs: string, columns: string, more = '') => `<table id="1" name="T" displayName="T" ${attrs}>${more}<tableColumns count="2">${columns}</tableColumns><tableStyleInfo name="TableStyleLight9" showRowStripes="0" showFirstColumn="1"/></table>`;
+  const cells = '<sheetData><row r="1"><c r="A1" t="str"><v>A</v></c><c r="B1" t="str"><v>B b</v></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2"><f>T[[#This Row],[A]]*2</f><v>2</v></c></row><row r="3"><c r="A3"><f>SUBTOTAL(109,T[A])</f><v>1</v></c></row></sheetData>';
+
+  it('with columns, totals and styles', async () => {
+    const { sheet, said } = await read({ sheets: [`${cells}<tableParts count="1"><tablePart r:id="rId1"/></tableParts>`], related: [['table', 'xl/tables/table1.xml', table('ref="A1:B3" totalsRowCount="1"', '<tableColumn id="1" name="A" totalsRowFunction="sum"/><tableColumn id="2" name="B b"/>')]] });
+    expect(sheet.tables).toEqual([{ id: 'table1', name: 'T', range: { start: { row: 0, col: 0 }, end: { row: 2, col: 1 } }, totalsRow: true, style: { name: 'blue', bandedRows: false, bandedColumns: false, firstColumn: true, lastColumn: false } }]);
+    expect(sheet.cells['1:1'].rawValue).toBe('=[@A]*2');
+    expect(said).toEqual(['table-styles']);
+  });
+
+  it('without a header row become cells', async () => {
+    const { sheet, said } = await read({ sheets: [`${cells}<tableParts count="1"><tablePart r:id="rId1"/></tableParts>`], related: [['table', 'xl/tables/table1.xml', table('ref="A2:B3" headerRowCount="0"', '<tableColumn id="1" name="A"/><tableColumn id="2" name="B b"/>')]] });
+    expect(sheet.tables).toBeUndefined();
+    expect(said.some((s) => s.startsWith('tables'))).toBe(true);
+  });
+});
+
+describe('pivot tables', () => {
+  it('of other programs become values', async () => {
+    const { raw, said } = await read({
+      sheets: ['<sheetData><row r="3"><c r="A3" t="str"><v>Sum</v></c><c r="B3"><v>5</v></c></row></sheetData>'],
+      related: [['pivotTable', 'xl/pivotTables/pivotTable1.xml', '<pivotTableDefinition name="PivotTable1"><location ref="A3:B9"/></pivotTableDefinition>']],
+    });
+    expect(raw('2:1')).toBe('5');
+    expect(said).toEqual(['pivot-tables A3']);
+  });
+
+  it('of ours are formulas in the file', async () => {
+    const pivots = [{ id: 'p', name: 'Pivot', cell: { row: 0, col: 3 }, style: 'none' as const }];
+    const cells = { '0:0': { rawValue: 'x' }, '0:1': { rawValue: '1' }, '0:3': { rawValue: '=GROUPBY(A1:A1,B1:B1,SUM)' } };
+    const workbook = book({ cells, pivots } as unknown as Partial<Workbook['sheets'][0]>);
+    const { bytes } = await writeXlsx(workbook);
+    expect((await unpack(bytes))['xl/worksheets/sheet1.xml']).toMatch(/<f t="array" ref="D1:E\d">_xlfn\.GROUPBY\(A1:A1,B1:B1,_xleta\.SUM\)<\/f>/);
+  });
+});
+
+describe('sheets', () => {
+  it('that are hidden can stay out', async () => {
+    const parts = { sheets: ['<sheetData/>', '<sheetData/>'] };
+    const file = await smallFile(parts);
+    const { changed } = await import('./files.js');
+    const hidden = await changed(file, (name, text) => (name === 'xl/workbook.xml' ? text.replace('name="Sheet2"', 'name="Sheet2" state="veryHidden"') : text));
+    const shown = await readXlsx(hidden);
+    expect([shown.workbook.sheets.length, shown.report.map((e) => e.code)]).toEqual([2, ['hidden-sheets']]);
+    const left = await readXlsx(hidden, { hiddenSheets: 'skip' });
+    expect(left.workbook.sheets.map((s) => s.name)).toEqual(['Sheet1']);
+    expect(left.report).toMatchObject([{ code: 'sheets-skipped' }]);
+  });
+});
+
+describe('the report', () => {
+  it('names whatever is not known', async () => {
+    const { report } = await read({
+      sheets: ['<sheetData/><sparkles/><extLst><ext uri="{00000000-0000-0000-0000-000000000000}"><futureThing/></ext></extLst>'],
+      workbook: '<novelty/>',
+      related: [['http://example.com/somethingNew', 'xl/new/new1.xml', '<new/>']],
+      parts: { 'xl/orphan.bin': 'x' },
+    });
+    const text = report.filter((e) => e.code === 'unknown').map((e) => e.message).join('\n');
+    for (const name of ['sparkles', 'futureThing', 'novelty', 'xl/new/new1.xml', 'xl/orphan.bin']) expect(text).toContain(name);
+    expect(report.every((e) => e.severity === 'lost')).toBe(true);
+  });
+
+  it('is in the language asked for, with cells grouped', async () => {
+    const file = { sheets: ['<sheetData/><mergeCells><mergeCell ref="A1:B2"/><mergeCell ref="D1:E2"/></mergeCells>'] };
+    const [en] = (await read(file)).report;
+    const [tr] = (await read(file, { locale: 'tr' })).report;
+    expect(en).toEqual({ code: 'merges', severity: 'lost', sheet: 'Sheet1', cells: ['A1', 'D1'], count: 2, message: '2 merged cells were split; their content is in the first cell of each' });
+    expect(tr).toEqual({ ...en, message: expect.not.stringContaining('merged') });
+  });
+
+  it('tells what Excel can not have when writing', async () => {
+    const cells = { '0:0': { rawValue: '=LISTEMIZ(1)' }, '0:1': { rawValue: 'x', format: { textColor: 'currentColor' } } };
+    const { report } = await writeXlsx(book({ name: 'One', cells }), { functions: { LISTEMIZ: () => 1 } });
+    expect(report.map((e) => e.code).sort()).toEqual(['colors', 'own-functions']);
+  });
+});

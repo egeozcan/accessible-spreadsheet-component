@@ -555,11 +555,22 @@ export interface BeforePivotChangeDetail {
   pivot: string;
 }
 
+/** Detail for the cancelable `before-scenario-change`: what the user is about to do. */
+export interface BeforeScenarioChangeDetail {
+  action: 'create' | 'change' | 'remove';
+  /** Name of the sheet */
+  sheet: string;
+  /** Id of the scenario; undefined for a new one */
+  id?: string;
+  /** Its name, or what a new one is to be called */
+  name: string;
+}
+
 /**
- * Detail for `table-change`, `pivot-change` and `chart-change` (charts and
- * sparklines): fired when a sheet's list of them changed, whoever changed
- * it. Read them with `getTables()`, `getPivotTables()`, `getCharts()` and
- * `getSparklines()`.
+ * Detail for `table-change`, `pivot-change`, `chart-change` (charts and
+ * sparklines) and `scenario-change`: fired when a sheet's list of them
+ * changed, whoever changed it. Read them with `getTables()`,
+ * `getPivotTables()`, `getCharts()`, `getSparklines()` and `getScenarios()`.
  */
 export interface ObjectsChangeDetail {
   list: 'tables' | SharedObjectKind;
@@ -914,8 +925,24 @@ export interface SheetSlicer {
   sort: SortDirection;
 }
 
+/** A cell a scenario fills in. */
+export interface ScenarioCell {
+  cell: CellCoord;
+  /** What is written into it: a literal or a formula, as `CellData.rawValue` */
+  value: string;
+}
+
+/** A named set of input values for a sheet, to be shown in its cells or compared with others. */
+export interface SheetScenario {
+  id: string;
+  name: string;
+  comment?: string;
+  /** At most 32, each cell once */
+  cells: ScenarioCell[];
+}
+
 /** The sheet objects one writer replaces as a whole, last writer wins (`setObject`). */
-export type SharedObjectKind = 'pivots' | 'charts' | 'sparklines' | 'merges' | 'validations' | 'comments' | 'slicers';
+export type SharedObjectKind = 'pivots' | 'charts' | 'sparklines' | 'merges' | 'validations' | 'comments' | 'slicers' | 'scenarios';
 
 /** What the conditional-format rules give one cell, from `getConditionalFormatResult()`. */
 export interface ConditionalFormatResult {

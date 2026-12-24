@@ -18,6 +18,7 @@ import type {
   SheetMerge,
   SheetPivot,
   SheetProtection,
+  SheetScenario,
   SheetSlicer,
   SheetSparkline,
   SheetTable,
@@ -49,9 +50,9 @@ export interface WorkbookName {
 
 /**
  * 1 is what 2.0 to 2.2 read; 2 (2.3) adds tables, pivot tables, charts and
- * sparklines; 3 adds merged cells, validation, comments, slicers, row
- * heights, default sizes, hidden rows and columns, a filter per table,
- * borders, fonts, indents and number format codes.
+ * sparklines; 3 adds merged cells, validation, comments, slicers,
+ * scenarios, row heights, default sizes, hidden rows and columns, a filter
+ * per table, borders, fonts, indents and number format codes.
  */
 export type WorkbookVersion = 1 | 2 | 3;
 
@@ -118,6 +119,7 @@ export interface WorkbookSheet {
   validations?: SheetValidation[];
   comments?: SheetComment[];
   slicers?: SheetSlicer[];
+  scenarios?: SheetScenario[];
   /** Opaque host data for this sheet, kept as is */
   meta?: Record<string, unknown>;
 }

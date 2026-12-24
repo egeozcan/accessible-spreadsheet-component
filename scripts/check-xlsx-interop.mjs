@@ -1,0 +1,125 @@
+#!/usr/bin/env node
+/**
+ * Opens files of the built converter in other programs. LibreOffice has to
+ * calculate the same values from the formulas alone (the values in the file are
+ * taken out first) and to save them so that they read back the same; openpyxl
+ * has to find the values, styles, tables, rules, names and charts. Needs
+ * `soffice`, and `python3` with openpyxl. Run after `npm run build`; not part of CI.
+ *
+ * Only functions LibreOffice 24.2 has are used: `XLOOKUP`, `SORT`, `LET` and
+ * others it does not know prove nothing here.
+ */
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const { readXlsx, writeXlsx } = await import('y11n-spreadsheet/xlsx');
+const { HeadlessWorkbook, parseWorkbook } = await import('y11n-spreadsheet/engine');
+
+const number = (decimals) => ({ numberFormat: { type: 'number', decimals } });
+const range = (r1, c1, r2, c2) => ({ start: { row: r1, col: c1 }, end: { row: r2, col: c2 } });
+const anchor = (row, col) => ({ row, col, dx: 4, dy: 6, width: 480, height: 280 });
+
+const FORMULAS = [
+  '=SUM(B2:B7)', '=AVERAGE(C2:C7)*2', '=SUMIFS(C2:C7,A2:A7,"North")', '=COUNTIF(A:A,"South")', '=VLOOKUP("Pen",D2:E7,2,FALSE)', '=INDEX(B2:B7,MATCH(MAX(C2:C7),C2:C7,0))',
+  '=IF(B2>10,"big","small")&" "&TEXT(B2,"0.00")', '=IFERROR(1/0,"none")', '=1/0', '=NA()', '=ROUND(PI(),4)', '=-2^2', '=50%*200', '=DATE(2026,2,28)+1', '=YEAR(G2)', '=UPPER(LEFT(D2,2))', '=AND(B2>1,NOT(C2>1000))',
+  '=SUMPRODUCT(B2:B7,C2:C7)', "='Other sheet'!A1*2", '=Rate*100', '=SUM(Sales[Price])', '=SUBTOTAL(109,B2:B7)', '=TEXTJOIN(", ",TRUE,D2:D4)', '=STDEV(C2:C7)', '=PMT(0.05/12,24,-1000)', '=EDATE(G2,1)', '=LEN("a""b")', '=MOD(-7,3)',
+  '="0012"', '=ROWS(B:B)>5',
+];
+const ROWS = [['North', 12, 3.5, 'Pen', 4], ['South', 7, 12.25, 'Ink', 9], ['North', 31, 1, 'Cap', 2], ['West', 4, 99.99, 'Nib', 7], ['South', 15, 20, 'Box', 1], ['North', 1, 8, 'Lid', 3]];
+
+function workbook() {
+  const cells = { '0:6': { rawValue: 'Dates' }, '1:6': { rawValue: '46027', format: { numberFormat: { type: 'date', datePattern: 'YYYY-MM-DD' } } }, '2:6': { rawValue: '46027.5', format: { numberFormat: { type: 'date', datePattern: 'DD/MM/YYYY HH:mm' } } } };
+  ['Region', 'Count', 'Price', 'Item', 'Rank'].forEach((h, c) => (cells[`0:${c}`] = { rawValue: h, format: { bold: true, backgroundColor: '#ddeeff', textAlign: 'center' } }));
+  ROWS.forEach((row, r) => row.forEach((v, c) => (cells[`${r + 1}:${c}`] = { rawValue: String(v), ...(c === 2 ? { format: { numberFormat: { type: 'currency', currencySymbol: '€' } } } : {}) })));
+  FORMULAS.forEach((f, i) => (cells[`${i + 1}:8`] = { rawValue: f, ...(i === 0 ? { format: { ...number(1), italic: true, textColor: '#aa0011', fontSize: 20 } } : {}) }));
+  cells['1:9'] = { rawValue: '=B2:B7*2' };
+  cells['1:10'] = { rawValue: ' kept  spaces\nand lines ', format: { wrap: true, verticalAlign: 'top' }, unlocked: true };
+  cells['2:10'] = { rawValue: 'TRUE' };
+  cells['3:10'] = { rawValue: '<&>"\' 😀 ığ' };
+  const chart = (type, row, col, more = {}) => ({ id: `chart-${type}`, type, source: '=Data!$D$1:$E$7', seriesIn: 'auto', headers: 'auto', legend: 'auto', dataLabels: false, anchor: anchor(row, col), title: `A ${type} chart`, ...more });
+  return parseWorkbook({
+    format: 'y11n-workbook',
+    version: 2,
+    names: [{ name: 'Rate', refersTo: '=0.25', sheet: null }, { name: 'Prices', refersTo: '=Data!$C$2:$C$7', sheet: null }],
+    sheets: [
+      {
+        id: 'data', name: 'Data', rows: 60, cols: 14, cells, frozenRows: 1, frozenCols: 1, colWidths: { 0: 140, 10: 220 },
+        tables: [{ id: 't', name: 'Sales', range: range(0, 0, 6, 4), totalsRow: false, style: { name: 'blue', bandedRows: true, bandedColumns: false, firstColumn: false, lastColumn: false } }],
+        conditionalFormats: [
+          { id: 'a', range: range(1, 1, 6, 1), condition: { type: 'cellValue', operator: 'greaterThan', value: 10 }, format: { bold: true, backgroundColor: '#ffcccc' } },
+          { id: 'b', range: range(1, 2, 6, 2), condition: { type: 'dataBar', color: '#638ec6' } },
+          { id: 'c', range: range(1, 4, 6, 4), condition: { type: 'colorScale', min: { type: 'min', color: '#ffffff' }, max: { type: 'max', color: '#00aa00' } } },
+          { id: 'd', range: range(1, 1, 6, 1), condition: { type: 'iconSet', icons: 'arrows3' } },
+          { id: 'e', range: range(1, 3, 6, 3), condition: { type: 'text', operator: 'contains', text: 'n' }, format: { italic: true } },
+        ],
+      },
+      { id: 'other', name: 'Other sheet', rows: 60, cols: 30, cells: { '0:0': { rawValue: '21' } }, protection: {}, charts: [chart('column', 1, 1), chart('bar', 1, 9), chart('line', 18, 1), chart('area', 18, 9), chart('pie', 35, 1), chart('doughnut', 35, 9), chart('scatter', 52, 1, { source: '=Data!$B$1:$C$7' }), chart('combo', 52, 9, { source: '=Data!$B$1:$C$7', series: [{ type: 'column' }, { type: 'line', axis: 'secondary' }] })] },
+    ],
+  });
+}
+
+const folder = mkdtempSync(join(tmpdir(), 'xlsx-interop-'));
+const run = (command, args) => {
+  const done = spawnSync(command, args, { encoding: 'utf8', timeout: 240_000 });
+  if (done.error || done.status !== 0) throw new Error(`${command}: ${done.error?.message ?? ''}${done.stderr}${done.stdout}`);
+  return done.stdout.trim();
+};
+const python = (...args) => run('python3', ['-I', fileURLToPath(new URL('./check-xlsx-interop.py', import.meta.url)), ...args]);
+const problems = [];
+const same = (what, a, b) => {
+  const close = typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+  if (!close && JSON.stringify(a) !== JSON.stringify(b)) problems.push(`${what}: ${JSON.stringify(b)} instead of ${JSON.stringify(a)}`);
+};
+/** Values by sheet and reference, errors as their codes */
+const valuesOf = (book) => {
+  const plain = (v) => (v && typeof v === 'object' ? v.error : v);
+  return Object.fromEntries(HeadlessWorkbook.load(book).render().map((s) => [s.name, Object.fromEntries(s.cells.filter((c) => c.value !== null).map((c) => [c.ref, plain(c.value)]))]));
+};
+
+try {
+  const wanted = workbook();
+  const { bytes, report } = await writeXlsx(wanted);
+  same('report', [], report);
+  const [ours, bare] = [join(folder, 'ours.xlsx'), join(folder, 'bare.xlsx')];
+  writeFileSync(ours, bytes);
+  const values = valuesOf(wanted);
+  writeFileSync(join(folder, 'wanted.json'), JSON.stringify({ workbook: wanted, values }));
+
+  console.log(python('inspect', ours, join(folder, 'wanted.json')));
+  python('strip', ours, bare);
+  const out = join(folder, 'saved');
+  mkdirSync(out);
+  run('soffice', [`-env:UserInstallation=file://${folder}/profile`, '--headless', '--convert-to', 'xlsx:Calc MS Excel 2007 XML', '--outdir', out, bare]);
+  const calculated = JSON.parse(python('values', join(out, 'bare.xlsx')));
+  let count = 0;
+  for (const [sheet, cells] of Object.entries(values)) {
+    for (const [ref, value] of Object.entries(cells)) {
+      count++;
+      same(`LibreOffice ${sheet}!${ref} (${wanted.sheets.find((s) => s.name === sheet).cells[`${Number(/\d+/.exec(ref)[0]) - 1}:${ref.charCodeAt(0) - 65}`]?.rawValue ?? 'spilled'})`, value, calculated[sheet]?.[ref] ?? null);
+    }
+  }
+  console.log(`LibreOffice: ${count} values compared`);
+
+  // What LibreOffice saved, read again
+  const again = await readXlsx(readFileSync(join(out, 'bare.xlsx')));
+  const reread = valuesOf(again.workbook);
+  for (const [sheet, cells] of Object.entries(values)) for (const [ref, value] of Object.entries(cells)) same(`Back from LibreOffice ${sheet}!${ref}`, value, reread[sheet]?.[ref] ?? null);
+  const [data, other] = again.workbook.sheets;
+  same('Back: panes', [1, 1], [data.frozenRows, data.frozenCols]);
+  same('Back: rules', wanted.sheets[0].conditionalFormats.map((r) => r.condition.type).sort(), (data.conditionalFormats ?? []).map((r) => r.condition.type).sort());
+  same('Back: charts', wanted.sheets[1].charts.map((c) => c.type).sort(), (other.charts ?? []).map((c) => c.type).sort());
+  same('Back: table', 'Sales', data.tables?.[0]?.name);
+  same('Back: format', wanted.sheets[0].cells['1:8'].format, data.cells['1:8'].format);
+  console.log('LibreOffice: its file reads back');
+} catch (error) {
+  problems.push(error.message);
+} finally {
+  if (process.argv.includes('--keep')) console.log(`Files are in ${folder}`);
+  else rmSync(folder, { recursive: true, force: true });
+}
+for (const problem of problems) console.error(`check-xlsx-interop: ${problem}`);
+if (problems.length > 0) process.exit(1);
+console.log('check-xlsx-interop: ok');

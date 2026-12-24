@@ -10,6 +10,7 @@ import type {
   SheetComment,
   SheetMerge,
   SheetPivot,
+  SheetScenario,
   SheetSlicer,
   SheetSparkline,
   SheetTable,
@@ -28,6 +29,7 @@ import { TABLES } from './tables/table.js';
 import { jsonClone } from './utils/json.js';
 import type { StructureChange } from './utils/references.js';
 import { VALIDATIONS } from './validation/rule.js';
+import { SCENARIOS } from './whatif/scenarios.js';
 
 interface ObjectTypes {
   tables: SheetTable;
@@ -38,7 +40,7 @@ interface ObjectTypes {
   validations: SheetValidation;
   comments: SheetComment;
   slicers: SheetSlicer;
-  // scenarios: SheetScenario;  (src/whatif/scenarios.ts, SCENARIOS)
+  scenarios: SheetScenario;
 }
 
 export type { SheetObjects };
@@ -58,10 +60,22 @@ const KINDS: { readonly [K in ObjectKey]: ObjectKind<ObjectTypes[K]> } = {
   validations: VALIDATIONS,
   comments: COMMENTS,
   slicers: SLICERS,
-  // scenarios: SCENARIOS,  (also in `NO_OBJECTS`, `SheetObjects` and `SharedObjectKind`)
+  scenarios: SCENARIOS,
 };
 
 export const OBJECT_KEYS = Object.keys(KINDS) as ObjectKey[];
+/** The event fired when a sheet's list of a kind changed. */
+export const OBJECT_EVENTS: Readonly<Record<ObjectKey, string>> = {
+  tables: 'table-change',
+  pivots: 'pivot-change',
+  charts: 'chart-change',
+  sparklines: 'chart-change',
+  merges: 'merge-change',
+  validations: 'validation-change',
+  comments: 'comment-change',
+  slicers: 'slicer-change',
+  scenarios: 'scenario-change',
+};
 export const NO_OBJECTS: SheetObjects = Object.freeze({
   tables: [],
   pivots: [],
@@ -71,6 +85,7 @@ export const NO_OBJECTS: SheetObjects = Object.freeze({
   validations: [],
   comments: [],
   slicers: [],
+  scenarios: [],
 });
 
 /** A kind by its key, its objects as `SheetObject`s: what callers that treat all kinds alike use. */

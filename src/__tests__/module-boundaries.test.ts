@@ -19,7 +19,7 @@ const LAYERS: Array<[number, RegExp]> = [
   [1, /^(types\.ts|locale\/|i18n\/|utils\/|formats\/|objects\/|engine\/(parser|values|calc-locale|arrays)\.ts|collab\/operation-types\.ts)/],
   [2, /^(tables|pivot|charts|merges|validation|comments|slicers|whatif)\//],
   [3, /^sheet-objects\.ts/],
-  [4, /^(engine|collab)\//],
+  [4, /^(engine|collab|xlsx)\//],
   [5, /^(directives|controllers|components)\//],
   [6, /^(grid\/|y11n-spreadsheet\.ts)/],
   [7, /^[^/]+\.ts/],
@@ -113,7 +113,18 @@ describe('module boundaries', () => {
     expect(reach).toEqual([]);
   });
 
+  it('gives the Excel converter to its entry alone, which nothing imports', () => {
+    const reach = EDGES.filter((e) => (e.to.startsWith('xlsx/') && !e.from.startsWith('xlsx/') && e.from !== 'xlsx.ts') || e.to === 'xlsx.ts');
+    expect(reach).toEqual([]);
+  });
+
   it('has no cycles', () => {
     expect(cycles()).toEqual([...CYCLES]);
+  });
+
+  // Only ever lowered: a feature goes into its own module, and the component wires it.
+  // Merging the Excel parity work may raise it, to 12,500 at most.
+  it('keeps the component from growing', () => {
+    expect(SOURCES['y11n-spreadsheet.ts'].split('\n').length - 1).toBeLessThanOrEqual(11_500);
   });
 });
