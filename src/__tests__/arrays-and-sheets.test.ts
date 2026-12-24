@@ -344,7 +344,7 @@ describe('sheets', () => {
   it('each sheet keeps its own size, selection and filter', async () => {
     const el = await createSpreadsheet({ '0:0': 'h', '1:0': 'a', '2:0': 'b' }, 20, 8);
     el.setFilter({ start: { row: 0, col: 0 }, end: { row: 2, col: 0 } }, [{ col: 0, values: ['a'] }]);
-    await select(el, 2, 3);
+    await select(el, 1, 3);
     el.addSheet('Other', { rows: 5, cols: 3, activate: true });
     await el.updateComplete;
     expect([el.rows, el.cols]).toEqual([5, 3]);
@@ -354,7 +354,7 @@ describe('sheets', () => {
     await el.updateComplete;
     expect([el.rows, el.cols]).toEqual([20, 8]);
     expect(el.getFilter()?.hiddenRows).toEqual([2]);
-    expect(status(el)).toContain('D3');
+    expect(status(el)).toContain('D2');
   });
 
   it('undo shows the sheet the change was made on', async () => {

@@ -1071,7 +1071,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     this._dialogs.checkContent();
     // Whatever hid it: the grid's tab stop is a cell that is drawn
-    if (!this._isEditing && this._leaveHidden()) void this.updateComplete.then(() => this._dispatchSelectionChange());
+    if (!this._isEditing && this._leaveHidden(true)) void this.updateComplete.then(() => this._dispatchSelectionChange());
     if (changedProps.has('functions')) {
       // On first render the old value is undefined and this.functions is the
       // default empty object.  Skip the setFunctions call in that case so we
@@ -6923,10 +6923,22 @@ export class Y11nSpreadsheet extends LitElement {
     };
   }
 
-  /** The active cell holds the focus, so it must be on a row and in a column that are shown. Returns whether it moved. */
-  private _leaveHidden(): boolean {
+  /**
+   * The active cell holds the focus, so it must be on a row and in a column
+   * that are shown. Returns whether it moved. With `keepRange`, it moves
+   * within the selection when anything of that is shown.
+   */
+  private _leaveHidden(keepRange = false): boolean {
     const { row, col } = this._selection.activeCell;
     if (!this._rowAxis.isHidden(row) && !this._colAxis.isHidden(col)) return false;
+    if (keepRange) {
+      const { start, end } = this._selection.range;
+      const active = { row: this._rowAxis.nearestIn(row, start.row, end.row), col: this._colAxis.nearestIn(col, start.col, end.col) };
+      if (active.row >= 0 && active.col >= 0) {
+        this._selection.setSelection(this._selection.anchor, this._selection.head, active);
+        return true;
+      }
+    }
     const cell = { row: this._rowAxis.nearest(row), col: this._colAxis.nearest(col) };
     this._selection.setSelection(cell, cell, null);
     return true;

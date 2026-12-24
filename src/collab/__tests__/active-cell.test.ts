@@ -18,7 +18,7 @@ const INITIAL: Workbook = {
   ],
 };
 
-type Internals = { _selection: { moveTo(row: number, col: number): void; activeCell: { row: number; col: number } } };
+type Internals = { _selection: { moveTo(row: number, col: number, extend?: boolean): void; activeCell: { row: number; col: number } } };
 const inner = (g: Y11nSpreadsheet) => g as unknown as Internals;
 
 async function pair(row: number, col = 0): Promise<{ w: World; a: Y11nSpreadsheet; b: Y11nSpreadsheet; check: () => Promise<{ row: number; col: number }> }> {
@@ -97,6 +97,16 @@ describe('the active cell when a hidden line takes its place', () => {
     await check();
     a.activateSheet('Main');
     expect(await check()).toEqual({ row: 6, col: 0 });
+  });
+
+  it('stays in the range that is selected, which stays too', async () => {
+    const { a, check } = await pair(1);
+    a.hideRows(4, 2);
+    inner(a)._selection.moveTo(1, 0);
+    inner(a)._selection.moveTo(5, 1, true);
+    a.requestUpdate();
+    expect(await check()).toEqual({ row: 3, col: 1 });
+    expect(a.getSelection().range).toEqual({ start: { row: 1, col: 0 }, end: { row: 5, col: 1 } });
   });
 
   it('when everything is hidden, the first line stays', async () => {

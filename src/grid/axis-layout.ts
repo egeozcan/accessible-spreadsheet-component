@@ -261,6 +261,14 @@ export class AxisLayout {
     return this.toward(i, 1);
   }
 
+  /** The same among the lines from `from` to `to`; -1 when none of them is visible. */
+  nearestIn(i: number, from: number, to: number): number {
+    const line = this.nearest(i);
+    if (line >= from && line <= to) return line;
+    const before = this.next(i, -1);
+    return before >= from && before <= to ? before : -1;
+  }
+
   /** The visible lines from `from` to `to` (inclusive), ascending. */
   visibleBetween(from: number, to: number): number[] {
     const lines: number[] = [];

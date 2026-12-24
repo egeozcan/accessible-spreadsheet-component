@@ -67,6 +67,8 @@ describe('AxisLayout', () => {
           const after = naive.next(i, 1);
           const before = naive.next(i, -1);
           expect(axis.nearest(i)).toBe(!naive.hidden[i] ? i : after >= 0 ? after : before);
+          const within = visible.filter((v) => v >= i - 2 && v <= i + 1);
+          expect(axis.nearestIn(i, i - 2, i + 1)).toBe(within.find((v) => v >= i) ?? within.pop() ?? -1);
           expect(axis.toward(i, -1)).toBe(!naive.hidden[i] ? i : before >= 0 ? before : after);
           expect(axis.visibleBetween(i, count + 2)).toEqual(visible.filter((v) => v >= i));
           expect(axis.visibleBetween(-1, i)).toEqual(visible.filter((v) => v <= i));
