@@ -215,6 +215,7 @@ describe('two actions in a row on a slow server do what they do on one that answ
     'rows and columns': [on('r2', above), on('Phone', left), on('r5', deleteRows), on('Id', left)],
     'typed text before a sort takes its turn': [on('r2', above), block(ascending), write('Phone4', 'typed')],
     'undone and done again': [on('r2', deleteRows), undo, on('r6', deleteRows)],
+    'all records, after a sort that took the header along': [on('Age', deleteCols), on('r1', descending), on('r1', above), block(descending, true)],
     'undone, then done again to the same row': [on('r2', deleteRows), undo, on('r2', deleteRows)],
     'two rows after an undone deletion of one': [on('r2', deleteRows), undo, on('r2', deleteRows, 'r3')],
     'rows a sort took apart, after that is undone': [on('5', ascending), undo, on('r1', deleteRows, 'r2')],

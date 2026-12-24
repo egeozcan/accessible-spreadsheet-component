@@ -1321,7 +1321,8 @@ export class Y11nSpreadsheet extends LitElement {
     }
     let hasHeader = !!table || (!!range && looksLikeHeader(range, this._internalData));
     if (this._proposal) {
-      const saw = range && { block: this._dialogs.hold(range), header: hasHeader ? this._dialogs.hold({ start: range.start, end: range.start }, { sorted: true }) : null };
+      const hold = (cells: SelectionRange) => this._dialogs.hold(cells, { sorted: true, returns: true });
+      const saw = range && { block: hold(range), header: hasHeader ? hold({ start: range.start, end: range.start }) : null };
       return this._later({ action: 'actionSort', run: (now) => this._sortCells(now, direction, saw) });
     }
     if (range && !table && seen && !seen.block.gone && inRange(seen.block.range, active.row, active.col)) {
