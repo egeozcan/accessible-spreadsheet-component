@@ -608,7 +608,7 @@ export class Y11nSpreadsheet extends LitElement {
   @property({ attribute: false }) currentUser: SheetComment['author'] | null = null;
   /** Let users comment in a read-only grid */
   @property({ type: Boolean, attribute: 'comments-in-read-only' }) commentsInReadOnly = false;
-  /** Ids of keyboard shortcuts the grid leaves alone: `formatCells` (Ctrl+1), `comments` (Shift+F2). In the attribute, separated by spaces. */
+  /** Ids of keyboard shortcuts the grid leaves alone: `formatCells` (Ctrl+1), `hideRows` (Ctrl+9), `unhideRows` (Ctrl+Shift+9), `comments` (Shift+F2). In the attribute, separated by spaces. */
   @property({ attribute: 'disabled-shortcuts', converter: shortcutsAttribute }) disabledShortcuts: readonly string[] = [];
   /** Accessible label for the grid. Default: 'Spreadsheet' */
   @property({ type: String, attribute: 'grid-label' }) gridLabel = 'Spreadsheet';

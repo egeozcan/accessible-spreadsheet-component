@@ -36,6 +36,7 @@ export type {
   PivotStrings,
   ChartsStrings,
   WhatIfStrings,
+  CommentStrings,
   FormatStrings,
   MenuStrings,
   SizesStrings,

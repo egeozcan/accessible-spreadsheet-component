@@ -37,8 +37,8 @@ export interface CellFormat {
   verticalAlign?: 'top' | 'middle' | 'bottom';
   /**
    * Wrap long text onto multiple lines instead of truncating it with an
-   * ellipsis. Rows keep their fixed height (`--ls-cell-height`), so only the
-   * lines that fit are visible.
+   * ellipsis. A row without a height of its own grows to show all of them,
+   * unless the grid's `autoFitRows` is off.
    */
   wrap?: boolean;
   /** Font size in pixels */
@@ -644,7 +644,8 @@ export interface BeforeCommentChangeDetail {
  * Detail for `table-change`, `pivot-change`, `chart-change` (charts and
  * sparklines), `validation-change`, `comment-change` and `scenario-change`: fired when a sheet's list of them
  * changed, whoever changed it. Read them with `getTables()`,
- * `getPivotTables()`, `getCharts()`, `getSparklines()` and `getScenarios()`.
+ * `getPivotTables()`, `getCharts()`, `getSparklines()`, `getValidations()`,
+ * `getComments()` and `getScenarios()`.
  */
 export interface ObjectsChangeDetail {
   list: 'tables' | SharedObjectKind;

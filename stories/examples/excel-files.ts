@@ -64,7 +64,7 @@ export default function excelFiles() {
       activeSheet: sheet.activeSheet,
     });
     const link = document.createElement('a');
-    const blob = new Blob([bytes as BlobPart], { type: XLSX });
+    const blob = new Blob([bytes], { type: XLSX });
     link.href = URL.createObjectURL(blob);
     link.download = 'workbook.xlsx';
     link.click();

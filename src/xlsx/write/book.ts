@@ -10,6 +10,7 @@ import type { Pace } from '../pace.js';
 import { type Memo, RECALLED, type SheetMemo, hashOf } from '../memo.js';
 import { attributes, element } from '../xml.js';
 import { NS, PackageWriter } from './package.js';
+import type { FileBytes } from '../zip.js';
 import { ZipWriter } from './zip.js';
 import { FileNames } from './names.js';
 import { type BookTable, type BookWriting, SheetWriting } from './sheet.js';
@@ -84,7 +85,7 @@ function usedRange(cells: readonly RenderedCell[]): string {
   return start === end ? start : `${start}:${end}`;
 }
 
-export async function writeBook(json: unknown, settings: WriteSettings, report: Report, pace: Pace): Promise<Uint8Array> {
+export async function writeBook(json: unknown, settings: WriteSettings, report: Report, pace: Pace): Promise<FileBytes> {
   // Checking and computing are one step each: others get a turn, and the signal is heard, around them
   const workbook = check(json, settings.limits);
   await pace.pause();

@@ -609,12 +609,12 @@ describe('_sanitizeFormat', () => {
     expect((manager as any)._sanitizeFormat({ fontSize: 0 })).toBeUndefined();
   });
 
-  it('fontSize boundary: 200 is accepted', () => {
-    expect((manager as any)._sanitizeFormat({ fontSize: 200 })).toEqual({ fontSize: 200 });
+  it('fontSize boundary: 545 is accepted', () => {
+    expect((manager as any)._sanitizeFormat({ fontSize: 545 })).toEqual({ fontSize: 545 });
   });
 
-  it('fontSize boundary: 201 is rejected', () => {
-    expect((manager as any)._sanitizeFormat({ fontSize: 201 })).toBeUndefined();
+  it('fontSize boundary: 546 is rejected', () => {
+    expect((manager as any)._sanitizeFormat({ fontSize: 546 })).toBeUndefined();
   });
 
   it('accepts a fully valid format object', () => {

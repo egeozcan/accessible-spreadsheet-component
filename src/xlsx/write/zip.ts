@@ -1,5 +1,5 @@
 /** Writes zip archives. */
-import { type ZipOptions, CENTRAL, END, LOCAL, U32, crc32, join, pump } from '../zip.js';
+import { type FileBytes, type ZipOptions, CENTRAL, END, LOCAL, U32, crc32, join, pump } from '../zip.js';
 import { deflateRawStream, encodeUtf8 } from '../platform.js';
 import { tooLarge } from '../errors.js';
 
@@ -44,7 +44,7 @@ export class ZipWriter {
     this._files[first ? 'unshift' : 'push']({ local: header(LOCAL, 30, 4), data, central });
   }
 
-  finish(): Uint8Array {
+  finish(): FileBytes {
     const parts: Uint8Array[] = [];
     let offset = 0;
     for (const { local, data, central } of this._files) {
@@ -66,6 +66,7 @@ export class ZipWriter {
     view.setUint32(12, directory, true);
     view.setUint32(16, offset, true);
     parts.push(end);
-    return join(parts, offset + directory + end.length);
+    // Joined from several parts, so in a buffer of its own
+    return join(parts, offset + directory + end.length) as FileBytes;
   }
 }

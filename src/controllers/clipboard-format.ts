@@ -6,10 +6,10 @@
 import { isFontFamily } from '../engine/workbook.js';
 import { BORDER_SIDES, BORDER_STYLES, edgeCss } from '../formats/borders.js';
 import { parseColor } from '../formats/contrast.js';
+import { isFontSize } from '../formats/font-size.js';
 import { formatCodeOf, isStorableCode, optionsForCode } from '../formats/options.js';
 import type { BorderEdge, BorderStyle, CellBorders, CellFormat, NumberFormatOptions } from '../types.js';
 
-const MAX_FONT_SIZE = 200;
 const MAX_INDENT = 15;
 /** Px of one step of an indent, for programs that don't know `mso-char-indent-count` */
 const INDENT = 9;
@@ -198,7 +198,7 @@ export function styleToFormat(style: string): CellFormat | undefined {
   const family = /^\s*("[^"]*"|'[^']*'|[^,"']+)/.exec(css.get('font-family') ?? '')?.[1].replace(/["']/g, '').trim();
   if (isFontFamily(family) && !/^(inherit|initial|unset)$/i.test(family)) format.fontFamily = family;
   const size = Math.round(pixels(get('font-size') ?? ''));
-  if (size > 0 && size <= MAX_FONT_SIZE) format.fontSize = size;
+  if (isFontSize(size)) format.fontSize = size;
 
   const borders: CellBorders = {};
   for (const side of BORDER_SIDES) {
@@ -234,7 +234,7 @@ export function sanitizeFormat(raw: unknown): CellFormat | undefined {
   if (isColorText(raw.backgroundColor)) format.backgroundColor = raw.backgroundColor;
   if (raw.textAlign === 'left' || raw.textAlign === 'center' || raw.textAlign === 'right') format.textAlign = raw.textAlign;
   if (raw.verticalAlign === 'top' || raw.verticalAlign === 'middle' || raw.verticalAlign === 'bottom') format.verticalAlign = raw.verticalAlign;
-  if (typeof raw.fontSize === 'number' && raw.fontSize > 0 && raw.fontSize <= MAX_FONT_SIZE) format.fontSize = raw.fontSize;
+  if (isFontSize(raw.fontSize)) format.fontSize = raw.fontSize;
   if (isFontFamily(raw.fontFamily)) format.fontFamily = raw.fontFamily;
   if (Number.isInteger(raw.indent) && (raw.indent as number) > 0 && (raw.indent as number) <= MAX_INDENT) format.indent = raw.indent as number;
   const borders = sanitizeBorders(raw.borders);

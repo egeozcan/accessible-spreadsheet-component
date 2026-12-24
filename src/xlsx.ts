@@ -10,6 +10,7 @@ import { resolveLocalization } from './i18n/messages.js';
 import { XlsxError } from './xlsx/errors.js';
 import { Pace } from './xlsx/pace.js';
 import type { AbortSignalLike, BlobLike } from './xlsx/platform.js';
+import type { FileBytes } from './xlsx/zip.js';
 import { Report, type XlsxReportEntry, xlsxStrings } from './xlsx/report.js';
 
 export { XlsxError, type XlsxErrorCode } from './xlsx/errors.js';
@@ -67,7 +68,7 @@ export interface WriteXlsxOptions extends XlsxOptions, Pick<HeadlessLoadOptions,
 
 export interface WriteXlsxResult {
   /** The file */
-  bytes: Uint8Array;
+  bytes: FileBytes;
   /** What of the workbook is not in the file, or is there in another way */
   report: XlsxReportEntry[];
 }
