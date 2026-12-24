@@ -8,6 +8,7 @@
  * the middle of a call. So no loop may take longer than about a second
  * without a `tick()`; `builtin-cost.test.ts` calls every function to see.
  */
+
 /** Characters of a text that are gone through once in one step */
 export const CHARS_PER_STEP = 100;
 

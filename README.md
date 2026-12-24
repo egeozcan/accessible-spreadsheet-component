@@ -1223,21 +1223,27 @@ Not reported: what a chart leaves to `'auto'` comes back as the choice that was 
 |--------|-----|---|
 | `locale` | both | The language of the report and of errors |
 | `signal`, `onProgress` | both | An `AbortSignal` to stop it, and a function that gets how much is done, 0 to 1 |
-| `limits` | both | Bounds, as for `parseWorkbook()`, with `memory` and `work` (see below); reading adds `entries` (10,000 files in the archive), `unpackedBytes` (256 MB) and `ratio` (500) |
+| `limits` | both | Bounds, as for `parseWorkbook()`, with `memory`, `work` and `time` (see below); reading adds `entries` (10,000 files in the archive), `unpackedBytes` (256 MB) and `ratio` (500) |
 | `functions` | both | Reading: the names of functions you register, which are not reported as unknown then. Writing: the functions, to compute their values |
 | `unknownFunctions` | reading | `keep` (default) keeps formulas with functions this engine doesn't have, their own or those of a name they use, showing `#NAME?`; `values` takes the file's values for them |
 | `hiddenSheets` | reading | `include` (default) or `skip` |
 | `activeSheet` | writing | The sheet shown when the file is opened |
 | `keepDetails` | writing | `true` stores objects a second time, for reading the file back (see above). Default: `false` |
-| `sheetCells`, `now`, `deadline` | writing | As for `HeadlessWorkbook.load()`: the workbook is computed first, so that programs that don't calculate show its values |
+| `sheetCells`, `now` | writing | As for `HeadlessWorkbook.load()`: the workbook is computed first, so that programs that don't calculate show its values |
 
 An `XlsxError` has a `code`: `not-a-zip`, `not-xlsx`, `xls`, `xlsb`, `encrypted`, `damaged`, `too-large` or `invalid-workbook`. With `too-large`, `limit` says which of the `limits` it is and how large (`{ name: 'cells', most: 1000000 }`), when it is one of them, and so does the message.
 
-The converter works in slices of about 20 ms, so that a page stays usable, and stops between them when `signal` is aborted. Computing the workbook before it is written is one step; `deadline` and `limits.work` bound it. It needs no DOM: for files of many thousand cells use a worker.
+The converter works in slices of about 20 ms, so that a page stays usable, and stops between them when `signal` is aborted. Computing the workbook before it is written is one step, in which `signal` is not heard. `limits.time` ends that step too, a second or two late at most, unless a function of your own (`functions`) goes on for longer. It needs no DOM: for files of many thousand cells use a worker.
 
-**Files from strangers.** A file of a few kB can say that it has a million rules on a million cells. Besides the bounds on what a workbook can have, `limits` therefore has two on what reading or writing may cost, counted alike on every machine: `memory`, in bytes (700 million), for which a program with 1 GB is enough, and `work`, in steps (400 million: a minute or two at most, usually seconds). A file over them is `too-large`. For smaller machines give less. Writing takes about 1 kB for each formula, so a workbook with more than some 300,000 formulas needs more `memory` than the default, and a program that has it.
+**Files from strangers.** A file of a few kB can say that it has a million rules on a million cells. Besides the bounds on what a workbook can have, `limits` therefore has three on what reading or writing may cost:
 
-These counts are estimates, and running out of memory can't be caught. So a server, or a page that can't afford to hang, reads files from strangers in a worker it can end. That is the last line of defence, and nothing in the converter replaces it:
+- `memory`, in bytes (700 million), for which a program with 1 GB is enough. For smaller machines give less.
+- `work`, in steps of something like 0.1 µs (2 billion). It is generous, so that workbooks that take long to compute are not refused.
+- `time`, in milliseconds (60,000): how long the converter itself runs, without the turns it gives to others. `0` or `Infinity` switches it off.
+
+The first two are counted alike on every machine, the third depends on its speed: a file near it can be read on one and not on another. A file over one of them is `too-large`. Writing takes about 1 kB for each formula, so a workbook with more than some 300,000 formulas needs more `memory` than the default, and a program that has it.
+
+The counts are estimates, and running out of memory can't be caught. So a server, or a page that can't afford to hang, reads files from strangers in a worker it can end. That is the last line of defence, and nothing in the converter replaces it:
 
 ```js
 // read-worker.js
@@ -1944,7 +1950,7 @@ book.numberFormat(sheetId, 'B4');  // the number format of a cell
 book.functionNames();              // every function its formulas can call
 ```
 
-`deadline` is a moment in time, so what it lets through depends on the machine. `maxBytes` and `maxSteps` are counted instead: about how much memory the values of all formulas may take, and how many steps (parts of a formula, cells read, values a function is given; something like 0.1 µs each). `EvalLimitError`, an `EvalTimeoutError` with `limit` (`'bytes'` or `'steps'`) and `most`, ends the evaluation then. For workbooks from strangers use them together with a worker that can be ended.
+`deadline` is a moment in time (or a function that returns one, asked again and again), so what it lets through depends on the machine. It is looked at inside functions too, so that evaluation ends within a second or so of it, whatever a formula asks for. `maxBytes` and `maxSteps` are counted instead: about how much memory the values of all formulas may take, and how many steps (parts of a formula, cells read, values a function is given; something like 0.1 µs each). `EvalLimitError`, an `EvalTimeoutError` with `limit` (`'bytes'` or `'steps'`) and `most`, ends the evaluation then. For workbooks from strangers use them together with a worker that can be ended.
 
 `evaluateWith()` takes a list of targets too and then returns a list; an override is a `value`, or a `rawValue` to be read as if typed into the workbook's JSON. `validate(sheetId, { deadline })` checks one sheet (`undefined`: all), and gives up with `EvalTimeoutError` at the deadline: run it where workbooks are saved, since the grid checks only what users enter.
 
