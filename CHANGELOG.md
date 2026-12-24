@@ -59,7 +59,7 @@ What your code may notice:
 
 ### Fixed
 
-- A grid larger than about 590 px by 1,900 px, or made larger later, drew nothing below row 20 or right of column N until it was scrolled or something else changed.
+- A grid larger than about 590 px high or 1,450 px wide, or made larger later, drew nothing below row 20 or right of column N until it was scrolled or something else changed.
 
 
 ## [2.3.0] - 2026-12-23
