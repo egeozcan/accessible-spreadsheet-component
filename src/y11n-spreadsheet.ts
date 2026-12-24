@@ -2706,7 +2706,8 @@ export class Y11nSpreadsheet extends LitElement {
     } finally {
       this._asking = null;
       this._late = late;
-      if (cells.times === times) cells.times = this._selection.times;
+      // Its sheet can have been shown for it: nobody selected anything
+      this._selection.times = times;
     }
   }
 
@@ -8017,8 +8018,9 @@ export class Y11nSpreadsheet extends LitElement {
 
   /**
    * After a remote row/column change: the selection moves with the cells it
-   * was on (a deleted one goes to the row or column that took its place), and
-   * a selection of whole rows or columns stays whole. The focus is left alone.
+   * was on (a deleted one goes to the row or column that took its place, or
+   * at the end of a selection to the one before it, so that nothing more is
+   * selected), and one of whole rows or columns stays whole. The focus is left alone.
    */
   private _followStructure(
     state: SheetState,
@@ -8032,7 +8034,8 @@ export class Y11nSpreadsheet extends LitElement {
     const sizeBefore = isRow ? rowsBefore : colsBefore;
     const ends = [snapshot.anchor, snapshot.head].map((c) => (isRow ? c.row : c.col));
     const whole = Math.min(...ends) === 0 && Math.max(...ends) === sizeBefore - 1;
-    const move = (p: number) => Math.max(0, Math.min(shiftIndex(p, change) ?? change.index, size - 1));
+    const isLast = (p: number) => p === Math.max(...ends) && Math.min(...ends) < change.index;
+    const move = (p: number) => Math.max(0, Math.min(shiftIndex(p, change) ?? change.index - (isLast(p) ? 1 : 0), size - 1));
     const at = (c: CellCoord, end: boolean): CellCoord => {
       const p = isRow ? c.row : c.col;
       const q = end && whole ? (p === 0 ? 0 : size - 1) : move(p);

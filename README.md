@@ -2039,7 +2039,7 @@ An action asked for while another waits comes out as with a server that answers 
 - a deletion of rows or columns among which a co-editor inserted others, which the user hasn't seen;
 - what was asked for after an action that failed and was meant for what it would have left selected;
 - an action on a sheet that isn't shown any more, while the user types or has a dialog open;
-- renaming a sheet to a name that another sheet only gives up with a change that still waits.
+- renaming a sheet to a name that another sheet only gives up with a change that still waits, and a table with the name of one that waits.
 
 Turning `collaborative` off makes what waits at once, in order, undo and redo included, and emits it with `applied: true`; an answer to the old proposal that comes later is ignored. End the session first (`session.dispose()`) when nobody will answer any more, so that nothing is kept waiting.
 

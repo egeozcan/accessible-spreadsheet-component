@@ -423,7 +423,7 @@ const ANYWHERE: Record<string, (n: number, id: string) => Act> = {
   addSheet: () => addSheet,
   moveSheet: (n) => moveBy('z', n % 2 ? 1 : -1),
   renameSheet: (n, id) => renameTo(n % 2 ? 'o' : 'm2', `S${id}`),
-  name: (n, id) => (g) => (find(g, `r${n + 1}`) ? nameCell(`N${id}_`, `r${n + 1}`)(g) : undefined),
+  name: (n, id) => nameCell(`N${id}_`, `r${n + 1}`),
 };
 /** What Bo does, in the rows above Ana's and by their contents too, so that it comes to the same before or after hers */
 const BO: Record<string, (n: number, id: string) => Act> = {
@@ -440,6 +440,50 @@ const step = fc.record({
   r: fc.integer({ min: 1, max: 8 }),
   c: fc.nat(3),
   n: fc.nat(3),
+});
+
+it('the same key pressed again is for what the one before leaves, also after a sheet was shown meanwhile', async () => {
+  const { slow } = await compared([addSheet, on('r1', above), on('r1', above), deleteRows]);
+  expect(ids(slow.clients[0].grid)).toBe('b0 b1 b2   Id  r1 r2 r3 r4 r5 r6 r7 r8');
+  // The sheet is added and shown before the rest is asked for again
+  const { w, g } = await start();
+  await addSheet(g);
+  await on('r1', above)(g);
+  await on('r1', above)(g);
+  w.sequencer.process(1);
+  w.clients[0].connection.deliver(1);
+  await g.updateComplete;
+  deleteRows(g);
+  await w.settle();
+  expect(ids(g)).toBe('b0 b1 b2   Id  r1 r2 r3 r4 r5 r6 r7 r8');
+});
+
+it('a second table with the name of one that waits is not made, and said so', async () => {
+  const { w, g } = await start();
+  table(g);
+  const other = { start: { row: 1, col: 5 }, end: { row: 3, col: 6 } };
+  command(() => createTable('m', { id: 'u', name: 'People', range: other, totalsRow: false, style: { name: 'blue', bandedRows: true, bandedColumns: false, firstColumn: false, lastColumn: false } }))(g);
+  await w.settle();
+  expect(g.getTables().map((t) => t.id)).toEqual(['t']);
+  expect(said(g)).toContain('not done');
+  converged(w, INITIAL);
+});
+
+it('a selection whose last column or row is deleted does not take in the next one', async () => {
+  const { w, g } = await start();
+  await on('City', deleteCols)(g);
+  await block(() => undefined)(g);
+  await w.settle();
+  expect(inner(g)._selection.range).toEqual({ start: { row: 7, col: 0 }, end: { row: 14, col: 2 } });
+  await on('r8', deleteRows)(g);
+  await block(() => undefined, true)(g);
+  await w.settle();
+  expect(inner(g)._selection.range).toEqual({ start: { row: 7, col: 0 }, end: { row: 13, col: 2 } });
+  // All of it: what took its place
+  await on('r7', deleteRows)(g);
+  await selectText(g, 'r7');
+  await w.settle();
+  expect(inner(g)._selection.range).toEqual({ start: { row: 13, col: 0 }, end: { row: 13, col: 0 } });
 });
 
 type Step = { who: string; t: string; any: string; r: number; c: number; n: number };
@@ -486,6 +530,7 @@ async function compare(steps: Step[], together: boolean, log?: (w: 'instant' | '
       }
       // There is no such button for the last one, where it still is the last
       if (any === 'moveSheet' && n % 2 && worlds.some((w) => inner(w.clients[0].grid)._sheets.slice(-1)[0].uid === 'z')) continue;
+      if (any === 'name' && worlds.some((w) => !find(w.clients[0].grid, `r${n + 1}`))) continue;
       if (!['undo', 'redo'].includes(any)) undoable = false;
       await both(ANYWHERE[any](n, id));
       // It is the added sheet's selection now, where the server answered
@@ -500,9 +545,12 @@ async function compare(steps: Step[], together: boolean, log?: (w: 'instant' | '
       }
       // Someone who sees what the other server answered can't choose what is gone
       if (worlds.some((w) => !find(w.clients[0].grid, cell) || (t === 'sortAll' && !find(w.clients[0].grid, 'Id')))) continue;
+      // The first or last record is gone in one of them, and a blank row beside it is not: other rows are selected
+      if (t === 'sortAll' && worlds.some((w) => !isWhole(w.clients[0].grid)) && new Set(worlds.map((w) => ids(w.clients[0].grid).split(/ +/).sort().join())).size > 1) continue;
       // Around a blank line one of them sorts all that was seen, the other what is there (the cases above)
       if (t === 'sort' && worlds.some((w) => !isWhole(w.clients[0].grid))) continue;
-      last = true;
+      // A blank row that still waits goes among what is selected here, and out of it by the sort there
+      last = t !== 'sortAll' || (slow.clients[0].grid.pendingProposal === null && worlds.every((w) => isWhole(w.clients[0].grid)));
       sorts = t.startsWith('sort');
       sorted ||= sorts;
       await both(on(cell, act));
