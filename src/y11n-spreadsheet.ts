@@ -191,6 +191,7 @@ import { type Axis, type LineCommand, MAX_SIZED_ROWS, lineSize } from './lines/c
 import { gridStyles } from './grid/styles.js';
 import { AxisLayout, type AxisLines, AxisMemo } from './grid/axis-layout.js';
 import {
+  BUFFER,
   type Pane,
   canFreeze,
   frozenSize,
@@ -1018,6 +1019,8 @@ export class Y11nSpreadsheet extends LitElement {
   private static readonly COL_RESIZE_STEP = 8;
   /** The `_cellSize` object the last render used */
   private _renderedCellSize = this._cellSize;
+  /** How many rows and columns the last render drew */
+  private _renderedLines = { rows: 0, cols: 0 };
   private _cellSizeObserver: ResizeObserver | null = null;
   private _viewObserver: ResizeObserver | null = null;
 
@@ -11509,7 +11512,12 @@ export class Y11nSpreadsheet extends LitElement {
       if (this._cellSize !== this._renderedCellSize) this.requestUpdate();
     });
     this._cellSizeObserver.observe(probe);
-    this._viewObserver ??= new ResizeObserver(() => this._extensions.viewChanged());
+    this._viewObserver ??= new ResizeObserver(() => {
+      // The first render goes by a usual size, and the grid may be made larger later. A few more lines than are in view are there
+      const { rows, cols } = this._getVisibleRange();
+      if (Math.max(rows.length - this._renderedLines.rows, cols.length - this._renderedLines.cols) > BUFFER) this.requestUpdate();
+      this._extensions.viewChanged();
+    });
     if (this._grid) this._viewObserver.observe(this._grid);
     return true;
   }
@@ -11582,6 +11590,7 @@ export class Y11nSpreadsheet extends LitElement {
   protected render() {
     this._renderedCellSize = this._cellSize;
     const { rows, cols } = this._getVisibleRange();
+    this._renderedLines = { rows: rows.length, cols: cols.length };
     this._borders = borderGrid(this._internalData, this._rowAxis, this._colAxis);
     const activeCell = this._selection.activeCell;
     const at = `${this._activeSheetId}:${cellKey(activeCell.row, activeCell.col)}`;

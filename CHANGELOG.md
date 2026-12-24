@@ -57,6 +57,10 @@ What your code may notice:
 - An unreadable or longer format code, a border or a font family that isn't one is refused by `parseWorkbook()`.
 - The bundle is larger, gzipped: `index.js` with everything it loads at once 413 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 161 kB (142 kB) and `standalone.js` 460 kB (315 kB); `y11n-spreadsheet/chart` is smaller, 39 kB (50 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
 
+### Fixed
+
+- A grid larger than about 590 px by 1,900 px, or made larger later, drew nothing below row 20 or right of column N until it was scrolled or something else changed.
+
 
 ## [2.3.0] - 2026-12-23
 

@@ -143,6 +143,7 @@ export class Y11nFormulaBar extends LitElement {
       /* One line in the middle, as in an input: 6px where the browser can't work it out */
       padding-block: 6px;
       padding-block: max(0px, round(down, (30px - 1lh) / 2, 1px));
+      overflow-y: hidden;
       resize: none;
       scrollbar-width: thin;
     }

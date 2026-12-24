@@ -14,6 +14,8 @@ const box = async (l: Locator) => (await l.boundingBox())!;
 test.describe('Line breaks', () => {
   test('Alt+Enter starts a line in the editor; Up and Down go between lines; undo takes it back', async ({ spreadsheet, page }) => {
     const { editor } = spreadsheet;
+    // Below what is drawn before the grid is scrolled
+    await spreadsheet.grid.evaluate((el) => (el.scrollTop = 200));
     await spreadsheet.clickCell(20, 6);
     await page.keyboard.type('one');
     const low = await box(editor);

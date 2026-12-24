@@ -11,6 +11,25 @@ test.describe('Virtual Scrolling', () => {
     expect(totalRenderedRows).toBeGreaterThan(1); // at least header + some rows
   });
 
+  test('fills a grid larger than usual, and one that is made larger', async ({ spreadsheet, page }) => {
+    await page.setViewportSize({ width: 2400, height: 1500 });
+    for (const height of [900, 1300]) {
+      await page.evaluate((px) => {
+        document.querySelector<HTMLElement>('y11n-spreadsheet')!.style.cssText = `display: block; width: 2300px; height: ${px}px`;
+      }, height);
+      await expect
+        .poll(() =>
+          spreadsheet.grid.evaluate((grid) => {
+            const cells = [...grid.querySelectorAll('[data-row][data-col]')].map((cell) => cell.getBoundingClientRect());
+            const view = grid.getBoundingClientRect();
+            const most = (sizes: number[]) => Math.max(...sizes);
+            return [most(cells.map((c) => c.bottom)) >= view.bottom, most(cells.map((c) => c.right)) >= view.right, view.height > 700];
+          })
+        )
+        .toEqual([true, true, true]);
+    }
+  });
+
   test('scrolling reveals new rows', async ({ spreadsheet }) => {
     const initialVisibleRows = await spreadsheet.shadow('[data-row]').evaluateAll(
       (elements) => elements.map((el) => parseInt((el as HTMLElement).dataset.row!))
