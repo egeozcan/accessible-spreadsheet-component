@@ -23,6 +23,8 @@ describe('write and read', () => {
     const [main, other, extras] = workbook.sheets;
     expect(rest(read.workbook)).toEqual(rest({
       ...workbook,
+      // A name whose references say their sheet is as good on any other
+      names: workbook.names!.map((n) => (n.name === 'Rate' ? { ...n, sheet: 'other' } : n)),
       sheets: [
         { ...main, conditionalFormats: main.conditionalFormats!.map(({ label: _, ...rule }) => rule), sparklines: main.sparklines!.map((s) => ({ ...s, source: '=C2:D2' })) },
         { ...other, pivots: other.pivots!.map((p) => ({ ...p, name: 'PivotTable1' })) },
@@ -45,7 +47,8 @@ describe('write and read', () => {
     const text = await memoOf();
     const texts: string[] = [];
     JSON.stringify(JSON.parse(text), (key, value: unknown) => {
-      if (typeof value === 'string' && key !== 'hash') texts.push(value);
+      if (typeof value === 'string') texts.push(value);
+      expect(['hash', 'lists', 'names']).not.toContain(key);
       return value;
     });
     const ids = new Set<string>();
@@ -53,9 +56,10 @@ describe('write and read', () => {
       if (key === 'id' && typeof value === 'string') ids.add(value);
       return value;
     });
-    // Kinds of number formats and the style of a pivot table are ours
-    expect(texts.filter((t) => !ids.has(t))).toEqual(['number', 'pivot', 'scientific']);
-    expect(text.length).toBeLessThan(1600);
+    // Kinds of number formats and the style of a pivot table are ours, and the rest is where something is
+    const places = /^[A-Z]+[1-9]\d*(:[A-Z]+[1-9]\d*)?$/;
+    expect(texts.filter((t) => !ids.has(t) && !places.test(t))).toEqual(['number', 'pivot', 'scientific']);
+    expect(text.length).toBeLessThan(2000);
     for (const secret of ['Trend', 'By item', 'Best', 'say \\"three', 'Kinds', 'Counts &amp; prices', 'Other sheet']) {
       expect(text).not.toContain(secret);
       expect(await memoOf(true)).toContain(secret);
@@ -71,7 +75,7 @@ describe('write and read', () => {
       if (name === 'xl/worksheets/sheet2.xml') return text.replace(/<sheetData><\/sheetData>|<sheetData\/>/, '<sheetData><row r="1"><c r="A1"><v>5</v></c></row></sheetData>');
       return name === 'xl/workbook.xml' ? text.replace(/(<sheet [^>]*>)(<sheet [^>]*>)(<sheet [^>]*>)/, '$2$1$3').replace('"First"', '"Renamed"') : text;
     });
-    expect(await read(edited)).toEqual([['two', 'Scratch', 9, 'merge1', undefined, '5'], ['one', 'Renamed', 9, 'm-one', undefined, 'First'], ['three', 'Third', 9, 'm-three', true, undefined]]);
+    expect(await read(edited)).toEqual([['two', 'Scratch', 9, 'm-two', undefined, '5'], ['one', 'Renamed', 9, 'm-one', undefined, 'First'], ['three', 'Third', 9, 'm-three', true, undefined]]);
     // LibreOffice gives sheets new numbers, by their order
     const renumbered = await changed(bytes, (name, text) => (name === 'xl/workbook.xml' ? text.replace('<workbookPr', '<fileVersion appName="Calc"/><workbookPr').replace('name="First" sheetId="1"', 'name="First" sheetId="2"').replace('name="Scratch" sheetId="2"', 'name="Scratch" sheetId="1"') : text));
     expect((await read(renumbered)).map(([id, name]) => [id, name])).toEqual([['sheet1', 'First'], ['sheet2', 'Scratch'], ['sheet3', 'Third']]);
@@ -131,7 +135,7 @@ describe('write and read', () => {
     const edited = await changed(bytes, (name, text) => (name === 'xl/worksheets/sheet1.xml' ? text.replace('operator="greaterThan"', 'operator="lessThan"') : text));
     const { workbook } = await readXlsx(edited);
     const [main, other] = workbook.sheets;
-    expect(main.conditionalFormats![0]).toMatchObject({ id: 'cf1', condition: { operator: 'lessThan', value: 120 } });
+    expect(main.conditionalFormats![0]).toMatchObject({ id: 'cf-a', condition: { operator: 'lessThan', value: 120 } });
     // What does not depend on it is still known, and so is the other sheet
     expect(main).toMatchObject({ id: 's-main', rows: 60, cols: 20, tables: [{ id: 't-sales' }] });
     const { charts, pivots, ...rest } = parseWorkbook(richWorkbook()).sheets[1];

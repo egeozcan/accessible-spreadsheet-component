@@ -239,7 +239,7 @@ describe('random workbooks', () => {
   it('are what every program reads and their ids, unless the host wants more', async () => {
     await fc.assert(
       fc.asyncProperty(workbook, async (book) => {
-        const { bytes } = await writeXlsx(book);
+        const { bytes, report } = await writeXlsx(book);
         const { workbook: read } = await readXlsx(bytes);
         const { workbook: plain } = await readXlsx(await withoutMemo(bytes));
         expect(read.calcLocale).toBe(book.calcLocale);
@@ -249,11 +249,11 @@ describe('random workbooks', () => {
           expect([s.tables, s.filter, s.tableFilters]).toEqual([wanted.tables, wanted.filter, wanted.tableFilters]);
           expect(meaning(s)).toEqual(meaning(wanted));
           for (const key of ['charts', 'sparklines', 'conditionalFormats', 'merges', 'validations', 'slicers', 'scenarios'] as const) {
-            // Where something lies goes by the size of the sheet
-            const without = (list: ReadonlyArray<object> = []) => list.map((o) => JSON.stringify({ ...o, id: 0, ...(key === 'slicers' || key === 'charts' ? { anchor: 0 } : {}) }).replace(/"table[-\w]*"/g, '"table"'));
+            // Where something lies goes by the size of the sheet; lists are in the order of the ids
+            const without = (list: ReadonlyArray<object> = []) => list.map((o) => JSON.stringify({ ...o, id: 0, ...(key === 'slicers' || key === 'charts' ? { anchor: 0 } : {}) }).replace(/"table[-\w]*"/g, '"table"')).sort();
             expect(without(s[key])).toEqual(without(plain.sheets[i][key]));
-            // Where all of a list is in the file, it is known which is which
-            if (s[key]?.length === wanted[key]?.length) expect(s[key]?.map((o) => o.id)).toEqual(wanted[key]?.map((o) => o.id));
+            // Where all of a list is in the file, it is known which is which: one rule may be left out and another become two
+            if (s[key]?.length === wanted[key]?.length && !(key === 'validations' && report.some((e) => e.code === key))) expect(s[key]?.map((o) => o.id)).toEqual(wanted[key]?.map((o) => o.id));
           }
           expect(s.comments).toEqual(wanted.comments);
         });

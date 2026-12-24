@@ -8,9 +8,8 @@ import { XlsxError, damaged, tooLarge } from '../errors.js';
 import type { Report, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
 import type { FormatMemo } from '../number-formats.js';
-import { RECALLED, type SheetMemo, hashOf } from '../memo.js';
+import type { SheetMemo } from '../memo.js';
 import { isObjectId } from '../../objects/kind.js';
-import { sheetFilters, storeSheetFilters } from '../../engine/sheet-filters.js';
 import { type ZipLimits, ZipReader } from './zip.js';
 import { type Relation, PackageReader, relationById } from './package.js';
 import { type BookReading, type SheetPart, SheetReading } from './sheet.js';
@@ -18,8 +17,8 @@ import { foldCase } from '../../engine/values.js';
 import { READERS } from './parts.js';
 import { tableName } from './tables.js';
 import { hasDayNumber } from './days.js';
-import { recallComments } from './comments.js';
 import { readMemo, sheetMemo } from './memo.js';
+import { isUnchanged, recall } from './recall.js';
 import { STYLES, StyleReader } from './styles.js';
 import { Palette } from './colors.js';
 import { readStrings } from './strings.js';
@@ -153,20 +152,19 @@ class BookReader {
     book.names = new BookNames(here, book.tableNames, book.goneTables, functions, book.pivotTables, report, pkg.budget);
     await book.names.fill(children(child(root, 'definedNames'), 'definedName'), pace);
 
-    const trusted = new Set<SheetReading>();
+    const unchanged = new Set<SheetReading>();
     for (const [i, sheet] of sheets.entries()) {
       pace.stage(0.2 + (0.7 * i) / sheets.length, 0.2 + (0.7 * (i + 1)) / sheets.length);
       const text = await pkg.text(sheet.path);
       if (text === null) throw damaged(`the sheet "${sheet.name}" is missing`);
       await this._readSheet(text, sheet);
-      if (sheet.memo && sheet.memo.hash === hashOf([text, ...sheet.related])) trusted.add(sheet);
+      if (isUnchanged(sheet, text)) unchanged.add(sheet);
       await leaveRelations(sheet, this._claims.relations);
     }
     for (const sheet of sheets) {
       for (const part of READERS) await part.finish?.(sheet);
       Object.assign(sheet.out, sheet.size());
-      // What only fits the sheet as it was: one that was local and has something on it now is not local any more
-      if (sheet.memo) recall(sheet, sheet.memo, trusted.has(sheet));
+      if (sheet.memo) recall(sheet, sheet.memo, unchanged.has(sheet));
       await pace.progress(1);
     }
 
@@ -177,7 +175,7 @@ class BookReader {
 
     const workbook: Workbook = { format: 'y11n-workbook', version: 1, sheets: sheets.map((s) => s.out) };
     // Names have no ids: which is which is known only while nothing has changed
-    const same = trusted.size === sheets.length && Array.isArray(memo?.names) ? new Map(all.map((s, i) => [s.number, i])) : undefined;
+    const same = unchanged.size === sheets.length && Array.isArray(memo?.names) ? new Map(all.map((s, i) => [s.number, i])) : undefined;
     const homes = same && memo!.names!.map((number) => (number === null ? null : same.get(number)));
     const definedNames = book.names.names(all.map((s) => ids[at.get(s) ?? -1] ?? null), homes);
     if (book.date1904) for (const { name, refersTo } of definedNames) if (hasDayNumber(refersTo)) report.add('date-formulas', undefined, { name });
@@ -306,53 +304,6 @@ class BookReader {
       }
     }
   }
-}
-
-/** What is said of a list that the memo has as it was. */
-const KNOWN_BETTER: Readonly<Record<(typeof RECALLED)[number], readonly XlsxReportCode[]>> = {
-  charts: ['charts', 'chart-details'],
-  sparklines: ['sparklines', 'sparkline-details'],
-  conditionalFormats: ['conditional-formats', 'conditional-details'],
-  merges: ['merges'],
-  validations: ['validations', 'validation-details'],
-  slicers: ['slicers', 'slicer-details'],
-  scenarios: ['scenarios', 'scenario-details'],
-};
-
-/** Objects with the ids they had, when it is all of them. */
-function withIds<T extends { id: string }>(items: readonly T[] | undefined, ids: unknown): T[] | undefined {
-  if (!items || !Array.isArray(ids) || ids.length !== items.length || !ids.every(isObjectId) || new Set(ids).size < ids.length) return undefined;
-  return items.map((item, i) => ({ ...item, id: ids[i] }));
-}
-
-/** What a memo has of a sheet; most of it only when the file still has what was written with it. */
-function recall(sheet: SheetReading, memo: SheetMemo, trusted: boolean): void {
-  const { out } = sheet;
-  // A pivot table is where its formula is
-  const pivots = [...sheet.pivots.values()].filter(({ cell: { row, col } }) => {
-    const key = `${row}:${col}`;
-    return Object.prototype.hasOwnProperty.call(out.cells, key) && /^=(GROUPBY|PIVOTBY)\(/i.test(out.cells[key].rawValue);
-  });
-  if (pivots.length > 0) out.pivots = pivots.map((p) => ({ ...p, name: p.name ?? `PivotTable${++sheet.book.pivots}` }));
-  if (!trusted) return;
-  if (memo.local === true) out.local = true;
-  const lists = out as unknown as Record<string, Array<{ id: string }> | undefined>;
-  for (const key of RECALLED) {
-    const before: unknown = memo.lists?.[key];
-    if (Array.isArray(before)) {
-      lists[key] = before as Array<{ id: string }>;
-      sheet.book.report.forget(sheet.name, KNOWN_BETTER[key]);
-    } else lists[key] = withIds(lists[key], memo.ids?.[key]) ?? lists[key];
-    if (!lists[key]) delete lists[key];
-  }
-  if (Array.isArray(memo.comments)) out.comments = recallComments(out.comments ?? [], memo.comments);
-  if (Array.isArray(memo.hiddenRows)) out.hiddenRows = memo.hiddenRows;
-  if (Array.isArray(memo.unfiltered)) {
-    const known = new Set<unknown>(memo.unfiltered);
-    storeSheetFilters(out, sheetFilters(out).filter((f) => f.columns.length > 0 || !known.has(f.table)));
-  }
-  // Said when the file was written
-  sheet.book.report.forget(sheet.name, ['comment-details', 'protection-options']);
 }
 
 const REPAIRS: Readonly<Record<string, XlsxReportCode>> = {

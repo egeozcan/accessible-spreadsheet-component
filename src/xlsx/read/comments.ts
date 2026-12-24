@@ -4,11 +4,11 @@
  * is left. A note has no time in the file; it gets the time the file was
  * last saved, which it can't be younger than.
  */
-import type { CellCoord, SheetComment } from '../../types.js';
+import { type CellCoord, type SheetComment, coordToRef } from '../../types.js';
 import { COMMENTS, MAX_COMMENT_LENGTH, isCommentTime } from '../../comments/comment.js';
 import { isRecord } from '../../objects/collection.js';
 import { isObjectId } from '../../objects/kind.js';
-import { THREAD_AUTHOR } from '../comments.js';
+import { THREAD_AUTHOR, commentGuid, guidOf } from '../comments.js';
 import type { CommentMemo } from '../memo.js';
 import { COST } from './budget.js';
 import { type BookReading, type SheetPart, type SheetReading, parseCell } from './sheet.js';
@@ -166,7 +166,7 @@ export const COMMENTS_PART: SheetPart = {
         const text = await pkg.text(target);
         if (text !== null) xml.push(text);
       }
-      sheet.related.push(...xml);
+      sheet.relatedText(...xml);
       return xml.map((text) => pkg.parse(text));
     };
     const notes = await read('comments');
@@ -191,22 +191,43 @@ export const COMMENTS_PART: SheetPart = {
   },
 };
 
-/** Comments of a file nobody changed, with what it doesn't say of them; as they are when it doesn't fit. */
-export function recallComments(comments: readonly SheetComment[], memo: readonly CommentMemo[]): SheetComment[] {
-  if (memo.length !== comments.length || !memo.every((m) => isRecord(m) && isObjectId(m.id)) || new Set(memo.map((m) => m.id)).size < memo.length) return [...comments];
-  return comments.map((comment, i) => {
-    const { id, cell, edited, parent, resolved, named } = memo[i];
-    const { parent: _parent, resolved: _resolved, ...rest } = comment;
-    const { name } = comment.author;
-    const done = resolved ?? comment.resolved;
+/**
+ * Comments with what a file doesn't say of them. Which is which is known by
+ * their ids in the file, which Excel keeps.
+ * @param sheet - The id the sheet had when it was written
+ */
+export function recallComments(comments: readonly SheetComment[], memo: readonly CommentMemo[], sheet: string): SheetComment[] {
+  const inFile = new Map(comments.map((c) => [c.id, c]));
+  const known = new Map<string, CommentMemo>();
+  const own = new Set<string>();
+  for (const m of memo) {
+    if (!isRecord(m) || !isObjectId(m.id) || own.has(m.id)) continue;
+    const id = [guidOf(m.id), commentGuid(String(sheet), m.id)].map((guid) => guid?.slice(1, -1) ?? '').find((guid) => inFile.has(guid) && !known.has(guid));
+    if (id === undefined) continue;
+    known.set(id, m);
+    own.add(m.id);
+  }
+  const ids = new Map<string, string>();
+  for (const { id } of comments) {
+    let as = known.get(id)?.id ?? id;
+    while (!known.has(id) && own.has(as)) as += '-1';
+    own.add(as);
+    ids.set(id, as);
+  }
+  return comments.map((comment) => {
+    const { cell, edited, parent, resolved, named } = known.get(comment.id) ?? {};
+    const { parent: root, resolved: closed, author, ...rest } = comment;
+    const at = Array.isArray(cell) && cell[1] === coordToRef(comment.cell) ? parseCell(String(cell[0])) : null;
+    // Several threads at a cell are one in the file. What was answered may be gone
+    const answers = parent === null ? undefined : root === undefined || (parent !== undefined && own.has(parent)) ? parent : ids.get(root);
+    const done = closed ?? (root === undefined ? undefined : inFile.get(root)?.resolved) ?? resolved;
     return {
       ...rest,
-      id,
-      ...(cell ? { cell } : {}),
+      id: ids.get(comment.id)!,
+      author: named === true ? { id: author.name, name: author.name } : author,
+      ...(at ? { cell: at } : {}),
       ...(edited !== undefined ? { edited } : {}),
-      ...(typeof parent === 'string' ? { parent } : {}),
-      ...(done && typeof parent !== 'string' ? { resolved: true as const } : {}),
-      ...(named ? { author: { id: name, name } } : {}),
+      ...(answers !== undefined ? { parent: answers } : done === true ? { resolved: true as const } : {}),
     };
   });
 }

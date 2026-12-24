@@ -4,6 +4,7 @@ import { hasLine } from '../../utils/line-ranges.js';
 import { SLICER } from '../slicers.js';
 import { USUAL_HEIGHT } from '../sizes.js';
 import { GRID_COLUMN, pixelsToEmu, pointsToPixels } from '../units.js';
+import { placeOfCell } from '../memo.js';
 import { attributes, element } from '../xml.js';
 import type { SheetWriting } from './sheet.js';
 import { writeChart } from './charts.js';
@@ -55,6 +56,7 @@ export async function writeDrawings(target: SheetWriting): Promise<void> {
     parts.push(content);
     const id = pkg.relate(path, 'chart', part);
     count++;
+    target.placed('charts', chart.id, placeOfCell(chart.anchor));
     const { row, col, dx, dy, width, height } = chart.anchor;
     frames +=
       `<xdr:oneCellAnchor>${place('from', col, dx, row, dy)}${element('xdr:ext', { cx: pixelsToEmu(width), cy: pixelsToEmu(height) })}` +

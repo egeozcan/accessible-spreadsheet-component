@@ -6,7 +6,7 @@
 import { type CellCoord, type SheetComment, coordToRef } from '../../types.js';
 import { type CommentThread, MAX_COMMENT_LENGTH, commentThreads } from '../../comments/comment.js';
 import type { CommentMemo } from '../memo.js';
-import { THREAD_AUTHOR, guidOf } from '../comments.js';
+import { THREAD_AUTHOR, commentGuid, guidFrom, guidOf } from '../comments.js';
 import { attributes, element } from '../xml.js';
 import { encodeXString, textElement } from './xml.js';
 import { NS } from './package.js';
@@ -16,20 +16,6 @@ const THREADS = 'http://schemas.microsoft.com/office/spreadsheetml/2018/threaded
 const RELATIONS = 'http://schemas.microsoft.com/office/2017/10/relationships';
 const EXPLANATION =
   '[Threaded comment]\n\nYour version of Excel allows you to read this threaded comment; however, any edits to it will get removed if the file is opened in a newer version of Excel. Learn more: https://go.microsoft.com/fwlink/?linkid=870924\n\n';
-
-/** A GUID made from texts, the same each time. */
-function guidFrom(...texts: string[]): string {
-  const words = [0x9e3779b9, 0x243f6a88, 0xb7e15162, 0xdeadbeef];
-  for (const text of texts) {
-    for (let i = 0; i <= text.length; i++) {
-      // Between texts, what no text has
-      const c = i < text.length ? text.charCodeAt(i) : 0x10000;
-      for (let w = 0; w < 4; w++) words[w] = Math.imul(words[w] ^ (c + w), 0x01000193 + 2 * w) ^ (words[(w + 1) % 4] >>> 15);
-    }
-  }
-  const hex = words.map((w) => (w >>> 0).toString(16).toUpperCase().padStart(8, '0')).join('');
-  return `{${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20)}}`;
-}
 
 interface BookComments {
   person(author: SheetComment['author']): string;
@@ -110,7 +96,7 @@ export async function writeComments(target: SheetWriting): Promise<void> {
     let text = EXPLANATION;
     for (const comment of comments) {
       const own = guidOf(comment.id);
-      const id = own && !people.ids.has(own) ? own : guidFrom('comment', sheet.id, comment.id);
+      const id = own && !people.ids.has(own) ? own : commentGuid(sheet.id, comment.id);
       people.ids.add(id);
       if (comment.edited) target.add('comment-details', cell);
       threads += element(
@@ -120,7 +106,8 @@ export async function writeComments(target: SheetWriting): Promise<void> {
       );
       text += `${root ? 'Reply' : 'Comment'}:\n    ${comment.text}\n`;
       root ||= id;
-      target.comments.push(memoOf(comment, { cell, first: comment === comments[0], resolved }));
+      const memo = memoOf(comment, { cell, first: comment === comments[0], resolved });
+      if (id !== own || Object.keys(memo).length > 1) target.comments.push(memo);
     }
     authors += `<author>${THREAD_AUTHOR}${root}</author>`;
     notes += element('comment', { ref, authorId: cells.length, shapeId: 0, 'xr:uid': root }, `<text>${textElement('t', encodeXString(text.trimEnd().slice(0, MAX_COMMENT_LENGTH)))}</text>`);
@@ -150,11 +137,11 @@ export async function writeComments(target: SheetWriting): Promise<void> {
 function memoOf(comment: SheetComment, written: { cell: CellCoord; first: boolean; resolved: boolean }): CommentMemo {
   const { id, cell, edited, parent, resolved, author } = comment;
   const out: CommentMemo = { id };
-  if (cell.row !== written.cell.row || cell.col !== written.cell.col) out.cell = cell;
+  if (cell.row !== written.cell.row || cell.col !== written.cell.col) out.cell = [coordToRef(cell), coordToRef(written.cell)];
   if (edited !== undefined) out.edited = edited;
   // The parent has another id in the file, and is always the first comment of the cell
   if (!written.first || parent !== undefined) out.parent = parent ?? null;
-  if ((resolved ?? false) !== (written.first && written.resolved)) out.resolved = resolved ?? false;
+  if (resolved && !written.resolved) out.resolved = true;
   if (author.id === author.name) out.named = true;
   return out;
 }

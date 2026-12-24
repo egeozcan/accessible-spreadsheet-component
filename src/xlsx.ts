@@ -71,9 +71,11 @@ export interface WriteXlsxOptions extends XlsxOptions, Pick<HeadlessLoadOptions,
    * labels of rules, names of pivot tables, charts and rules that go by a
    * table, and all objects exactly as they were. Default: `false`, and the
    * report says what is lost. A sheet gets them back only if it is as it was
-   * written: once another program has changed it, what the file itself says
-   * counts. Has no effect when a name or table had to be renamed for Excel
-   * (`renamed` in the report).
+   * written, which a hash of its parts tells: once another program has
+   * changed it, what the file itself says counts, with the ids of what is
+   * still in its place. Has no effect when a name or table had to be renamed for Excel
+   * (`renamed` in the report). Without it the file has only ids, places and
+   * sizes in a part of its own: nothing a person wrote, nor a hash of it.
    *
    * This stores texts of the workbook a second time, in a part of the file
    * Excel doesn't show or change: names, lists of allowed values, rules,

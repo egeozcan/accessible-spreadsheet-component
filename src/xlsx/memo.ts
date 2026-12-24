@@ -3,13 +3,15 @@
  * of its own (`customXml`), as Office programs keep what others add. Excel
  * carries that part along without looking into it, so it has nothing in it
  * that a person wrote: what is deleted in Excel would still be in the file.
- * Ids, sizes, kinds of things and a hash of each whole sheet are all there
- * is, unless the host asks for more (`keepDetails`). What belongs to the
- * things on a sheet is used only while the file's own parts are byte for
- * byte what was written with it. The part is as untrusted as the rest: what
- * comes from it goes through `parseWorkbook()` too.
+ * Ids, places, sizes and kinds of things are all there is, unless the host
+ * asks for more (`keepDetails`): not even a hash, by which someone could try
+ * out what a deleted value was. So nothing tells whether a sheet is still
+ * what was written, and each thing is looked for by what the file says of
+ * it (`read/recall.ts`). The part is as untrusted as the rest: what comes
+ * from it goes through `parseWorkbook()` too.
  */
-import type { CellCoord, NumberFormatOptions, SheetPivot } from '../types.js';
+import { type CellCoord, type NumberFormatOptions, type SelectionRange, type SheetPivot, coordToRef } from '../types.js';
+import { rangeToA1 } from '../utils/conditional-format.js';
 import type { WorkbookSheet } from '../engine/workbook.js';
 import type { LineRange } from '../utils/line-ranges.js';
 import type { FormatMemo } from './number-formats.js';
@@ -17,13 +19,17 @@ import { XML_HEADER } from './xml.js';
 
 export const NAMESPACE = 'urn:y11n-spreadsheet:workbook';
 
-/** What a file doesn't say of a comment, or says otherwise. */
+/** What a file doesn't say of a comment, or says otherwise; there is none for one whose id is a GUID and that is what the file says. */
 export interface CommentMemo {
+  /** Its id in the file is this, or made from it (`commentGuid`) */
   id: string;
-  cell?: CellCoord;
+  /** The cell it has here, and the one it was written at */
+  cell?: [here: string, inFile: string];
   edited?: string;
+  /** Null begins a thread of its own at a cell with another one */
   parent?: string | null;
-  resolved?: boolean;
+  /** Of a thread at a cell with others that are open */
+  resolved?: true;
   /** Its author's id is the author's name */
   named?: true;
 }
@@ -40,23 +46,27 @@ export interface SheetMemo {
   rows: number;
   cols: number;
   local?: true;
-  /** Of the text of the sheet's parts */
-  hash: string;
+  /** With `keepDetails`: of the text of the sheet's parts, whose texts `lists` has anyway */
+  hash?: string;
   pivots?: PivotMemo[];
   comments?: CommentMemo[];
   /** Rows hidden by hand, on a sheet with filters: the file has them together with those of the filters */
   hiddenRows?: LineRange[];
+  /** With `hiddenRows`: the ranges of the filters */
+  filters?: string[];
+  /** That charts and slicers can be changed where comments can has been said */
+  allowComments?: true;
   /** Ids of the tables that have a filter in the file but not here */
   unfiltered?: string[];
-  /** The ids of what is in each list, in its order */
-  ids?: Partial<Record<RecalledList, string[]>>;
+  /** The ids of what is in each list and where the file has it, in its order */
+  ids?: Partial<Record<RecalledList, Array<[id: string, place: string]>>>;
   /** With `keepDetails`: the lists as they were */
   lists?: Pick<WorkbookSheet, RecalledList>;
 }
 
 export interface Memo {
   calcLocale?: string;
-  /** The number of the sheet each defined name is relative to, in the order of the file */
+  /** With `keepDetails`: the number of the sheet each defined name is relative to, in the order of the file */
   names?: Array<number | null>;
   formats?: FormatMemo;
   /** Ids by the number tables have in the file, from 1 */
@@ -64,6 +74,12 @@ export interface Memo {
   /** By the number (`sheetId`) sheets have in the file, from 1 */
   sheets: SheetMemo[];
 }
+
+/** Where something is, for `SheetMemo.ids`. */
+export const placeOfCell = (cell: CellCoord): string => coordToRef(cell);
+/** The first of its ranges, in whatever order a file has them */
+export const placeOfRanges = (ranges: readonly SelectionRange[]): string =>
+  rangeToA1(ranges.reduce((a, b) => (b.start.row < a.start.row || (b.start.row === a.start.row && b.start.col < a.start.col) ? b : a)));
 
 /** A number format without what a person may have written: symbols and codes. Null when it needs them. */
 export function plainFormat(options: NumberFormatOptions | null): NumberFormatOptions | null {

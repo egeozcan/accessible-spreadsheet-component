@@ -2,7 +2,8 @@
 import type { HeadlessWorkbook } from '../../engine/headless.js';
 import type { Workbook, WorkbookSheet } from '../../engine/workbook.js';
 import type { ChartAnchor, SheetTable } from '../../types.js';
-import type { CommentMemo } from '../memo.js';
+import { isObjectId } from '../../objects/kind.js';
+import type { CommentMemo, RecalledList, SheetMemo } from '../memo.js';
 import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
 import { type AttributeValues, element } from '../xml.js';
@@ -57,6 +58,8 @@ export class SheetWriting {
   readonly rows = new Map<number, AttributeValues>();
   /** Names the sheet's parts need for themselves */
   readonly ownNames: Array<{ name: string; text: string; /** Of the workbook, not of the sheet */ global?: true }> = [];
+  /** Ids of what was written and where it is in the file */
+  readonly ids: NonNullable<SheetMemo['ids']> = {};
   /** The text of the parts related to this one, in the order they are read, for `SheetMemo.hash` */
   readonly related: string[] = [];
   /** What the file doesn't say of each comment, in the order they are written */
@@ -76,6 +79,12 @@ export class SheetWriting {
 
   add(code: XlsxReportCode, place?: ReportPlace): void {
     this.book.report.add(code, this.sheet.name, place);
+  }
+
+  /** Say that something was written, in the order of the file. `place` as `PLACES` of `../read/recall.ts` finds it. */
+  placed(list: RecalledList, id: string, place: string): void {
+    // Some ids may be any text
+    (this.ids[list] ??= []).push([isObjectId(id) ? id : '', place]);
   }
 
   addIssues(issues: readonly Issue[], instead?: XlsxReportCode): void {

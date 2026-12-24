@@ -1173,7 +1173,7 @@ const file = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedoc
 
 - images, shapes, text boxes, form controls, macros, data connections and the data model; print setup, headers and footers; zoom and other view options; the title and other properties of the document
 - links (their text stays), text with parts in different formats (it becomes plain), superscript, rotated and justified text, shrinking to fit, diagonal borders, gradients
-- formulas that read other files, which become their last values, and array formulas over a fixed range, which spill
+- formulas that read other files or ask other programs (`CUBEVALUE`, `RTD`, `WEBSERVICE`), and `GETPIVOTDATA` on a pivot table of the file, which become their last values, and array formulas over a fixed range, which spill
 - pivot tables, which become their values, with their slicers; timelines; the grouping of rows and columns; sheets without cells, such as chart sheets
 - passwords of protected sheets (what they protect is protected without one), and what the protection allows other than filtering and comments
 - names that belong to one sheet, which belong to the workbook, and hidden sheets, which are shown (`hiddenSheets: 'skip'` leaves them out)
@@ -1188,14 +1188,14 @@ In the other direction:
 
 Not reported: what a chart leaves to `'auto'` comes back as the choice that was made for it, and the author in a file's properties is not read.
 
-**Dates and widths.** Files that count days from 1904 are converted, but only numbers whose format shows a day are known to be dates. A number in a formula that may be one is left as it is and reported (`date-formulas`). Dates before 1 March 1900 show one day earlier than in Excel (`dates-1900`), which counts a 29 February 1900. In a file that gives no default column width, columns are 64 px wide, as in Excel.
+**Dates and widths.** Files that count days from 1904 are converted, but only numbers whose format shows a day are known to be dates. A number in a formula, or in a criterion such as `">43831"`, that may be one is left as it is and reported (`date-formulas`). Dates before 1 March 1900 show one day earlier than in Excel (`dates-1900`), which counts a 29 February 1900. In a file that gives no default column width, columns are 64 px wide, as in Excel.
 
-**What the file keeps for `readXlsx()`.** A file written here has a part of its own that Excel doesn't show, with what the format has no place for: ids, sheet sizes, kinds of things such as a pivot table's style, hidden rows, how comments are threaded and when they were edited, `calcLocale`, and one hash for each sheet. Nothing a person wrote is in it. Ids of objects are used only for a sheet nobody has changed since, which the hash tells.
+**What the file keeps for `readXlsx()`.** A file written here has a part of its own that Excel doesn't show, with what the format has no place for: ids, sheet sizes, kinds of things such as a pivot table's style, hidden rows, how comments are threaded and when they were edited, and `calcLocale`. Nothing a person wrote is in it, nor anything made from it such as a hash, which could give a deleted value away. Reading finds each thing again by what the file says of it: comments by their ids there, the others by where they are (their cells) and in which order. What is not found, because a row was inserted above it in Excel, for example, gets a new id. A sheet is `local` again only while it has no cells.
 
 `keepDetails: true` also stores the objects of each sheet as they were (charts, sparklines, conditional formats, merged cells, validation rules, slicers, scenarios) and the names and formats of pivot tables, so that `readXlsx()` gives them back exactly. The report still says what Excel won't have. Two things to know before you use it:
 
 - **The texts in it stay in the file after someone deletes them in Excel**: titles, lists of allowed values, labels, scenarios. Anyone who looks inside the file can read them. Don't set it for files you pass on.
-- The objects come back only on a sheet whose parts are still byte for byte as they were written. A program that saves the file writes them anew, so this is for storing and moving files, not for a round trip through Excel. It has no effect when a name had to be changed (`renamed`).
+- The objects come back only on a sheet whose parts are still byte for byte as they were written, which a hash of them tells; it is only there with this option. A program that saves the file writes them anew, so this is for storing and moving files, not for a round trip through Excel. It has no effect when a name had to be changed (`renamed`).
 
 <details>
 <summary>All report codes</summary>
@@ -1205,7 +1205,7 @@ Not reported: what a chart leaves to `'auto'` comes back as the choice that was 
 | Severity | Codes |
 |----------|-------|
 | `lost` | `font-effects`, `hyperlinks`, `comments`, `validations` RW, `blank-cells`, `sheets-skipped`, `other-sheets`, `sheet-passwords`, `local-sheets` W, `names` RW, `tables`, `filters` RW, `conditional-formats` RW, `charts` RW, `sparklines` RW, `slicers` RW, `scenarios` RW, `images`, `shapes`, `controls`, `macros`, `queries`, `custom-data`, `unknown` |
-| `changed` | `number-formats` RW, `borders`, `font-family` RW, `font-size`, `fills`, `colors` RW, `alignment`, `rich-text`, `long-text` RW, `comment-details` RW, `merges` RW, `validation-details` RW, `hidden-formulas`, `rich-values`, `error-values` RW, `cell-lists` W, `read-only-cells` W, `unknown-functions`, `own-functions` W, `unsupported-formulas` RW, `external-links`, `data-tables` RW, `iteration`, `date-formulas`, `dates-1900` RW, `row-heights` RW, `hidden-rows`, `hidden-columns`, `column-styles`, `column-widths` RW, `outline`, `hidden-sheets`, `sheet-names`, `protection-options`, `name-scopes`, `renamed` W, `table-headers` RW, `filter-criteria`, `conditional-details` RW, `chart-details` RW, `sparkline-details`, `pivot-tables`, `pivot-details` W, `fixed-sources` W, `slicer-details` RW |
+| `changed` | `number-formats` RW, `borders`, `font-family` RW, `font-size`, `fills`, `colors` RW, `alignment`, `rich-text`, `long-text` RW, `comment-details` RW, `merges` RW, `validation-details` RW, `hidden-formulas`, `rich-values`, `error-values` RW, `cell-lists` W, `read-only-cells` W, `unknown-functions`, `own-functions` W, `unsupported-formulas` RW, `external-links`, `pivot-formulas`, `range-values`, `data-tables` RW, `iteration`, `date-formulas`, `dates-1900` RW, `row-heights` RW, `hidden-rows`, `hidden-columns`, `column-styles`, `column-widths` RW, `outline`, `hidden-sheets`, `sheet-names`, `protection-options`, `name-scopes`, `renamed` W, `table-headers` RW, `filter-criteria`, `conditional-details` RW, `chart-details` RW, `sparkline-details`, `pivot-tables`, `pivot-details` W, `fixed-sources` W, `slicer-details` RW |
 | `info` | `notes`, `array-formulas`, `dates-1904`, `view-options`, `print-setup`, `protection-comments` W, `host-data` W, `table-styles`, `sort-state`, `scenario-details` RW, `properties` |
 </details>
 
@@ -1215,13 +1215,13 @@ Not reported: what a chart leaves to `'auto'` comes back as the choice that was 
 | `signal`, `onProgress` | both | An `AbortSignal` to stop it, and a function that gets how much is done, 0 to 1 |
 | `limits` | both | Bounds, as for `parseWorkbook()`; reading adds `entries` (10,000 files in the archive), `unpackedBytes` (256 MB) and `ratio` (500) |
 | `functions` | both | Reading: the names of functions you register, which are not reported as unknown then. Writing: the functions, to compute their values |
-| `unknownFunctions` | reading | `keep` (default) keeps formulas with functions this engine doesn't have, showing `#NAME?`; `values` takes the file's values for them |
+| `unknownFunctions` | reading | `keep` (default) keeps formulas with functions this engine doesn't have, their own or those of a name they use, showing `#NAME?`; `values` takes the file's values for them |
 | `hiddenSheets` | reading | `include` (default) or `skip` |
 | `activeSheet` | writing | The sheet shown when the file is opened |
 | `keepDetails` | writing | `true` stores objects a second time, for reading the file back (see above). Default: `false` |
 | `sheetCells`, `now`, `deadline` | writing | As for `HeadlessWorkbook.load()`: the workbook is computed first, so that programs that don't calculate show its values |
 
-An `XlsxError` has a `code`: `not-a-zip`, `not-xlsx`, `xls`, `xlsb`, `encrypted`, `damaged`, `too-large` or `invalid-workbook`. The converter works in slices of 20 ms so that a page stays usable; unpacking one part of the file, checking the workbook and computing it are each one step. It needs no DOM: for files of many thousand cells use a worker, and on a server a worker with a timeout.
+An `XlsxError` has a `code`: `not-a-zip`, `not-xlsx`, `xls`, `xlsb`, `encrypted`, `damaged`, `too-large` or `invalid-workbook`. With `too-large`, `limit` says which of the `limits` it is and how large (`{ name: 'cells', most: 1000000 }`), when it is one of them, and so does the message. A file may also have more in it than can be held in memory, about 400 MB once taken apart. The converter works in slices of 20 ms so that a page stays usable; unpacking one part of the file, checking the workbook and computing it are each one step. It needs no DOM: for files of many thousand cells use a worker, and on a server a worker with a timeout.
 
 Files were checked with openpyxl and LibreOffice, not with Excel itself (see [Known limits](#known-limits)).
 

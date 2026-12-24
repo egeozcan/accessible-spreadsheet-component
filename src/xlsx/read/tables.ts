@@ -120,7 +120,7 @@ export const TABLES_PART: SheetPart = {
       const xml = await pkg.text(relation.target);
       if (xml === null) continue;
       if (pace.due) await pace.pause();
-      sheet.related.push(xml);
+      sheet.relatedText(xml);
       const { node, filtered } = parseTable(pkg.parse(xml, ['autoFilter', 'tableColumns']));
       if (node) readTable(node, sheet);
       sheet.keepsValues ||= filtered;

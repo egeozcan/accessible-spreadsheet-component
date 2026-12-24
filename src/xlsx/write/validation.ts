@@ -11,6 +11,7 @@ import { RangeIndex } from '../../objects/range-index.js';
 import { rangeToA1 } from '../../utils/conditional-format.js';
 import { quoteDelimitedField } from '../../utils/delimited.js';
 import { shiftFormulaReferences } from '../../utils/references.js';
+import { placeOfRanges } from '../memo.js';
 import { type AttributeValues, element } from '../xml.js';
 import { LISTS, MAX_FORMULA, MAX_TEXT, MAX_TITLE } from '../validation.js';
 import type { SheetWriting } from './sheet.js';
@@ -68,7 +69,8 @@ export function writeValidations(target: SheetWriting): void {
   const lists = ownRanges(rules);
   let xml = '';
   let count = 0;
-  const put = (attrs: AttributeValues, ranges: readonly SelectionRange[], content: string) => {
+  const put = (id: string, attrs: AttributeValues, ranges: readonly SelectionRange[], content: string) => {
+    target.placed('validations', id, placeOfRanges(ranges));
     xml += element('dataValidation', { ...attrs, sqref: ranges.map(rangeToA1).join(' ') }, content);
     count++;
   };
@@ -104,7 +106,7 @@ export function writeValidations(target: SheetWriting): void {
       const list = listXml(values);
       if (!list) return target.add('validations', first);
       if (list.changed) simplified = true;
-      put(attrs, ranges, list.xml);
+      put(rule.id, attrs, ranges, list.xml);
     } else {
       if (type === 'list' && !givesCells(formulas[0])) return target.add('validations', first);
       /** The formulas written for another cell; null when the file can't have them */
@@ -120,10 +122,13 @@ export function writeValidations(target: SheetWriting): void {
       // Files write formulas for the first cell of all ranges together. Where that is too far up or left for them, each range is a rule
       const top = firstCell(ranges);
       const has = (cell: CellCoord) => formulas.every((f) => f.includes('#REF!') || !shiftFormulaReferences(f, cell.row - first.row, cell.col - first.col).includes('#REF!'));
+      let { id } = rule;
       for (const [cell, part] of has(top) ? ([[top, ranges]] as const) : ranges.flatMap((r) => workable(r, has)).map((r) => [r.start, [r]] as const)) {
         const content = at(cell);
         if (content === null) return target.add('validations', first);
-        put(attrs, part, content);
+        // Of a rule that became several, the first is it
+        put(id, attrs, part, content);
+        id = '';
       }
     }
     if (simplified) target.add('validation-details', first);

@@ -234,6 +234,11 @@ export class SheetReading {
     return read.formula;
   }
 
+  /** Keep the text of a related part, where there is a hash to compare it with. */
+  relatedText(...xml: string[]): void {
+    if (this.memo?.hash !== undefined) this.related.push(...xml);
+  }
+
   /** Count a formula made from one of another cell. */
   spend(formula: string): string {
     this.book.made += formula.length;

@@ -3,6 +3,7 @@ import { shiftFormulaReferences } from '../../utils/references.js';
 import { coordToRef } from '../../types.js';
 import { element } from '../xml.js';
 import { referenceText } from '../references.js';
+import { placeOfRanges } from '../memo.js';
 import { DEFAULT_COLOR, EXTENSION, TYPES } from '../sparklines.js';
 import type { SheetWriting } from './sheet.js';
 import { encodeXString, textElement } from './xml.js';
@@ -14,7 +15,7 @@ export async function writeSparklines(target: SheetWriting): Promise<void> {
   const { sheet, book } = target;
   const cells = book.computed.chartCells(sheet.id);
   let xml = '';
-  for (const { range, source, type, markers, color, axis } of sheet.sparklines ?? []) {
+  for (const { id, range, source, type, markers, color, axis } of sheet.sparklines ?? []) {
     const { start, end } = range;
     let singles = '';
     let lost = 0;
@@ -28,6 +29,7 @@ export async function writeSparklines(target: SheetWriting): Promise<void> {
     }
     if (lost > 0) target.add('sparklines', { ...start, count: lost });
     if (singles === '') continue;
+    target.placed('sparklines', id, placeOfRanges([range]));
     if (namesSource(source)) target.add('fixed-sources', start);
     const read = color === undefined ? null : cssToHex(color);
     if (color !== undefined && !read?.solid) target.add('colors');

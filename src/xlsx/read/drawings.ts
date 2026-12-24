@@ -1,6 +1,6 @@
 /** Reads what lies over the cells of a sheet, `xl/drawings/drawing1.xml`: charts, and where slicers are; pictures and shapes are reported. */
 import { CHARTS, DEFAULT_CHART_SIZE, MAX_CHART_SIZE, MIN_CHART_SIZE } from '../../charts/chart.js';
-import type { ChartAnchor, SheetChart } from '../../types.js';
+import type { CellCoord, ChartAnchor, SheetChart } from '../../types.js';
 import { emuToPixels } from '../units.js';
 import { type ChartContent, readChart } from './charts.js';
 import { relationById } from './package.js';
@@ -87,7 +87,7 @@ async function readFrame(frame: XmlNode, anchor: XmlNode | null, relations: Awai
   if (!known.has(target)) {
     const xml = await pkg.text(target);
     for (const related of await pkg.relations(target)) if (!related.external) pkg.mark(related.target);
-    if (xml !== null) sheet.related.push(xml);
+    if (xml !== null) sheet.relatedText(xml);
     // Charts bring copies of all their numbers along: nothing of that is kept
     known.set(target, xml === null ? null : pkg.budget.lend(() => readChart(pkg.parse(xml, ['chart']), sheet)));
   }
@@ -125,6 +125,10 @@ function between(from: number, dx: number, to: number, dto: number, sizeOf: (i: 
   return size;
 }
 
+const inFile = new WeakMap<ChartAnchor, CellCoord>();
+/** The cell the file has something at: it is at another one here when that one is too small. */
+export const cellInFile = (anchor: ChartAnchor): CellCoord => inFile.get(anchor) ?? anchor;
+
 interface Size {
   width: number;
   height: number;
@@ -140,8 +144,13 @@ function settle(sheet: SheetReading, { from, to, size }: Box, min: Size, usual: 
   const high = to ? between(from.row, from.dy, Math.max(from.row, to.row), to.dy, height) : (size?.height ?? 0);
   const [col, dx] = walk(Math.min(from.col, cols - 1), from.dx, width, cols);
   const [row, dy] = walk(Math.min(from.row, rows - 1), from.dy, height, rows);
+  const anchor = (size: Size): ChartAnchor => {
+    const out = { row, col, dx, dy, ...size };
+    inFile.set(out, { row: from.row, col: from.col });
+    return out;
+  };
   const clamp = (px: number, least: number, other: number) => Math.min(MAX_CHART_SIZE, Math.max(least, Math.round(px) || other));
-  return { row, col, dx, dy, width: clamp(wide, min.width, usual.width), height: clamp(high, min.height, usual.height) };
+  return anchor({ width: clamp(wide, min.width, usual.width), height: clamp(high, min.height, usual.height) });
 }
 
 /** Where a slicer is, or null when the drawing doesn't have it. */
@@ -159,7 +168,7 @@ export const DRAWINGS: SheetPart = {
     const { pkg } = sheet.book;
     const xml = target === undefined ? null : await pkg.text(target);
     if (target === undefined || xml === null) return;
-    sheet.related.push(xml);
+    sheet.relatedText(xml);
     const relations = await pkg.relations(target);
     // Pictures are reported once for each place they are shown in
     for (const r of relations) if (!r.external && r.type !== 'chart') pkg.mark(r.target);

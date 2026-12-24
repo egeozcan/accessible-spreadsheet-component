@@ -51,7 +51,7 @@ export const SLICERS_PART: SheetPart = {
       if (!known) ofBook.set(book, (known = readCaches(book)));
       const caches = await known;
       const slicers = children(book.pkg.parse(xml, []), 'slicer').map(({ attrs }): Found => ({ attrs, cache: caches.get(decodeXString(attrs.cache ?? '')) }));
-      sheet.related.push(xml, ...new Set(slicers.flatMap((s) => s.cache?.xml ?? [])));
+      sheet.relatedText(xml, ...new Set(slicers.flatMap((s) => s.cache?.xml ?? [])));
       collect(found, sheet, slicers);
     }
   },
