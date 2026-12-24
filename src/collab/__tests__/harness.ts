@@ -9,7 +9,7 @@ import { type Workbook, requiredVersion } from '../../engine/workbook.js';
 import { applyOperations } from '../apply.js';
 import type { Transaction } from '../operations.js';
 import { CollabSession } from '../session.js';
-import { type MemoryConnection, type MemorySequencer, createMemorySequencer } from '../memory-sequencer.js';
+import { type MemoryConnection, type MemorySequencer, type MemorySequencerOptions, createMemorySequencer } from '../memory-sequencer.js';
 
 export interface Client {
   name: string;
@@ -31,10 +31,10 @@ export interface World {
 export async function world(
   initial: Workbook,
   names: string[],
-  options: { manual?: boolean; collaborative?: boolean; maxRetries?: number; lateSnapshots?: boolean; onError?: (error: Error) => void } = {}
+  options: { manual?: boolean; collaborative?: boolean; maxRetries?: number; lateSnapshots?: boolean; authorize?: MemorySequencerOptions['authorize']; onError?: (error: Error) => void } = {}
 ): Promise<World> {
   const manual = options.manual ?? true;
-  const sequencer = createMemorySequencer(initial, { manual });
+  const sequencer = createMemorySequencer(initial, { manual, authorize: options.authorize });
   const clients: Client[] = [];
   for (const name of names) {
     const grid = document.createElement('y11n-spreadsheet') as Y11nSpreadsheet;

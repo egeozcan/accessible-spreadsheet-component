@@ -337,6 +337,24 @@ describe('what is done while a row or column change waits', () => {
     converged(w, INITIAL);
   });
 
+  it('can be redone at once while the redo of that change waits', async () => {
+    const { w, g } = await start();
+    await select(g, 5, 0);
+    g.insertRowsAtSelection('above');
+    await w.settle();
+    g.undo();
+    await w.settle();
+    g.redo();
+    write(g, 8, 3, 'below');
+    g.undo();
+    expect([g.canUndo, g.canRedo]).toEqual([true, true]);
+    g.redo();
+    expect([raw(w, 0, '8:3'), g.canRedo]).toEqual(['below', false]);
+    await w.settle();
+    expect(both(w, '9:3')).toEqual(['below', 'below']);
+    converged(w, INITIAL);
+  });
+
   it('is undone first when the rows are sorted', async () => {
     const { w, g } = await start();
     await select(g, 1, 0);

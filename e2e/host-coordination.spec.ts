@@ -172,3 +172,62 @@ test.describe('bounded work for a stored workbook', () => {
     expect(cells).toBeLessThan(2000);
   });
 });
+
+test.describe('A click on the page while something of the grid is open', () => {
+  const open: Record<string, (page: Page) => Promise<unknown>> = {
+    'the Insert menu': (page) => page.keyboard.press('Alt+Shift+KeyN'),
+    'the cell menu': (page) => page.locator('[data-row="2"][data-col="1"]').click({ button: 'right' }),
+    'the Format cells dialog': (page) => page.keyboard.press('Control+1'),
+    'the filter menu': async (page) => {
+      await sheet(page, (el) => el.setFilter({ start: { row: 2, col: 0 }, end: { row: 5, col: 1 } }));
+      await page.keyboard.press('Alt+ArrowDown');
+    },
+    'the name manager': (page) => page.keyboard.press('Control+F3'),
+  };
+  for (const [name, show] of Object.entries(open)) {
+    test(`is a click where the page is scrolled to, with ${name}`, async ({ spreadsheet, page }) => {
+      await sheet(page, () => {
+        document.body.insertAdjacentHTML('beforeend', '<div style="height: 500px"></div><button id="save" onclick="this.textContent += \'d\'">Save</button><div style="height: 900px"></div>');
+      });
+      await spreadsheet.clickCell(2, 1);
+      await expect(spreadsheet.cell(2, 1)).toBeFocused();
+      await show(page);
+      await expect.poll(() => sheet(page, (el) => el.shadowRoot.activeElement?.matches('.ls-cell') === false)).toBe(true);
+      await page.evaluate(() => {
+        scrollTo(0, 700);
+        (window as any).focused = [];
+        document.addEventListener('focusin', (e) => (window as any).focused.push((e.target as HTMLElement).id));
+      });
+      const box = (await page.locator('#save').boundingBox())!;
+      const top = await page.evaluate(() => scrollY);
+      await page.mouse.move(box.x + 5, box.y + 5);
+      await page.mouse.down();
+      await page.waitForTimeout(60);
+      await page.mouse.up();
+      await expect(page.locator('#save')).toHaveText('Saved');
+      expect(await page.evaluate(() => [scrollY, (window as any).focused])).toEqual([top, ['save']]);
+    });
+  }
+
+  test('a dialog that closes gives the focus to what opened it, and to nothing else', async ({ spreadsheet, page }) => {
+    await sheet(page, (el) => {
+      el.rows = 200;
+      document.body.insertAdjacentHTML('afterbegin', '<button id="open">Format</button>');
+      document.querySelector<HTMLElement>('#open')!.onclick = () => void el.openFormatDialog();
+    });
+    await spreadsheet.clickCell(2, 1);
+    await spreadsheet.grid.evaluate((grid) => (grid.scrollTop = 28 * 100));
+    await page.locator('#open').click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect.poll(() => sheet(page, (el) => el.shadowRoot.activeElement?.localName)).toBe('y11n-format-dialog');
+    await page.evaluate(() => {
+      (window as any).focused = [];
+      document.addEventListener('focusin', (e) => (window as any).focused.push((e.target as HTMLElement).id));
+    });
+    const top = await spreadsheet.grid.evaluate((grid) => grid.scrollTop);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#open')).toBeFocused();
+    expect(await page.evaluate(() => (window as any).focused)).toEqual(['open']);
+    expect(await spreadsheet.grid.evaluate((grid) => grid.scrollTop)).toBe(top);
+  });
+});

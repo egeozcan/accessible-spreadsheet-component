@@ -98,3 +98,43 @@ test('switching directly between dropdowns discards the previous uncommitted cho
   await expect(first.locator('.cell-text')).toHaveText('');
   await expect(other.locator('.cell-text')).toHaveText('Open');
 });
+
+test('the list of a stored rule is chosen from with keys, undone and redone', async ({ spreadsheet, page }) => {
+  await spreadsheet.host.evaluate((host) => {
+    const grid = host as Y11nSpreadsheet;
+    grid.validationRules = [];
+    grid.addValidation({ ranges: [{ start: { row: 0, col: 2 }, end: { row: 30, col: 2 } }], type: 'list', values: ['Open', 'In progress', 'Done', 'Dropped'] } as never);
+  });
+  await spreadsheet.clickCell(2, 2);
+  const cell = spreadsheet.cell(3, 2);
+  await page.keyboard.press('ArrowDown');
+  await expect(cell).toBeFocused();
+  const top = await spreadsheet.grid.evaluate((grid) => grid.scrollTop);
+  await page.keyboard.press('Alt+ArrowDown');
+  const list = page.getByRole('listbox', { name: /C4/ });
+  await expect(list).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(list.getByRole('option', { selected: true })).toHaveText('Dropped');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(cell).toBeFocused();
+  await expect(cell.locator('.cell-text')).toHaveText('Done');
+  await page.keyboard.press('Control+z');
+  await expect(cell.locator('.cell-text')).toHaveText('');
+  await expect(cell).toBeFocused();
+  await page.keyboard.press('Control+y');
+  await expect(cell.locator('.cell-text')).toHaveText('Done');
+  await expect(cell).toBeFocused();
+  // By its buttons, and again without a change
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect(list.getByRole('option', { selected: true })).toHaveText('Done');
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Space');
+  await expect(cell.locator('.cell-text')).toHaveText('Open');
+  await expect(cell).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(spreadsheet.cell(4, 2)).toBeFocused();
+  expect(await spreadsheet.grid.evaluate((grid) => grid.scrollTop)).toBe(top);
+});

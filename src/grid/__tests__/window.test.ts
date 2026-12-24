@@ -92,6 +92,18 @@ describe('grid window', () => {
     );
   });
 
+  it('stops where a row starts when rows snap, with the line in view', () => {
+    // 262 px to scroll in, which is not a number of rows
+    const show = (line: number, scroll = 0, rest: Partial<Pane> = {}) => scrollToShow(pane({}, { scroll, view: 290, ...rest }), line, line, true);
+    expect(show(50)).toBe(42 * 28);
+    expect(scrollToShow(pane({}, { view: 290 }), 50)).toBe(51 * 28 - 262);
+    expect(show(50, 45 * 28)).toBe(45 * 28);
+    expect(show(20, 45 * 28)).toBe(20 * 28);
+    expect(show(50, 0, { frozen: 2 })).toBe(42 * 28);
+    // Room for less than two rows: the line itself comes first
+    expect(show(50, 0, { view: 70 })).toBe(50 * 28);
+  });
+
   it('leaves a line larger than the view alone while it takes up most of it', () => {
     // 252 px to scroll in; the row goes from 140 to 740
     const rows = { sizes: new Map([[5, 600]]) };

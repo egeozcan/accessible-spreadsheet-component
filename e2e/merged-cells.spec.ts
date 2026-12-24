@@ -135,6 +135,32 @@ test.describe('Merged cells', () => {
     await expect(spreadsheet.cell(1, 1)).toHaveAttribute('aria-rowspan', '2');
   });
 
+  test('leave nothing behind where all of their rows or columns are hidden', async ({ spreadsheet }) => {
+    const merges: Range[] = [[3, 1, 3, 2], [5, 0, 7, 0], [6, 2, 7, 3], [0, 4, 1, 4], [9, 5, 9, 6]];
+    for (const frozen of [[0, 0], [5, 5]] as Array<[number, number]>) {
+      await fill(spreadsheet, merges, { frozen });
+      await onHost(spreadsheet, (el) => {
+        el.hideRows(3, 1);
+        el.hideColumns(4, 3);
+        el.setFilter({ start: { row: 4, col: 0 }, end: { row: 12, col: 1 } });
+        el.setColumnFilter(1, ['B9', 'B10', 'B11']);
+      });
+      const hidden = [3, 5, 6, 7, 11, 12];
+      const drawn = await onHost(spreadsheet, (el) => {
+        const cells = [...el.shadowRoot.querySelectorAll('.ls-cell')] as HTMLElement[];
+        return { rows: [...new Set(cells.map((c) => Number(c.dataset.row)))], cols: [...new Set(cells.map((c) => Number(c.dataset.col)))] };
+      });
+      expect(drawn.rows.filter((row) => hidden.includes(row))).toEqual([]);
+      expect(drawn.cols.filter((col) => col >= 4 && col <= 6)).toEqual([]);
+      const said = await spreadsheet.shadow('.ls-grid').ariaSnapshot();
+      expect(said).toContain('A9');
+      expect(said).not.toMatch(/\b(B4|A6|C7|E1|F10)\b/);
+      // The rows below are where rows of the default height put them
+      const [first, last] = [await boxOf(spreadsheet.cell(0, 0)), await boxOf(spreadsheet.cell(13, 0))];
+      near(last.top - first.top, (13 - hidden.length) * (first.bottom - first.top));
+    }
+  });
+
   test('keep the focus when their first row or column is hidden or shown', async ({ spreadsheet, page }) => {
     await fill(spreadsheet, [[1, 1, 2, 2]]);
     await spreadsheet.clickCell(1, 1);

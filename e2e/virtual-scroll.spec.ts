@@ -1,4 +1,4 @@
-import { test, expect } from './fixtures';
+import { test, expect, type SpreadsheetPage } from './fixtures';
 
 test.describe('Virtual Scrolling', () => {
   test('only renders a subset of rows (not all 50)', async ({ spreadsheet }) => {
@@ -278,5 +278,134 @@ test.describe('Cell sizes in non-px units', () => {
     );
     await spreadsheet.cell(0, 0).press('PageDown');
     await expect(spreadsheet.cell(pageRows, 0)).toHaveClass(/active-cell/);
+  });
+});
+
+test.describe('Going to a cell far away', () => {
+  type Host = any;
+  /** Whether the active cell is in view as a whole, and what the first row in view is cut by. */
+  const shown = (s: SpreadsheetPage) =>
+    s.host.evaluate(async (el: Host) => {
+      // Until the grid has settled where it is
+      await new Promise((done) => setTimeout(done, 150));
+      const { row, col } = el.getSelection().activeCell;
+      const box = (selector: string) => el.shadowRoot.querySelector(selector)!.getBoundingClientRect();
+      const [cell, grid, corner] = [box(`[data-row="${row}"][data-col="${col}"]`), box('.ls-grid'), box('.ls-corner, [role="columnheader"]')];
+      const inside = cell.top >= corner.bottom - 1 && cell.bottom <= grid.bottom + 1 && cell.left >= corner.right - 1 && cell.right <= grid.right + 1;
+      return `${row}:${col} ${inside ? 'in view' : `at ${cell.left - grid.left}, ${cell.top - grid.top}`}`;
+    });
+
+  test.beforeEach(async ({ spreadsheet, page }) => {
+    await spreadsheet.host.evaluate((el: Host) => {
+      el.rows = 1000;
+      el.cols = 200;
+      el.setData(new Map([['499:1', { rawValue: '5', displayValue: '5', type: 'number' }], ['499:100', { rawValue: 'far', displayValue: 'far', type: 'text' }]]));
+      el.addSheet('Other', { activate: false, rows: 20, cols: 5 });
+      el.addComment({ row: 499, col: 1 }, 'here');
+      el.addValidation({ ranges: [{ start: { row: 499, col: 1 }, end: { row: 499, col: 1 } }], type: 'whole', operator: 'greaterThan', formula1: '=10' });
+      el.collaborators = [{ id: 'ana', name: 'Ana', sheet: el.getSheetId('Sheet1'), activeCell: '499:100' }];
+      document.body.insertAdjacentHTML('afterbegin', '<button id="go">Go</button>');
+    });
+    await spreadsheet.clickCell(2, 2);
+    await expect(spreadsheet.cell(2, 2)).toBeFocused();
+    await page.waitForTimeout(50);
+  });
+
+  const calls: Array<[name: string, call: (el: Host) => void, cell: string]> = [
+    ['goTo()', (el) => el.goTo('B500'), '499:1'],
+    ['goTo() a column', (el) => el.goTo('CW3'), '2:100'],
+    ['goTo() the end', (el) => el.goTo('GR1000'), '999:199'],
+    ['goToCollaborator()', (el) => el.goToCollaborator('ana'), '499:100'],
+    ['goToInvalidCell()', (el) => el.goToInvalidCell(), '499:1'],
+    ['goTo() from another sheet', (el) => (el.activeSheet = 'Other') && el.updateComplete.then(() => el.goTo('Sheet1!CW500')), '499:100'],
+  ];
+  for (const [name, call, cell] of calls) {
+    test(`with ${name}, from a button of the page and with the focus in the grid`, async ({ spreadsheet, page }) => {
+      await spreadsheet.host.evaluate(call);
+      expect(await shown(spreadsheet)).toBe(`${cell} in view`);
+      await spreadsheet.host.evaluate((el: Host) => el.goTo('Sheet1!C3'));
+      expect(await shown(spreadsheet)).toBe('2:2 in view');
+      await spreadsheet.host.evaluate((el: Host, source) => (document.querySelector<HTMLElement>('#go')!.onclick = () => new Function('el', `return (${source})(el)`)(el)), call.toString());
+      await page.locator('#go').click();
+      expect(await shown(spreadsheet)).toBe(`${cell} in view`);
+      await expect(page.locator('#go')).toBeFocused();
+    });
+  }
+
+  test('with the keyboard, and back with undo and the sheet tabs', async ({ spreadsheet, page }) => {
+    await page.keyboard.type('x');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Control+End');
+    expect(await shown(spreadsheet)).toBe('999:199 in view');
+    await page.keyboard.press('Control+PageDown');
+    await expect(spreadsheet.cell(0, 0)).toBeFocused();
+    await page.keyboard.press('Control+PageUp');
+    expect(await shown(spreadsheet)).toBe('999:199 in view');
+    await page.keyboard.press('Control+z');
+    expect(await shown(spreadsheet)).toBe('2:2 in view');
+    await page.keyboard.press('Control+f');
+    await page.keyboard.type('far');
+    await page.keyboard.press('Enter');
+    expect(await shown(spreadsheet)).toBe('499:100 in view');
+    await page.keyboard.press('Escape');
+    expect(await shown(spreadsheet)).toBe('499:100 in view');
+    for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowUp');
+    for (let i = 0; i < 30; i++) await page.keyboard.press('ArrowDown');
+    expect(await shown(spreadsheet)).toBe('525:100 in view');
+  });
+
+  test('with undo from a button of the page', async ({ spreadsheet, page }) => {
+    await page.keyboard.type('x');
+    await page.keyboard.press('Enter');
+    await spreadsheet.host.evaluate((el: Host) => {
+      el.goTo('CW500');
+      document.querySelector<HTMLElement>('#go')!.onclick = () => el.undo();
+    });
+    await page.locator('#go').click();
+    expect(await shown(spreadsheet)).toBe('2:2 in view');
+    await expect(page.locator('#go')).toBeFocused();
+  });
+
+  test('from the Name Box, the name manager and the list of comments', async ({ spreadsheet, page }) => {
+    await spreadsheet.host.evaluate((el: Host) => el.defineName('far', '=Sheet1!$CW$500'));
+    const back = async () => {
+      await spreadsheet.host.evaluate((el: Host) => el.goTo('C3'));
+      expect(await shown(spreadsheet)).toBe('2:2 in view');
+    };
+    const box = page.getByLabel('Name box').first();
+    await box.fill('far');
+    await box.press('Enter');
+    expect(await shown(spreadsheet)).toBe('499:100 in view');
+    await back();
+    await spreadsheet.host.evaluate((el: Host) => el.openNameManager());
+    await page.getByRole('dialog').getByRole('button', { name: /^Go to/ }).first().click();
+    expect(await shown(spreadsheet)).toBe('499:100 in view');
+    await back();
+    await spreadsheet.host.evaluate((el: Host) => void el.openAllComments());
+    await page.getByRole('dialog').getByRole('button', { name: /B500/ }).first().click();
+    expect(await shown(spreadsheet)).toBe('499:1 in view');
+  });
+
+  test('and to a chart, without going back to the active cell', async ({ spreadsheet, page }) => {
+    await spreadsheet.host.evaluate((el: Host) => {
+      el.addChart({ type: 'column', source: 'B499:B501', cell: { row: 700, col: 60 }, width: 300, height: 200 });
+      el.focus();
+    });
+    await page.keyboard.press('Alt+Shift+J');
+    const chart = page.locator('y11n-chart');
+    await expect(chart).toBeInViewport({ ratio: 0.9 });
+    await page.waitForTimeout(150);
+    await expect(chart).toBeInViewport({ ratio: 0.9 });
+    expect(await spreadsheet.host.evaluate((el: Host) => el.shadowRoot.activeElement?.localName)).toBe('y11n-chart');
+  });
+
+  test('puts its row where rows stop', async ({ spreadsheet }) => {
+    // Not one of whole rows
+    await spreadsheet.host.evaluate((el: HTMLElement) => (el.style.height = '409px'));
+    for (const cell of ['B500', 'B520', 'B480']) {
+      await spreadsheet.host.evaluate((el: Host, to) => el.goTo(to), cell);
+      expect(await shown(spreadsheet)).toBe(`${Number(cell.slice(1)) - 1}:1 in view`);
+      expect(await spreadsheet.grid.evaluate((grid) => grid.scrollTop % grid.querySelector('.ls-cell')!.getBoundingClientRect().height)).toBe(0);
+    }
   });
 });
