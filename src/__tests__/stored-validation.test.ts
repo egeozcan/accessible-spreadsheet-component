@@ -6,6 +6,7 @@ import '../components/y11n-toolbar.js';
 import type { Y11nToolbar } from '../components/y11n-toolbar.js';
 import '../y11n-spreadsheet.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
+import { HeadlessWorkbook } from '../engine/headless.js';
 import type { BeforeValidationChangeDetail, ObjectsChangeDetail, SheetValidation, ValidationErrorDetail } from '../types.js';
 import { cellEl, go, mount, openDialog, press, range, raw, said, shown, status, thereAndBack, type } from './object-helpers.js';
 
@@ -434,6 +435,19 @@ describe('messages and invalid cells', () => {
     expect([el.getInvalidCells(), el.goToInvalidCell()]).toEqual([[], false]);
     await el.updateComplete;
     expect(said(el)).toBe('No invalid cells on this sheet');
+  });
+
+  it('leaves out what is stored under a merged cell, as a workbook without a grid does', async () => {
+    el.addValidation(whole());
+    // A co-editor's merge can come over cells with values
+    const sheet = el.getWorkbook().sheets[0].id;
+    el.applyRemote({ id: 'b:1', ops: [{ type: 'setObject', sheet, list: 'merges', object: { id: 'mg', range: range(3, 0, 5, 0) } }], sequenced: false, source: 'user', applied: true });
+    const headless = HeadlessWorkbook.load(el.getWorkbook());
+    const refs = () => el.getInvalidCells().map(({ cell: { row, col } }) => `${row}:${col}`);
+    expect(refs()).toEqual(['1:0', '3:0']);
+    expect(headless.validate().map((c) => c.cell.key)).toEqual(refs());
+    el.hideRows(3, 1);
+    expect(refs()).toEqual(['1:0', '3:0']);
   });
 
   it('follows what a rule refers to', async () => {

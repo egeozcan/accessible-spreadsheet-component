@@ -232,7 +232,8 @@ export class FormatCommands {
       const cell = this._host.cells.get(id);
       const before = cell?.format;
       const after = change ? mergeFormat(before, change) : undefined;
-      if (change ? formatsEqual(before, after ?? {}) : !before) continue;
+      // None at all is the same as an empty one
+      if (change ? formatsEqual(before ?? {}, after ?? {}) : !before) continue;
       const value = cell?.rawValue ?? '';
       deltas.push({ id, before: value, after: value, formatBefore: before && { ...before }, formatAfter: after });
     }
