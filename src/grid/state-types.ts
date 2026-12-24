@@ -25,6 +25,16 @@ export interface CellDelta {
   formatAfter?: CellFormat;
 }
 
+/**
+ * A cell write for `_buildCellBatch`. `format: undefined` leaves the cell's
+ * format alone, `null` clears it, and an object replaces it.
+ */
+export interface CellUpdate {
+  id: string;
+  value: string;
+  format?: CellFormat | null;
+}
+
 export interface SelectionSnapshot {
   anchor: CellCoord;
   head: CellCoord;

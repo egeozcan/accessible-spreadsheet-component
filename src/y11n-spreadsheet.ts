@@ -94,13 +94,13 @@ import {
 } from './utils/references.js';
 import { currentRegion } from './utils/current-region.js';
 import { compareSortValues, sortValueOf, type SortValue } from './utils/sort.js';
-import { canonicalLiteral, parseInput, parseLocalInput } from './utils/input-parse.js';
+import { canonicalLiteral } from './utils/input-parse.js';
 import { canonicalizeFormula, localizeFormula } from './utils/formula-locale.js';
 import { type LocaleDefinition, resolveLocale } from './locale/locale.js';
 import { type Localization, type MessageParams, resolveLocalization } from './i18n/messages.js';
 import type { CollabStrings, GridStrings, SpreadsheetStringsOverride } from './i18n/strings.js';
-import { arrayToFormula, listItemsOf, listToFormula, listToText, looksLikeList, parseListText } from './utils/list.js';
-import { formatSeriesNumber, seriesFor } from './utils/series.js';
+import { arrayToFormula, listItemsOf, listToFormula, listToText, parseListText } from './utils/list.js';
+import { formatSeriesNumber } from './utils/series.js';
 import { EvalTimeoutError, FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
 import { filterCellMatches, filteredRows } from './engine/filter.js';
 import { applyDisplay, displayText, numberFormatOf, plainNumber, prepareCells, setPivotFormats } from './engine/display.js';
@@ -159,6 +159,7 @@ import { diffNames, diffObjects, diffWorkbooks } from './collab/diff.js';
 import { jsonClone } from './utils/json.js';
 import {
   type CellDelta,
+  type CellUpdate,
   type CommandBatch,
   type FilterState,
   type SelectionSnapshot,
@@ -187,8 +188,19 @@ import {
   stickyTop,
 } from './grid/window.js';
 import { conditionalIconStyles } from './components/conditional-icons.js';
+import { remoteStructureText, selectionText, structureText } from './grid/announcements.js';
 import { describeArray } from './grid/array-text.js';
 import { cellStyles, conditionalClasses, conditionalGraphics, conditionalHidesValue } from './grid/cell-look.js';
+import {
+  type FillSheet,
+  fillDownTarget,
+  fillTargetFor,
+  planAutoFill,
+  planAutoSum,
+  planFill,
+  seedLines,
+} from './grid/fill.js';
+import { cycleReference, isReferencePosition, shiftFormula } from './grid/formula-text.js';
 import { ARRAY_ICON, CHEVRON_ICON, FUNNEL_ICON, LIST_ICON } from './grid/icons.js';
 import { type ChoiceHost, ChoicePicker } from './grid/parts/choice-picker.js';
 import { ConditionalFormatManager, type ConditionalFormatsHost, type RulesOutcome } from './grid/parts/conditional-formats.js';
@@ -197,6 +209,8 @@ import { FindBar, type FindHost } from './grid/parts/find-bar.js';
 import { type NamesHost, NamesPart } from './grid/parts/names.js';
 import { PasteSpecial, type PasteSpecialHost, type PasteSpecialOptions } from './grid/parts/paste-special.js';
 import { ValuesCard, type ValuesCardHost } from './grid/parts/values-card.js';
+import { type SelectionSummary, summarizeSelection } from './grid/selection-summary.js';
+import { type InputCell, editText, readTyped } from './grid/typed-input.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
 import { type InputRule, choiceInput, numberInstruction, prepareRules, ruleError } from './grid/validation.js';
 import {
@@ -282,21 +296,6 @@ const ARROW_DELTAS: Record<string, [number, number]> = {
   ArrowRight: [0, 1],
 };
 
-/** What the status bar shows for the selection (`_selectionSummary()`). */
-interface SelectionSummary {
-  count: number;
-  /** Formatted sum of the number cells; undefined when there are none */
-  sum?: string;
-  average?: string;
-}
-
-/** Order cell keys in reading order (row, then column). */
-function compareKeys(a: string, b: string): number {
-  const pa = parseKey(a);
-  const pb = parseKey(b);
-  return pa.row - pb.row || pa.col - pb.col;
-}
-
 /** Two sets of custom column widths are the same. */
 function sameWidths(a: ReadonlyMap<number, number>, b: ReadonlyMap<number, number>): boolean {
   if (a.size !== b.size) return false;
@@ -374,17 +373,6 @@ export function transformStructureChange(mine: StructureChange, over: StructureC
   return { ...mine, index, count };
 }
 
-/**
- * A cell write for `_buildCellBatch`. `format: undefined` leaves the cell's
- * format alone, `null` clears it, and an object replaces it.
- */
-interface CellUpdate {
-  id: string;
-  value: string;
-  format?: CellFormat | null;
-}
-
-/** Options for `toCSV()`. */
 /** Options for `loadWorkbook()`. */
 export interface LoadWorkbookOptions {
   /** Cells by sheet id that replace the stored ones: a local sheet's cells, which are never stored. A sheet grows to hold them */
@@ -403,6 +391,7 @@ export interface GetWorkbookOptions {
   omitCells?: string[];
 }
 
+/** Options for `toCSV()`. */
 export interface CSVExportOptions {
   /** Range to export. Default: from A1 to the last row/column that has content. */
   range?: SelectionRange;
@@ -455,9 +444,6 @@ const STRUCTURE_OPERATIONS: Record<string, DataChangeOperation> = {
   'insert:col': 'insert-columns',
   'delete:col': 'delete-columns',
 };
-
-/** What canonical raw text reads as a plain number (`1.5`, `-.5`, `1e3`). */
-const CANONICAL_NUMBER_TEXT = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
 
 /**
  * Today's date as `YYYY-MM-DD` (or a locale's typed pattern, tr
@@ -2802,7 +2788,7 @@ export class Y11nSpreadsheet extends LitElement {
         const size = axis === 'row' ? this._sheetRows(state) : this._sheetCols(state);
         if (kind === 'insert' ? index > size : index + count > size) return ctx.skip(op, `${index}+${count} is outside the sheet`);
         if (kind === 'delete' && count >= size) return ctx.skip(op, 'at least one row and column must remain');
-        const message = this._describeStructure(change, size, ctx.author);
+        const message = remoteStructureText(change, size, this._who(ctx.author), (key, params) => this._tc(key, params));
         // An edit on the sheet follows its cell, or ends with it
         if (this._isEditing && this._editingCellKey && this._editSheetId === state.id) {
           const { row, col } = parseKey(this._editingCellKey);
@@ -2965,20 +2951,6 @@ export class Y11nSpreadsheet extends LitElement {
   /** Who a remote change is attributed to in announcements. */
   private _who(author: string | undefined): string {
     return author || this._tc('someone');
-  }
-
-  /** "Ana inserted 2 rows above row 5", "Ana deleted columns C to D". */
-  private _describeStructure(change: StructureChange, size: number, author: string | undefined): string {
-    const { axis, kind, index, count } = change;
-    const isRow = axis === 'row';
-    const label = (i: number) => (isRow ? String(i + 1) : colToLetter(i));
-    const who = this._who(author);
-    if (kind === 'delete') {
-      const key = isRow ? (count === 1 ? 'deletedRow' : 'deletedRows') : count === 1 ? 'deletedColumn' : 'deletedColumns';
-      return this._tc(key, { who, first: label(index), last: label(index + count - 1) });
-    }
-    if (index < size) return this._tc(isRow ? 'insertedRowsAbove' : 'insertedColumnsLeft', { who, count, at: label(index) });
-    return this._tc(isRow ? 'insertedRowsBelow' : 'insertedColumnsRight', { who, count, at: label(index - 1) });
   }
 
   /**
@@ -6964,17 +6936,9 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** After the user's row or column change: say it, and let what is on the sheet follow (a table fills its new rows). */
   private _afterStructure(change: StructureChange, done?: () => void): void {
-    this._announceStructure(change);
+    this._modeAnnouncement = structureText(change, (key, params) => this._t(key, params));
     this._runSteps(this._extensions.restructured(change));
     done?.();
-  }
-
-  /** "Inserted rows 3 to 4", after the user's row or column change. */
-  private _announceStructure(change: StructureChange): void {
-    const { axis, kind, index, count } = change;
-    const label = (i: number) => (axis === 'row' ? String(i + 1) : colToLetter(i));
-    const key = `${kind === 'insert' ? 'inserted' : 'deleted'}${axis === 'row' ? 'Row' : 'Column'}${count === 1 ? '' : 's'}` as const;
-    this._modeAnnouncement = this._t(key, { first: label(index), last: label(index + count - 1) });
   }
 
   /** The batch that inserts or deletes rows or columns of a sheet, shown or not. */
@@ -7456,7 +7420,7 @@ export class Y11nSpreadsheet extends LitElement {
         let after: CellData | undefined;
         if (source) {
           after = cloneCell(source);
-          after.rawValue = this._shiftFormula(source.rawValue, target - src, 0);
+          after.rawValue = shiftFormula(source.rawValue, target - src, 0);
         }
         if (
           before &&
@@ -8674,7 +8638,7 @@ export class Y11nSpreadsheet extends LitElement {
         const to = new Map(order.map((src, i) => [src, targets[i]]));
         this._restoreOver(fresh.sort!.cells, batch.sort.cells, state, writes, (row, col, before) => {
           const now = to.get(row) ?? row;
-          return { key: cellKey(now, col), raw: this._shiftFormula(before.rawValue, now - row, 0) };
+          return { key: cellKey(now, col), raw: shiftFormula(before.rawValue, now - row, 0) };
         });
       }
       return { batch: fresh, ops: writes.length > 0 ? [op, { type: 'setCells', sheet: state.uid, cells: writes }] : [op] };
@@ -8862,7 +8826,7 @@ export class Y11nSpreadsheet extends LitElement {
       over,
       rulesBefore,
       rulesAfter,
-      (raw, dr, dc) => this._shiftFormula(raw, dr, dc)
+      shiftFormula
     );
   }
 
@@ -8995,139 +8959,32 @@ export class Y11nSpreadsheet extends LitElement {
     return false;
   }
 
-  /**
-   * How typed input is stored in `key`: `15%`, `$1,200`, `2026-01-05` and
-   * the like become a number, and the cell gets the number format the input
-   * implies, unless it already has a number format of that type (so a custom
-   * date pattern survives typing a new date). A plain number typed into a
-   * percent cell is a percentage, as with Excel's automatic percent entry:
-   * `13` and `0.13` both store 0.13 (numbers of 1 or more are divided by 100).
-   * With `raw-input`, or for anything else, the value is stored as typed and
-   * `format` is undefined.
-   *
-   * Text becomes a list (several values in the cell) when `asList` is set
-   * (a list's items were edited, or Ctrl+J), and when comma-separated text is
-   * typed right below a list, as Excel continues a column of lists.
-   */
+  /** Typed text as it is stored in `key` (see `readTyped()`). `asList`: the items of a list were edited, or Ctrl+J. */
   private _interpretInput(
     key: string,
     value: string,
     asList = false
   ): { value: string; format?: CellFormat; problem?: string } {
-    const read = this._readInput(key, value, asList);
-    return read.value.startsWith('=') ? { ...read, value: this._extensions.interpret(read.value, parseKey(key)) } : read;
+    const { row, col } = parseKey(key);
+    const above = () => (row > 0 ? this._internalData.get(cellKey(row - 1, col))?.rawValue ?? '' : '');
+    const { problem, ...read } = readTyped(value, { ...this._inputCell(key, this._internalData.get(key)), asList, above });
+    if (read.value.startsWith('=')) read.value = this._extensions.interpret(read.value, { row, col });
+    return problem ? { ...read, problem: this._t(problem, { separator: this._loc!.formula.argSep }) } : read;
   }
 
-  private _readInput(
-    key: string,
-    value: string,
-    asList: boolean
-  ): { value: string; format?: CellFormat; problem?: string } {
-    // A listed label is text even when it resembles a date, number, formula or multi-item list.
-    const rule = this._ruleFor(key);
-    if (rule?.type === 'list') return { value: choiceInput(rule, value) };
-    const locale = this._loc;
-    if (locale) {
-      // Committing exactly the text the edit started from keeps the stored
-      // value, so a no-op edit never rewrites an odd canonical formula
-      const existing = this._internalData.get(key);
-      if (existing && existing.rawValue !== '' && value === this._editTextFor(existing, key)) return { value: existing.rawValue };
-    }
-    const separator = locale ? locale.listSeparator.trim() : ',';
-    const decimal = locale ? locale.number.decimal : '.';
-    const listText = value.trim();
-    if (listText !== '' && !listText.startsWith('=')) {
-      let list = asList;
-      if (!list && !this.rawInput && looksLikeList(listText, separator, decimal)) {
-        const { row, col } = parseKey(key);
-        list = row > 0 && listItemsOf(this._internalData.get(cellKey(row - 1, col))?.rawValue ?? '') !== null;
-      }
-      if (list) {
-        const items = parseListText(listText, separator, decimal);
-        if (items.length > 0) return { value: listToFormula(items) };
-      }
-    }
-    if (locale && value.startsWith('=')) {
-      const { text, problems } = canonicalizeFormula(value, locale);
-      if (problems.length > 0) {
-        return {
-          value: text,
-          problem: this._l10n.t(this._l10n.strings.grid.strayDecimalSeparator, { separator: locale.formula.argSep }),
-        };
-      }
-      return { value: text };
-    }
-    if (this.rawInput) {
-      // A locale still writes plain numbers canonically; only format inference is off
-      if (!locale) return { value };
-      const parsed = parseLocalInput(value, locale);
-      return { value: parsed && !parsed.numberFormat ? parsed.value : value };
-    }
-    const existing = this._internalData.get(key)?.format;
-    const text = value.trim();
-    const plain = locale ? text.replace(locale.number.decimal, '.') : text;
-    const plainOk = locale
-      ? !text.includes(locale.number.group) && /^[+-]?(\d+\.?\d*|\.\d+)$/.test(plain)
-      : /^[+-]?(\d+\.?\d*|\.\d+)$/.test(text);
-    if (existing?.numberFormat?.type === 'percent' && plainOk) {
-      return { value: Math.abs(Number(plain)) >= 1 ? String(parseFloat(`${plain}e-2`)) : String(Number(plain)) };
-    }
-    if (locale) {
-      const parsed = parseLocalInput(value, locale);
-      if (!parsed) return { value };
-      if (!parsed.numberFormat || existing?.numberFormat?.type === parsed.numberFormat.type) return { value: parsed.value };
-      return { value: parsed.value, format: { ...existing, numberFormat: parsed.numberFormat } };
-    }
-    const parsed = parseInput(value);
-    if (!parsed) return { value };
-    if (existing?.numberFormat?.type === parsed.numberFormat.type) return { value: parsed.value };
-    return { value: parsed.value, format: { ...existing, numberFormat: parsed.numberFormat } };
-  }
-
-  /**
-   * The text the inline editor starts with for a cell. Percent and date
-   * cells holding a plain number are edited as displayed (`15%`,
-   * `2026-01-05`), as in Excel, when that text reads back as the same number;
-   * everything else is edited as its raw value. With a locale, the raw value
-   * is written as the reader writes it: numbers with its decimal separator,
-   * formulas in its syntax (`=SUM(A1;1,5)`), lists with its separator, and a
-   * text formula kept only to stay text (`="1.5"`) as the text itself.
-   */
+  /** The text the inline editor starts with for a cell (see `editText()`). */
   private _editTextFor(cell: CellData | undefined, key = this._getActiveCellKey()): string {
-    const raw = cell?.rawValue ?? '';
-    // The literal that keeps one choice as text can itself name a different choice.
-    const rule = this._ruleFor(key);
-    if (rule?.type === 'list') {
-      const label = rule.labelsByLiteral.get(raw);
-      if (label !== undefined) return label;
-    }
-    const locale = this._loc;
-    // A list is edited as its items: Ann, Bob
-    const items = listItemsOf(raw);
-    if (items) {
-      return locale ? listToText(items, locale.listSeparator.trim(), locale.number.decimal) : listToText(items);
-    }
-    if (locale) {
-      if (raw.startsWith('=')) {
-        // `="1.5"`: text that only a formula keeps from reading as a number
-        const kept = /^="([^"]*)"$/.exec(raw);
-        if (kept && parseLocalInput(kept[1], locale)?.value === raw) return kept[1];
-        return localizeFormula(raw, locale);
-      }
-      if (!CANONICAL_NUMBER_TEXT.test(raw)) return raw;
-      const local = raw.replace('.', locale.number.decimal);
-      const type = cell?.format?.numberFormat?.type;
-      if (this.rawInput || cell?.type !== 'number' || (type !== 'percent' && type !== 'date')) return local;
-      const shown = this._shownText('', cell);
-      const parsed = parseLocalInput(shown, locale);
-      return parsed?.numberFormat && Math.abs(Number(parsed.value) - Number(raw)) < 1e-9 ? shown : local;
-    }
-    const type = cell?.format?.numberFormat?.type;
-    if (this.rawInput || cell?.type !== 'number' || raw.startsWith('=') || (type !== 'percent' && type !== 'date')) {
-      return raw;
-    }
-    const parsed = parseInput(cell.displayValue);
-    return parsed && Math.abs(Number(parsed.value) - Number(raw)) < 1e-9 ? cell.displayValue : raw;
+    return editText(this._inputCell(key, cell));
+  }
+
+  private _inputCell(key: string, cell: CellData | undefined): InputCell {
+    return {
+      cell,
+      rule: this._ruleFor(key),
+      locale: this._loc,
+      rawInput: this.rawInput,
+      shownText: () => this._shownText('', cell),
+    };
   }
 
   private _cancelEdit(announcement?: string): void {
@@ -9141,25 +8998,9 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Reference Selection ────────────────────────────
 
-  /**
-   * Check if the cursor is at a position in the formula where a cell reference
-   * can be inserted (after =, +, -, *, /, &, (, ,, or comparison operators).
-   */
+  /** Whether a cell reference can be put into the formula being edited, at the caret. */
   private _isRefPositionInFormula(): boolean {
-    if (!this._editValue.startsWith('=')) return false;
-
-    const cursorPos = this._editor?.selectionStart ?? this._editValue.length;
-    const before = this._editValue.substring(0, cursorPos).trimEnd();
-    if (before === '=') return true;
-
-    const lastChar = before[before.length - 1];
-    const locale = this._loc;
-    if (locale) {
-      // The locale's separators (tr `;` and `\`), not `,`, which is its decimal separator
-      const { argSep, arrayCol, arrayRow } = locale.formula;
-      return ['+', '-', '*', '/', '^', '&', '(', ':', '{', '<', '>', '=', '@', argSep, arrayCol, arrayRow].includes(lastChar);
-    }
-    return ['+', '-', '*', '/', '^', '&', '(', ',', ':', ';', '{', '<', '>', '=', '@'].includes(lastChar);
+    return isReferencePosition(this._editValue, this._editor?.selectionStart ?? this._editValue.length, this._loc);
   }
 
   /**
@@ -9335,58 +9176,16 @@ export class Y11nSpreadsheet extends LitElement {
    * A1 → $A$1 → A$1 → $A1 → A1
    */
   private _cycleReferenceMode(): void {
-    const cursorPos = this._editor?.selectionStart ?? this._editValue.length;
-    const text = this._editValue;
-
-    // Find the reference at or just before the cursor
-    const refPattern = /(?<![A-Z0-9_.$])(\$?)([A-Z]+)(\$?)(\d+)(?![A-Z0-9_.(])/gi;
-    let match: RegExpExecArray | null;
-    let bestMatch: RegExpExecArray | null = null;
-
-    while ((match = refPattern.exec(text)) !== null) {
-      const start = match.index;
-      const end = start + match[0].length;
-      // The ref contains or is immediately before the cursor
-      if (start <= cursorPos && end >= cursorPos - 1) {
-        bestMatch = match;
-      }
-    }
-
-    if (!bestMatch) return;
-
-    const [full, colDollar, colLetters, rowDollar, rowDigits] = bestMatch;
-    const start = bestMatch.index;
-    const hasColDollar = colDollar === '$';
-    const hasRowDollar = rowDollar === '$';
-
-    let newRef: string;
-    if (!hasColDollar && !hasRowDollar) {
-      // A1 → $A$1
-      newRef = `$${colLetters}$${rowDigits}`;
-    } else if (hasColDollar && hasRowDollar) {
-      // $A$1 → A$1
-      newRef = `${colLetters}$${rowDigits}`;
-    } else if (!hasColDollar && hasRowDollar) {
-      // A$1 → $A1
-      newRef = `$${colLetters}${rowDigits}`;
-    } else {
-      // $A1 → A1
-      newRef = `${colLetters}${rowDigits}`;
-    }
-
-    this._editValue = text.substring(0, start) + newRef + text.substring(start + full.length);
+    const next = cycleReference(this._editValue, this._editor?.selectionStart ?? this._editValue.length);
+    if (!next) return;
+    this._editValue = next.text;
     // A reference that is being picked stays the one the next pick replaces
-    if (this._refMode && start >= this._refInsertStart && start + full.length <= this._refInsertEnd) {
-      this._refInsertEnd += newRef.length - full.length;
+    if (this._refMode && next.start >= this._refInsertStart && next.start + next.before <= this._refInsertEnd) {
+      this._refInsertEnd += next.after - next.before;
     }
-
-    // Adjust cursor position to stay at the end of the reference
-    const newCursorPos = start + newRef.length;
-    this.updateComplete.then(() => {
-      if (this._editor) {
-        this._editor.setSelectionRange(newCursorPos, newCursorPos);
-      }
-    });
+    // The caret stays at the end of the reference
+    const caret = next.start + next.after;
+    this.updateComplete.then(() => this._editor?.setSelectionRange(caret, caret));
   }
 
   // ─── Focus Management ───────────────────────────────
@@ -9914,123 +9713,35 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _autoSum(): void {
     if (this.readOnly || this._pasteInProgress) return;
-    const { start, end } = this._selection.range;
-    const isNumber = (r: number, c: number) => this._getCell(r, c)?.type === 'number';
-
-    if (start.row === end.row && start.col === end.col) {
-      const { row, col } = start;
-      let top = row;
-      for (let r = row - 1; r >= 0; r--) {
-        if (this._isRowHidden(r)) continue;
-        if (!isNumber(r, col)) break;
-        top = r;
-      }
-      let ref = '';
-      if (top < row) {
-        ref = `${coordToRef({ row: top, col })}:${coordToRef({ row: row - 1, col })}`;
-      } else {
-        let left = col;
-        while (left > 0 && isNumber(row, left - 1)) left--;
-        if (left < col) ref = `${coordToRef({ row, col: left })}:${coordToRef({ row, col: col - 1 })}`;
-      }
-      this._startEditing(this.toLocalFormula(`=SUM(${ref})`));
-      return;
+    const plan = planAutoSum(this._fillSheet(), this._selection.range, (r, c) => this._getCell(r, c)?.type === 'number');
+    if ('edit' in plan) this._startEditing(this.toLocalFormula(plan.edit));
+    else if ('problem' in plan) this._modeAnnouncement = this._t(plan.problem);
+    else {
+      const batch = this._buildCellBatch(plan.updates, 'edit', this._snapshotSelection());
+      const vetted = batch && this._vetUserBatch(batch);
+      if (!vetted) return;
+      this._modeAnnouncement = this._t('insertedSums', { count: vetted.deltas.length });
+      void this._runUserBatch(vetted);
     }
-
-    const updates: CellUpdate[] = [];
-    if (start.row !== end.row) {
-      const rows = this._visibleRowsBetween(start.row, end.row);
-      const last = rows[rows.length - 1];
-      let lastEmpty = rows.length > 1;
-      for (let c = start.col; c <= end.col && lastEmpty; c++) lastEmpty = !this._isCellFilled(last, c);
-      const target = lastEmpty ? last : this._rowAxis.toward(end.row + 1, 1);
-      const sumEnd = lastEmpty ? rows[rows.length - 2] : end.row;
-      if (!lastEmpty && (end.row + 1 >= this.rows || target <= end.row)) {
-        this._modeAnnouncement = this._t('noRoomBelow');
-        return;
-      }
-      for (let c = start.col; c <= end.col; c++) {
-        updates.push({
-          id: cellKey(target, c),
-          value: `=SUM(${coordToRef({ row: start.row, col: c })}:${coordToRef({ row: sumEnd, col: c })})`,
-        });
-      }
-    } else {
-      const lastEmpty = !this._isCellFilled(start.row, end.col);
-      const target = lastEmpty ? end.col : end.col + 1;
-      if (target >= this.cols) {
-        this._modeAnnouncement = this._t('noRoomRight');
-        return;
-      }
-      const sumEnd = lastEmpty ? end.col - 1 : end.col;
-      updates.push({
-        id: cellKey(start.row, target),
-        value: `=SUM(${coordToRef({ row: start.row, col: start.col })}:${coordToRef({ row: start.row, col: sumEnd })})`,
-      });
-    }
-    const batch = this._buildCellBatch(updates, 'edit', this._snapshotSelection());
-    const vetted = batch && this._vetUserBatch(batch);
-    if (!vetted) return;
-    this._modeAnnouncement = this._t('insertedSums', { count: vetted.deltas.length });
-    void this._runUserBatch(vetted);
   }
 
-  /**
-   * Sum, Average and Count of the selection, as the status bar shows them:
-   * Count is the number of non-empty cells; Sum and Average cover the number
-   * cells (formula results included) and use the first one's number format.
-   * Rows hidden by the filter are left out. Null for a single cell, or when
-   * fewer than two cells are filled. Cached until the data or selection changes.
-   */
+  /** What the status bar shows for the selection. Cached until the data or selection changes. */
   private _selectionSummary(): SelectionSummary | null {
     const { start, end } = this._selection.range;
     const cacheKey = `${start.row}:${start.col}:${end.row}:${end.col}:${this._mutationCount}:${this._filterRevision}:${this._loc?.tag ?? ''}`;
     if (this._summaryCache?.key === cacheKey) return this._summaryCache.value;
 
-    let count = 0;
-    let numbers = 0;
-    let sum = 0;
-    let format: NumberFormatOptions | undefined;
-    let firstNumberKey: string | null = null;
-    const visit = (key: string, cell: CellData) => {
-      if (!hasContent(cell)) return;
-      count++;
-      if (cell.type !== 'number') return;
-      const n = this._sortNumber(key, cell);
-      if (!Number.isFinite(n)) return;
-      numbers++;
-      sum += n;
-      if (firstNumberKey === null || compareKeys(key, firstNumberKey) < 0) {
-        firstNumberKey = key;
-        format = numberFormatOf(this._formulaEngine, key, cell);
-      }
-    };
-    const area = (end.row - start.row + 1) * (end.col - start.col + 1);
-    if (area > this._internalData.size) {
-      for (const [key, cell] of this._internalData) {
-        const { row, col } = parseKey(key);
-        if (row < start.row || row > end.row || col < start.col || col > end.col || this._isRowHidden(row)) continue;
-        visit(key, cell);
-      }
-    } else {
-      for (const r of this._visibleRowsBetween(start.row, end.row)) {
-        for (let c = start.col; c <= end.col; c++) {
-          const key = cellKey(r, c);
-          const cell = this._internalData.get(key);
-          if (cell) visit(key, cell);
-        }
-      }
-    }
-
-    let value: SelectionSummary | null = null;
-    if (area > 1 && count > 1) {
-      const locale = this._loc ?? undefined;
-      const show = (n: number) =>
-        format ? formatNumber(n, format, locale) : this._localNumber(formatSeriesNumber(n));
-      value = numbers > 0
-        ? { count, sum: show(sum), average: show(sum / numbers) }
-        : { count };
-    }
+    const value = summarizeSelection(
+      {
+        data: this._internalData,
+        rows: this._rowAxis,
+        number: (key, cell) => this._sortNumber(key, cell),
+        format: (key, cell) => numberFormatOf(this._formulaEngine, key, cell),
+        show: (n, format) =>
+          format ? formatNumber(n, format, this._loc ?? undefined) : this._localNumber(formatSeriesNumber(n)),
+      },
+      this._selection.range
+    );
     this._summaryCache = { key: cacheKey, value };
     return value;
   }
@@ -10716,44 +10427,30 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _fillSelection(direction: 'down' | 'right'): void {
     if (this.readOnly || this._pasteInProgress) return;
-    const { start, end } = this._selection.range;
-    const down = direction === 'down';
+    const updates = planFill(this._fillSheet(), this._selection.range, direction);
+    if (updates) this._writeCells(updates, 'fill');
+  }
 
-    // Rows hidden by the filter are neither source nor target
-    const rows = this._visibleRowsBetween(start.row, end.row);
-    const cols = Array.from({ length: end.col - start.col + 1 }, (_, i) => start.col + i);
-    const along = down ? rows : cols;
-    if (along.length === 0) return;
-    let source = along[0];
-    let targets = along.slice(1);
-    if (targets.length === 0) {
-      // A single row (column): copy from the one above (to the left)
-      const before = down ? this._selection.stepRows(source, -1) : source - 1;
-      if (before < 0 || before === source) return;
-      targets = [source];
-      source = before;
-    }
+  /** The sheet as `grid/fill.ts` reads it to plan what to write. */
+  private _fillSheet(): FillSheet {
+    return {
+      rows: this._rowAxis,
+      cols: this.cols,
+      locale: this._loc,
+      isFilled: (row, col) => this._isCellFilled(row, col),
+      source: (key, inSource) => this._fillSource(key, inSource),
+      literalNumber: (cell) => this._literalNumber(cell),
+    };
+  }
 
-    const updates: CellUpdate[] = [];
-    for (const target of targets) {
-      for (const cross of down ? cols : rows) {
-        const srcKey = down ? cellKey(source, cross) : cellKey(cross, source);
-        const dstKey = down ? cellKey(target, cross) : cellKey(cross, target);
-        const src = this._fillSource(srcKey, (r, c) =>
-          down ? r === source && cols.includes(c) : c === source && rows.includes(r)
-        );
-        const offset = target - source;
-        updates.push({
-          id: dstKey,
-          value: this._shiftFormula(src?.rawValue ?? '', down ? offset : 0, down ? 0 : offset),
-          format: src?.format ?? null,
-        });
-      }
-    }
-
-    const batch = this._buildCellBatch(updates, 'fill', this._snapshotSelection());
+  /** Write cells as the user does (locked cells and invalid values are left out). Gives what is written, if anything. */
+  private _writeCells(updates: CellUpdate[], operation: DataChangeOperation, selectionAfter?: SelectionSnapshot): CommandBatch | null {
+    const batch = this._buildCellBatch(updates, operation, this._snapshotSelection());
     const vetted = batch && this._vetUserBatch(batch);
-    if (vetted) void this._runUserBatch(vetted);
+    if (!vetted) return null;
+    if (selectionAfter) vetted.selectionAfter = selectionAfter;
+    void this._runUserBatch(vetted);
+    return vetted;
   }
 
   /**
@@ -10766,31 +10463,18 @@ export class Y11nSpreadsheet extends LitElement {
     if (this.readOnly || this._pasteInProgress) return;
     const range = this._selection.range;
     const down = direction === 'down';
-    const rows = this._visibleRowsBetween(range.start.row, range.end.row);
-    const cols = Array.from({ length: range.end.col - range.start.col + 1 }, (_, i) => range.start.col + i);
-    const along = down ? rows : cols;
-    const cross = down ? cols : rows;
-
-    // The leading lines with data are the seed (hidden rows don't count)
-    let seeds = 0;
-    while (
-      seeds < along.length &&
-      cross.some((x) => (down ? this._isCellFilled(along[seeds], x) : this._isCellFilled(x, along[seeds])))
-    ) {
-      seeds++;
-    }
-    const seedEnd = along[seeds - 1];
-    if (down && seeds > 0 && seeds === along.length && this._fillDownToAdjacentData()) {
+    const { seeds, of, last } = seedLines(this._fillSheet(), range, direction);
+    if (down && seeds > 0 && seeds === of && this._fillDownToAdjacentData()) {
       this.updateComplete.then(() => this._focusActiveCell());
       return;
     }
-    if (seeds === 0 || seeds === along.length) {
+    if (seeds === 0 || seeds === of) {
       this._modeAnnouncement = this._t(down ? 'fillNeedsSeedsBelow' : 'fillNeedsSeedsRight');
       return;
     }
     const source: SelectionRange = {
       start: { ...range.start },
-      end: down ? { row: seedEnd, col: range.end.col } : { row: range.end.row, col: seedEnd },
+      end: down ? { row: last, col: range.end.col } : { row: range.end.row, col: last },
     };
     this._autoFill(source, { start: { ...range.start }, end: { ...range.end } });
     this.updateComplete.then(() => this._focusActiveCell());
@@ -10817,7 +10501,7 @@ export class Y11nSpreadsheet extends LitElement {
       const el = this.shadowRoot?.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
       const cellEl = el?.closest?.('[data-row]') as HTMLElement | null;
       if (!cellEl) return;
-      const next = this._fillTargetFor(
+      const next = fillTargetFor(
         source,
         parseInt(cellEl.dataset.row!, 10),
         parseInt(cellEl.dataset.col!, 10)
@@ -10866,130 +10550,23 @@ export class Y11nSpreadsheet extends LitElement {
    * false if there is nothing to fill.
    */
   private _fillDownToAdjacentData(): boolean {
-    const range = this._selection.range;
-    const { start, end } = range;
-    const filled = (r: number, c: number) => !this._isRowHidden(r) && this._isCellFilled(r, c);
-    for (const adj of [start.col - 1, end.col + 1]) {
-      if (adj < 0 || adj >= this.cols) continue;
-      let last = end.row;
-      for (let r = end.row + 1; r < this.rows; r++) {
-        if (this._isRowHidden(r)) continue;
-        if (!filled(r, adj)) break;
-        let blocked = false;
-        for (let c = start.col; c <= end.col && !blocked; c++) blocked = filled(r, c);
-        if (blocked) break;
-        last = r;
-      }
-      if (last > end.row) {
-        this._autoFill({ start: { ...start }, end: { ...end } }, { start: { ...start }, end: { row: last, col: end.col } });
-        return true;
-      }
-    }
-    return false;
+    const source = this._selection.range;
+    const target = fillDownTarget(this._fillSheet(), source);
+    if (target) this._autoFill({ start: { ...source.start }, end: { ...source.end } }, target);
+    return target !== null;
   }
 
-  /**
-   * The range a fill-handle drag from `source` to cell (row, col) covers, or
-   * null while the pointer is still inside the source.
-   */
-  private _fillTargetFor(source: SelectionRange, row: number, col: number): SelectionRange | null {
-    const below = row - source.end.row;
-    const above = source.start.row - row;
-    const right = col - source.end.col;
-    const left = source.start.col - col;
-    const vertical = Math.max(below, above, 0);
-    const horizontal = Math.max(right, left, 0);
-    if (vertical === 0 && horizontal === 0) return null;
-    if (vertical >= horizontal) {
-      return below > 0
-        ? { start: { ...source.start }, end: { row, col: source.end.col } }
-        : { start: { row, col: source.start.col }, end: { ...source.end } };
-    }
-    return right > 0
-      ? { start: { ...source.start }, end: { row: source.end.row, col } }
-      : { start: { row: source.start.row, col }, end: { ...source.end } };
-  }
-
-  /**
-   * Fill `target` (which contains `source` and extends it along one axis)
-   * from `source`, as the fill handle does. Each line of the source along
-   * the fill direction is handled separately:
-   *
-   * - series continue as `seriesFor()` describes: numbers by their linear
-   *   trend (1, 2 → 3, 4), single dates by a day, day and month names, and
-   *   text ending in a number (Item 1 → Item 2);
-   * - anything else repeats, with formulas' relative references shifted and
-   *   formats copied.
-   */
+  /** Fill `target`, which contains `source`, from `source` (see `planAutoFill()`), and select it. */
   private _autoFill(source: SelectionRange, target: SelectionRange): void {
     if (this.readOnly || this._pasteInProgress) return;
-    const vertical = target.start.row < source.start.row || target.end.row > source.end.row;
-    const along = vertical ? 'row' : 'col';
-    const cross = vertical ? 'col' : 'row';
-    // Positions along and across the fill, without rows hidden by the filter:
-    // a series continues on the visible rows as if the hidden ones weren't there
-    const positions = (axis: 'row' | 'col', from: number, to: number) =>
-      axis === 'row' ? this._visibleRowsBetween(from, to) : Array.from({ length: to - from + 1 }, (_, i) => from + i);
-    const span = positions(along, target.start[along], target.end[along]);
-    const linePositions = positions(along, source.start[along], source.end[along]);
-    const lineLength = linePositions.length;
-    const lineStart = span.indexOf(linePositions[0]);
-
-    const updates: CellUpdate[] = [];
-    for (const x of lineLength > 0 ? positions(cross, source.start[cross], source.end[cross]) : []) {
-      const keyAt = (p: number) => (vertical ? cellKey(p, x) : cellKey(x, p));
-      const line = linePositions.map((p) =>
-        this._fillSource(
-          keyAt(p),
-          // A formula on a row the filter hides is not part of what is filled from
-          (r, c) =>
-            r >= source.start.row &&
-            r <= source.end.row &&
-            c >= source.start.col &&
-            c <= source.end.col &&
-            !this._isRowHidden(r)
-        )
-      );
-      const series = seriesFor(
-        line.map((cell) => ({
-          raw: cell?.rawValue ?? '',
-          number: this._literalNumber(cell),
-          isDate: cell?.format?.numberFormat?.type === 'date',
-        })),
-        // The reader's day and month names continue first (tr Pazartesi → Salı)
-        this._loc ?? undefined
-      );
-      span.forEach((p, i) => {
-        const offset = i - lineStart;
-        if (offset >= 0 && offset < lineLength) return;
-        const srcIndex = ((offset % lineLength) + lineLength) % lineLength;
-        const src = line[srcIndex];
-        let value: string;
-        if (series) {
-          value = series(offset);
-        } else {
-          // Shift references by how far the cell actually moves
-          const shift = p - linePositions[srcIndex];
-          value = this._shiftFormula(src?.rawValue ?? '', vertical ? shift : 0, vertical ? 0 : shift);
-        }
-        updates.push({ id: keyAt(p), value, format: src?.format ?? null });
-      });
-    }
-
+    const updates = planAutoFill(this._fillSheet(), source, target);
     const selectionAfter: SelectionSnapshot = {
       anchor: { ...target.start },
       head: { ...target.end },
       active: { ...this._selection.activeCell },
     };
     this._modeAnnouncement = this._t('filled', { count: updates.length });
-    const batch = this._buildCellBatch(updates, 'fill', this._snapshotSelection());
-    const vetted = batch && this._vetUserBatch(batch);
-    if (vetted) {
-      vetted.selectionAfter = selectionAfter;
-      void this._runUserBatch(vetted);
-    } else {
-      this._restoreSelection(selectionAfter);
-    }
+    if (!this._writeCells(updates, 'fill', selectionAfter)) this._restoreSelection(selectionAfter);
   }
 
   /** The number a cell holds as a literal (not a formula), or null. */
@@ -10999,12 +10576,6 @@ export class Y11nSpreadsheet extends LitElement {
     if (evaluated.type !== 'number') return null;
     const n = Number(evaluated.displayValue);
     return Number.isFinite(n) ? n : null;
-  }
-
-  /** Shift the relative references of a formula; non-formulas are returned as-is. */
-  private _shiftFormula(raw: string, rowOffset: number, colOffset: number): string {
-    if (!raw.startsWith('=') || (rowOffset === 0 && colOffset === 0)) return raw;
-    return this._clipboardManager.adjustFormulaReferences(raw, rowOffset, colOffset);
   }
 
   /**
@@ -11049,7 +10620,7 @@ export class Y11nSpreadsheet extends LitElement {
         const shift = typed.startsWith('=') && this._ruleAt(r, c)?.type !== 'list';
         const update: CellUpdate = {
           id,
-          value: shift ? this._shiftFormula(own.value, r - origin.row, c - origin.col) : own.value,
+          value: shift ? shiftFormula(own.value, r - origin.row, c - origin.col) : own.value,
         };
         const format = own.format;
         if (format) update.format = format;
@@ -11700,34 +11271,7 @@ export class Y11nSpreadsheet extends LitElement {
     const hint = this._activeValidationHint();
     if (hint) base += `, ${hint}`;
 
-    const range = this._selection.range;
-    const selRows = range.end.row - range.start.row + 1;
-    const selCols = range.end.col - range.start.col + 1;
-    if (selRows > 1 || selCols > 1) {
-      const allRows = selRows === this.rows;
-      const allCols = selCols === this.cols;
-      if (allRows && !allCols) {
-        return this._t(selCols > 1 ? 'selectedColumns' : 'selectedColumn', {
-          base,
-          first: colToLetter(range.start.col),
-          last: colToLetter(range.end.col),
-        });
-      }
-      if (allCols && !allRows) {
-        return this._t(selRows > 1 ? 'selectedRows' : 'selectedRow', {
-          base,
-          first: range.start.row + 1,
-          last: range.end.row + 1,
-        });
-      }
-      return this._t('selectedRange', {
-        base,
-        rows: this._t('selectionRows', { count: selRows }),
-        cols: this._t('selectionColumns', { count: selCols }),
-      });
-    }
-
-    return base;
+    return selectionText(base, this._selection.range, this, (key, params) => this._t(key, params));
   }
 
   protected updated(): void {

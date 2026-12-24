@@ -112,4 +112,10 @@ describe('module boundaries', () => {
   it('has no cycles', () => {
     expect(cycles()).toEqual([...CYCLES]);
   });
+
+  // Only ever lowered: a feature goes into its own module, and the component wires it.
+  // Merging the Excel parity work may raise it, to 12,500 at most.
+  it('keeps the component from growing', () => {
+    expect(SOURCES['y11n-spreadsheet.ts'].split('\n').length - 1).toBeLessThanOrEqual(11_350);
+  });
 });
