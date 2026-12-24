@@ -4,7 +4,7 @@
  * the grid and the headless `applyOperations()`, so both move them the same way.
  */
 import type { SelectionRange } from '../types.js';
-import { type LineRange, normalizeLines } from './line-ranges.js';
+import { type LineRange, effectiveLines, normalizeLines } from './line-ranges.js';
 import { type StructureChange, shiftIndex } from './references.js';
 
 /**
@@ -59,6 +59,15 @@ export function linesAfterStructureChange(lines: readonly LineRange[], change: S
       return start <= end ? [[start, end]] : [];
     })
   );
+}
+
+/**
+ * A sheet's hidden rows or columns after a change on the same axis, which
+ * had `count` lines before. Of an axis hidden as a whole the first line is
+ * shown, so it stays shown beside what is inserted.
+ */
+export function hiddenAfterStructureChange(lines: readonly LineRange[], change: StructureChange, count: number): readonly LineRange[] {
+  return linesAfterStructureChange(effectiveLines(lines, count), change);
 }
 
 /** A filter as far as structure changes are concerned: its range, criteria by column and hidden rows. */

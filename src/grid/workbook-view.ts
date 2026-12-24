@@ -36,6 +36,10 @@ function sheetView(state: SheetState, source: ViewSource): SheetView {
     },
     cell: (key) => storedCell(source.cells(state).get(key)),
     columnWidth: (col) => source.widths(state).get(col) ?? null,
+    // The grid doesn't hold these yet: as a sheet without any
+    rowHeight: () => null,
+    defaultSizes: () => ({ rowHeight: null, colWidth: null }),
+    hidden: () => [],
     frozen: () => source.frozen(state),
     rules: () => source.rules(state),
     meta: () => state.meta,

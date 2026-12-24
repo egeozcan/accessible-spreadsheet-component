@@ -19,6 +19,7 @@ import type {
   SheetValidation,
 } from '../types.js';
 import type { Operation } from '../collab/operation-types.js';
+import type { LineRange } from '../utils/line-ranges.js';
 import type { StructureChange } from '../utils/references.js';
 
 /** A sheet's objects, each list in order of ids. Immutable: every change makes a new one. */
@@ -42,6 +43,12 @@ export interface SheetView {
   /** A cell as stored; undefined when there is none (a spilled value is none) */
   cell(key: string): { rawValue: string; format?: CellFormat } | undefined;
   columnWidth(col: number): number | null;
+  /** A height set by hand, or null */
+  rowHeight(row: number): number | null;
+  /** Sizes in px of the rows and columns without their own; null for the grid's */
+  defaultSizes(): { rowHeight: number | null; colWidth: number | null };
+  /** Rows or columns hidden by hand */
+  hidden(axis: 'row' | 'col'): readonly LineRange[];
   frozen(): { rows: number; cols: number };
   rules(): readonly ConditionalFormatRule[];
   meta(): Record<string, unknown> | undefined;

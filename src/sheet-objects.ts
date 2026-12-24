@@ -139,6 +139,12 @@ export function objectsOf(sheet: StoredSheetObjects): SheetObjects {
   return mapLists(NO_OBJECTS, (key) => sheet[key] ?? NO_OBJECTS[key]);
 }
 
+/** Put one list of objects into a stored sheet. The objects are shared with it: they are never changed. */
+export function storeList(sheet: StoredSheetObjects, key: ObjectKey, list: readonly SheetObject[]): void {
+  if (list.length > 0) (sheet as Record<string, unknown>)[key] = [...list];
+  else delete sheet[key];
+}
+
 /** Put objects into a stored sheet: copies, lists left out when empty. */
 export function storeObjects(sheet: StoredSheetObjects, objects: SheetObjects): void {
   for (const key of OBJECT_KEYS) {

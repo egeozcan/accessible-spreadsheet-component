@@ -3,7 +3,8 @@
  * headless workbook and the workbook JSON.
  */
 import { mergeBorders } from '../formats/borders.js';
-import { type CellData, keepsEmptyCell, keptCellFlags, parseKey } from '../types.js';
+import { type CellBorders, type CellData, type CellFormat, keepsEmptyCell, keptCellFlags, parseKey } from '../types.js';
+import { jsonClone } from './json.js';
 
 /** A copy of a cell that shares no objects with it (its format included). */
 export function cloneCell(cell: CellData): CellData {
@@ -33,6 +34,46 @@ export function storedCell(cell: CellData | undefined): CellData | undefined {
   if (!cell || cell.spilledFrom === undefined || cell.rawValue !== '') return cell;
   if (!keepsEmptyCell(cell)) return undefined;
   return { rawValue: '', displayValue: '', type: 'text', ...keptCellFlags(cell) };
+}
+
+/** A cell's format without its borders; undefined when nothing is left. */
+export function formatWithoutBorders(format: CellFormat | undefined): CellFormat | undefined {
+  if (!format?.borders) return format && Object.keys(format).length > 0 ? format : undefined;
+  const { borders: _borders, ...rest } = format;
+  return Object.keys(rest).length > 0 ? rest : undefined;
+}
+
+/**
+ * A cell's format after a write of its parts, as a copy: `format` (all but
+ * the borders) and `borders`, each left as it is when undefined and removed
+ * when null. Undefined when nothing is left.
+ */
+export function writtenFormat(
+  format: CellFormat | undefined,
+  write: { format?: CellFormat | null; borders?: CellBorders | null }
+): CellFormat | undefined {
+  const borders = write.borders === undefined ? (write.format?.borders ?? format?.borders) : write.borders;
+  const rest = formatWithoutBorders(write.format === undefined ? format : (write.format ?? undefined));
+  const out: CellFormat = { ...rest, ...(borders && Object.keys(borders).length > 0 ? { borders } : {}) };
+  return Object.keys(out).length > 0 ? jsonClone(out) : undefined;
+}
+
+/**
+ * The cell a sort puts in a place: what moved there, with the borders of the
+ * place, which stay as in Excel. Undefined when there is nothing to store.
+ * `blank` makes the cell for borders alone.
+ */
+export function sortedCell<T extends { rawValue: string; format?: CellFormat }>(
+  moved: T | undefined,
+  inPlace: T | undefined,
+  blank: () => T
+): T | undefined {
+  const borders = inPlace?.format?.borders;
+  if (moved?.format?.borders === borders) return moved;
+  const { format: _format, ...cell } = moved ?? blank();
+  const format = writtenFormat(moved?.format, { borders: borders ?? null });
+  if (!format && !moved) return undefined;
+  return { ...cell, ...(format ? { format } : {}) } as T;
 }
 
 /** The rows and columns a sheet needs to hold every cell in `data` (0 by 0 when it has none). */

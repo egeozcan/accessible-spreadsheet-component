@@ -18,11 +18,14 @@ import { findObject } from '../objects/collection.js';
 import type { SheetView, WorkbookView } from '../objects/command.js';
 import { foldCase } from '../engine/values.js';
 import { jsonEqual } from '../utils/json.js';
+import { withoutLineChange } from '../utils/line-ranges.js';
 import { type StructureChange, adjustFormulaForStructureChange } from '../utils/references.js';
 import {
   type CellWrite,
   type LwwOperation,
   type Operation,
+  type SetDefaultSizesOperation,
+  type SetHiddenOperation,
   type SetNameOperation,
   type SortOperation,
   type TableOperation,
@@ -39,10 +42,12 @@ export interface OperationsBatch {
   left: Operation[];
 }
 
-/** Single-field operations as few operations: one `setCells` / `setColumnWidths` per sheet. */
+/** Single-field operations as few operations: one `setCells`, `setColumnWidths`, `setRowHeights` and `setDefaultSizes` per sheet. */
 export function compactOperations(ops: Iterable<LwwOperation>): LwwOperation[] {
   const cells = new Map<string, Map<string, CellWrite>>();
   const widths = new Map<string, Map<number, number | null>>();
+  const heights = new Map<string, Map<number, number | null>>();
+  const sizes = new Map<string, SetDefaultSizesOperation>();
   const rest: LwwOperation[] = [];
   for (const op of ops) {
     if (op.type === 'setCells') {
@@ -53,6 +58,12 @@ export function compactOperations(ops: Iterable<LwwOperation>): LwwOperation[] {
       const sheet = widths.get(op.sheet) ?? new Map<number, number | null>();
       widths.set(op.sheet, sheet);
       for (const c of op.columns) sheet.set(c.col, c.width);
+    } else if (op.type === 'setRowHeights') {
+      const sheet = heights.get(op.sheet) ?? new Map<number, number | null>();
+      heights.set(op.sheet, sheet);
+      for (const r of op.rows) sheet.set(r.row, r.height);
+    } else if (op.type === 'setDefaultSizes') {
+      sizes.set(op.sheet, { ...sizes.get(op.sheet), ...op });
     } else {
       rest.push(op);
     }
@@ -60,7 +71,8 @@ export function compactOperations(ops: Iterable<LwwOperation>): LwwOperation[] {
   const out: LwwOperation[] = [];
   for (const [sheet, writes] of cells) out.push({ type: 'setCells', sheet, cells: [...writes.values()] });
   for (const [sheet, cols] of widths) out.push({ type: 'setColumnWidths', sheet, columns: [...cols].map(([col, width]) => ({ col, width })) });
-  return [...out, ...rest];
+  for (const [sheet, rows] of heights) out.push({ type: 'setRowHeights', sheet, rows: [...rows].map(([row, height]) => ({ row, height })) });
+  return [...out, ...sizes.values(), ...rest];
 }
 
 export function isTableOperation(op: Operation): op is TableOperation {
@@ -152,6 +164,11 @@ export function freshOperations(batch: OperationsBatch, view: WorkbookView): { o
     for (const [f, single] of operationFields(op)) {
       const now = readBack(single, sheet);
       const left = leftFields.get(f);
+      if (single.type === 'setHidden') {
+        const back = hiddenStep(single, left as SetHiddenOperation | undefined, now as SetHiddenOperation);
+        if (rewrites || !jsonEqual(now, back)) fields.push(back);
+        continue;
+      }
       if (left && !jsonEqual(now, left)) {
         // A field the step only keeps as it is loses nothing
         if (!jsonEqual(left, single)) stale.push(f);
@@ -159,6 +176,15 @@ export function freshOperations(batch: OperationsBatch, view: WorkbookView): { o
     }
   }
   return { ops: [...first, ...compactOperations(fields)], stale };
+}
+
+/**
+ * A recorded step on the rows or columns that are hidden: it hides or shows
+ * those the last step changed and leaves the others as they are now, so
+ * what someone else hid since is no reason not to undo.
+ */
+function hiddenStep(next: SetHiddenOperation, left: SetHiddenOperation | undefined, now: SetHiddenOperation): SetHiddenOperation {
+  return left ? { ...next, ranges: withoutLineChange(now.ranges, { before: next.ranges, after: left.ranges }) } : next;
 }
 
 /** A table operation of a recorded step on the table as it is now, or null when someone changed the table since. */

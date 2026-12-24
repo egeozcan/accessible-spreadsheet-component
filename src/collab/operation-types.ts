@@ -5,37 +5,48 @@
  * module imports nothing but types, so features can describe operations.
  */
 import type {
+  CellBorders,
   CellFormat,
   ConditionalFormatRule,
   SelectionRange,
   SharedObjectKind,
   SheetChart,
+  SheetComment,
+  SheetMerge,
   SheetPivot,
+  SheetSlicer,
   SheetSparkline,
   SheetTable,
+  SheetValidation,
   SortDirection,
   WorkbookCell,
 } from '../types.js';
+import type { LineRange } from '../utils/line-ranges.js';
 import type { StructureChange } from '../utils/references.js';
 
 /**
  * Which operations a release knows, for hosts to compare when a client
- * connects: 1 is 2.2, 2 adds tables and sheet objects. A client or server
- * refuses the operations of a newer version.
+ * connects: 1 is 2.2, 2 adds tables and sheet objects, 3 adds borders, row
+ * heights, hidden lines, default sizes, merges, validation, comments and
+ * slicers. A client or server refuses the operations of a newer version.
  */
-export const OPERATIONS_VERSION = 2;
+export const OPERATIONS_VERSION = 3;
 
 // ─── Operations ─────────────────────────────────────────
 
 /**
- * One cell write. `value` (the canonical raw value; `''` empties the cell)
- * and `format` (the whole format; `null` removes it) are separate: a write
- * that leaves one out leaves that part of the cell as it is.
+ * One cell write. `value` (the canonical raw value; `''` empties the cell),
+ * `format` (the whole format but its borders; `null` removes it) and
+ * `borders` (all of them; `null` removes them) are separate: a write that
+ * leaves one out leaves that part of the cell as it is. Borders are apart
+ * because they stay where they are when the cells are sorted.
  */
 export interface CellWrite {
   key: string;
   value?: string;
+  /** Without `borders`: `parseOperations()` moves them to the write's own */
   format?: CellFormat | null;
+  borders?: CellBorders | null;
 }
 
 /** Write cell values and/or formats. Last writer wins, per cell and field. */
@@ -50,6 +61,29 @@ export interface SetColumnWidthsOperation {
   type: 'setColumnWidths';
   sheet: string;
   columns: Array<{ col: number; width: number | null }>;
+}
+
+/** Set row heights in px; `null` lets a row be as tall as its cells need. */
+export interface SetRowHeightsOperation {
+  type: 'setRowHeights';
+  sheet: string;
+  rows: Array<{ row: number; height: number | null }>;
+}
+
+/** Hide exactly these rows or columns by hand: the whole list of one axis, sorted `[from, to]` pairs. */
+export interface SetHiddenOperation {
+  type: 'setHidden';
+  sheet: string;
+  axis: 'row' | 'col';
+  ranges: LineRange[];
+}
+
+/** Set the size in px of the rows or columns without one of their own; `null` takes it away. */
+export interface SetDefaultSizesOperation {
+  type: 'setDefaultSizes';
+  sheet: string;
+  rowHeight?: number | null;
+  colWidth?: number | null;
 }
 
 /** Set the frozen rows and columns. */
@@ -201,13 +235,13 @@ export interface RenameTableColumnOperation {
   to: string;
 }
 
-/** Add an object (pivot table, chart, sparklines) to a sheet, or replace the one with its id. */
+/** Add an object (a pivot table, chart, merge, comment, ...) to a sheet, or replace the one with its id. */
 export interface SetObjectOperation {
   type: 'setObject';
   sheet: string;
   /** Which of the sheet's lists of objects */
   list: SharedObjectKind;
-  object: SheetPivot | SheetChart | SheetSparkline;
+  object: SheetPivot | SheetChart | SheetSparkline | SheetMerge | SheetValidation | SheetComment | SheetSlicer;
 }
 
 export interface RemoveObjectOperation {
@@ -220,6 +254,9 @@ export interface RemoveObjectOperation {
 export type LwwOperation =
   | SetCellsOperation
   | SetColumnWidthsOperation
+  | SetRowHeightsOperation
+  | SetHiddenOperation
+  | SetDefaultSizesOperation
   | SetFrozenOperation
   | SetConditionalFormatsOperation
   | SetSheetMetaOperation
@@ -281,8 +318,11 @@ export function isSequenced(op: Operation): op is SequencedOperation {
 
 /** One thing a last-writer-wins operation writes: the unit two writers can collide on. */
 export type FieldId =
-  | { kind: 'cell'; sheet: string; key: string; part: 'v' | 'f' }
+  | { kind: 'cell'; sheet: string; key: string; part: 'v' | 'f' | 'b' }
   | { kind: 'width'; sheet: string; col: number }
+  | { kind: 'height'; sheet: string; row: number }
+  | { kind: 'hidden'; sheet: string; axis: 'row' | 'col' }
+  | { kind: 'size'; sheet: string; axis: 'row' | 'col' }
   | { kind: 'frozen'; sheet: string }
   | { kind: 'cf'; sheet: string }
   | { kind: 'meta'; sheet: string }
@@ -294,6 +334,12 @@ function encodeFieldId(id: FieldId): string {
       return `c|${id.sheet}|${id.key}|${id.part}`;
     case 'width':
       return `w|${id.sheet}|${id.col}`;
+    case 'height':
+      return `h|${id.sheet}|${id.row}`;
+    case 'hidden':
+      return `l|${id.sheet}|${id.axis}`;
+    case 'size':
+      return `d|${id.sheet}|${id.axis}`;
     case 'frozen':
       return `z|${id.sheet}`;
     case 'cf':
@@ -312,6 +358,12 @@ export function entityKeyOf(id: FieldId): string {
       return `c|${id.sheet}|${id.key}`;
     case 'width':
       return `w|${id.sheet}|${id.col}`;
+    case 'height':
+      return `h|${id.sheet}|${id.row}`;
+    case 'hidden':
+      return `l|${id.sheet}|${id.axis}`;
+    case 'size':
+      return `d|${id.sheet}|${id.axis}`;
     case 'frozen':
       return `z|${id.sheet}`;
     case 'cf':
@@ -323,20 +375,40 @@ export function entityKeyOf(id: FieldId): string {
   }
 }
 
+/** A write with the borders its format has as a part of their own; the same write when it has none there. */
+export function separateBorders(write: CellWrite): CellWrite {
+  if (!write.format?.borders) return write;
+  const { borders, ...format } = write.format;
+  return { ...write, format, borders: write.borders === undefined ? borders : write.borders };
+}
+
 export function operationFieldEntries(op: LwwOperation): Array<[FieldId, LwwOperation]> {
   switch (op.type) {
     case 'setCells': {
       const out: Array<[FieldId, LwwOperation]> = [];
-      for (const w of op.cells) {
+      for (const w of op.cells.map(separateBorders)) {
         if (w.value !== undefined)
           out.push([{ kind: 'cell', sheet: op.sheet, key: w.key, part: 'v' }, { type: 'setCells', sheet: op.sheet, cells: [{ key: w.key, value: w.value }] }]);
         if (w.format !== undefined)
           out.push([{ kind: 'cell', sheet: op.sheet, key: w.key, part: 'f' }, { type: 'setCells', sheet: op.sheet, cells: [{ key: w.key, format: w.format }] }]);
+        if (w.borders !== undefined)
+          out.push([{ kind: 'cell', sheet: op.sheet, key: w.key, part: 'b' }, { type: 'setCells', sheet: op.sheet, cells: [{ key: w.key, borders: w.borders }] }]);
       }
       return out;
     }
     case 'setColumnWidths':
       return op.columns.map((c) => [{ kind: 'width', sheet: op.sheet, col: c.col }, { type: 'setColumnWidths', sheet: op.sheet, columns: [{ ...c }] }]);
+    case 'setRowHeights':
+      return op.rows.map((r) => [{ kind: 'height', sheet: op.sheet, row: r.row }, { type: 'setRowHeights', sheet: op.sheet, rows: [{ ...r }] }]);
+    case 'setHidden':
+      return [[{ kind: 'hidden', sheet: op.sheet, axis: op.axis }, op]];
+    case 'setDefaultSizes': {
+      const out: Array<[FieldId, LwwOperation]> = [];
+      const { sheet, rowHeight, colWidth } = op;
+      if (rowHeight !== undefined) out.push([{ kind: 'size', sheet, axis: 'row' }, { type: 'setDefaultSizes', sheet, rowHeight }]);
+      if (colWidth !== undefined) out.push([{ kind: 'size', sheet, axis: 'col' }, { type: 'setDefaultSizes', sheet, colWidth }]);
+      return out;
+    }
     case 'setFrozen':
       return [[{ kind: 'frozen', sheet: op.sheet }, op]];
     case 'setConditionalFormats':
