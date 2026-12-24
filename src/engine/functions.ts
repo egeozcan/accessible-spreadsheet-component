@@ -361,21 +361,53 @@ const MAX_KEPT_CRITERIA = 16;
 /**
  * The values of a range by what a criterion of equality finds them with, for
  * `=COUNTIF(A$1:A$1500,A1)` filled down: without it, every formula goes
- * through the whole range.
+ * through the whole range. Ranges that grow from one start share one index
+ * (`=COUNTIF(A$1:A1,A1)` filled down), which holds the longest so far.
  */
 class CriteriaIndex {
   private readonly _byNumber = new Map<number, number[]>();
   /** All with that text, and those of them that read as no number */
   private readonly _byText = new Map<string, { all: number[]; words: number[] }>();
   private readonly _blank: number[] = [];
-  private readonly _kept = new Map<string, readonly number[]>();
+  /** What going through the first `length` values gave */
+  private readonly _kept = new Map<string, { length: number; found: number[] }>();
+  private _length = 0;
 
-  constructor(private readonly _values: readonly unknown[]) {
-    tick(4 * _values.length);
-    _values.forEach((value, i) => {
+  /** The positions among `values`, which are the first of those there were, or have them first. */
+  positions(values: readonly unknown[], criteria: string): readonly number[] {
+    const equal = this.equal(values, criteria);
+    if (equal) return equal;
+    let kept = this._kept.get(criteria);
+    if (!kept) {
+      if (this._kept.size >= MAX_KEPT_CRITERIA) this._kept.clear();
+      this._kept.set(criteria, (kept = { length: 0, found: [] }));
+    }
+    if (kept.length < values.length) {
+      // A new list: the one there was may be in use
+      const found = scan(values, criteria, kept.length);
+      kept.found = kept.found.length === 0 ? found : found.length === 0 ? kept.found : kept.found.concat(found);
+      kept.length = values.length;
+    }
+    return upTo(kept.found, values.length);
+  }
+
+  /** Those a criterion of equality matches; undefined for one of another kind, or with wildcards. */
+  equal(values: readonly unknown[], criteria: string): readonly number[] | undefined {
+    this._add(values);
+    const equal = this._equal(criteria);
+    return equal && upTo(equal, values.length);
+  }
+
+  private _add(values: readonly unknown[]): void {
+    const from = this._length;
+    if (values.length <= from) return;
+    this._length = values.length;
+    tick(4 * (values.length - from));
+    for (let i = from; i < values.length; i++) {
+      const value = values[i];
       if (value === undefined) {
         this._blank.push(i);
-        return;
+        continue;
       }
       const text = String(value);
       const number = typeof value === 'boolean' || text.trim() === '' ? NaN : looseNumber(value);
@@ -389,11 +421,10 @@ class CriteriaIndex {
       if (!same) this._byText.set(folded, (same = { all: [], words: [] }));
       same.all.push(i);
       if (isNaN(number)) same.words.push(i);
-    });
+    }
   }
 
-  /** The positions a criterion of equality matches; undefined for one of another kind, or with wildcards. */
-  equal(criteria: string): readonly number[] | undefined {
+  private _equal(criteria: string): readonly number[] | undefined {
     if (criteria === '=') return this._blank;
     if (/^[<>]/.test(criteria)) return undefined;
     const target = criteria.replace(/^=/, '');
@@ -404,15 +435,19 @@ class CriteriaIndex {
     if (!isNaN(number)) return merged(this._byNumber.get(number), text?.words);
     return criteria === '' ? merged(this._blank, text?.all) : (text?.all ?? []);
   }
+}
 
-  positions(criteria: string): readonly number[] {
-    const equal = this.equal(criteria) ?? this._kept.get(criteria);
-    if (equal) return equal;
-    const found = scan(this._values, criteria);
-    if (this._kept.size >= MAX_KEPT_CRITERIA) this._kept.clear();
-    this._kept.set(criteria, found);
-    return found;
+/** The positions below `length`, of a list in order. */
+function upTo(positions: readonly number[], length: number): readonly number[] {
+  if (positions.length === 0 || positions[positions.length - 1] < length) return positions;
+  let [low, high] = [0, positions.length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (positions[middle] < length) low = middle + 1;
+    else high = middle;
   }
+  tick(low / 10);
+  return positions.slice(0, low);
 }
 
 /** Two lists of positions as one, in order. */
@@ -421,31 +456,39 @@ function merged(a: readonly number[] = [], b: readonly number[] = []): readonly 
   return ascending([...a, ...b]);
 }
 
-function scan(values: readonly unknown[], criteria: string): number[] {
+function scan(values: readonly unknown[], criteria: string, from = 0): number[] {
   const found: number[] = [];
-  for (let i = 0; i < values.length; i++) {
+  for (let i = from; i < values.length; i++) {
     tick(2);
     if (cellMatchesCriteria(values[i], criteria)) found.push(i);
   }
   return found;
 }
 
-/** The ranges criteria were asked about: null after the first time, when an index isn't worth its making yet */
-const INDEXES = new WeakMap<readonly unknown[], CriteriaIndex | null>();
+/** The ranges criteria were asked about: with no index after the first time, when it isn't worth its making yet */
+const INDEXES = new WeakMap<readonly unknown[], { asked: boolean; index?: CriteriaIndex }>();
 /** A shorter range is gone through as fast as an index of it is made */
 const MIN_INDEXED = 32;
 
+/** Says that `values` starts with all of `first`, another range that is kept: they share an index. */
+export function growsFrom(first: readonly unknown[], values: readonly unknown[]): void {
+  let known = INDEXES.get(first);
+  if (!known) INDEXES.set(first, (known = { asked: false }));
+  INDEXES.set(values, known);
+}
+
 function indexOf(values: readonly unknown[]): CriteriaIndex | null {
   if (values.length < MIN_INDEXED) return null;
-  let index = INDEXES.get(values);
-  if (index === undefined) INDEXES.set(values, (index = null));
-  else if (index === null) INDEXES.set(values, (index = new CriteriaIndex(values)));
-  return index;
+  let known = INDEXES.get(values);
+  if (!known) INDEXES.set(values, (known = { asked: false }));
+  if (known.asked) return (known.index ??= new CriteriaIndex());
+  known.asked = true;
+  return null;
 }
 
 /** The positions of the values that match a criterion, in order. A list that is asked about must not be changed any more. */
 export function matching(values: readonly unknown[], criteria: string): readonly number[] {
-  const found = indexOf(values)?.positions(criteria) ?? scan(values, criteria);
+  const found = indexOf(values)?.positions(values, criteria) ?? scan(values, criteria);
   tick(found.length);
   return found;
 }
@@ -496,7 +539,7 @@ export function matchAllCriteria(pairs: unknown[], shapeOf: unknown): readonly n
   let first = -1;
   let found: readonly number[] | undefined;
   tests.forEach(({ values, criteria }, i) => {
-    const equal = indexOf(values)?.equal(criteria);
+    const equal = indexOf(values)?.equal(values, criteria);
     if (equal && (!found || equal.length < found.length)) [first, found] = [i, equal];
   });
   if (!found) [first, found] = [0, matching(tests[0].values, tests[0].criteria)];

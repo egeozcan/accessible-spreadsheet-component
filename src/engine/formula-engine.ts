@@ -55,7 +55,7 @@ import {
   toText,
 } from './values.js';
 import { sameValue } from './functions-logical-info.js';
-import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, checkArraySize, power, registerPureBuiltins, transpose } from './functions.js';
+import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, checkArraySize, growsFrom, power, registerPureBuiltins, transpose } from './functions.js';
 import { type ArrayLayout, RangeReader, SKIP, type SpillFormats, layoutFormat } from './arrays.js';
 import { type FormulaShape, type ShapeSources, formulaShape } from './array-shape.js';
 import { callSteps } from './steps.js';
@@ -3288,6 +3288,7 @@ export class FormulaEngine {
     }
     const range = new RangeValue(values, numRows, numCols);
     if (cacheable) {
+      if (head) growsFrom(head.value.values, values);
       // Many large ranges, each a row further down, would take memory without an end
       if (pass.rangeValues + values.length > MAX_RANGE_VALUES) {
         this._dropRanges(pass);

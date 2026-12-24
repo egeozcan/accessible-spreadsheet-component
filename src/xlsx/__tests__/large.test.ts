@@ -2,6 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkbookCell } from '../../types.js';
 import { readXlsx, writeXlsx } from '../../xlsx.js';
+import { DEFAULT_BUDGET } from '../budget.js';
+import { SCALE } from './hostile-files.js';
 
 /** `rows` rows of 20 cells: numbers, texts, formulas and formats. */
 function book(rows: number) {
@@ -14,6 +16,31 @@ function book(rows: number) {
   }
   return { format: 'y11n-workbook' as const, version: 1 as const, sheets: [{ id: 'a', name: 'Big', rows: rows + 1, cols: 20, cells }] };
 }
+
+/** Workbooks that people have, and that are much to compute: as many formulas as would take seconds, not minutes. `XLSX_SCALE=1` runs them at full size, else a quarter of the rows. */
+const ROWS = SCALE < 1 ? 0.25 : 1;
+const HEAVY: Record<string, [rows: number, cell: (row: number, all: number) => string[]]> = {
+  'running totals': [20_000, (r) => [String(r), `=SUM(A$1:A${r})`]],
+  'how often each number is there': [20_000, (r, all) => [String(r % 5000), `=COUNTIF(A$1:A$${all},A${r})`]],
+  'which texts are there again': [20_000, (r) => [`name ${r % 5000}`, `=IF(COUNTIF(A$1:A${r},A${r})>1,"again","")`]],
+  'sums by two criteria': [50_000, (r, all) => [`k${r % 3000}`, String(r % 12), String(r), ...(r <= 3000 * ROWS ? [`=SUMIFS(C$1:C$${all},A$1:A$${all},"k${r}",B$1:B$${all},">3")`] : [])]],
+  lookups: [20_000, (r, all) => [String(r), `v${r}`, `=VLOOKUP(${(r * 7919) % all},A$1:B$${all},2,FALSE)`, `=INDEX(B:B,MATCH(${(r * 7919) % all},A:A,0))`]],
+  'lookups of texts': [10_000, (r, all) => [`item ${r}`, `v${r}`, `=VLOOKUP("item ${(r * 7919) % all}",A$1:B$${all},2,FALSE)`]],
+  'products of conditions': [10_000, (r, all) => [String(r % 50), String(r), ...(r <= 2000 * ROWS ? [`=SUMPRODUCT((A$1:A$${all}=${r % 50})*(B$1:B$${all}>${r})*B$1:B$${all})`] : [])]],
+  ranks: [20_000, (r, all) => [String((r * 7919) % 20_011), `=RANK(A${r},A$1:A$${all})`]],
+  'a quarter million of small formulas': [25_000, (r) => [String(r), ...[...'ABCDEFGHI'].map((col, i) => `=${col}${r}*1.1+${i}`)]],
+};
+
+describe('workbooks that take long to compute', { timeout: 120_000 }, () => {
+  it.each(Object.entries(HEAVY))('are within what writing may cost: %s', async (_, [rows, make]) => {
+    const all = rows * ROWS;
+    const cells = Object.fromEntries(Array.from({ length: all }, (_, r) => make(r + 1, all).map((rawValue, c) => [`${r}:${c}`, { rawValue }])).flat());
+    // What some of them take grows with the square of their rows
+    const limits = { memory: DEFAULT_BUDGET.memory * ROWS, work: DEFAULT_BUDGET.work * ROWS ** 2 };
+    const { report } = await writeXlsx({ format: 'y11n-workbook', version: 1, sheets: [{ id: 'a', name: 'Big', rows: all, cols: 12, cells }] }, { limits });
+    expect(report).toEqual([]);
+  });
+});
 
 describe('large sheets', () => {
   it('of 200,000 cells are written and read in seconds, with turns for others in between', async () => {
