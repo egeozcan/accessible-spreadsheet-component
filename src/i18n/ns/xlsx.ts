@@ -51,12 +51,17 @@ export interface XlsxReportStrings {
   /** Functions of ours, or of the host, that Excel doesn't have */
   'own-functions': Message;
   'unsupported-formulas': Message;
+  /** Of formulas that read other files, servers or programs */
   'external-links': Message;
+  /** Of formulas that read a pivot table by its fields */
+  'pivot-formulas': Message;
+  /** Formulas for one value of a range that Excel found none for */
+  'range-values': Message;
   'array-formulas': Message;
   'data-tables': Message;
   iteration: Message;
   'dates-1904': Message;
-  /** Formulas with numbers that may be days, in a file that counts them from 1904 */
+  /** Formulas and criteria with numbers that may be days, in a file that counts them from 1904 */
   'date-formulas': Message;
   /** Excel takes 1900 for a leap year */
   'dates-1900': Message;
@@ -136,9 +141,22 @@ export interface XlsxErrorStrings {
   'invalid-workbook': Message;
 }
 
+/** Which limit a file is over, where there is one to name. The keys are those of `XlsxLimits`; `{count}` is the limit. */
+export interface XlsxLimitStrings {
+  sheets: Message;
+  rows: Message;
+  cols: Message;
+  cells: Message;
+  cellsPerSheet: Message;
+  entries: Message;
+  /** `{count}` in megabytes */
+  unpackedBytes: Message;
+}
+
 export interface XlsxStrings {
   report: XlsxReportStrings;
   error: XlsxErrorStrings;
+  limit: XlsxLimitStrings;
   /** The author of a comment made from a note that has none, as the message about notes says */
   noAuthor: Message;
 }
@@ -172,12 +190,17 @@ export const xlsxEn: XlsxStrings = {
     'unknown-functions': { one: '{count} formula uses functions that are not available here: {names}', other: '{count} formulas use functions that are not available here: {names}' },
     'own-functions': { one: '{count} formula uses functions that Excel does not have ({names}) and became its value', other: '{count} formulas use functions that Excel does not have ({names}) and became their values' },
     'unsupported-formulas': { one: '{count} formula could not be carried over and became its last value', other: '{count} formulas could not be carried over and became their last values' },
-    'external-links': { one: '{count} formula that reads another file became its last value', other: '{count} formulas that read other files became their last values' },
+    'external-links': { one: '{count} formula that reads another file or source became its last value', other: '{count} formulas that read other files or sources became their last values' },
+    'pivot-formulas': { one: '{count} formula that reads a pivot table by its fields became its last value', other: '{count} formulas that read a pivot table by its fields became their last values' },
+    'range-values': {
+      one: '{count} formula shows #VALUE! in the file and may show the first value of a range here, because no cell of the range is in its row or column',
+      other: '{count} formulas show #VALUE! in the file and may show the first value of a range here, because no cell of the range is in their row or column',
+    },
     'array-formulas': { one: '{count} array formula now takes as many cells as its result needs', other: '{count} array formulas now take as many cells as their results need' },
     'data-tables': { one: '{count} data table became its last values', other: '{count} data tables became their last values' },
     iteration: 'Iterative calculation is not available: formulas that refer to themselves show an error',
     'dates-1904': { one: 'The file counts days from 1904; {count} date was converted', other: 'The file counts days from 1904; {count} dates were converted' },
-    'date-formulas': { one: 'The file counts days from 1904, and {count} formula has a number that may be a date: if it is one, add 1462 to it', other: 'The file counts days from 1904, and {count} formulas have numbers that may be dates: add 1462 to those that are' },
+    'date-formulas': { one: 'The file counts days from 1904, and {count} formula or criterion has a number that may be a date: if it is one, add 1462 to it', other: 'The file counts days from 1904, and {count} formulas or criteria have numbers that may be dates: add 1462 to those that are' },
     'dates-1900': { one: '{count} date before 1 March 1900 is one day earlier here than in Excel, which counts a 29 February 1900', other: '{count} dates before 1 March 1900 are one day earlier here than in Excel, which counts a 29 February 1900' },
     'row-heights': { one: 'The height of {count} row could not be kept as it is', other: 'The heights of {count} rows could not be kept as they are' },
     'hidden-rows': { one: '{count} hidden row is shown', other: '{count} hidden rows are shown' },
@@ -237,6 +260,15 @@ export const xlsxEn: XlsxStrings = {
     'too-large': 'This file is too large',
     'invalid-workbook': 'This workbook is not valid',
   },
+  limit: {
+    sheets: { one: 'This file is too large: it has more than {count} sheet', other: 'This file is too large: it has more than {count} sheets' },
+    rows: { one: 'This file is too large: a sheet has more than {count} row', other: 'This file is too large: a sheet has more than {count} rows' },
+    cols: { one: 'This file is too large: a sheet has more than {count} column', other: 'This file is too large: a sheet has more than {count} columns' },
+    cells: { one: 'This file is too large: it has more than {count} cell', other: 'This file is too large: it has more than {count} cells' },
+    cellsPerSheet: { one: 'This file is too large: a sheet has more than {count} cell', other: 'This file is too large: a sheet has more than {count} cells' },
+    entries: { one: 'This file is too large: it is made of more than {count} part', other: 'This file is too large: it is made of more than {count} parts' },
+    unpackedBytes: 'This file is too large: unpacked it takes more than {count} MB',
+  },
 };
 
 export const xlsxTr: XlsxStrings = {
@@ -268,12 +300,14 @@ export const xlsxTr: XlsxStrings = {
     'unknown-functions': '{count} formül burada bulunmayan işlevler kullanıyor: {names}',
     'own-functions': "{count} formül Excel'de bulunmayan işlevler kullanıyor ({names}) ve değerine dönüştü",
     'unsupported-formulas': '{count} formül aktarılamadı ve son değerine dönüştü',
-    'external-links': 'Başka bir dosyayı okuyan {count} formül son değerine dönüştü',
+    'external-links': 'Başka bir dosyayı veya kaynağı okuyan {count} formül son değerine dönüştü',
+    'pivot-formulas': 'Bir özet tabloyu alanlarıyla okuyan {count} formül son değerine dönüştü',
+    'range-values': 'Dosyada #DEĞER! gösteren {count} formül burada bir aralığın ilk değerini gösterebilir, çünkü satırında veya sütununda aralığın hücresi yok',
     'array-formulas': '{count} dizi formülü artık sonucunun gerektirdiği kadar hücre kaplıyor',
     'data-tables': '{count} veri tablosu son değerlerine dönüştü',
     iteration: 'Yinelemeli hesaplama yok: kendine başvuran formüller hata gösterir',
     'dates-1904': 'Dosya günleri 1904 yılından başlayarak sayıyor; {count} tarih dönüştürüldü',
-    'date-formulas': 'Dosya günleri 1904 yılından başlayarak sayıyor ve {count} formülde tarih olabilecek bir sayı var: tarih olanlara 1462 ekleyin',
+    'date-formulas': 'Dosya günleri 1904 yılından başlayarak sayıyor ve {count} formül veya ölçütte tarih olabilecek bir sayı var: tarih olanlara 1462 ekleyin',
     'dates-1900': "1 Mart 1900'den önceki {count} tarih burada Excel'dekinden bir gün önce, çünkü Excel 29 Şubat 1900 gününü de sayıyor",
     'row-heights': '{count} satırın yüksekliği olduğu gibi korunamadı',
     'hidden-rows': '{count} gizli satır gösteriliyor',
@@ -332,5 +366,14 @@ export const xlsxTr: XlsxStrings = {
     damaged: 'Bu dosya bozuk ve okunamıyor',
     'too-large': 'Bu dosya çok büyük',
     'invalid-workbook': 'Bu çalışma kitabı geçerli değil',
+  },
+  limit: {
+    sheets: 'Bu dosya çok büyük: {count} sayfadan fazlası var',
+    rows: 'Bu dosya çok büyük: bir sayfada {count} satırdan fazlası var',
+    cols: 'Bu dosya çok büyük: bir sayfada {count} sütundan fazlası var',
+    cells: 'Bu dosya çok büyük: {count} hücreden fazlası var',
+    cellsPerSheet: 'Bu dosya çok büyük: bir sayfada {count} hücreden fazlası var',
+    entries: 'Bu dosya çok büyük: {count} parçadan fazlasından oluşuyor',
+    unpackedBytes: 'Bu dosya çok büyük: açıldığında {count} MB üzerinde yer kaplıyor',
   },
 };

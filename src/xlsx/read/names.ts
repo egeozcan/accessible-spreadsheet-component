@@ -12,6 +12,7 @@ import { mapFormulaReferences } from '../../utils/references.js';
 import type { Pace } from '../pace.js';
 import type { Report } from '../report.js';
 import { type Budget, COST } from './budget.js';
+import type { PivotPlaces } from './pivot-tables.js';
 import { standsForMany } from '../formulas.js';
 import { type ReadFormula, type ReadNames, type ReadPlace, readFormula } from './formulas.js';
 import { type XmlNode, boolAttr, decodeXString, indexAttr } from './xml.js';
@@ -68,6 +69,7 @@ export class BookNames implements ReadNames {
     private readonly _tables: ReadonlySet<string>,
     private readonly _goneTables: ReadonlySet<string>,
     private readonly _functions: ReadonlySet<string>,
+    private readonly _pivots: Pick<PivotPlaces, 'has'>,
     private readonly _report: Report,
     private readonly _budget: Budget
   ) {
@@ -138,6 +140,15 @@ export class BookNames implements ReadNames {
         gone.push(user);
       }
     }
+    // One that uses another with a function there is none of shows no value either
+    const unknown = this._names.filter((n) => n.read.formula !== null && n.read.unknown.length > 0);
+    for (let n = unknown.pop(); n; n = unknown.pop()) {
+      for (const user of n.users) {
+        if (user.read.formula === null || user.read.unknown.length > 0 || n.read.formula === null) continue;
+        user.read = { formula: user.read.formula, unknown: n.read.unknown };
+        unknown.push(user);
+      }
+    }
   }
 
   private _find(name: string, sheet: number | undefined): FileName | undefined {
@@ -145,6 +156,12 @@ export class BookNames implements ReadNames {
     return (sheet === undefined ? undefined : this._byName.get(`${sheet}!${key}`)) ?? this._byName.get(key);
   }
 
+  isPivot = (sheet: string, cell: { row: number; col: number } | null): boolean => this._pivots.has(sheet, cell);
+  /** While names are read it isn't known of all of them; what they use is passed on after that. */
+  unknownIn = (name: string, sheet: string | null): readonly string[] => {
+    const read = this._user ? undefined : this._used(name, sheet)?.read;
+    return read && read.formula !== null ? read.unknown : [];
+  };
   hasFunction = (name: string): boolean => this._functions.has(name);
   /** The name used on a sheet as the file calls it, or as it is called here (null). */
   private _used(name: string, sheet: string | null): FileName | undefined {

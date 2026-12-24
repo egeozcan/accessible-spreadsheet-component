@@ -28,6 +28,7 @@ import { type XmlNode, XmlReader, boolAttr, child, children, decodeXString, inde
 import { METADATA, dynamicMetadata } from './metadata.js';
 import { leaveElement, leaveExtension, leaveRelations, leaveUnseen, leaveWorkbook } from './unsupported.js';
 import { readCells } from './cells.js';
+import { PivotPlaces } from './pivot-tables.js';
 
 export interface ReadSettings {
   limits: Partial<WorkbookLimits & ZipLimits>;
@@ -128,6 +129,7 @@ class BookReader {
       tableNames: new Set(),
       tableIds: numbers && Array.isArray(memo?.tables) ? memo.tables : [],
       goneTables: new Set(),
+      pivotTables: new PivotPlaces(),
       pivots: 0,
       cells: 0,
       made: 0,
@@ -148,7 +150,7 @@ class BookReader {
     for (const name of this._settings.functions) functions.add(name.toUpperCase());
     const at = new Map(kept.map((s, i) => [s, i]));
     const here = all.map((s) => ({ name: s.name, as: names[at.get(s) ?? -1] ?? null }));
-    book.names = new BookNames(here, book.tableNames, book.goneTables, functions, report, pkg.budget);
+    book.names = new BookNames(here, book.tableNames, book.goneTables, functions, book.pivotTables, report, pkg.budget);
     await book.names.fill(children(child(root, 'definedNames'), 'definedName'), pace);
 
     const trusted = new Set<SheetReading>();
@@ -210,7 +212,7 @@ class BookReader {
         await this._markSheet(relation.target, goneTables);
       } else {
         if (sheet.hidden) report.add('hidden-sheets', undefined, place);
-        if (kept.push(sheet) > limit) throw tooLarge(`more than ${limit} sheets`);
+        if (kept.push(sheet) > limit) throw tooLarge(`more than ${limit} sheets`, { name: 'sheets', most: limit });
       }
       if (pace.due) await pace.pause();
     }

@@ -8,10 +8,10 @@ import { ERRORS } from '../cells.js';
 import type { PivotMemo } from '../memo.js';
 import { type XmlAttributes, type XmlReader, decodeXString, indexAttr } from './xml.js';
 import { type SheetPart, type SheetReading, parseCell, parseRange } from './sheet.js';
-import { readText } from './strings.js';
+import { type SharedText, readText } from './strings.js';
 import type { CellStyle } from './styles.js';
 import type { ReadFormula } from './formulas.js';
-import { DAYS_1904 } from './days.js';
+import { DAYS_1904, isDayCriterion } from './days.js';
 import { COST } from './budget.js';
 
 /** Columns array formulas may cover in one sheet, all together: no real one comes near */
@@ -143,6 +143,8 @@ class CellReader {
     else {
       if (style.hidden) sheet.add('hidden-formulas', place);
       this._keepValue(cell, style, place);
+      // Excel gives this where a range has no cell in the formula's row or column, and the engine its first value
+      if (attrs.t === 'e' && cell.value === '#VALUE!' && /(?:^|[^[])@/.test(raw)) sheet.add('range-values', place);
     }
     sheet.store(row, col, raw, style, withoutPivotFormat(style.format, formula ? this._pivotAt(row, col) : undefined));
   }
@@ -242,17 +244,22 @@ class CellReader {
   private _value({ attrs, value, inline }: CellElement, style: CellStyle, place: ReportPlace, stored = true): string {
     const sheet = this._sheet;
     const type = attrs.t ?? 'n';
-    if (type === 'inlineStr') return sheet.literal(inline ?? decodeXString(value ?? ''), place);
+    const literal = (text: string | SharedText) => {
+      // What `DSUM` and filters take for a criterion
+      if (stored && sheet.book.date1904 && isDayCriterion(typeof text === 'string' ? text : text.text)) sheet.add('date-formulas', place);
+      return sheet.literal(text, place);
+    };
+    if (type === 'inlineStr') return literal(inline ?? decodeXString(value ?? ''));
     if (value === null) return '';
     switch (type) {
       case 's': {
         const shared = sheet.book.strings[indexAttr(value.trim()) ?? -1];
         if (!shared) throw damaged(`"${sheet.name}" refers to a text that isn't there`);
         if (shared.rich) sheet.add('rich-text', place);
-        return sheet.literal(shared, place);
+        return literal(shared);
       }
       case 'str':
-        return sheet.literal(decodeXString(value), place);
+        return literal(decodeXString(value));
       case 'b':
         return value.trim() === '1' || value.trim() === 'true' ? 'TRUE' : 'FALSE';
       case 'e': {
@@ -262,8 +269,12 @@ class CellReader {
         return ERRORS.has(code) ? code : '#VALUE!';
       }
       case 'd': {
-        const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(value.trim());
-        return m ? String(dateToSerial(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0))) : sheet.literal(value, place);
+        // A day, a time, or both
+        const m = /^(?:(\d{4})-(\d{2})-(\d{2}))?(?:(?:^|T)(\d{2}):(\d{2})(?::(\d{2}(?:\.\d+)?))?)?/.exec(value.trim());
+        if (!m?.[0]) return sheet.literal(value, place);
+        const day = m[1] ? dateToSerial(+m[1], +m[2] - 1, +m[3]) : 0;
+        const seconds = +(m[4] ?? 0) * 3600 + +(m[5] ?? 0) * 60 + +(m[6] ?? 0);
+        return String(day + seconds / 86_400);
       }
       default: {
         const number = Number(value);

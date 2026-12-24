@@ -6,7 +6,7 @@
  */
 import type { Report, XlsxReportCode } from '../report.js';
 import { type SheetReading, parseRange } from './sheet.js';
-import { type XmlNode, type XmlReader, boolAttr, child, descend } from './xml.js';
+import { type XmlNode, type XmlReader, boolAttr, descend } from './xml.js';
 import type { PackageReader, Relation } from './package.js';
 
 type Children = 'children';
@@ -109,12 +109,6 @@ export async function leaveExtension(reader: XmlReader, sheet: SheetReading): Pr
   });
 }
 
-async function markTree(pkg: PackageReader, target: string, depth = 0): Promise<void> {
-  pkg.mark(target);
-  if (depth > 4) return;
-  for (const next of await pkg.relations(target)) if (!next.external && !pkg.seen.has(next.target.toLowerCase())) await markTree(pkg, next.target, depth + 1);
-}
-
 /** Parts that need no word of their own: what they belong to has been reported, or nothing is missing. */
 const QUIET = new Set([
   'vmlDrawing', 'printerSettings', 'image', 'ctrlProp', 'oleObject', 'package', 'control', 'calcChain', 'externalLink', 'externalLinkPath', 'pivotCacheDefinition', 'person',
@@ -136,11 +130,7 @@ export async function leaveRelations(sheet: SheetReading, claimed: ReadonlySet<s
   for (const relation of sheet.relations) {
     const { type, target, external } = relation;
     if (external || claimed.has(type)) continue;
-    if (type === 'pivotTable') {
-      const root = await pkg.xml(target, []);
-      sheet.add('pivot-tables', { ...(parseRange(child(root ?? undefined, 'location')?.attrs.ref)?.start ?? {}), name: root?.attrs.name });
-      await markTree(pkg, target);
-    } else if (type === 'timeline') {
+    if (type === 'timeline') {
       const root = await pkg.xml(target, []);
       for (const item of root?.children ?? []) if (item.name !== 'extLst') sheet.add('slicers', { name: item.attrs.caption ?? item.attrs.name });
     } else await leaveRelation(relation, pkg, (code) => sheet.add(code));
@@ -151,7 +141,7 @@ async function leaveRelation({ type, target }: Relation, pkg: PackageReader, add
   const code = known(REPORTED, type);
   if (code) add(code);
   // Values of pictures in cells and of linked data: reported with the cells
-  if (code || QUIET.has(type) || /^(rd|richValue|FeaturePropertyBag)/i.test(type)) await markTree(pkg, target);
+  if (code || QUIET.has(type) || /^(rd|richValue|FeaturePropertyBag)/i.test(type)) await pkg.markAll(target);
 }
 
 /** Elements of the workbook itself that are read, or don't matter here. */
@@ -180,7 +170,7 @@ export async function leaveWorkbook(root: XmlNode, relations: readonly Relation[
     if (type === 'customXml') {
       const text = (await pkg.text(target)) ?? '';
       add(text.slice(0, 1000).includes('DataMashup') ? 'queries' : 'custom-data');
-      await markTree(pkg, target);
+      await pkg.markAll(target);
     } else if (type === 'core-properties') {
       const properties = await pkg.xml(target);
       if (properties?.children.some((p) => ['title', 'subject', 'keywords', 'description', 'category'].includes(p.name) && p.text.trim() !== '')) add('properties');

@@ -51,6 +51,13 @@ export class PackageReader {
     this.seen.add(path.toLowerCase());
   }
 
+  /** Say so of a part and of what belongs to it. */
+  async markAll(path: string, depth = 0): Promise<void> {
+    this.mark(path);
+    if (depth > 4) return;
+    for (const { target, external } of await this.relations(path)) if (!external && !this.seen.has(target.toLowerCase())) await this.markAll(target, depth + 1);
+  }
+
   /** The text of an XML part, or null when there is none. */
   async text(path: string): Promise<string | null> {
     this.mark(path);

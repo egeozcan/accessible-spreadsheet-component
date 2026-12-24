@@ -9,6 +9,8 @@ const reading: ReadNames = {
   isMany: (name) => name === 'Prices',
   hasName: (name) => ['Prices', 'Rate', 'Double', 'Rate_2'].includes(name),
   isGone: () => false,
+  unknownIn: (name) => (name === 'Double' ? ['HIDDEN'] : []),
+  isPivot: (sheet, cell) => !cell || (sheet === 'Pivots' && cell.row === 2 && cell.col === 0),
   nameFor: (name, sheet) => (name === 'Rate' && sheet === 'Data' ? 'Rate_2' : null),
   sheetFor: (name) => (name === 'Old' ? 'New name' : name === 'Gone' ? undefined : null),
 };
@@ -128,6 +130,13 @@ describe('reading formulas', () => {
     ["SUM('Q1:Q4'!A1)", 'unsupported'],
     ['SUM(Q1:Q4!A1)', 'unsupported'],
     ['A1:B2 B1:B3', 'unsupported'],
+    ['GETPIVOTDATA("Sum",Pivots!$A$3)', 'pivot'],
+    ['1+GETPIVOTDATA("Sum",Pivots!$A$3:$B$9,"a",1)', 'pivot'],
+    ['GETPIVOTDATA("Sum",INDIRECT("A3"))', 'pivot'],
+    ['GETPIVOTDATA("Sum",$A$3)', '=GETPIVOTDATA("Sum",$A$3)'],
+    ['_xll.RTD("a")', 'external'],
+    ['SUM(CUBEVALUE("a",B1))', 'external'],
+    ['_xlfn.STOCKHISTORY("a",B1)', 'external'],
     ['SUM(', 'unsupported'],
     ['', 'unsupported'],
   ])('%s is %s', (text, ours) => {
@@ -135,7 +144,7 @@ describe('reading formulas', () => {
   });
 
   it('names the functions there are none of', () => {
-    expect(readFormula('_xlfn.FUTURE(1)+CUBEVALUE("a")+SUM(1)+Double(1)', { sheet: 'Data', as: 'plain' }, reading)).toEqual({ formula: '=FUTURE(1)+CUBEVALUE("a")+SUM(1)+Double(1)', unknown: ['FUTURE', 'CUBEVALUE'] });
+    expect(readFormula('_xlfn.FUTURE(1)+NOTYET("a")+SUM(1)+Double(1)', { sheet: 'Data', as: 'plain' }, reading)).toEqual({ formula: '=FUTURE(1)+NOTYET("a")+SUM(1)+Double(1)', unknown: ['FUTURE', 'NOTYET', 'HIDDEN'] });
   });
 
   it('takes time in proportion to the length', () => {

@@ -76,7 +76,7 @@ export class ZipReader {
       count = this._big(at + 32);
       offset = this._big(at + 48);
     }
-    if (count > this._limits.entries) throw tooLarge(`${count} files in it`);
+    if (count > this._limits.entries) throw tooLarge(`${count} files in it`, { name: 'entries', most: this._limits.entries });
     let at = offset;
     for (let i = 0; i < count; i++) {
       if (at + 46 > bytes.length || view.getUint32(at, true) !== CENTRAL) throw damaged('its directory is not valid');
@@ -141,7 +141,7 @@ export class ZipReader {
     if (start + entry.packed > this._bytes.length) throw damaged(`"${entry.name}" is cut off`);
     const packed = this._bytes.subarray(start, start + entry.packed);
     const onSize = (size: number): void => {
-      if (this._total + size > this._limits.unpackedBytes) throw tooLarge(`more than ${this._limits.unpackedBytes} bytes when unpacked`);
+      if (this._total + size > this._limits.unpackedBytes) throw tooLarge(`more than ${this._limits.unpackedBytes} bytes when unpacked`, { name: 'unpackedBytes', most: this._limits.unpackedBytes });
       if (size > RATIO_FROM && size > entry.packed * this._limits.ratio) throw tooLarge(`"${entry.name}" becomes more than ${this._limits.ratio} times larger`);
     };
     let bytes: Uint8Array;

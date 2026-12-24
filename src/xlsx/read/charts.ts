@@ -6,7 +6,7 @@ import { SERIES_COLORS } from '../../charts/palette.js';
 import type { ChartPlaces, SeriesPlaces, SeriesValues } from '../chart-sources.js';
 import { type XmlNode, boolAttr, child, children, decodeXString, descend, indexAttr, numberAttr } from './xml.js';
 import { daysOf, readCode } from '../number-formats.js';
-import { DAYS_1904 } from './days.js';
+import { DAYS_1904, isLikelyDay } from './days.js';
 import type { SheetReading } from './sheet.js';
 import { sourceFields } from './chart-sources.js';
 import { readReference } from './references.js';
@@ -278,6 +278,8 @@ class ChartReader {
       const days = this._sheet.book.date1904 && format ? daysOf(format) : null;
       const limit = (name: string) => {
         const value = numberAttr(val(child(scaling, name)));
+        // Without a format of its own an axis has that of its cells, which may show days
+        if (this._sheet.book.date1904 && !format && value !== undefined && isLikelyDay(value)) this._simplified = true;
         return value !== undefined && days?.(value) ? value + DAYS_1904 : value;
       };
       const [min, max] = [limit('min'), limit('max')];

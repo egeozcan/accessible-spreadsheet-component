@@ -108,6 +108,25 @@ describe('files that want too much', () => {
     expect(await codeOf(file, { limits: { sheets: 1 } })).toBe('too-large');
   });
 
+  it('say which limit they are over, and what it is', async () => {
+    const rows = Array.from({ length: 30 }, (_, r) => `<row r="${r + 1}"><c r="A${r + 1}"><v>${r}</v></c></row>`).join('');
+    const file = await smallFile({ sheets: [`<sheetData>${rows}</sheetData>`, `<sheetData>${rows}</sheetData>`] });
+    const said = async (limits: object, locale?: string) => {
+      const { code, message, limit } = (await problem(file, { limits, locale }))!;
+      expect(code).toBe('too-large');
+      return [message, limit];
+    };
+    expect(await said({ cells: 40 })).toEqual(['This file is too large: it has more than 40 cells', { name: 'cells', most: 40 }]);
+    expect(await said({ cellsPerSheet: 20 })).toEqual(['This file is too large: a sheet has more than 20 cells', { name: 'cellsPerSheet', most: 20 }]);
+    expect((await said({ rows: 10 }))[0]).toBe('This file is too large: a sheet has more than 10 rows');
+    expect((await said({ sheets: 1 }))[0]).toBe('This file is too large: it has more than 1 sheet');
+    expect((await said({ entries: 2 }))[0]).toBe('This file is too large: it is made of more than 2 parts');
+    expect((await said({ unpackedBytes: 524_288 / 512 }))[0]).toMatch(/^This file is too large: unpacked it takes more than [\d.]+ MB$/);
+    expect(await said({ cells: 40 }, 'tr')).toEqual(['Bu dosya çok büyük: 40 hücreden fazlası var', { name: 'cells', most: 40 }]);
+    const many = await smallFile({ sheets: Array.from({ length: 1 }, () => `<sheetData>${Array.from({ length: 2501 }, (_, r) => `<row r="${r + 1}">${'<c><v>1</v></c>'.repeat(100)}</row>`).join('')}</sheetData>`) });
+    expect((await problem(many))!.message).toBe('This file is too large: a sheet has more than 250,000 cells');
+  });
+
   it('cannot fill the memory with a few elements', async () => {
     const all = 'A1:XFD1048576';
     const file = await smallFile({

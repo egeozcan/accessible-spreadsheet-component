@@ -13,8 +13,23 @@ export const DAYS_1904 = 1462;
 /** A number that is a day of the last or the next hundred years, where nothing else says what it is. */
 export const isLikelyDay = (value: number): boolean => value >= 10_000 && value < 80_000;
 
-/** Whether a formula has a number in it that may be a day: nothing tells it from any other. */
+/** `>43831`, as functions like `COUNTIF` and the criteria of `DSUM` take it */
+const COMPARED = /^\s*(?:[<>]=?|<>|=)\s*(\d+(?:\.\d+)?)\s*$/;
+
+/** Whether a text compares with a number that may be a day. */
+export function isDayCriterion(text: string): boolean {
+  const m = COMPARED.exec(text);
+  return m !== null && isLikelyDay(Number(m[1]));
+}
+
+/** Whether a formula has a number in it that may be a day, also in a text it compares with: nothing tells it from any other. */
 export function hasDayNumber(formula: string): boolean {
+  const alone = /(?:COUNT|SUM|AVERAGE|MAX|MIN)IFS?\(/i.test(formula);
+  for (const [text] of formula.matchAll(/"[^"]*"|'[^']*'/g)) {
+    if (text[0] !== '"') continue;
+    const inside = text.slice(1, -1);
+    if (isDayCriterion(inside) || (alone && isDayCriterion(`=${inside}`))) return true;
+  }
   const numbers = formula.replace(/"[^"]*"|'[^']*'/g, '" ').match(/[\p{L}\p{N}_.$:!\\]+/gu) ?? [];
   return numbers.some((n) => /^\d+(?:\.\d+)?$/.test(n) && isLikelyDay(Number(n)));
 }

@@ -83,11 +83,39 @@ describe('cells', () => {
   });
 
   it('with unknown functions keep the formula, or the value where asked to', async () => {
-    const file = { sheets: [row('<c r="A1"><f>CUBEVALUE("x")</f><v>12</v></c><c r="B1"><f>MYFUNC(1)</f><v>13</v></c>')] };
-    expect((await read(file)).raw('0:0')).toBe('=CUBEVALUE("x")');
+    const file = { sheets: [row('<c r="A1"><f>NOTYET("x")</f><v>12</v></c><c r="B1"><f>MYFUNC(1)</f><v>13</v></c>')] };
+    expect((await read(file)).raw('0:0')).toBe('=NOTYET("x")');
     const values = await read(file, { unknownFunctions: 'values', functions: ['MYFUNC'] });
     expect([values.raw('0:0'), values.raw('0:1')]).toEqual(['12', '=MYFUNC(1)']);
     expect(values.said).toEqual(['unknown-functions A1']);
+  });
+
+  it('with names that have unknown functions in them are such formulas too', async () => {
+    const file = {
+      workbook: '<definedNames><definedName name="Direct">NOTYET(1)</definedName><definedName name="Around">Middle*2</definedName><definedName name="Middle">Direct+1</definedName><definedName name="Fine">2</definedName></definedNames>',
+      sheets: [row('<c r="A1"><f>Direct</f><v>1</v></c>', '<c r="B1"><f>SUM(Around,1)</f><v>2</v></c>', '<c r="C1"><f>Fine+1</f><v>3</v></c>')],
+    };
+    const kept = await read(file);
+    expect([kept.raw('0:0'), kept.raw('0:1'), kept.raw('0:2')]).toEqual(['=Direct', '=SUM(Around,1)', '=Fine+1']);
+    const values = await read(file, { unknownFunctions: 'values' });
+    expect([values.raw('0:0'), values.raw('0:1'), values.raw('0:2')]).toEqual(['1', '2', '=Fine+1']);
+    expect(values.said).toEqual(kept.said);
+    expect(values.said).toContain('unknown-functions A1:B1');
+  });
+
+  it('that ask another program keep their last value, whatever is done with unknown functions', async () => {
+    const file = { sheets: [row('<c r="A1"><f>CUBEVALUE("x")</f><v>12</v></c>', '<c r="B1"><f>IF(A1,_xlfn.RTD("p",,"t"),0)</f><v>13</v></c>', '<c r="C1"><f>[1]Data!A1</f><v>14</v></c>')] };
+    const { raw, said } = await read(file);
+    expect([raw('0:0'), raw('0:1'), raw('0:2')]).toEqual(['12', '13', '14']);
+    expect(said).toEqual(['external-links A1:C1']);
+    // Unless the host has one of its own
+    expect((await read(file, { functions: ['RTD'] })).raw('0:1')).toBe('=IF(A1,RTD("p",,"t"),0)');
+  });
+
+  it('that show #VALUE! because a range has no cell in their row are pointed out', async () => {
+    const { raw, said } = await read({ sheets: ['<sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="9"><c r="C9" t="e"><f>A1:A5+1</f><v>#VALUE!</v></c><c r="D9" t="e"><f>"a"+1</f><v>#VALUE!</v></c></row></sheetData>'] });
+    expect(raw('8:2')).toBe('=@A1:A5+1');
+    expect(said).toEqual(['range-values C9']);
   });
 
   it('counts days from 1904 where the file does', async () => {
@@ -122,6 +150,28 @@ describe('cells', () => {
       expect(said).toEqual(expect.arrayContaining(['external-links C1']));
     });
 
+    it('days, times and parts of a second written with the letter d', async () => {
+      const texts = ['2026-01-05', '2026-01-05T06:00:00', '12:30:00', 'T18:00', '2026-01-05T00:00:43.2', '2026-01-05T06:00:00.000Z', 'soon'];
+      for (const start of ['', before]) {
+        const { sheet } = await read({ before: start, styles, sheets: [row(...texts.map((t) => `<c s="1" t="d"><v>${t}</v></c>`))] });
+        expect(Object.values(sheet.cells).map((c) => c.rawValue)).toEqual(['46027', '46027.25', '0.5208333333333334', '0.75', '46027.0005', '46027.25', 'soon']);
+      }
+    });
+
+    it('days that texts compare with are pointed out', async () => {
+      const f = (text: string) => `<c><f>${text}</f><v>1</v></c>`;
+      const { said, raw } = await read({
+        before,
+        sheets: [
+          '<sheetData><row r="1">' + f('COUNTIF(A2:A3,"&gt;43831")') + f('SUMIFS(A2:A3,B2:B3,"&lt;=44000.5",C2:C3,"x")') + f('COUNTIF(A2:A3,"43831")') + f('COUNTIF(A2:A3,"&gt;12")') + f('IF(A2="43831",1,2)') + '</row>' +
+            '<row r="2"><c r="A2" t="str"><v>&gt;=43831</v></c><c r="B2" t="inlineStr"><is><t>&gt; 5</t></is></c><c r="C2" t="str"><f>A2</f><v>&gt;=43831</v></c></row></sheetData>',
+        ],
+      });
+      expect(raw('1:0')).toBe('>=43831');
+      expect(said).toEqual(['date-formulas B1:C1 A1:A2']);
+      expect((await read({ sheets: ['<sheetData><row r="1">' + f('COUNTIF(A2:A3,"&gt;43831")') + '</row></sheetData>'] })).said).toEqual([]);
+    });
+
     it('days in rules, scenarios and filters move with those in cells; days in formulas are pointed out', async () => {
       const rule = (sqref: string, value: string, priority: number) => `<conditionalFormatting sqref="${sqref}"><cfRule type="cellIs" operator="greaterThan" priority="${priority}"><formula>${value}</formula></cfRule></conditionalFormatting>`;
       const { sheet, said } = await read({
@@ -148,18 +198,24 @@ describe('cells', () => {
       const axis = (kind: string, id: number, other: number, scaling: string, code: string) => `<c:${kind}><c:axId val="${id}"/><c:scaling>${scaling}</c:scaling><c:numFmt formatCode="${code}" sourceLinked="0"/><c:crossAx val="${other}"/></c:${kind}>`;
       const limits = '<c:max val="44600"/><c:min val="44500"/>';
       const series = '<c:ser><c:idx val="0"/><c:xVal><c:numRef><c:f>Sheet1!$A$1:$A$2</c:f></c:numRef></c:xVal><c:yVal><c:numRef><c:f>Sheet1!$B$1:$B$2</c:f></c:numRef></c:yVal></c:ser>';
-      const chart = `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:scatterChart>${series}<c:axId val="1"/><c:axId val="2"/></c:scatterChart>${axis('valAx', 1, 2, limits, 'd/m/yyyy')}${axis('valAx', 2, 1, limits, '0')}</c:plotArea></c:chart></c:chartSpace>`;
+      const chart = (code: string) => `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:scatterChart>${series}<c:axId val="1"/><c:axId val="2"/></c:scatterChart>${axis('valAx', 1, 2, limits, 'd/m/yyyy')}${axis('valAx', 2, 1, limits, code)}</c:plotArea></c:chart></c:chartSpace>`;
       const drawing = '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:oneCellAnchor><xdr:from><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="4572000" cy="2743200"/><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="C"/></xdr:nvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame></xdr:oneCellAnchor></xdr:wsDr>';
-      const { sheet, report } = await read({
+      const file = (code: string): SmallFile => ({
         before,
         styles,
         sheets: ['<sheetData><row r="1"><c r="A1" s="1"><v>44510</v></c><c r="B1"><v>1</v></c></row><row r="2"><c r="A2" s="1"><v>44520</v></c><c r="B2"><v>2</v></c></row></sheetData><drawing r:id="rId1"/>'],
         workbook: '<definedNames><definedName name="Rate">0.25</definedName><definedName name="Start">44500</definedName></definedNames>',
         related: [['drawing', 'xl/drawings/drawing1.xml', drawing]],
-        parts: { 'xl/drawings/_rels/drawing1.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="/xl/charts/chart1.xml"/></Relationships>', 'xl/charts/chart1.xml': chart },
+        parts: { 'xl/drawings/_rels/drawing1.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="/xl/charts/chart1.xml"/></Relationships>', 'xl/charts/chart1.xml': chart(code) },
       });
+      const { sheet, report, said } = await read(file('0'));
       expect(sheet.charts![0].axes).toMatchObject({ category: { min: 45962, max: 46062 }, value: { min: 44500, max: 44600 } });
       expect(report.find((e) => e.code === 'date-formulas')).toMatchObject({ count: 1 });
+      expect(said).not.toContain('chart-details');
+      // An axis without a format has that of its cells
+      const general = await read(file('General'));
+      expect(general.sheet.charts![0].axes).toMatchObject({ value: { min: 44500, max: 44600 } });
+      expect(general.said).toContain('chart-details');
     });
   });
 
@@ -176,10 +232,10 @@ describe('cells', () => {
     const shared = (r: string, si: number, v: number, text = '') => `<c r="${r}"><f t="shared" si="${si}"${text ? ' ref="A1:A3"' : ''}>${text}</f><v>${v}</v></c>`;
     const { sheet, said } = await read({
       sheets: [
-        `<sheetData>${[1, 2, 3].map((n) => `<row r="${n}">${shared(`A${n}`, 0, n, n === 1 ? 'SUM(Sheet1:Sheet3!B1)' : '')}${shared(`B${n}`, 1, n, n === 1 ? '[1]Data!A1' : '')}${shared(`C${n}`, 2, n)}${shared(`D${n}`, 3, n, n === 1 ? 'CUBEVALUE(C1)' : '')}</row>`).join('')}</sheetData>`,
+        `<sheetData>${[1, 2, 3].map((n) => `<row r="${n}">${shared(`A${n}`, 0, n, n === 1 ? 'SUM(Sheet1:Sheet3!B1)' : '')}${shared(`B${n}`, 1, n, n === 1 ? '[1]Data!A1' : '')}${shared(`C${n}`, 2, n)}${shared(`D${n}`, 3, n, n === 1 ? 'NOTYET(C1)' : '')}</row>`).join('')}</sheetData>`,
       ],
     });
-    expect(Object.entries(sheet.cells).map(([key, c]) => `${key} ${c.rawValue}`)).toEqual([1, 2, 3].flatMap((n) => [`${n - 1}:0 ${n}`, `${n - 1}:1 ${n}`, `${n - 1}:2 ${n}`, `${n - 1}:3 =CUBEVALUE(C${n})`]));
+    expect(Object.entries(sheet.cells).map(([key, c]) => `${key} ${c.rawValue}`)).toEqual([1, 2, 3].flatMap((n) => [`${n - 1}:0 ${n}`, `${n - 1}:1 ${n}`, `${n - 1}:2 ${n}`, `${n - 1}:3 =NOTYET(C${n})`]));
     expect(said.sort()).toEqual(['external-links B1:B3', 'unknown-functions D1:D3', 'unsupported-formulas A1:A3 C1:C3']);
   });
 });
@@ -447,6 +503,21 @@ describe('pivot tables', () => {
     });
     expect(raw('2:1')).toBe('5');
     expect(said).toEqual(['pivot-tables A3']);
+  });
+
+  it('of other programs leave their values to what reads them by their fields, on any sheet', async () => {
+    const { raw, said, workbook } = await read({
+      sheets: [
+        '<sheetData><row r="3"><c r="A3" t="str"><v>Sum</v></c><c r="B3"><v>5</v></c><c r="D3"><f>GETPIVOTDATA("Sum",$A$3)</f><v>5</v></c><c r="E3"><f>Total*2</f><v>10</v></c><c r="F3"><f>B3+1</f><v>6</v></c></row></sheetData>',
+        '<sheetData><row r="1"><c r="A1"><f>1+GETPIVOTDATA("Sum",Sheet1!$B$4,"a","b")</f><v>7</v></c><c r="B1"><f>GETPIVOTDATA("Sum",$A$3)</f><v>8</v></c></row></sheetData>',
+      ],
+      workbook: '<definedNames><definedName name="Total">GETPIVOTDATA("Sum",Sheet1!$A$3)</definedName></definedNames>',
+      related: [['pivotTable', 'xl/pivotTables/pivotTable1.xml', '<pivotTableDefinition name="PivotTable1"><location ref="A3:B9"/></pivotTableDefinition>']],
+    });
+    expect([raw('2:3'), raw('2:4'), raw('2:5')]).toEqual(['5', '10', '=B3+1']);
+    // On the other sheet, A3 is no pivot table of the file
+    expect([workbook.sheets[1].cells['0:0'].rawValue, workbook.sheets[1].cells['0:1'].rawValue]).toEqual(['7', '=GETPIVOTDATA("Sum",$A$3)']);
+    expect(said.sort()).toEqual(['names', 'pivot-formulas A1', 'pivot-formulas D3', 'pivot-tables A3', 'unsupported-formulas E3']);
   });
 
   it('of ours are formulas in the file', async () => {

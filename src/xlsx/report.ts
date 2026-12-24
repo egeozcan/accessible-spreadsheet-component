@@ -39,6 +39,8 @@ const SEVERITY: Partial<Record<XlsxReportCode, XlsxSeverity>> = {
   'own-functions': 'changed',
   'unsupported-formulas': 'changed',
   'external-links': 'changed',
+  'pivot-formulas': 'changed',
+  'range-values': 'changed',
   'array-formulas': 'info',
   'data-tables': 'changed',
   iteration: 'changed',

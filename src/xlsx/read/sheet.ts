@@ -15,6 +15,7 @@ import type { Literal, SharedText } from './strings.js';
 import { DayCells, hasDayNumber } from './days.js';
 import type { ReadFormula } from './formulas.js';
 import type { BookNames } from './names.js';
+import type { PivotPlaces } from './pivot-tables.js';
 import type { XmlAttributes, XmlNode } from './xml.js';
 
 export interface BookReading {
@@ -42,6 +43,8 @@ export interface BookReading {
   readonly goneTables: Set<string>;
   /** Ids of the tables by their numbers in the file, if it is one of ours */
   readonly tableIds: readonly unknown[];
+  /** The pivot tables of the file, which are values here */
+  readonly pivotTables: PivotPlaces;
   /** Pivot tables that were given a name so far */
   pivots: number;
   /** Cells read so far, in all sheets */
@@ -68,6 +71,7 @@ export interface SheetPart {
   finish?(sheet: SheetReading): void | Promise<void>;
 }
 
+const NOT_READ = { external: 'external-links', pivot: 'pivot-formulas', unsupported: 'unsupported-formulas' } as const;
 /** Characters shared formulas may come to, written out: 128 for each of a million cells */
 const MAX_MADE = 1 << 27;
 const DEFAULT_ROWS = 100;
@@ -160,11 +164,14 @@ export class SheetReading {
     const blank = rawValue === '';
     if (blank && !format && !style.unlocked) return;
     const { limits } = this.book;
-    if (row >= limits.rows || col >= limits.cols) throw tooLarge(`cell ${colToLetter(col)}${row + 1} of "${this.name}"`);
+    for (const [name, at] of [['rows', row], ['cols', col]] as const) if (at >= limits[name]) throw tooLarge(`cell ${colToLetter(col)}${row + 1} of "${this.name}"`, { name, most: limits[name] });
     if (this._stored >= limits.cellsPerSheet || this.book.cells >= limits.cells) {
       if (blank) return this.add('blank-cells', { row, col });
       const least = this._blanks.pop();
-      if (least === undefined) throw tooLarge(`more than ${Math.min(limits.cellsPerSheet, limits.cells)} cells`);
+      if (least === undefined) {
+        const name = this._stored >= limits.cellsPerSheet ? 'cellsPerSheet' : 'cells';
+        throw tooLarge(`more than ${limits[name]} cells at ${colToLetter(col)}${row + 1} of "${this.name}"`, { name, most: limits[name] });
+      }
       delete this.out.cells[least];
       const [r, c] = least.split(':').map(Number);
       this.add('blank-cells', { row: r, col: c });
@@ -212,7 +219,7 @@ export class SheetReading {
   accept(read: ReadFormula, place: ReportPlace): string | null {
     const { unknownFunctions, date1904 } = this.book;
     if (read.formula === null) {
-      this.add(read.reason === 'external' ? 'external-links' : 'unsupported-formulas', place);
+      this.add(NOT_READ[read.reason], place);
       return null;
     }
     if (read.unknown.length > 0) {
