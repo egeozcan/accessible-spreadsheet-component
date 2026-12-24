@@ -35,6 +35,32 @@ const OTHER = Object.fromEntries([['0:0', '21'], ['1:0', '3'], ['3:0', '=A1*A2']
 /** LibreOffice saves it as a function that only it has */
 const inDataTable = (sheet, ref) => sheet === 'Other sheet' && ['B5', 'C5', 'B6', 'C6'].includes(ref);
 
+/** Everything that is not in cells: sizes, hidden rows and columns, merged cells, a table's filter, slicers, validation, comments, scenarios */
+function extras() {
+  const cells = { '0:0': { rawValue: 'Under one title', format: { textAlign: 'center' } } };
+  [['Item', 'Kind', 'Count'], ['Pen', 'Red', '1'], ['Ink', 'Blue', '2'], ['Cap', 'Red', '3'], ['Nib', 'Blue', '4']].forEach((row, r) => row.forEach((rawValue, c) => (cells[`${r + 2}:${c}`] = { rawValue })));
+  const ann = { id: 'ann@example.com', name: 'Ann' };
+  const at = (cell, id, text, more = {}) => ({ id, cell, author: ann, text, at: '2026-03-01T10:00:00Z', ...more });
+  const stop = { style: 'stop', title: 'No', text: 'Not <that>' };
+  return {
+    id: 'extras', name: 'Extras', rows: 60, cols: 14, cells,
+    colWidths: { 1: 180 }, defaultColWidth: 90, rowHeights: { 0: 40, 9: 60 }, defaultRowHeight: 24, hiddenRows: [[11, 12]], hiddenCols: [[4, 5]],
+    merges: [{ id: 'm1', range: range(0, 0, 0, 2) }, { id: 'm2', range: range(14, 0, 15, 1) }],
+    tables: [{ id: 'goods', name: 'Goods', range: range(2, 0, 6, 2), totalsRow: false, style: { name: 'green', bandedRows: true, bandedColumns: false, firstColumn: false, lastColumn: false } }],
+    filter: { range: range(2, 0, 6, 2), columns: [{ col: 1, values: ['Red'] }] },
+    slicers: [{ id: 's1', source: { table: 'goods' }, field: '=Goods[Kind]', title: 'Kinds', anchor: { row: 2, col: 7, dx: 0, dy: 0, width: 200, height: 200 }, columns: 1, sort: 'ascending' }],
+    validations: [
+      { id: 'v1', ranges: [range(3, 1, 6, 1), range(9, 1, 9, 1)], type: 'list', values: ['Red', 'Blue'], error: stop, prompt: { title: 'Kind', text: 'Pick one' } },
+      { id: 'v2', ranges: [range(3, 2, 6, 2)], type: 'whole', operator: 'greaterThan', formula1: '=0', error: { style: 'warning' } },
+      { id: 'v3', ranges: [range(9, 0, 9, 0)], type: 'list', formula1: "='Data'!$D$2:$D$7" },
+      { id: 'v4', ranges: [range(10, 0, 10, 2)], type: 'custom', formula1: '=A11<>"x"', ignoreBlank: false },
+      { id: 'v5', ranges: [range(13, 0, 13, 0)], type: 'date', formula1: '=46023', formula2: '=46387' },
+    ],
+    comments: [at({ row: 3, col: 0 }, 'c1', 'Is this right?'), at({ row: 3, col: 0 }, 'c2', 'Yes & no', { parent: 'c1', at: '2026-03-01T11:00:00Z' }), at({ row: 9, col: 3 }, 'c3', 'Done', { resolved: true })],
+    scenarios: [{ id: 'x', name: 'Best', comment: 'Hopes', cells: [{ cell: { row: 3, col: 2 }, value: '100' }, { cell: { row: 4, col: 2 }, value: '200' }] }],
+  };
+}
+
 function workbook() {
   const cells = { '0:6': { rawValue: 'Dates' }, '1:6': { rawValue: '46027', format: { numberFormat: { type: 'date', datePattern: 'YYYY-MM-DD' } } }, '2:6': { rawValue: '46027.5', format: { numberFormat: { type: 'date', datePattern: 'DD/MM/YYYY HH:mm' } } } };
   ['Region', 'Count', 'Price', 'Item', 'Rank'].forEach((h, c) => (cells[`0:${c}`] = { rawValue: h, format: { bold: true, backgroundColor: '#ddeeff', textAlign: 'center' } }));
@@ -49,7 +75,7 @@ function workbook() {
   const chart = (type, row, col, more = {}) => ({ id: `chart-${type}`, type, source: '=Data!$D$1:$E$7', seriesIn: 'auto', headers: 'auto', legend: 'auto', dataLabels: false, anchor: anchor(row, col), title: `A ${type} chart`, ...more });
   return parseWorkbook({
     format: 'y11n-workbook',
-    version: 2,
+    version: 3,
     names: [{ name: 'Rate', refersTo: '=0.25', sheet: null }, { name: 'Prices', refersTo: '=Data!$C$2:$C$7', sheet: null }],
     sheets: [
       {
@@ -64,6 +90,7 @@ function workbook() {
         ],
       },
       { id: 'other', name: 'Other sheet', rows: 60, cols: 30, cells: OTHER, protection: {}, charts: [chart('column', 1, 1), chart('bar', 1, 9), chart('line', 18, 1), chart('area', 18, 9), chart('pie', 35, 1), chart('doughnut', 35, 9), chart('scatter', 52, 1, { source: '=Data!$B$1:$C$7' }), chart('combo', 52, 9, { source: '=Data!$B$1:$C$7', series: [{ type: 'column' }, { type: 'line', axis: 'secondary' }] })] },
+      extras(),
     ],
   });
 }
@@ -123,6 +150,17 @@ try {
   // It writes `[RED]\-` for `[Red]-`
   const spelled = (format) => ({ ...format, numberFormat: { ...format?.numberFormat, code: format?.numberFormat?.code?.replace('\\-', '-').toLowerCase() } });
   for (const key of ['4:10', '5:10']) same(`Back: format of ${key}`, spelled(wanted.sheets[0].cells[key].format), spelled(data.cells[key].format));
+  // It keeps no slicers, turns scenarios into sheets and has its own way of telling which rows a filter hides
+  const [wantedExtras, extrasBack] = [wanted.sheets[2], again.workbook.sheets[2]];
+  const rules = (sheet) => (sheet.validations ?? []).flatMap(({ ranges, type, operator, values: list, formula1, formula2, prompt, error }) => ranges.map((r) => JSON.stringify([r, type, operator ?? null, list ?? null, formula1?.replaceAll("'", '') ?? null, formula2 ?? null, prompt ?? null, error ?? { style: 'stop' }]))).sort();
+  same('Back: validation', rules(wantedExtras), rules(extrasBack));
+  same('Back: merged cells', wantedExtras.merges.map((m) => m.range), extrasBack.merges?.map((m) => m.range));
+  for (const key of ['hiddenCols', 'hiddenRows', 'filter']) same(`Back: ${key}`, wantedExtras[key], extrasBack[key]);
+  const near = (what, a, b) => Math.abs(a - b) > 2 && problems.push(`Back: ${what}: ${b} instead of ${a}`);
+  for (const [row, px] of Object.entries(wantedExtras.rowHeights)) near(`height of row ${row}`, px, extrasBack.rowHeights?.[row]);
+  near('width of column 1', wantedExtras.colWidths[1], extrasBack.colWidths?.[1]);
+  same('Back: comments at', ['3:0', '9:3'], (extrasBack.comments ?? []).map(({ cell }) => `${cell.row}:${cell.col}`).sort());
+  if (!extrasBack.comments?.[0].text.includes('Yes & no')) problems.push(`Back: comments: ${JSON.stringify(extrasBack.comments)}`);
   console.log('LibreOffice: its file reads back');
 } catch (error) {
   problems.push(error.message);
