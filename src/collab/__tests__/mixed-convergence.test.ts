@@ -175,6 +175,8 @@ interface Asked {
 }
 let asked: Asked[] = [];
 let hasCut = false;
+/** Rules and charts stay where they are when rows are sorted, unlike comments */
+let hasSorted = false;
 /** Said to be lost, by grid */
 let lostDrafts = new Set<Client>();
 
@@ -184,9 +186,9 @@ const dialog = (g: Y11nSpreadsheet, about: Asked['about']) => g.shadowRoot!.quer
 const openFor = (client: Client) => [...asked].reverse().find((a) => a.client === client && dialog(client.grid, a.about));
 
 /** Where the cell something was opened for is now; null when that can't be told. */
-function markedCell({ client: { grid }, sheet, mark }: Asked): CellCoord | null {
+function markedCell({ client: { grid }, about, sheet, mark }: Asked): CellCoord | null {
   const name = grid.getSheetInfo().find((s) => s.id === sheet)?.name;
-  if (hasCut || name === undefined) return null;
+  if (hasCut || (hasSorted && about !== 'comment') || name === undefined) return null;
   const found = [...grid.getSheetData(name)].filter(([, cell]) => cell.rawValue.toLowerCase() === mark);
   return found.length === 1 ? parseKey(found[0][0]) : null;
 }
@@ -332,6 +334,7 @@ async function act(w: World, s: Step, id: () => string): Promise<void> {
   if (row >= g.rows || col >= g.cols) return;
   if (s.t === 'ask') return ask(client, s, id);
   if (s.t === 'cut') hasCut = true;
+  if (s.t === 'sort') hasSorted = true;
   const range = area(row, col, Math.min(n + 1, g.rows - row), Math.min(2, g.cols - col));
   const some = <T>(list: readonly T[]): T | undefined => list[n % (list.length || 1)];
   const table = g.getTables()[0];
@@ -522,6 +525,7 @@ describe('co-editing in the middle of things', () => {
         older = new Map();
         asked = [];
         hasCut = false;
+        hasSorted = false;
         lostDrafts = new Set();
         document.body.innerHTML = '';
         frames = [];

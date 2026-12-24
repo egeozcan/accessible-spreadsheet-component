@@ -5015,7 +5015,7 @@ export class Y11nSpreadsheet extends LitElement {
         grid._syncPendingData();
         if (grid._isEditing && !grid._validation.asking) grid._commitEdit();
       },
-      focusCells: () => void (grid._isEditing || grid._focusActiveCell()),
+      focusCells: () => void (grid._openText() || grid._focusActiveCell()),
       announce(text) {
         grid._modeAnnouncement = text;
         if (grid._served && text) grid._served.ended = text;

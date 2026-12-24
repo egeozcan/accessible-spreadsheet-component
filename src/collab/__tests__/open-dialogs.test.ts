@@ -612,6 +612,25 @@ describe('a dialog that is still being loaded', () => {
   });
 });
 
+describe('a card that a reload closes', () => {
+  it('leaves the text alone that is typed in the formula bar', async () => {
+    const { w, a } = await pair();
+    await select(a, 6, 1);
+    void a.openComments();
+    await opened(a, 'y11n-comment-card');
+    const bar = a.shadowRoot!.querySelector('y11n-formula-bar')! as LitElement & { draft: string | null };
+    const field = bar.shadowRoot!.querySelector<HTMLTextAreaElement>('.formula-input')!;
+    field.focus();
+    field.value = 'half';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    w.clients[0].session.resync(w.sequencer.snapshot());
+    await a.updateComplete;
+    await tick();
+    expect(a.shadowRoot!.querySelector('y11n-comment-card')).toBeNull();
+    expect([bar.draft, raw(w, 0, '6:1')]).toEqual(['half', '']);
+  });
+});
+
 describe('what an own change that waited does when the server took it', () => {
   it('leaves the edit alone that was begun meanwhile', async () => {
     const { w, a } = await pair();
