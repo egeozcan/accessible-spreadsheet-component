@@ -106,6 +106,8 @@ export interface ValidationStrings {
   valueTooLong: Message;
   badSource: Message;
   refused: Message;
+  /** The page kept the rules of pasted cells out */
+  notPasted: Message;
 
   // ─── Outcomes ───
   saved: Message;
@@ -234,6 +236,7 @@ export const validationEn: ValidationStrings = {
   valueTooLong: 'A value can have at most {max} characters',
   badSource: 'Enter cells such as {example}, a defined name, or a formula starting with =',
   refused: 'The rule could not be saved',
+  notPasted: 'Data validation was not pasted',
 
   saved: 'Data validation set for {range}',
   savedEverywhere: 'Data validation changed for all cells with this rule',
@@ -360,6 +363,7 @@ export const validationTr: ValidationStrings = {
   valueTooLong: 'Bir değer en fazla {max} karakter olabilir',
   badSource: '{example} gibi hücreler, tanımlı bir ad veya = ile başlayan bir formül girin',
   refused: 'Kural kaydedilemedi',
+  notPasted: 'Veri doğrulama yapıştırılmadı',
 
   saved: '{range} için veri doğrulama ayarlandı',
   savedEverywhere: 'Bu kuralın olduğu tüm hücrelerde veri doğrulama değiştirildi',

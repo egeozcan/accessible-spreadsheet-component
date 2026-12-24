@@ -52,6 +52,8 @@ export interface CommentStrings {
   tooLong: Message;
   full: Message;
   notSaved: Message;
+  /** The page kept the comments of pasted cells out */
+  notPasted: Message;
   added: Message;
   replied: Message;
   saved: Message;
@@ -130,6 +132,7 @@ export const commentsEn: CommentStrings = {
   tooLong: 'A comment can have at most {max} characters',
   full: 'This sheet has as many comments as it can have',
   notSaved: 'The change was not made',
+  notPasted: 'Comments were not pasted',
   added: 'Comment added',
   replied: 'Reply added',
   saved: 'Comment changed',
@@ -205,6 +208,7 @@ export const commentsTr: CommentStrings = {
   tooLong: 'Bir yorum en çok {max} karakter olabilir',
   full: 'Bu sayfada olabilecek en çok sayıda yorum var',
   notSaved: 'Değişiklik yapılmadı',
+  notPasted: 'Yorumlar yapıştırılmadı',
   added: 'Yorum eklendi',
   replied: 'Yanıt eklendi',
   saved: 'Yorum değiştirildi',

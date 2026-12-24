@@ -277,6 +277,8 @@ import {
 import {
   type DataMenuSection, type HostDialog, type HostViewport, type InputProblem, type ObjectsHost, type PastedCells, type Step, type UserEdit, combineExtensions,
 } from './grid/objects-host.js';
+import { CopiedCells } from './grid/copied-cells.js';
+import { protectedSheetOf } from './grid/protection.js';
 import type { Command, SheetView } from './objects/command.js';
 import type { PivotModel } from './pivot/model.js';
 import { FloatingLayer, floatingStyles } from './controllers/floating-layer.js';
@@ -4039,6 +4041,7 @@ export class Y11nSpreadsheet extends LitElement {
     // Work that is waiting on the clipboard must not land on another sheet
     this._structureRevision++;
     this._mutationCount++;
+    this._copied.sheetShown();
     this._scrollTop = state.scrollTop;
     this._scrollLeft = state.scrollLeft;
   }
@@ -4845,6 +4848,7 @@ export class Y11nSpreadsheet extends LitElement {
         const state = grid._sheets.find((s) => findObject(s.objects.tables, id));
         return !state || state === grid._activeState ? grid._filterCommands.forTable(id) : new FilterCommands(grid._createFilterHost(state)).forTable(id);
       },
+      protection: (sheet) => stateOf(sheet)?.protection ?? null,
       isCellLocked(sheet, { row, col }) {
         const state = stateOf(sheet);
         return !state || grid._isLockedOn(state, cellKey(row, col));
@@ -7404,20 +7408,10 @@ export class Y11nSpreadsheet extends LitElement {
     return true;
   }
 
-  /** The sheet whose protection keeps a batch from being undone or redone, or null when nothing does. */
   private _protectedSheetOf(batch: CommandBatch): SheetState | null {
     const state = batch.sheetId === undefined ? this._activeState : this._sheets.find((s) => s.id === batch.sheetId);
-    const protection = state?.protection;
-    if (!state || !protection) return null;
-    const locked = (id: string) => this._isLockedOn(state, id);
-    const allowed =
-      !batch.structure &&
-      !batch.commands?.next.some((op) => !('list' in op && op.list === 'comments' && op.sheet === state.uid && protection.allowComments) && (op.type !== 'setCells' || op.sheet !== state.uid || op.cells.some((c) => locked(c.key)))) &&
-      !batch.conditional &&
-      (!batch.filter || protection.allowFilter !== false) &&
-      !batch.sort?.cells.some((c) => locked(c.id)) &&
-      !batch.deltas.some((d) => locked(d.id));
-    return allowed ? null : state;
+    if (!state) return null;
+    return protectedSheetOf(batch, state, this._sheets, { isLocked: (on, key) => this._isLockedOn(on, key), stored: (on) => this._sheetCells(on).size });
   }
 
   /**
@@ -7517,8 +7511,8 @@ export class Y11nSpreadsheet extends LitElement {
   /** What the last user change left out, as it was said */
   private _skipped = '';
 
-  private _announceSkipped(locked: number, errors: ValidationErrorDetail['errors'], kept: InputProblem[] = []): void {
-    const parts: string[] = [];
+  private _announceSkipped(locked: number, errors: ValidationErrorDetail['errors'], kept: InputProblem[] = [], left = ''): void {
+    const parts = left ? [left] : [];
     const state = this._activeState;
     if (locked > 0 && state.protection !== null) {
       parts.push(this._t('skippedLocked', { count: locked, sheet: state.name }));
@@ -7549,7 +7543,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _vetUserBatch(
     batch: CommandBatch,
-    options: { validate?: boolean; validatedCell?: string; along?: readonly Command[] } = {}
+    options: { validate?: boolean; validatedCell?: string; along?: readonly Command[]; left?: string } = {}
   ): CommandBatch | null {
     const { validate = true } = options;
     // Re-checked here because async operations (paste, cut) await the
@@ -7568,7 +7562,7 @@ export class Y11nSpreadsheet extends LitElement {
     let deltas = passed;
 
     if (errors.length > 0) this._dispatchValidationError({ errors, operation: batch.operation });
-    this._announceSkipped(batch.deltas.length - free.length, errors, kept);
+    this._announceSkipped(batch.deltas.length - free.length, errors, kept, options.left);
     if (stale() || deltas.length === 0) return null;
 
     if (batch.operation !== 'format') {
@@ -10120,7 +10114,7 @@ export class Y11nSpreadsheet extends LitElement {
       case 'Escape':
         e.preventDefault();
         this._pendingCut = null;
-        if (this._copied) this._copied = { ...this._copied, moved: false };
+        this._copied.settle();
         this._selection.clearSelection();
         this._dispatchSelectionChange();
         break;
@@ -10877,12 +10871,11 @@ export class Y11nSpreadsheet extends LitElement {
     this._clipboardManager.mergesOf = (range, rows) => copiedMerges(this._merges, range, rows);
   }
 
-  /** What the cells copied last had on their sheet, and whether they were cut and not pasted yet */
-  private _copied: Pick<PastedCells, 'sheet' | 'objects' | 'moved'> | null = null;
+  private readonly _copied = new CopiedCells();
 
   private async _handleCopy(): Promise<void> {
     this._pendingCut = null;
-    this._copied = { sheet: this._activeState.uid, objects: this._activeState.objects, moved: false };
+    this._copied.copy({ sheet: this._activeState.uid, objects: this._activeState.objects });
     this._syncClipboardLocale();
     // Rows hidden by the filter are not copied
     const range = this._selection.range;
@@ -10907,7 +10900,8 @@ export class Y11nSpreadsheet extends LitElement {
     // one made by a change listener), undo or sheet switch cancels the move.
     const cut = { formulas: new Set<string>(), mutations: mutations + 1, claimed: false };
     this._pendingCut = cut;
-    this._copied = { sheet: this._activeState.uid, objects: this._activeState.objects, moved: true };
+    const source = { sheet: this._activeState.uid, objects: this._activeState.objects };
+    this._copied.copy(source);
     const range = this._selection.range;
     this._syncClipboardLocale();
     const keysToDelete = await this._clipboardManager.cut(
@@ -10945,6 +10939,8 @@ export class Y11nSpreadsheet extends LitElement {
       }
       this._executeUserBatch(vetted);
     }
+    // What is on the cells goes with them once they were cleared, or had nothing to clear
+    if (keysToDelete.length > 0 && (vetted || !batch)) this._copied.cut(source, (batch?.deltas ?? []).map((d) => d.id).filter((id) => this._internalData.get(id)?.rawValue), this._mutationCount);
     if (cut.formulas.size === 0 && this._pendingCut === cut) this._pendingCut = null;
   }
 
@@ -10996,7 +10992,7 @@ export class Y11nSpreadsheet extends LitElement {
       await this._cutInFlight;
       if (this._pendingCut && this._pendingCut !== cut) return;
     }
-    const copied = this._copied;
+    const copied = this._copied.source;
     const placed: Array<PastedCells['cells'][number]> = [];
     const merged: SelectionRange[] = [];
     const copiedFrom: Array<CopiedMerge['merge']> = [];
@@ -11032,18 +11028,23 @@ export class Y11nSpreadsheet extends LitElement {
 
     const { mode } = options;
     // Merges come with whole cells; others are written into the merged cells there are
-    const moved = mode === 'all' && placed.length > 0 && copied?.moved ? { sheet: copied.sheet, merges: copiedFrom } : null;
-    const onto = this._mergeCells.place(pasted, mode === 'all' ? merged : undefined, moved);
+    const mutations = this._mutationCount;
+    const moves = mode === 'all' && placed.length > 0 ? this._copied.moves(copied, mutations) : null;
+    const onto = this._mergeCells.place(pasted, mode === 'all' ? merged : undefined, moves && { sheet: copied!.sheet, merges: copiedFrom.filter((m) => moves(m.range.start)) });
     if (!onto) return;
     const { updates } = onto;
-    const along =
-      copied && placed.length > 0 && mode !== 'values' && mode !== 'formats'
-        ? this._extensions.pasted({ ...copied, moved: copied.moved && mode === 'all', mode, cells: placed })
-        : [];
-    along.push(...onto.along);
+    const cells = mode === 'comments' ? placed : placed.filter(({ to }) => !this._isCellLocked(cellKey(to.row, to.col)));
+    const parts = copied && cells.length > 0 && mode !== 'values' && mode !== 'formats' ? this._extensions.pasted({ ...copied, moves, mode, cells }) : [];
+    if (this._changedSince(mutations)) {
+      this._modeAnnouncement = this._t('changeStale');
+      return;
+    }
+    const along = [...parts.flatMap((part) => part.command ?? []), ...onto.along];
+    const left = [...parts.map((part) => part.left), onto.left].filter(Boolean).join('. ');
     if (mode === 'validation' || mode === 'comments') {
       const [done, none] = mode === 'validation' ? (['pastedValidation', 'noValidationToPaste'] as const) : (['pastedComments', 'noCommentsToPaste'] as const);
-      if (!this._runWithCells(null, along, this._t(done))) this._modeAnnouncement = this._t(none);
+      this._modeAnnouncement = this._t(this._runWithCells(null, along) ? done : none);
+      this._announceSkipped(placed.length - cells.length, [], [], left);
       return;
     }
     const selection = this._snapshotSelection();
@@ -11070,8 +11071,8 @@ export class Y11nSpreadsheet extends LitElement {
     // Pasting onto identical cells is a completed paste. A veto can still be retried.
     if (!batch && this._pendingCut === cut) this._pendingCut = null;
     if (!batch && along.length > 0) this._runWithCells(null, along);
-    this._modeAnnouncement = '';
-    const vetted = batch && this._vetUserBatch(batch, { along });
+    this._modeAnnouncement = left;
+    const vetted = batch && this._vetUserBatch(batch, { along, left });
     if (!vetted) return;
     // Not over what was said about values that were skipped or are not valid
     if (!this._modeAnnouncement && (options.mode !== 'all' || options.transpose)) {
@@ -11079,7 +11080,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._modeAnnouncement = this._t(`pasted${what}${options.transpose ? 'Transposed' : ''}` as const);
     }
     if (this._pendingCut === cut) this._pendingCut = null;
-    if (copied?.moved && this._copied === copied) this._copied = { ...copied, moved: false };
+    this._copied.settle(copied);
     if (along.length > 0) this._executeUserBatch(vetted, along);
     else await this._runUserBatch(vetted);
   }
@@ -11224,7 +11225,7 @@ export class Y11nSpreadsheet extends LitElement {
     const placed = this._mergeCells.place(updates, merges);
     if (!placed) return null;
     const batch = this._buildCellBatch(placed.updates, operation, this._snapshotSelection());
-    const vetted = batch && this._vetUserBatch(batch, { along: placed.along });
+    const vetted = batch && this._vetUserBatch(batch, placed);
     if (!vetted) return null;
     if (selectionAfter) vetted.selectionAfter = selectionAfter;
     if (placed.along.length > 0) this._executeUserBatch(vetted, placed.along);

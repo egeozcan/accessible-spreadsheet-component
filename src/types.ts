@@ -654,33 +654,45 @@ export interface BeforeScenarioChangeDetail {
 
 /** Detail for the cancelable `before-validation-change`: what the user is about to do to the rules of cells. */
 export interface BeforeValidationChangeDetail {
-  action: 'set' | 'remove';
+  /** `paste`: cells get the rules of the copied ones, or lose theirs */
+  action: 'set' | 'remove' | 'paste';
   /** Name of the sheet */
   sheet: string;
   /** The cells it is about */
   ranges: SelectionRange[];
   /** The rule as it will be; undefined when it is removed */
   validation?: SheetValidation;
+  /** For `paste`: the pasted rules as they will be; none when the cells only lose theirs */
+  validations?: SheetValidation[];
 }
 
 /** Detail for the cancelable `before-comment-change`: what the user is about to do to comments. */
 export interface BeforeCommentChangeDetail {
-  action: 'add' | 'edit' | 'remove' | 'resolve' | 'reopen';
+  action: 'add' | 'edit' | 'remove' | 'resolve' | 'reopen' | 'paste';
   /** Name of the sheet */
   sheet: string;
-  /** The comments it is about, as they are; the new one for `add` (its `parent` says when it is a reply). Without the replies that go with a removed thread */
+  /**
+   * The comments it is about, as they are; the new one for `add` (its `parent`
+   * says when it is a reply). Without the replies that go with a removed thread.
+   * For `paste`, the first comments of the pasted threads as they will be
+   */
   comments: SheetComment[];
+  /** For `paste`: the first comments of the user's own threads that these replace */
+  removed?: SheetComment[];
   /** What the text will be, for `edit` */
   text?: string;
 }
 
 /** Detail for the cancelable `before-merge-change`: the user is about to merge cells or to take merged ones apart. */
 export interface BeforeMergeChangeDetail {
-  action: 'merge' | 'unmerge';
+  /** `paste`: cells pasted or filled into `range` bring their merges, in place of those there */
+  action: 'merge' | 'unmerge' | 'paste';
   /** Name of the sheet */
   sheet: string;
   range: SelectionRange;
-  /** How many values merging clears; the user was asked when there are any */
+  /** For `paste`: the ranges that will be merged; none when merged cells are only taken apart */
+  merges?: SelectionRange[];
+  /** How many values merging clears; the user was asked when there are any, but not for a paste */
   cleared: number;
 }
 

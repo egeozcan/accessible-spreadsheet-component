@@ -30,7 +30,7 @@ import { jsonClone } from '../../utils/json.js';
 import { literalFor } from '../../utils/literal.js';
 import { shiftFormulaReferences } from '../../utils/references.js';
 import { type ValidationFormulas, isAllowed, listItems } from '../../validation/check.js';
-import { type PastedRule, changeValidation, pasteValidations, removeRule, removeValidation, setValidation } from '../../validation/commands.js';
+import { type PastedRule, asRanges, changeValidation, pasteValidations, removeRule, removeValidation, setValidation } from '../../validation/commands.js';
 import { MAX_LIST_VALUE, MAX_LIST_VALUES, VALIDATIONS, formulaAt, hasLimits, ruleAt, takesTwo } from '../../validation/rule.js';
 import { choiceLiteral, choiceText, errorText, limitText, readChoice, readLimit, readerLocale, ruleText } from '../../validation/words.js';
 import {
@@ -44,6 +44,7 @@ import {
   type MenuPart,
   type ObjectsHost,
   type PastedCells,
+  type PastedPart,
   type Spoken,
   checkedObject,
 } from '../objects-host.js';
@@ -376,26 +377,38 @@ export class ValidationExtension implements GridExtension {
 
   // ─── Copied cells ─────────────────────────────────────
 
-  pasted({ mode, sheet, objects, cells }: PastedCells): Command[] {
+  pasted({ mode, sheet, objects, cells }: PastedCells): PastedPart[] {
     if (mode === 'comments') return [];
     const rules = objects.validations;
     const target = this._sheet;
-    if (rules.length === 0 && (mode === 'all' || target.objects().validations.length === 0)) return [];
+    const { validations } = target.objects();
+    if (rules.length === 0 && (mode === 'all' || validations.length === 0)) return [];
     const pasted = new Map<string, PastedRule>();
     const cleared: CellCoord[] = [];
     for (const { from, to } of cells) {
       const rule = ruleAt(rules, from);
       if (!rule) {
         // A value pasted on a cell with a rule is checked by it; pasting only validation takes it away
-        if (mode === 'validation') cleared.push(to);
+        if (mode === 'validation' && ruleAt(validations, to)) cleared.push(to);
         continue;
       }
-      if (sheet === target.id && ruleAt(target.objects().validations, to)?.id === rule.id) continue;
+      if (sheet === target.id && ruleAt(validations, to)?.id === rule.id) continue;
       const entry = pasted.get(rule.id);
       if (entry) entry.cells.push(to);
       else pasted.set(rule.id, { rule, cells: [to], id: this._host.newId() });
     }
-    return pasted.size > 0 || cleared.length > 0 ? [pasteValidations(target.id, [...pasted.values()], cleared)] : [];
+    if (pasted.size === 0 && cleared.length === 0) return [];
+    const command = pasteValidations(target.id, [...pasted.values()], cleared);
+    const ops = command.plan(this._host.view);
+    if (!ops) return [];
+    const given = new Set([...pasted.values()].flatMap(({ rule, id }) => [rule.id, id]));
+    const detail: BeforeValidationChangeDetail = {
+      action: 'paste',
+      sheet: target.name,
+      ranges: asRanges([...cleared, ...[...pasted.values()].flatMap((p) => p.cells)]),
+      validations: ops.flatMap((op) => (op.type === 'setObject' && given.has(op.object.id) ? [op.object as SheetValidation] : [])),
+    };
+    return this._host.allowed('before-validation-change', detail) ? [{ command }] : [{ left: this._t('notPasted') }];
   }
 
   // ─── Menus ────────────────────────────────────────────

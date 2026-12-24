@@ -5,7 +5,7 @@
  * `ObjectsHost`; nothing else of the grid is reachable from an extension.
  */
 import type { TemplateResult } from 'lit';
-import type { CellCoord, CellData, NumberFormatOptions, ObjectsChangeDetail, SelectionRange, SheetComment, SheetSlicer, SheetTable } from '../types.js';
+import type { CellCoord, CellData, NumberFormatOptions, ObjectsChangeDetail, SelectionRange, SheetComment, SheetProtection, SheetSlicer, SheetTable } from '../types.js';
 import { MAX_FORMULA_LENGTH } from '../engine/parser.js';
 import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../engine/workbook.js';
 import type { ObjectKind } from '../objects/kind.js';
@@ -177,6 +177,8 @@ export interface ObjectsHost {
   insertCells(axis: 'row' | 'col', index: number, count: number, done: () => void): boolean;
   /** Add a sheet after the others and show it; `done` once it is there, with its id. `name` gets a number when it is taken */
   addSheet(sheet: { name: string; rows: number; cols: number }, source: 'user' | 'programmatic', done: (id: string) => void): boolean;
+  /** The protection of a sheet, shown or not; null when it has none */
+  protection(sheet: string): SheetProtection | null;
   /** Whether the user can't change a cell of a sheet, shown or not */
   isCellLocked(sheet: string, cell: CellCoord): boolean;
   /** The filter of a table of any sheet, also of one that has none yet; null when there is no such table */
@@ -253,9 +255,16 @@ export interface PastedCells {
   /** The sheet they were copied from, and its objects at the time */
   sheet: string;
   objects: SheetObjects;
-  /** They were cut, and this is the first paste since */
-  moved: boolean;
+  /** Whether what is on a copied cell goes with it: it was cut, and this is the first paste since. Null when nothing moves */
+  moves: ((from: CellCoord) => boolean) | null;
+  /** Without those the user can't change. Pasting only comments has them all: `mayComment` says whether they can be commented on */
   cells: ReadonlyArray<{ from: CellCoord; to: CellCoord }>;
+}
+
+/** A part of a paste: the command that makes it, and what of it was left out, to be said. */
+export interface PastedPart {
+  command?: Command;
+  left?: string;
 }
 
 /** What is said with a cell. */
@@ -299,8 +308,8 @@ export interface GridExtension {
   checkInput?(writes: readonly InputWrite[], along: readonly Command[]): ReadonlyMap<string, InputProblem> | null;
   /** The values to choose from in a cell */
   choices?(cell: CellCoord): Choices | null;
-  /** What comes along with pasted cells, in the same undo step */
-  pasted?(paste: PastedCells): Command[];
+  /** What comes along with pasted cells, in the same undo step. The page was asked about it */
+  pasted?(paste: PastedCells): PastedPart[];
   /** Commands for a cell and what is selected (right click, Shift+F10) */
   menu?(cell: CellCoord, target: MenuTarget): MenuPart | MenuPart[] | null;
   /** What it knows about a cell, for "Describe cell": each a phrase ("merged with B2 to C4", "2 comments") */

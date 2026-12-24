@@ -5,7 +5,6 @@ import { type BeforeCommentChangeDetail, type CellCoord, type ObjectsChangeDetai
 import type { Operation } from '../../collab/operation-types.js';
 import { COMMENTS, type CommentThread, commentThreads, threadsAt } from '../../comments/comment.js';
 import {
-  type CellPair,
   addComment,
   commentsIn,
   copyComments,
@@ -33,6 +32,7 @@ import {
   type MenuTarget,
   type ObjectsHost,
   type PastedCells,
+  type PastedPart,
   type Spoken,
   checkedObject,
 } from '../objects-host.js';
@@ -440,17 +440,42 @@ export class CommentsExtension implements GridExtension {
     }
   }
 
-  pasted({ mode, sheet, objects, moved, cells }: PastedCells): Command[] {
+  pasted({ mode, sheet, objects, moves, cells }: PastedCells): PastedPart[] {
     if (mode === 'validation' || !this._host.mayComment) return [];
     const target = this._sheet;
     const { comments } = objects;
     if (comments.length === 0 && (mode === 'all' || target.objects().comments.length === 0)) return [];
-    const pairs: readonly CellPair[] = cells;
-    const command =
-      moved && threadsIn(comments, pairs)
-        ? moveComments(sheet, target.id, comments, pairs)
-        : copyComments(target.id, comments, pairs, mode === 'comments', () => this._host.newId());
-    return command.plan(this._host.view) ? [command] : [];
+    const user = this._user;
+    const protection = this._host.protection(sheet);
+    // They leave a sheet only when the user may comment there
+    const moving = moves && (protection === null || protection.allowComments) ? cells.filter(({ from }) => moves(from) && threadsAt(comments, from).length > 0) : [];
+    const staying = moving.length > 0 ? cells.filter(({ from }) => !moves!(from)) : cells;
+    // Users delete only their own
+    const mine = (first: SheetComment) => isOwn(first, user);
+    // The same ids each time it is planned: the page is told them
+    const ids: string[] = [];
+    let used = 0;
+    const parts = [
+      moveComments(sheet, target.id, comments, moving, mine),
+      copyComments(target.id, comments, staying, mode === 'comments', () => (ids[used++] ??= this._host.newId()), mine),
+    ];
+    const command: Command = {
+      sheet: target.id,
+      plan(view) {
+        used = 0;
+        const ops = parts.flatMap((part) => part.plan(view) ?? []);
+        return ops.length > 0 ? ops : null;
+      },
+    };
+    const ops = command.plan(this._host.view);
+    if (!ops) return [];
+    const detail: BeforeCommentChangeDetail = {
+      action: 'paste',
+      sheet: target.name,
+      comments: ops.flatMap((op) => (op.type === 'setObject' && (op.object as SheetComment).parent === undefined ? [op.object as SheetComment] : [])),
+      removed: ops.flatMap((op) => (op.type === 'removeObject' && op.sheet === target.id ? (findObject(target.objects().comments, op.id) ?? []) : [])).filter((c) => c.parent === undefined),
+    };
+    return this._host.allowed('before-comment-change', detail) ? [{ command }] : [{ left: this._t('notPasted') }];
   }
 
   // ─── API ──────────────────────────────────────────────
@@ -496,9 +521,4 @@ export class CommentsExtension implements GridExtension {
     const thread = commentThreads(sheet.objects().comments).find(({ first, replies }) => first.id === id || replies.some((r) => r.id === id))!;
     return this._host.run(resolveThread(sheet.id, thread.first.id, resolved), { source: 'programmatic' });
   }
-}
-
-/** Whether any of the cells had a thread. */
-function threadsIn(comments: readonly SheetComment[], cells: readonly CellPair[]): boolean {
-  return cells.some(({ from }) => threadsAt(comments, from).length > 0);
 }

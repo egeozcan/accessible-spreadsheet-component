@@ -4,7 +4,7 @@ import type { Operation } from '../collab/operation-types.js';
 import { findObject, inRange, moveRange } from '../objects/collection.js';
 import type { Command, SheetView } from '../objects/command.js';
 import { type StructureChange, shiftIndex } from '../utils/references.js';
-import { COMMENTS, commentThreads, threadsAt } from './comment.js';
+import { COMMENTS, type CommentThread, commentThreads, threadsAt } from './comment.js';
 
 /** A comment before it has a place. */
 export type NewComment = Pick<SheetComment, 'id' | 'author' | 'text' | 'at'>;
@@ -115,20 +115,29 @@ export interface CellPair {
 
 const keyOf = ({ row, col }: CellCoord): string => `${row}:${col}`;
 
-/** Every comment of the threads in some cells. */
-function commentsOn(comments: readonly SheetComment[], cells: ReadonlySet<string>): SheetComment[] {
-  return commentThreads(comments)
-    .filter(({ cell }) => cells.has(keyOf(cell)))
-    .flatMap(({ first, replies }) => [first, ...replies]);
-}
+const everyone = (): boolean => true;
+
+/** Every comment of a thread. */
+const all = ({ first, replies }: CommentThread): SheetComment[] => [first, ...replies];
+
+/** What is said in a thread, by whom and when: what a copy of it has too. */
+const said = (thread: CommentThread): string =>
+  JSON.stringify([Boolean(thread.resolved), ...all(thread).map(({ author, at, text, edited }) => [author.id, author.name, at, text, edited])]);
 
 /**
  * Move threads with the cells they are in, which were cut from one sheet and
  * pasted into another or the same. `comments` are the sheet's when it was
  * cut: threads are moved from where they are by now, with the replies they
- * got since. Threads in the cells they are pasted over go.
+ * got since. Threads in the cells they are pasted over go, those that may be
+ * removed.
  */
-export function moveComments(from: string, to: string, comments: readonly SheetComment[], cells: readonly CellPair[]): Command {
+export function moveComments(
+  from: string,
+  to: string,
+  comments: readonly SheetComment[],
+  cells: readonly CellPair[],
+  mayRemove: (first: SheetComment) => boolean = everyone
+): Command {
   const targets = new Map<string, CellCoord>();
   for (const pair of cells) if (!targets.has(keyOf(pair.from))) targets.set(keyOf(pair.from), pair.to);
   const places = new Map(commentThreads(comments).flatMap(({ first, cell }) => (targets.has(keyOf(cell)) ? [[first.id, targets.get(keyOf(cell))!]] : [])));
@@ -143,7 +152,11 @@ export function moveComments(from: string, to: string, comments: readonly SheetC
         .filter(({ first }) => places.has(first.id))
         .flatMap(({ first, replies }) => [first, ...replies].map((c) => ({ ...c, cell: places.get(first.id)! })));
       const ids = new Set(moving.map((c) => c.id));
-      const over = commentsOn(sheet.objects().comments, new Set(cells.map((c) => keyOf(c.to)))).filter((c) => !same || !ids.has(c.id));
+      const written = new Set(cells.map((c) => keyOf(c.to)));
+      const over = commentThreads(sheet.objects().comments)
+        .filter(({ first, cell }) => written.has(keyOf(cell)) && mayRemove(first))
+        .flatMap(all)
+        .filter((c) => !same || !ids.has(c.id));
       if (!same && isFull(sheet, moving.length - over.length)) return null;
       const placed = moving.filter(({ id, cell }) => {
         const was = same && findObject(source.objects().comments, id)?.cell;
@@ -158,22 +171,35 @@ export function moveComments(from: string, to: string, comments: readonly SheetC
 
 /**
  * Paste copied comments as new ones: `comments` are the sheet's when it was
- * copied. Threads in the cells they are pasted into go; with `all`, those in
- * every cell pasted into, also where the copied one had none.
+ * copied. Threads in the cells they are pasted into go, those that may be
+ * removed; with `every`, those in every cell pasted into, also where the
+ * copied one had none. One that stays is not pasted on top of itself.
  */
-export function copyComments(sheetId: string, comments: readonly SheetComment[], cells: readonly CellPair[], all: boolean, newId: () => string): Command {
+export function copyComments(
+  sheetId: string,
+  comments: readonly SheetComment[],
+  cells: readonly CellPair[],
+  every: boolean,
+  newId: () => string,
+  mayRemove: (first: SheetComment) => boolean = everyone
+): Command {
   const copied = new Map(cells.map(({ from }) => [keyOf(from), threadsAt(comments, from)]));
   return {
     sheet: sheetId,
     plan(view) {
       const sheet = view.sheet(sheetId);
       if (!sheet) return null;
-      const written = cells.filter(({ from, to }) => to.row < sheet.rows && to.col < sheet.cols && (all || copied.get(keyOf(from))!.length > 0));
-      const gone = commentsOn(sheet.objects().comments, new Set(written.map(({ to }) => keyOf(to))));
+      const written = cells.filter(({ from, to }) => to.row < sheet.rows && to.col < sheet.cols && (every || copied.get(keyOf(from))!.length > 0));
+      const cellsWritten = new Set(written.map(({ to }) => keyOf(to)));
+      const there = commentThreads(sheet.objects().comments).filter(({ cell }) => cellsWritten.has(keyOf(cell)));
+      const gone = there.filter(({ first }) => mayRemove(first)).flatMap(all);
+      const staying = new Set(there.filter(({ first }) => !mayRemove(first)).map((thread) => `${keyOf(thread.cell)} ${said(thread)}`));
       const ops = gone.map((c) => remove(sheetId, c.id));
       let more = -gone.length;
       for (const { from, to } of written) {
-        for (const { first, replies } of copied.get(keyOf(from))!) {
+        for (const thread of copied.get(keyOf(from))!) {
+          if (staying.has(`${keyOf(to)} ${said(thread)}`)) continue;
+          const { first, replies } = thread;
           const { parent: _parent, ...start } = first;
           const id = newId();
           more += 1 + replies.length;

@@ -39,6 +39,13 @@ export interface MergesStrings {
   partBlocked: Message;
   sortBlocked: Message;
   spillBlocked: Message;
+
+  // ─── Pasted and filled cells that stay unmerged ───
+  notMergedLocked: Message;
+  notMergedLockedMany: Message;
+  notMergedProtected: Message;
+  /** The page kept them out */
+  notPasted: Message;
 }
 
 export const mergesEn: MergesStrings = {
@@ -77,6 +84,11 @@ export const mergesEn: MergesStrings = {
   partBlocked: 'This would change a part of merged cells: {from} to {to}. Unmerge them first',
   sortBlocked: 'Can’t sort: {from} to {to} are merged. Unmerge them first, or merge the cells of every row alike',
   spillBlocked: 'the result is blocked by merged cells',
+
+  notMergedLocked: '{from} to {to} were not merged: there are locked cells',
+  notMergedLockedMany: { one: '{count} range was not merged: there are locked cells', other: '{count} ranges were not merged: there are locked cells' },
+  notMergedProtected: 'The cells were not merged: {sheet} is protected',
+  notPasted: 'The cells were not merged',
 };
 
 export const mergesTr: MergesStrings = {
@@ -109,4 +121,9 @@ export const mergesTr: MergesStrings = {
   partBlocked: 'Bu işlem birleştirilmiş hücrelerin bir bölümünü değiştirir: {from} ile {to} arası. Önce onları ayırın',
   sortBlocked: 'Sıralanamıyor: {from} ile {to} arası birleştirilmiş. Önce onları ayırın veya her satırın hücrelerini aynı şekilde birleştirin',
   spillBlocked: 'sonucu birleştirilmiş hücreler engelliyor',
+
+  notMergedLocked: '{from} ile {to} arası birleştirilmedi: kilitli hücreler var',
+  notMergedLockedMany: '{count} aralık birleştirilmedi: kilitli hücreler var',
+  notMergedProtected: 'Hücreler birleştirilmedi: {sheet} korumalı',
+  notPasted: 'Hücreler birleştirilmedi',
 };

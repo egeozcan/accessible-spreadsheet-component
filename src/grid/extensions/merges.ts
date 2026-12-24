@@ -1,7 +1,7 @@
 /** Merged cells in the grid: the commands and their question, what is said of them, what pastes and fills do to them. */
 import { css, html } from 'lit';
 import type { BeforeMergeChangeDetail, CellCoord, MergedRange, SelectionRange, SheetMerge } from '../../types.js';
-import { coordToRef } from '../../types.js';
+import { cellKey, coordToRef, parseKey } from '../../types.js';
 import type { Operation } from '../../collab/operation-types.js';
 import type { MessageParams } from '../../i18n/messages.js';
 import type { MergesStrings } from '../../i18n/ns/merges.js';
@@ -178,29 +178,50 @@ export class MergesExtension implements GridExtension {
 
   // ─── What is written over them ────────────────────────
 
+  /** Whether merging cells would hide or clear a value the user can't change, or leave theirs out. */
+  private _hidesLocked(range: SelectionRange): boolean {
+    const { id } = this._sheet;
+    const locked = (cell: CellCoord) => this._host.isCellLocked(id, cell);
+    return locked(range.start) || this._sheet.cellsIn(range).some(({ key, cell }) => cell.rawValue !== '' && locked(parseKey(key)));
+  }
+
   /**
    * Values about to be pasted or filled, as they can be written. With
    * `ranges`, whole cells are: these become merged where they go, in place
-   * of the merges there. Without them, merged cells stay as they are.
+   * of the merges there. Without them, and where the page keeps merges out,
+   * merged cells stay as they are. `left` says which were left out.
    *
    * @returns Null when a part of merged cells would change, which has been said
    */
-  place<T extends CellValue>(updates: readonly T[], ranges?: readonly SelectionRange[], cut: CutMerges | null = null): { updates: T[]; along: Command[] } | null {
+  place<T extends CellValue>(updates: readonly T[], ranges?: readonly SelectionRange[], cut: CutMerges | null = null): { updates: T[]; along: Command[]; left: string } | null {
     const { merges, view, locked } = this._host;
-    if (merges.size === 0 && !ranges?.length) return { updates: [...updates], along: [] };
+    if (merges.size === 0 && !ranges?.length) return { updates: [...updates], along: [], left: '' };
     const refused = (merge: SheetMerge) => (this._host.announce(this.says('partBlocked', merge)), null);
-    const area = ranges && !locked && (updates.length > 1 || ranges.length > 0) ? boundsOf(updates) : null;
-    if (!area) {
+    const asTheyAre = (left: string) => {
       const onto = ontoMerges(merges, updates);
-      return 'blocked' in onto ? refused(onto.blocked) : { updates: onto.updates, along: [] };
-    }
+      return 'blocked' in onto ? refused(onto.blocked) : { updates: onto.updates, along: [], left };
+    };
+    const area = ranges && (updates.length > 1 || ranges.length > 0) ? boundsOf(updates) : null;
+    if (!area) return asTheyAre('');
+    const sheet = this._sheet;
+    if (locked) return asTheyAre(ranges!.length > 0 ? this._t('notMergedProtected', { sheet: sheet.name }) : '');
     const part = cutMerge(merges, area);
     if (part) return refused(part);
-    const sheet = this._sheet;
     const { tables } = sheet.objects();
     const wanted = ranges!.filter((r) => !tables.some((t) => rangesOverlap(t.range, r)));
-    const command = placeMerges(sheet.id, area, wanted, () => this._host.newId(), cut);
-    return { updates: withoutCovered(updates, wanted), along: command.plan(view) ? [command] : [] };
+    const over = wanted.filter((r) => this._hidesLocked(r));
+    const fitting = over.length > 0 ? wanted.filter((r) => !over.includes(r)) : wanted;
+    const left = over.length === 0 ? '' : over.length === 1 ? this.says('notMergedLocked', { range: over[0] }) : this._t('notMergedLockedMany', { count: over.length });
+    const leaving = cut && this._host.protection(cut.sheet) === null ? cut : null;
+    const command = placeMerges(sheet.id, area, fitting, () => this._host.newId(), leaving);
+    if (!command.plan(view)) return { updates: withoutCovered(updates, fitting), along: [], left };
+    const known = (r: SelectionRange) => merges.isOneMerge(r);
+    const cleared = fitting
+      .filter((r) => !known(r))
+      .reduce((n, r) => n + sheet.cellsIn(r).filter(({ key, cell }) => cell.rawValue !== '' && key !== cellKey(r.start.row, r.start.col)).length, 0);
+    const detail: BeforeMergeChangeDetail = { action: 'paste', sheet: sheet.name, range: area, merges: fitting.map(({ start, end }) => ({ start: { ...start }, end: { ...end } })), cleared };
+    if (!this._host.allowed('before-merge-change', detail)) return asTheyAre([left, this._t('notPasted')].filter(Boolean).join('. '));
+    return { updates: withoutCovered(updates, fitting), along: [command], left };
   }
 
   // ─── API ──────────────────────────────────────────────
