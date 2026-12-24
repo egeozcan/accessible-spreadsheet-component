@@ -67,12 +67,15 @@ import {
   type ObjectsChangeDetail,
   type OverflowNumbers,
   type AddChartOptions,
+  type AddSlicerOptions,
   type AddSparklinesOptions,
   type AddTableOptions,
   type ChartChanges,
   type SheetChart,
   type SheetScenario,
+  type SheetSlicer,
   type SheetSparkline,
+  type SlicerChanges,
   type TableChanges,
   type TableInfo,
   type PivotTarget,
@@ -259,6 +262,7 @@ import type { SheetView } from './objects/command.js';
 import type { PivotModel } from './pivot/model.js';
 import { FloatingLayer, floatingStyles } from './controllers/floating-layer.js';
 import { ChartsExtension, chartStyles } from './grid/extensions/charts.js';
+import { SlicersExtension, slicerStyles } from './grid/extensions/slicers.js';
 import { PivotsExtension, type PivotInfo, pivotStyles } from './grid/extensions/pivots.js';
 import { TablesExtension, tableStyles } from './grid/extensions/tables.js';
 import { type GoalSeekOptions, type ScenarioChanges, type ScenarioInput, WhatIfExtension } from './grid/extensions/whatif.js';
@@ -877,7 +881,7 @@ export class Y11nSpreadsheet extends LitElement {
   );
   private readonly _texts: CellTexts = new CellTexts(this._createTextHost());
 
-  /** Bumped whenever a filter of the sheet shown changes, so stale async work can tell */
+  /** Bumped whenever a filter changes, so stale async work can tell */
   private _filterRevision = 0;
   /** Bumped when any sheet's values or formats may have changed */
   private _contentRevision = 0;
@@ -3330,6 +3334,70 @@ export class Y11nSpreadsheet extends LitElement {
     return this._readyForCommand() && this._charts.openSparklineDialog();
   }
 
+  // ─── Slicers API ────────────────────────────────────
+
+  /**
+   * Add a slicer: buttons with the values of a column that filter a table, or
+   * a pivot table, on any sheet. One undo step.
+   *
+   * @returns The slicer's id
+   * @throws {RangeError} If there is no such table, pivot table or column, or an option is not valid
+   */
+  addSlicer(options: AddSlicerOptions): string {
+    this._syncPendingData();
+    return this._slicers.add(this._viewOf(options.sheet, 'addSlicer'), options);
+  }
+
+  /** The slicers of a sheet (default: the one shown). */
+  getSlicers(sheet?: string): SheetSlicer[] {
+    this._syncPendingData();
+    return this._slicers.list(this._viewOf(sheet, 'getSlicers'));
+  }
+
+  /**
+   * Change how a slicer looks or where it is. One undo step.
+   *
+   * @returns Whether there is such a slicer
+   * @throws {RangeError} If a change is not valid
+   */
+  updateSlicer(id: string, changes: SlicerChanges): boolean {
+    this._syncPendingData();
+    return this._slicers.update(id, changes);
+  }
+
+  /** Remove a slicer. What it filters stays filtered. */
+  removeSlicer(id: string): boolean {
+    this._syncPendingData();
+    return this._slicers.remove(id);
+  }
+
+  /** The values chosen in a slicer, as it shows them (`''` for blanks); null when all are. */
+  getSlicerSelection(id: string): string[] | null {
+    this._syncPendingData();
+    return this._slicers.selection(id);
+  }
+
+  /**
+   * Choose values in a slicer, by the text it shows; null for all.
+   *
+   * @returns Whether that changed what is filtered
+   * @throws {RangeError} If none of the values is in it
+   */
+  setSlicerSelection(id: string, values: readonly string[] | null): boolean {
+    this._syncPendingData();
+    return this._slicers.select(id, values);
+  }
+
+  /** Open the settings of a slicer of the sheet shown, or the dialog that inserts slicers. */
+  async openSlicerDialog(id?: string): Promise<boolean> {
+    return this._readyForCommand() && this._slicers.openDialog(id ?? null);
+  }
+
+  /** Put the keyboard focus on a slicer of the sheet shown, as Alt+Shift+J does. */
+  focusSlicer(id: string): boolean {
+    return this._readyForCommand() && this._slicers.focusSlicer(id);
+  }
+
   // ─── What-if API ────────────────────────────────────
 
   /**
@@ -3809,8 +3877,8 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Show the sheet a recorded change belongs to. False when that sheet no longer exists. */
   private _showSheetOf(batch: CommandBatch, source: 'undo' | 'redo'): boolean {
-    if (batch.sheetId === undefined || batch.sheetId === this._activeSheetId) return true;
-    const state = this._sheets.find((s) => s.id === batch.sheetId);
+    if (batch.sheetId === undefined || (batch.shows ?? batch.sheetId) === this._activeSheetId) return true;
+    const state = this._sheets.find((s) => s.id === batch.shows) ?? this._sheets.find((s) => s.id === batch.sheetId);
     return !!state && this._activateSheet(state, source);
   }
 
@@ -3915,7 +3983,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _setSheetFilters(state: SheetState, filters: FilterList): void {
     state.filters = filters;
-    if (this._isShown(state)) this._filterRevision++;
+    this._filterRevision++;
   }
 
   private _sheetRules(state: SheetState): readonly ConditionalFormatRule[] {
@@ -4398,11 +4466,12 @@ export class Y11nSpreadsheet extends LitElement {
   private readonly _tables = new TablesExtension(this._createHost());
   private readonly _pivots = new PivotsExtension(this._createHost());
   private readonly _charts = new ChartsExtension(this._createHost(), this._floating);
+  private readonly _slicers = new SlicersExtension(this._createHost(), this._floating);
   private readonly _whatIf = new WhatIfExtension(this._createHost());
   private readonly _formatHost: CellFormatHost = this._createCellFormatHost();
   private readonly _format = new FormatExtension(this._createHost(), this._formatHost);
   private readonly _lines = new LinesExtension(this._createHost(), { axis: (axis: Axis) => (axis === 'row' ? this._rowAxis : this._colAxis) });
-  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts, this._whatIf, this._floating, this._format]);
+  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts, this._slicers, this._whatIf, this._floating, this._format]);
 
   private _createCellFormatHost(): CellFormatHost {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -4487,7 +4556,7 @@ export class Y11nSpreadsheet extends LitElement {
       },
       // Before the first layout nothing is scrolled away yet
       isRowInView: (row) => !grid._grid?.clientHeight || grid._isCellInView(row, grid._selection.activeCell.col),
-      run: (command, { source = 'user', announce, vetted, done } = {}) => grid._runCommand({ command, source, announce, vetted, done }),
+      run: (command, { source = 'user', ...options } = {}) => grid._runCommand({ command, source, ...options }),
       allowed: (name, detail) => grid.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true, cancelable: true })),
       refuse() {
         if (grid.readOnly) grid._modeAnnouncement = grid._t('readOnly');
@@ -4495,6 +4564,15 @@ export class Y11nSpreadsheet extends LitElement {
       },
       insertCells: (axis, index, count, done) => grid._readyForCommand() && grid._changeStructure({ axis, kind: 'insert', index, count }, 'user', done),
       addSheet: ({ name, rows, cols }, source, done) => grid._addSheetFor({ name: freeSheetName(name, grid.sheets), rows, cols }, source, done),
+      tableFilter(id) {
+        const state = grid._sheets.find((s) => findObject(s.objects.tables, id));
+        return !state || state === grid._activeState ? grid._filterCommands.forTable(id) : new FilterCommands(grid._createFilterHost(state)).forTable(id);
+      },
+      isCellLocked(sheet, { row, col }) {
+        const state = stateOf(sheet);
+        return !state || grid._isLockedOn(state, cellKey(row, col));
+      },
+      slicerSource: (source) => grid._extensions.slicerSource(source),
       filterTable(id, on) {
         const table = findObject(grid._activeState.objects.tables, id);
         return !!table && !grid._pasteInProgress && grid._filterCommands.toggleTable(table, on);
@@ -4856,7 +4934,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (filters !== state.filters) {
       const before = state.filters;
       this._setSheetFilters(state, filters);
-      this._reportFilters(state, before, ctx.source);
+      if (this._isShown(state)) this._reportFilters(state, before, ctx.source);
     }
     if (written.length > 0 && this._isShown(state)) {
       const updates = [{ id: written[0], value: change.header!.rawValue }];
@@ -4946,6 +5024,13 @@ export class Y11nSpreadsheet extends LitElement {
     if (!ops || !sheet || run.source !== 'user') return ops;
     const deltas = run.vetted ? [] : writtenCells(ops, sheet);
     if (deltas.length === 0) return ops;
+    const state = this._sheets.find((s) => s.uid === sheet.id)!;
+    if (!this._isShown(state)) {
+      // The user's checks are of the cells of the sheet shown
+      const locked = deltas.find((d) => this._isLockedOn(state, d.id));
+      if (locked) this._refuseOnProtectedSheet('cannotChangeObjects', state) || (this._modeAnnouncement = this._t('cellReadOnly', { ref: coordToRef(parseKey(locked.id)) }));
+      return this.readOnly || locked ? null : ops;
+    }
     const selection = this._snapshotSelection();
     const values = deltas.some((d) => d.before !== d.after);
     const vetted = this._vetUserBatch({ deltas, selectionBefore: selection, selectionAfter: selection, operation: values ? 'fill' : 'format' });
@@ -4984,7 +5069,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._runOperations(ops, source, emit, (commands) => {
       recorded = batch
         ? { ...batch, commands }
-        : { sheetId, deltas: [], selectionBefore: selection, selectionAfter: selection, operation: 'edit', commands };
+        : { sheetId, deltas: [], selectionBefore: selection, selectionAfter: selection, operation: 'edit', commands, ...(run.stays && sheetId !== this._activeSheetId ? { shows: this._activeSheetId } : {}) };
       if (emit) recorded.txId = `${this._clientId}:${count + 1}`;
       else delete recorded.txId;
       if (source === 'undo') this._redoStack.push(recorded);
@@ -5682,6 +5767,7 @@ export class Y11nSpreadsheet extends LitElement {
       case 'table':
       case 'chart':
       case 'sparklines':
+      case 'slicer':
       case 'conditionalFormat':
       case 'insert':
       case 'delete':
@@ -6917,8 +7003,7 @@ export class Y11nSpreadsheet extends LitElement {
    * Refuse a user action because the sheet being shown is protected, saying
    * so: `Cannot insert rows: Sheet1 is protected`. False when it is not.
    */
-  private _refuseOnProtectedSheet(what: keyof GridStrings): boolean {
-    const state = this._activeState;
+  private _refuseOnProtectedSheet(what: keyof GridStrings, state = this._activeState): boolean {
     if (state.protection === null) return false;
     this._modeAnnouncement = this._t('refusedSheetProtected', { refusal: this._t(what), sheet: state.name });
     return true;
@@ -6984,8 +7069,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** Refuse a user filter change on a protected sheet that does not allow filtering, saying so. */
-  private _refuseFilter(): boolean {
-    return this._activeState.protection?.allowFilter === false && this._refuseOnProtectedSheet('cannotFilter');
+  private _refuseFilter(state = this._activeState): boolean {
+    return state.protection?.allowFilter === false && this._refuseOnProtectedSheet('cannotFilter', state);
   }
 
   /** What to say when the user tries to change a locked cell. */
@@ -7703,8 +7788,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** The number behind a number cell, whose display may be formatted. */
-  private _sortNumber(key: string, cell: CellData): number {
-    return numberFormatOf(this._formulaEngine, key, cell) ? plainNumber(this._formulaEngine, key, cell) : Number(cell.displayValue);
+  private _sortNumber(key: string, cell: CellData, sheet?: string): number {
+    return numberFormatOf(this._formulaEngine, key, cell, sheet) ? plainNumber(this._formulaEngine, key, cell, sheet) : Number(cell.displayValue);
   }
 
   /** Before/after state of every cell in columns `c0..c1` that the sort changes. */
@@ -7898,23 +7983,28 @@ export class Y11nSpreadsheet extends LitElement {
 
   private readonly _filterCommands: FilterCommands = new FilterCommands(this._createFilterHost());
 
-  private _createFilterHost(): FilterHost {
+  /** @param other - The sheet whose filters they are, instead of the one shown */
+  private _createFilterHost(other?: SheetState): FilterHost {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const grid = this;
+    const on = () => other ?? grid._activeState;
     return {
-      get filters() { return grid._activeState.filters; },
-      get tables() { return grid._activeState.objects.tables; },
-      get cells() { return grid._internalData; },
-      get rows() { return grid.rows; },
+      sheet: other?.name,
+      get filters() { return on().filters; },
+      get tables() { return on().objects.tables; },
+      get cells() { return grid._sheetCells(on()); },
+      get rows() { return grid._sheetRows(on()); },
       get active() { return grid._selection.activeCell; },
       get range() { return grid._selection.range; },
       get busy() { return grid._formulaEngine.hasBusyCells; },
       isFilled: (row, col) => grid._isCellFilled(row, col),
+      distinct: (cells) => grid._distinctValues(cells, on()),
       blockAround: (cell) => grid._extensions.dataRegion(cell) ?? grid._currentRegion(cell.row, cell.col),
       clipped: (range) => grid._clipToData(range, grid._selection.activeCell),
       t: (key, params) => grid._t(key, params),
       announce: (text) => void (grid._modeAnnouncement = text),
-      refuse: () => grid._refuseFilter(),
+      refuse: () => grid._refuseFilter(on()),
+      get locked() { return on().protection?.allowFilter === false; },
       settle() {
         if (grid._pasteInProgress) return false;
         grid._syncPendingData();
@@ -7926,6 +8016,10 @@ export class Y11nSpreadsheet extends LitElement {
         grid.dispatchEvent(new CustomEvent<FilterChangeDetail>('before-filter', { detail, bubbles: true, composed: true, cancelable: true })),
       commit(before, after, source) {
         const selectionBefore = grid._snapshotSelection();
+        if (other) {
+          const batch: CommandBatch = { sheetId: other.id, shows: grid._activeSheetId, deltas: [], selectionBefore, selectionAfter: selectionBefore, operation: 'format', filter: { before, after } };
+          return grid._commitBatch(batch, source);
+        }
         let selectionAfter = selectionBefore;
         const active = grid._selection.activeCell;
         const rows = grid._rowAxisWith(after);
@@ -7942,25 +8036,29 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _applyFilterBatch(batch: CommandBatch, side: 'before' | 'after', source: ChangeSource): void {
     const hadFocus = this._gridHasFocus();
-    const state = this._activeState;
+    const state = this._sheets.find((s) => s.id === batch.sheetId) ?? this._activeState;
+    const shown = this._isShown(state);
     const previous = state.filters;
     const { before, after } = batch.filter!;
-    const evaluate = (range: SelectionRange, criteria: FilterState['criteria']) => filteredRows(this._internalData, this.rows, range, criteria);
+    const evaluate = (range: SelectionRange, criteria: FilterState['criteria']) => filteredRows(this._sheetCells(state), this._sheetRows(state), range, criteria);
     this._setSheetFilters(state, stepFilters(previous, side === 'after' ? before : after, side === 'after' ? after : before, state.objects.tables, evaluate));
     let changes: Map<string, Set<string>> | undefined;
     if (hiddenByFilters(previous) || hiddenByFilters(state.filters) || this._formulaEngine.hasBusyCells) {
       // Conditional rules and defined names can call SUBTOTAL even when no stored formula does.
       this._contentChanged([]);
       this._names.invalidate();
-      if (this._budgeted(() => this._formulaEngine.recalculateFilters([this._activeState.name]))) {
+      if (this._budgeted(() => this._formulaEngine.recalculateFilters([state.name]))) {
         this._formatChangedCells();
         changes = this._formulaEngine.changes;
       }
     }
     this._filterMenu.close(false);
     const selection = side === 'after' ? batch.selectionAfter : batch.selectionBefore;
+    // In a slicer the focus and the view stay where they are
+    const cells = !this._extensions.holdsFocus();
     if (source === 'undo' || source === 'redo') {
-      this._restoreSelection(selection);
+      this._restoreSelection(selection, undefined, cells);
+      if (!shown) this._modeAnnouncement = this._t(source === 'undo' ? 'undone' : 'redone', { what: this._l10n.t(this._l10n.strings.slicers.filterOn, { sheet: state.name }) });
     } else if (this._isRowHidden(this._selection.activeCell.row)) {
       // Don't move the selection (or focus) unless the active cell was hidden
       this._selection.setSelection(selection.anchor, selection.head, selection.active);
@@ -7974,7 +8072,7 @@ export class Y11nSpreadsheet extends LitElement {
       // Fewer rows can shrink the scroll range under the current position
       const gridEl = this._grid;
       if (gridEl && gridEl.scrollTop !== this._scrollTop) this._scrollTop = gridEl.scrollTop;
-      if (source === 'user') {
+      if (source === 'user' && shown && cells) {
         const { row, col } = this._selection.activeCell;
         this._ensureCellVisible(row, col);
       }
@@ -7982,10 +8080,10 @@ export class Y11nSpreadsheet extends LitElement {
     this._reportFilters(state, previous, source);
   }
 
-  /** Fire `filter-change` for each filter of the sheet shown that is another than before. */
+  /** Fire `filter-change` for each filter of a sheet that is another than before. Those of a sheet that isn't shown only a slicer changes. */
   private _reportFilters(state: SheetState, before: FilterList, source: ChangeSource): void {
-    if (!this._isShown(state)) return;
-    for (const { table, after } of filterChanges(before, state.filters)) this._dispatchFilterChange(filterDetail(after, table, source));
+    const sheet = this._isShown(state) ? undefined : state.name;
+    for (const { table, after } of filterChanges(before, state.filters)) this._dispatchFilterChange(filterDetail(after, table, source, sheet));
   }
 
   private _dispatchFilterChange(detail: FilterChangeDetail): void {
@@ -8002,10 +8100,15 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** The values of a column to choose from: those of the rows that pass the other columns' criteria. */
   private _columnValues(filter: FilterState, col: number): ColumnValues {
-    return distinctValues(this._filterCommands.choices(filter, col), {
+    return this._distinctValues(this._filterCommands.choices(filter, col), this._activeState);
+  }
+
+  private _distinctValues(cells: Iterable<{ key: string; cell: CellData | undefined }>, state: SheetState): ColumnValues {
+    const sheet = this._isShown(state) ? undefined : state.name;
+    return distinctValues(cells, {
       locale: this._loc,
-      sortValue: (key) => this._cfValue(key),
-      shownText: (key, cell) => this._shownText(key, cell),
+      sortValue: (key, cell) => sortValueOf(cell, (c) => this._sortNumber(key, c, sheet)),
+      shownText: (key, cell) => this._shownText(key, cell, sheet),
       order: this._userTextOrder(),
     });
   }
@@ -11101,7 +11204,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Render ─────────────────────────────────────────
 
-  static styles = [conditionalIconStyles, gridStyles, tableStyles, pivotStyles, floatingStyles, chartStyles];
+  static styles = [conditionalIconStyles, gridStyles, tableStyles, pivotStyles, floatingStyles, chartStyles, slicerStyles];
 
   /** Where the borders of the cells being drawn come from */
   private _borders: BorderGrid | null = null;

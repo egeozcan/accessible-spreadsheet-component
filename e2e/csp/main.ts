@@ -4,7 +4,7 @@
  * widths, frozen panes, virtual-scroll spacers, conditional-format bars,
  * meters and icons, sheet tabs, toolbar color indicators, the rule manager,
  * co-editors' outlines and name tags, validation dropdowns, tables, pivot
- * tables, charts and sparklines, the dialogs of the what-if analysis,
+ * tables, charts, sparklines and slicers, the dialogs of the what-if analysis,
  * number formats, borders, fonts and indents).
  */
 import './page.css';
@@ -46,6 +46,7 @@ sheet.insertPivotTable({ source: 'Sales', rows: [{ field: 'Quarter' }], values: 
 for (const [i, type] of (['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter', 'combo'] as const).entries()) {
   sheet.addChart({ sheet: 'Objects', type, source: 'Sales', cell: { row: 1 + Math.floor(i / 3) * 6, col: 4 + (i % 3) * 2 }, width: 200, height: 150 });
 }
+sheet.addSlicer({ sheet: 'Objects', table: 'Sales', field: 'Quarter', cell: { row: 7, col: 1 }, columns: 2 });
 sheet.addScenario({ sheet: 'Objects', name: 'Best', comment: 'More of each', cells: [{ cell: { row: 1, col: 1 }, value: '20' }] });
 sheet.activateSheet('Sheet1');
 // Co-editors: one in the frozen corner, two on the same scrolled cell

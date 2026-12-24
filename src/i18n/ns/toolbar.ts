@@ -35,6 +35,8 @@ export interface ToolbarStrings {
   chart: Message;
   /** Adds small charts in cells, or changes those of the active cell */
   sparklines: Message;
+  /** Inserts buttons that filter a table */
+  slicer: Message;
   /** Opens the menu with goal seek, data tables and scenarios */
   whatIf: Message;
   groupView: Message;
@@ -166,6 +168,7 @@ export const toolbarEn: ToolbarStrings = {
   pivotTable: 'Pivot table',
   chart: 'Chart',
   sparklines: 'Sparklines',
+  slicer: 'Slicer',
   whatIf: 'What-if analysis',
   groupView: 'View',
 
@@ -273,6 +276,7 @@ export const toolbarTr: ToolbarStrings = {
   pivotTable: 'Pivot tablo',
   chart: 'Grafik',
   sparklines: 'Mini grafikler',
+  slicer: 'Dilimleyici',
   whatIf: 'Durum çözümlemesi',
   groupView: 'Görünüm',
 

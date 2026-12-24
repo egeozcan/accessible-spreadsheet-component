@@ -578,6 +578,40 @@ export interface AddChartOptions extends Partial<Omit<SheetChart, 'id' | 'anchor
 /** What `updateChart()` takes. A property that is `undefined` is removed. */
 export type ChartChanges = Omit<AddChartOptions, 'sheet'>;
 
+/** What `addSlicer()` takes: what it filters, and how it is shown. */
+export interface AddSlicerOptions {
+  /** Name or id of the table it filters, on any sheet; or `pivot` */
+  table?: string;
+  /** Name or id of the pivot table it filters */
+  pivot?: string;
+  /** Name of the column */
+  field: string;
+  /** Default: the name of the column */
+  title?: string;
+  /** The cell its top left corner is in. Default: beside what it filters, or below the slicers there */
+  cell?: CellCoord;
+  /** Size in px */
+  width?: number;
+  height?: number;
+  /** How many values are side by side (1) */
+  columns?: number;
+  sort?: SortDirection;
+  /** Name of the sheet it is on. Default: the one shown */
+  sheet?: string;
+}
+
+/** What `updateSlicer()` takes; `title: undefined` gives it the name of its column again. */
+export type SlicerChanges = Partial<Pick<AddSlicerOptions, 'title' | 'cell' | 'width' | 'height' | 'columns' | 'sort'>>;
+
+/** Detail for the cancelable `before-slicer-change`: what the user is about to do to slicers. Choosing values fires `before-filter` or `before-pivot-change`. */
+export interface BeforeSlicerChangeDetail {
+  action: 'create' | 'change' | 'move' | 'remove';
+  /** Name of the sheet */
+  sheet: string;
+  /** Id of the slicer; the first one of several that are created */
+  id: string;
+}
+
 /** What `addSparklines()` takes. */
 export interface AddSparklinesOptions extends Partial<Omit<SheetSparkline, 'id' | 'range' | 'source'>> {
   /** The cells to draw in */
@@ -643,6 +677,8 @@ export interface FilterChangeDetail {
   columns: FilterColumn[];
   /** Rows this filter hides, ascending. Another filter of the sheet, or the user, may hide more */
   hiddenRows: number[];
+  /** Name of the sheet, when it is not the one shown (a slicer filters it from another) */
+  sheet?: string;
   /** Id of the table it filters; left out for a filter on a plain range */
   table?: string;
   /** What triggered the change */

@@ -12,6 +12,7 @@ import type { SheetTabsStrings } from './ns/sheetTabs.js';
 import type { FormulaBarStrings } from './ns/formulaBar.js';
 import type { SheetNamesStrings } from './ns/sheetNames.js';
 import type { CollabStrings } from './ns/collab.js';
+import type { SlicersStrings } from './ns/slicers.js';
 import type { TablesStrings } from './ns/tables.js';
 import type { PivotStrings } from './ns/pivot.js';
 import type { ChartsStrings } from './ns/charts.js';
@@ -32,6 +33,7 @@ export type {
   TablesStrings,
   PivotStrings,
   ChartsStrings,
+  SlicersStrings,
   WhatIfStrings,
   FormatStrings,
   MenuStrings,
@@ -62,6 +64,8 @@ export interface SpreadsheetStrings {
   pivot: PivotStrings;
   /** Charts and sparklines: `<y11n-chart>`, announcements, commands and dialogs */
   charts: ChartsStrings;
+  /** Slicers: what is on them, announcements, commands and their dialog */
+  slicers: SlicersStrings;
   /** Goal seek, data tables and scenarios: announcements, commands and dialogs */
   whatif: WhatIfStrings;
   /** Cell formats: values said in words, a format described, the Format cells dialog */

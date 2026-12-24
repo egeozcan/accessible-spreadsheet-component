@@ -102,7 +102,7 @@ test.describe('Strict Content-Security-Policy', () => {
     });
     await page.waitForTimeout(200);
 
-    // Tables, pivot tables, charts and sparklines, and their dialogs, which are loaded when they are needed
+    // Tables, pivot tables, charts, sparklines and slicers, and their dialogs, which are loaded when they are needed
     const host = page.locator('y11n-spreadsheet');
     await host.evaluate((el) => {
       const sheet = el as unknown as { closeConditionalFormatManager(): void; activateSheet(name: string): void };
@@ -114,6 +114,8 @@ test.describe('Strict Content-Security-Policy', () => {
     await expect(host.locator('.ls-sparkline')).toHaveCount(4);
     const place = await host.locator('.ls-chart').first().evaluate((el) => (el as HTMLElement).style.width);
     expect(place).toBe('200px');
+    await expect(host.locator('y11n-slicer [role="option"]')).toHaveCount(4);
+    expect(await host.locator('y11n-slicer [role="option"]').nth(1).evaluate((el) => (el as HTMLElement).style.left)).toBe('50%');
     await host.locator('y11n-chart .plot').first().focus();
     await page.keyboard.press('ArrowRight');
     await expect(host.locator('y11n-chart .tip').first()).toBeVisible();
@@ -122,6 +124,7 @@ test.describe('Strict Content-Security-Policy', () => {
       ['openTableDialog', 'y11n-table-dialog'],
       ['openPivotDialog', 'y11n-pivot-dialog'],
       ['openSparklineDialog', 'y11n-sparkline-dialog'],
+      ['openSlicerDialog', 'y11n-slicer-dialog'],
       ['openGoalSeek', 'y11n-goal-seek-dialog'],
       ['openDataTableDialog', 'y11n-data-table-dialog'],
       ['openScenarioManager', 'y11n-scenario-dialog'],

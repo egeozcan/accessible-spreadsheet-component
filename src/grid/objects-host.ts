@@ -5,7 +5,7 @@
  * `ObjectsHost`; nothing else of the grid is reachable from an extension.
  */
 import type { TemplateResult } from 'lit';
-import type { CellCoord, CellData, SelectionRange, SheetTable } from '../types.js';
+import type { CellCoord, CellData, SelectionRange, SheetSlicer, SheetTable } from '../types.js';
 import { MAX_FORMULA_LENGTH } from '../engine/parser.js';
 import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../engine/workbook.js';
 import type { ObjectKind } from '../objects/kind.js';
@@ -14,7 +14,9 @@ import type { Localization } from '../i18n/messages.js';
 import type { ChartCells } from '../charts/source.js';
 import type { Command, SheetView, WorkbookView } from '../objects/command.js';
 import type { Operation } from '../collab/operation-types.js';
+import type { SlicerSource } from '../slicers/source.js';
 import type { StructureChange } from '../utils/references.js';
+import type { TableFilter } from './filter-commands.js';
 import type { CommandBatch } from './state-types.js';
 
 export interface RunOptions {
@@ -24,6 +26,8 @@ export interface RunOptions {
   announce?: string | (() => string);
   /** The cells it writes were checked with the user's own change */
   vetted?: boolean;
+  /** It changes another sheet than the one shown, which undo shows again */
+  stays?: boolean;
   /** Called once it is done: at once, or when the server confirmed it */
   done?(): void;
 }
@@ -154,6 +158,12 @@ export interface ObjectsHost {
   insertCells(axis: 'row' | 'col', index: number, count: number, done: () => void): boolean;
   /** Add a sheet after the others and show it; `done` once it is there, with its id. `name` gets a number when it is taken */
   addSheet(sheet: { name: string; rows: number; cols: number }, source: 'user' | 'programmatic', done: (id: string) => void): boolean;
+  /** Whether the user can't change a cell of a sheet, shown or not */
+  isCellLocked(sheet: string, cell: CellCoord): boolean;
+  /** The filter of a table of any sheet, also of one that has none yet; null when there is no such table */
+  tableFilter(table: string): TableFilter | null;
+  /** What a slicer filters, as the feature it is of sees it; null when it is gone */
+  slicerSource(source: SheetSlicer['source']): SlicerSource | null;
   /** Give a table of the sheet shown a filter, or take it away, as the user does */
   filterTable(table: string, on: boolean): boolean;
 
@@ -237,6 +247,8 @@ export interface GridExtension {
   holdsFocus?(): boolean;
   /** The focus came to the cells or left them, or the view got another size */
   viewChanged?(): void;
+  /** Answers for what is its own, so that a slicer can filter it */
+  slicerSource?(source: SheetSlicer['source']): SlicerSource | null;
   /** Drawn over the cells */
   layer?(): TemplateResult | null;
   key?(e: KeyboardEvent): boolean;
@@ -291,6 +303,7 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
     names: (ops) => all.map((e) => e.names?.(ops)).filter(Boolean).join(', ') || null,
     holdsFocus: () => all.some((e) => e.holdsFocus?.() === true),
     viewChanged: () => all.forEach((e) => e.viewChanged?.()),
+    slicerSource: (source) => first('slicerSource', source),
     layers: () => all.flatMap((e) => e.layer?.() ?? []),
     key: (e) => all.some((extension) => extension.key?.(e) === true),
   };

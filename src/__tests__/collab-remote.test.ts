@@ -562,6 +562,18 @@ const OBJECT_CASES: Case[] = [
     },
   },
   {
+    name: 'add, change, move and remove slicers, and choose in one of a pivot table',
+    act: (el) => {
+      const first = el.addSlicer({ table: 'Towns', field: 'City' });
+      el.updateSlicer(first, { title: 'Where', columns: 2, cell: { row: 6, col: 1 } });
+      const { cell } = el.insertPivotTable({ source: 'Towns', rows: [{ field: 'City' }], values: [{ field: 'Sold', summary: 'sum' }] }, { sheet: 'Towns', cell: { row: 5, col: 3 }, name: 'Totals' });
+      const second = el.addSlicer({ pivot: 'Totals', field: 'City', cell });
+      el.setSlicerSelection(second, ['Bursa']);
+      el.insertColumns(0, 1);
+      el.removeSlicer(first);
+    },
+  },
+  {
     name: 'add, change, show and remove scenarios, which follow rows and names',
     act: (el) => {
       const id = el.addScenario({ name: 'Best', cells: [{ cell: { row: 7, col: 1 }, value: '9' }, { cell: { row: 8, col: 1 }, value: '=Towns!B3*2' }] });

@@ -71,6 +71,7 @@ export type {
   TablesStrings,
   PivotStrings,
   ChartsStrings,
+  SlicersStrings,
   WhatIfStrings,
   FormatStrings,
   MenuStrings,

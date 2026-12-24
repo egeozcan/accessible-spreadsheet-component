@@ -5,6 +5,7 @@ import {
   type BeforeTableChangeDetail,
   type CellCoord,
   type SelectionRange,
+  type SheetSlicer,
   type SheetTable,
   type TableChanges,
   type TableInfo,
@@ -37,6 +38,7 @@ import {
   tableRangeProblem,
   totalsRowIsFree,
 } from '../../tables/commands.js';
+import { type SlicerSource, columnFormula, columnOfFormula, sameField } from '../../slicers/source.js';
 import { qualifyStructs } from '../../tables/rewrite.js';
 import { columnIndex } from '../../tables/structured-refs.js';
 import { DEFAULT_TABLE_STYLE, TABLES, dataRows, headerAndData, isTableName, nextTableName, rowPart } from '../../tables/table.js';
@@ -353,6 +355,34 @@ export class TablesExtension implements GridExtension {
       if (table) return { sheet, table };
     }
     return null;
+  }
+
+  slicerSource(source: SheetSlicer['source']): SlicerSource | null {
+    const table = 'table' in source ? this._find(source.table)?.table : undefined;
+    const filter = table && this._host.tableFilter(table.id);
+    if (!filter) return null;
+    const fields = this._host.columns(table);
+    const at = (field: string) => fields.indexOf(field);
+    return {
+      name: table.name,
+      fields,
+      get locked() { return filter.locked; },
+      formula: (field) => columnFormula(table.name, field),
+      field: (formula) => {
+        const column = columnOfFormula(formula)?.column;
+        return fields.find((f) => column !== undefined && sameField(f, column)) ?? null;
+      },
+      values: (field) => {
+        const { values, labels, present } = filter.values(at(field));
+        return values.map((value) => ({ key: value, text: labels.get(value) ?? value, hasRows: present.has(value) }));
+      },
+      selected: (field) => filter.kept(at(field)),
+      result: () => {
+        const { l10n } = this._host;
+        return l10n.t(l10n.strings.slicers.rowsShown, { count: this._host.tableFilter(table.id)?.rowsShown() ?? 0 });
+      },
+      select: (field, keep, by) => filter.keep(at(field), keep, by),
+    };
   }
 
   /** The tables of a sheet, with their columns. */
