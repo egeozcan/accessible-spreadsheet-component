@@ -58,7 +58,7 @@ sheet.addValidation({ ranges: [{ start: { row: 5, col: 4 }, end: { row: 5, col: 
 sheet.addValidation({ ranges: [{ start: { row: 1, col: 2 }, end: { row: 1, col: 2 } }], type: 'whole', operator: 'greaterThan', formula1: '=50' });
 sheet.addComment({ row: 6, col: 4 }, 'A comment');
 // Merged cells, one over the edge of the frozen column, with a value under it
-sheet.mergeCells({ start: { row: 8, col: 3 }, end: { row: 9, col: 4 } }, { center: true });
+sheet.mergeCells({ start: { row: 8, col: 3 }, end: { row: 9, col: 4 } }, 'center');
 sheet.mergeCells({ start: { row: 14, col: 0 }, end: { row: 15, col: 1 } });
 sheet.fromCSV('under', { start: { row: 15, col: 1 } });
 sheet.collaborators = [

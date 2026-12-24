@@ -85,6 +85,20 @@ describe('the Data menu', () => {
     expect(await openDialog(el, 'y11n-goal-seek-dialog')).toBeTruthy();
   });
 
+  it('leaves Alt+Shift+D to a page that wants it', async () => {
+    el.setAttribute('disabled-shortcuts', 'dataMenu');
+    await el.updateComplete;
+    expect(await press(el, 'D', { code: 'KeyD', altKey: true, shiftKey: true })).toBe(false);
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('y11n-menu')).toBeNull();
+    const toolbar = document.createElement('y11n-toolbar') as Y11nToolbar;
+    toolbar.items = 'whatIf';
+    toolbar.target = el;
+    document.body.append(toolbar);
+    await toolbar.updateComplete;
+    expect(toolbar.shadowRoot!.innerHTML).not.toContain('Alt+Shift+D');
+  });
+
   it('can be opened as the part for the what-if analysis', async () => {
     expect(el.openDataMenu('whatIf')).toBe(true);
     const menu = await openDialog(el, 'y11n-menu');

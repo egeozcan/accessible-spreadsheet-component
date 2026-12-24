@@ -312,6 +312,7 @@ describe('commands', () => {
     expect(said(el)).toContain('The table Numbers is here');
     expect(() => el.mergeCells(range(0, 0, 1, 1))).toThrow(RangeError);
     expect(() => el.mergeCells(range(0, 0, 0, 0))).toThrow('the range is a single cell');
+    expect(() => el.mergeCells(range(0, 0, 0, 1), 'down' as never)).toThrow('"down" is no way to merge');
     expect(() => el.mergeCells(range(0, 0, 0, 99))).toThrow(RangeError);
   });
 
@@ -399,7 +400,7 @@ describe('copying and pasting', () => {
 
   it('puts one value, or values alone, into merged cells that stay', async () => {
     const el = await mount({ '5:0': '7', '6:0': '8', '5:1': '9' });
-    el.mergeCells(range(0, 0, 1, 2), { across: true });
+    el.mergeCells(range(0, 0, 1, 2), 'across');
     await go(el, 5, 0);
     await el.copy();
     await go(el, 0, 0);
@@ -492,7 +493,7 @@ describe('sorting', () => {
 
   it('works where every row is merged alike', async () => {
     const el = await mount({ '0:0': '1', '0:2': 'a', '1:0': '3', '1:2': 'b', '2:0': '2', '2:2': 'c' });
-    el.mergeCells(range(0, 0, 2, 1), { across: true });
+    el.mergeCells(range(0, 0, 2, 1), 'across');
     expect(el.sort(range(0, 0, 2, 2), { col: 0, direction: 'descending' })).toBe(true);
     expect([raw(el, '0:0'), raw(el, '1:0'), raw(el, '2:0'), raw(el, '0:2')]).toEqual(['3', '2', '1', 'b']);
     expect(merged(el)).toEqual(['0:0-0:1', '1:0-1:1', '2:0-2:1']);

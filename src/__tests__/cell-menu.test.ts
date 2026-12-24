@@ -205,6 +205,9 @@ describe('hearing a cell', () => {
     expect(el.describeCell({ row: 1, col: 1 })).toMatch(/^B2.*5.*border.*unlocked/i);
     expect(el.describeCell({ row: 0, col: 0 })).toMatch(/protected/);
     await el.updateComplete;
-    expect(said(el)).toMatch(/protected/);
+    expect(said(el)).toBe('');
+    el.announceCellDescription({ row: 0, col: 0 });
+    await el.updateComplete;
+    expect(said(el)).toMatch(/^A1.*protected/);
   });
 });

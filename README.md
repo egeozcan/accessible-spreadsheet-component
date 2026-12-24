@@ -115,7 +115,7 @@ sheet.setData(data);
 | `overflowNumbers` | `overflow-numbers` | `'fit' \| 'clip'` | `'fit'` | A number too wide for its column is rounded, or shown as `####` when it has a number format (see [Numbers that don't fit](#cell-formats)). `clip` cuts its text off, as before 2.4 |
 | `autoFitRows` | `auto-fit-rows` | `boolean` | `true` | Rows are as tall as their wrapped text and large fonts need (see [Row heights](#row-heights)). `auto-fit-rows="false"` keeps them at the default height, as before 2.4 |
 | `cellMenu` | `cell-menu` | `'all' \| 'objects'` | `'all'` | Which cells open the [menu of commands](#cell-menu) on a right click, Shift+F10 or the Menu key: every cell, or, as before 2.4, those of tables and pivot tables |
-| `disabledShortcuts` | `disabled-shortcuts` | `string[]` | `[]` | [Shortcuts](#keyboard-shortcuts) to leave to the page or the browser: `formatCells` (Ctrl+1), `hideRows` (Ctrl+9), `unhideRows` (Ctrl+Shift+9), `comments` (Shift+F2), `lineBreak` (Alt+Enter while editing). In the attribute, separate them with spaces or commas |
+| `disabledShortcuts` | `disabled-shortcuts` | `string[]` | `[]` | [Shortcuts](#keyboard-shortcuts) to leave to the page or the browser: `formatCells` (Ctrl+1), `hideRows` (Ctrl+9), `unhideRows` (Ctrl+Shift+9), `comments` (Shift+F2), `dataMenu` (Alt+Shift+D), `lineBreak` (Alt+Enter while editing). In the attribute, separate them with spaces or commas |
 | `currentUser` | - | `{ id?, name } \| null` | `null` | Who writes the [comments](#comments) made here. Without it the author is "Author" |
 | `commentsInReadOnly` | `comments-in-read-only` | `boolean` | `false` | Lets the user comment in a read-only grid |
 | `gridLabel` | `grid-label` | `string` | `'Spreadsheet'` | The grid's accessible name. Give each grid its own when a page has several |
@@ -197,7 +197,8 @@ sheet.announce('Saved')
 sheet.headerRow = 0     // column headings in the first row
 sheet.labelColumn = 0   // row labels in column A
 sheet.announceCellContext() // e.g. "D42, Total, Widget A: $59.90"
-sheet.describeCell()    // the same with the cell's format in words, its input rule and whether it is locked; returns the text
+sheet.announceCellDescription() // the same with the cell's format in words, its input rule and whether it is locked
+sheet.describeCell({ row: 1, col: 0 }) // that text, without saying it; the active cell without an argument
 
 // Move the keyboard focus to the active cell (or to the editor while a cell is being edited)
 sheet.focus()
@@ -377,8 +378,8 @@ sheet.openSparklineDialog()
 sheet.openInsertMenu()                        // the menu of all that can be inserted (Alt+Shift+N)
 
 // Merged cells (see Merged cells; undoable)
-sheet.mergeCells({ start: { row: 0, col: 0 }, end: { row: 0, col: 3 } }, { center: true }) // keeps the first value, clears the others
-sheet.mergeCells(range, { across: true })     // the cells of each row
+sheet.mergeCells({ start: { row: 0, col: 0 }, end: { row: 0, col: 3 } }, 'center') // keeps the first value, clears the others
+sheet.mergeCells(range, 'across')             // the cells of each row; mergeCells(range, 'cells', 'Orders') on another sheet
 sheet.unmergeCells(range)                     // true when something was merged there
 sheet.getMergedRanges()                       // their ranges, row by row; getMergedRanges('Orders') for another sheet
 sheet.mergeAt({ row: 0, col: 2 })             // { range, anchor, display, rows, cols }, or null for a cell that isn't merged
@@ -1812,7 +1813,7 @@ y11n-spreadsheet::part(editor) {
 | Any printable character | Start editing with that character |
 | Shift + F2 | Read or write the comments of the active cell*. In the card: Ctrl/Cmd+Enter sends, Escape closes it and keeps what was not sent |
 | Alt + Shift + N | Open the Insert menu: table, pivot table, chart, sparklines, slicer, comment, and the charts, slicers and comments of the sheet |
-| Alt + Shift + D | Open the Data menu: data validation, next invalid cell, goal seek, data table, scenarios |
+| Alt + Shift + D | Open the Data menu*: data validation, next invalid cell, goal seek, data table, scenarios |
 | Shift + F10, Menu key | Open the [menu of commands](#cell-menu) for the cell and the selection |
 | Alt + Shift + J | Go to the next chart or [slicer](#slicers) of the sheet |
 

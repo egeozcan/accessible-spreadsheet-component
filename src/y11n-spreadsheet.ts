@@ -227,7 +227,6 @@ import { type BorderGrid, borderGrid, edgesOf } from './grid/cell-borders.js';
 import { MergeMemo, linesToRender, mergedEdges, mergedInRow, mergedStyles } from './grid/merged-layout.js';
 import { type MergeIndex, type MergedCell, sortBlocker } from './merges/merge.js';
 import { type CopiedMerge, copiedMerges } from './merges/writes.js';
-import type { MergeOptions } from './merges/commands.js';
 import { type MergeKind, MergesExtension, mergeStyles } from './grid/extensions/merges.js';
 import { rangeBetween } from './merges/navigate.js';
 import { CellTexts, type TextHost, drawnText, saidApart, textClasses } from './grid/cell-text.js';
@@ -621,7 +620,7 @@ export class Y11nSpreadsheet extends LitElement {
   @property({ attribute: false }) currentUser: SheetComment['author'] | null = null;
   /** Let users comment in a read-only grid */
   @property({ type: Boolean, attribute: 'comments-in-read-only' }) commentsInReadOnly = false;
-  /** Ids of keyboard shortcuts the grid leaves alone: `formatCells` (Ctrl+1), `hideRows` (Ctrl+9), `unhideRows` (Ctrl+Shift+9), `comments` (Shift+F2). In the attribute, separated by spaces. */
+  /** Ids of keyboard shortcuts the grid leaves alone: `formatCells` (Ctrl+1), `hideRows` (Ctrl+9), `unhideRows` (Ctrl+Shift+9), `comments` (Shift+F2), `dataMenu` (Alt+Shift+D), `lineBreak` (Alt+Enter while editing). In the attribute, separated by spaces. */
   @property({ attribute: 'disabled-shortcuts', converter: shortcutsAttribute }) disabledShortcuts: readonly string[] = [];
   /** Accessible label for the grid. Default: 'Spreadsheet' */
   @property({ type: String, attribute: 'grid-label' }) gridLabel = 'Spreadsheet';
@@ -3491,12 +3490,15 @@ export class Y11nSpreadsheet extends LitElement {
   /**
    * Merge the cells of a range into one, with the merged cells it cuts. The first value is kept, the
    * others are cleared without a question. One undo step.
+   * @param kind - `'cells'`, `'center'` (the value is centered too) or `'across'` (the cells of each row)
+   * @param sheet - Default: the sheet being shown
+   * @returns Whether they were merged
    * @throws {RangeError} If the range is a single cell or not on the sheet, or a table is in it
    */
-  mergeCells(range: SelectionRange, { sheet, ...how }: MergeOptions & { sheet?: string } = {}): void {
+  mergeCells(range: SelectionRange, kind: MergeKind = 'cells', sheet?: string): boolean {
     this._syncPendingData();
     const view = this._viewOf(sheet, 'mergeCells');
-    this._mergeCells.merge(view, this._normalizeRange(range, 'mergeCells', view.rows, view.cols), how);
+    return this._mergeCells.merge(view, this._normalizeRange(range, 'mergeCells', view.rows, view.cols), kind);
   }
 
   /** Take the merged cells apart that have cells in a range. Returns whether there were some. */
@@ -5061,7 +5063,7 @@ export class Y11nSpreadsheet extends LitElement {
       insertColumns: (where) => this.insertColumnsAtSelection(where),
       deleteRows: () => this.deleteSelectedRows(),
       deleteColumns: () => this.deleteSelectedColumns(),
-      describe: (at) => this.describeCell(at),
+      describe: (at) => this.announceCellDescription(at),
     };
     const anchor = this._merges.anchorOf(cell);
     const added = this._extensions.menu(anchor, { range: this._selectedCells, whole });
@@ -5976,20 +5978,23 @@ export class Y11nSpreadsheet extends LitElement {
     this._sayAgain(this._contextText(this._activeAnchor));
   }
 
+  /** Announce a cell (default: the active one) as `describeCell()` describes it, as Alt+Shift+H pressed twice and the cell menu do. */
+  announceCellDescription(at: CellCoord = this._selection.activeCell): void {
+    this._sayAgain(this.describeCell(at));
+  }
+
   /**
-   * Announce a cell with its headings, its format in words and what else is
-   * known about it (whether it is locked, its input rule, its conditional
-   * formats): what Alt+Shift+H pressed twice and the cell menu do.
+   * A cell in words: its headings and value, its format and what else is known
+   * about it (whether it is locked, its input rule, its conditional formats).
    *
    * @param at - Default: the active cell
-   * @returns What is said
    */
   describeCell(at: CellCoord = this._selection.activeCell): string {
     const cell = this._merges.anchorOf(at);
     const key = cellKey(cell.row, cell.col);
     const locked = this._isCellLocked(key);
     const lines = lineBreaks(this._getCellDisplay(cell.row, cell.col)) + 1;
-    const text = [
+    return [
       this._contextText(cell),
       lines > 1 ? this._l10n.t(this._l10n.strings.format.saidLines, { count: lines }) : '',
       ...this._extensions.describe(cell),
@@ -5997,8 +6002,6 @@ export class Y11nSpreadsheet extends LitElement {
       this._validationHint(cell),
       locked ? this._lockedCellMessage(key) : this._activeState.protection ? this._l10n.t(this._l10n.strings.format.saidUnlocked) : '',
     ].filter(Boolean).join(', ');
-    this._sayAgain(text);
-    return text;
   }
 
   /** Announce something that may be what was announced last. */
@@ -6010,7 +6013,7 @@ export class Y11nSpreadsheet extends LitElement {
   /** Alt+Shift+H: the headings, and pressed again on the same cell its format too. */
   private _hearCell(): void {
     const { at } = this._spoken;
-    if (this._headingsHeardAt === at) this.describeCell();
+    if (this._headingsHeardAt === at) this.announceCellDescription();
     else this.announceCellContext();
     this._headingsHeardAt = this._headingsHeardAt === at ? null : at;
   }
@@ -10346,6 +10349,9 @@ export class Y11nSpreadsheet extends LitElement {
       case 'comments':
         void this.openComments();
         return true;
+      case 'dataMenu':
+        this.openDataMenu();
+        return true;
     }
     if (alt && shift && !ctrl && e.code === 'KeyS') {
       this._announceSelectionSummary();
@@ -10361,10 +10367,6 @@ export class Y11nSpreadsheet extends LitElement {
     }
     if (alt && shift && !ctrl && e.code === 'KeyN') {
       this.openInsertMenu();
-      return true;
-    }
-    if (alt && shift && !ctrl && e.code === 'KeyD') {
-      this.openDataMenu();
       return true;
     }
     if (!ctrl && !alt && (e.key === 'ContextMenu' || (shift && e.key === 'F10'))) return this._requestCellMenu(e);

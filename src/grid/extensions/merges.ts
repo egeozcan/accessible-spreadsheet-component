@@ -10,6 +10,7 @@ import { MergeIndex, effectiveMerges } from '../../merges/merge.js';
 import { type CellValue, type CutMerges, boundsOf, cutMerge, ontoMerges, placeMerges, withoutCovered } from '../../merges/writes.js';
 import { rangesOverlap } from '../../objects/collection.js';
 import type { Command, SheetView } from '../../objects/command.js';
+import { hasOwn } from '../../utils/json.js';
 import type { CellDecoration, GridExtension, MenuEntry, MenuPart, MenuTarget, ObjectsHost, Spoken } from '../objects-host.js';
 
 /** The ways to merge, as menus and the toolbar offer them. */
@@ -205,13 +206,15 @@ export class MergesExtension implements GridExtension {
 
   // ─── API ──────────────────────────────────────────────
 
-  merge(sheet: SheetView, range: SelectionRange, options: MergeOptions): void {
+  merge(sheet: SheetView, range: SelectionRange, kind: MergeKind): boolean {
+    const options = hasOwn(OPTIONS, kind) ? OPTIONS[kind] : null;
+    if (!options) throw new RangeError(`mergeCells: "${String(kind)}" is no way to merge`);
     const problem = mergeProblem(this._host.view, sheet.id, range, options);
     if (problem) {
       const why = { outside: 'the range is not on the sheet', single: 'the range is a single cell', table: 'there is a table in the range', tooMany: 'the sheet would have too many merged cells' };
       throw new RangeError(`mergeCells: ${why[problem]}`);
     }
-    this._host.run(mergeCells(sheet.id, range, options, () => this._host.newId()), { source: 'programmatic' });
+    return this._host.run(mergeCells(sheet.id, range, options, () => this._host.newId()), { source: 'programmatic' });
   }
 
   unmerge(sheet: SheetView, range: SelectionRange): boolean {

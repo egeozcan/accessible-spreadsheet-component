@@ -1719,7 +1719,10 @@ export class Y11nToolbar extends LitElement {
       case 'validation':
         return this._button(item, 'validation', icon('validation'), () => this._act('validation'), { disabled: d });
       case 'whatIf':
-        return this._button(item, 'whatIf', icon('whatIf'), () => this._act('whatIf'), { shortcut: 'Alt+Shift+D', popup: 'menu' });
+        return this._button(item, 'whatIf', icon('whatIf'), () => this._act('whatIf'), {
+          shortcut: this._findTarget()?.disabledShortcuts?.includes('dataMenu') ? undefined : 'Alt+Shift+D',
+          popup: 'menu',
+        });
 
       case 'freeze':
         return this._renderMenu<ToolbarAction>(
