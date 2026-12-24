@@ -530,8 +530,8 @@ describe('sheet protection', () => {
       await go(sheet, 'A1:B1');
       const writing = allowed().filter((item) => !viewing.includes(item));
       expect(writing).toEqual([
-        'cut', 'paste', 'pasteSpecial', 'bold', 'italic', 'underline', 'strikethrough', 'fontSize', 'textColor',
-        'backgroundColor', 'textAlign', 'verticalAlign', 'wrap', 'numberFormat', 'decreaseDecimals',
+        'cut', 'paste', 'pasteSpecial', 'bold', 'italic', 'underline', 'strikethrough', 'fontFamily', 'fontSize', 'textColor',
+        'backgroundColor', 'borders', 'textAlign', 'verticalAlign', 'wrap', 'numberFormat', 'decreaseDecimals',
         'increaseDecimals', 'clearFormat', 'sortAscending', 'sortDescending', 'list', 'autoSum',
       ]);
       expect(sheet.isCommandAllowed('insertRowAbove')).toBe(false);

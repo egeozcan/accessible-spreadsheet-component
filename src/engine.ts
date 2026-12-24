@@ -102,6 +102,9 @@ export type {
   BorderEdge,
   BorderSide,
   BorderStyle,
+  OverflowNumbers,
+  RangeBorderChange,
+  RangeEdge,
   DataChangeOperation,
   CellEditStartDetail,
   ProposedChange,
@@ -174,6 +177,8 @@ export { builtinFormatCode, builtinFormatId } from './formats/builtin.js';
 export { canonicalizeFormatCode, localizeFormatCode } from './formats/localize.js';
 export { BORDER_SIDES, BORDER_STYLES, borderPreset, edgeBetween, mergeBorders } from './formats/borders.js';
 export type { BorderChange, BorderPreset } from './formats/borders.js';
+export { mergeFormat } from './formats/merge.js';
+export type { CellFormatChange, SelectionFormatChange } from './formats/merge.js';
 export { parseDelimited, serializeDelimited, quoteDelimitedField } from './utils/delimited.js';
 export {
   adjustFormulaForStructureChange,

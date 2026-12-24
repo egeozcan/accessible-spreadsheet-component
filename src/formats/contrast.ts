@@ -9,7 +9,7 @@ const NAMES: Readonly<Record<string, string>> = {
   navy: '#000080', blue: '#0000ff', teal: '#008080', aqua: '#00ffff', cyan: '#00ffff', orange: '#ffa500', brown: '#a52a2a', pink: '#ffc0cb',
 };
 
-/** `#rgb`, `#rrggbb`, `rgb()` or a basic color name as numbers from 0 to 255, without its opacity; null for any other text. */
+/** `#rgb`, `#rrggbb`, `rgb()`, `color(srgb …)` (what browsers compute from `color-mix()`) or a basic color name as numbers from 0 to 255, without its opacity; null for any other text. */
 export function parseColor(color: string): Rgb | null {
   const text = color.trim().toLowerCase();
   const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(NAMES[text] ?? text)?.[1];
@@ -18,7 +18,11 @@ export function parseColor(color: string): Rgb | null {
     return [parseInt(pairs[0], 16), parseInt(pairs[1], 16), parseInt(pairs[2], 16)];
   }
   const rgb = /^rgba?\(\s*(\d*\.?\d+%?)[\s,]+(\d*\.?\d+%?)[\s,]+(\d*\.?\d+%?)\s*([,/]\s*\d*\.?\d+%?\s*)?\)$/.exec(text);
-  if (!rgb) return null;
+  if (!rgb) {
+    const srgb = /^color\(\s*srgb\s+(-?[\d.]+(?:e-?\d+)?)\s+(-?[\d.]+(?:e-?\d+)?)\s+(-?[\d.]+(?:e-?\d+)?)\s*(\/[^)]*)?\)$/.exec(text);
+    const unit = (value: string) => Math.max(0, Math.min(255, Math.round(parseFloat(value) * 255)));
+    return srgb ? [unit(srgb[1]), unit(srgb[2]), unit(srgb[3])] : null;
+  }
   const channel = (value: string) => Math.min(255, Math.round(value.endsWith('%') ? parseFloat(value) * 2.55 : parseFloat(value)));
   return [channel(rgb[1]), channel(rgb[2]), channel(rgb[3])];
 }

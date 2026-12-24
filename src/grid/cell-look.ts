@@ -2,20 +2,50 @@
 import { html, nothing } from 'lit';
 import { conditionalIcon } from '../components/conditional-icons.js';
 import { inlineStyle } from '../directives/inline-style.js';
-import type { CellFormat, ConditionalFormatResult, ConditionalFormatStyle } from '../types.js';
+import { fontFamilyCss } from '../controllers/cell-probe.js';
+import type { CellBorders, CellFormat, ConditionalFormatResult, ConditionalFormatStyle } from '../types.js';
+import { CELL_PADDING, borderStyles } from './cell-borders.js';
 
 const JUSTIFY = { left: 'flex-start', center: 'center', right: 'flex-end' };
 const ALIGN = { top: 'flex-start', middle: 'center', bottom: 'flex-end' };
+
+/** One step of an indent, in px. */
+const INDENT = 9;
+
+/** What a cell has beside its text, in px: its padding and indent, and the buttons in it. */
+export interface CellRoom {
+  left: number;
+  right: number;
+}
+
+/** @param buttons - Px taken by buttons at the right end, padding included */
+export function cellRoom(format: CellFormat | undefined, buttons = 0): CellRoom {
+  const indent = (format?.indent ?? 0) * INDENT;
+  const align = format?.textAlign ?? 'left';
+  return {
+    left: CELL_PADDING + (align === 'left' ? indent : 0),
+    right: (buttons || CELL_PADDING) + (align === 'right' ? indent : 0),
+  };
+}
+
+/** What a cell shows apart from its format. */
+export interface CellLook {
+  /** The color of its number format's code: over the cell's own, under a conditional format's */
+  color?: string;
+  room: CellRoom;
+  edges: CellBorders | null;
+}
 
 /**
  * A format as inline styles. `conditional` is the style of the
  * conditional-format rules that apply to the cell, merged over its own format
  * for display only.
  */
-export function cellStyles(format: CellFormat | undefined, conditional?: ConditionalFormatStyle): Record<string, string> {
-  if (!format && !conditional) return {};
-  const styles: Record<string, string> = {};
+export function cellStyles(format: CellFormat | undefined, conditional?: ConditionalFormatStyle, look?: CellLook): Record<string, string> {
+  const styles: Record<string, string> = look?.edges ? borderStyles(look.edges, look.room) : {};
+  if (!format && !conditional) return styles;
   const fmt: CellFormat = { ...format, ...conditional };
+  if (look?.color && !conditional?.textColor) fmt.textColor = look.color;
 
   if (fmt.bold) styles['font-weight'] = 'bold';
   if (fmt.italic) styles['font-style'] = 'italic';
@@ -27,6 +57,11 @@ export function cellStyles(format: CellFormat | undefined, conditional?: Conditi
   if (fmt.textColor) styles.color = fmt.textColor;
   if (fmt.backgroundColor) styles['background-color'] = fmt.backgroundColor;
   if (fmt.fontSize) styles['font-size'] = `${fmt.fontSize}px`;
+  if (fmt.fontFamily) styles['font-family'] = fontFamilyCss(fmt.fontFamily);
+  if (look && fmt.indent) {
+    const side = fmt.textAlign === 'right' ? 'right' : 'left';
+    if (fmt.textAlign !== 'center') styles[`padding-${side}`] ??= `${look.room[side]}px`;
+  }
 
   if (fmt.textAlign) {
     styles['text-align'] = fmt.textAlign;

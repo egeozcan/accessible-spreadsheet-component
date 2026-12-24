@@ -16,6 +16,8 @@ import type { TablesStrings } from './ns/tables.js';
 import type { PivotStrings } from './ns/pivot.js';
 import type { ChartsStrings } from './ns/charts.js';
 import type { WhatIfStrings } from './ns/whatif.js';
+import type { FormatStrings } from './ns/format.js';
+import type { MenuStrings } from './ns/menu.js';
 
 export type {
   GridStrings,
@@ -31,6 +33,8 @@ export type {
   PivotStrings,
   ChartsStrings,
   WhatIfStrings,
+  FormatStrings,
+  MenuStrings,
 };
 
 export interface SpreadsheetStrings {
@@ -60,6 +64,10 @@ export interface SpreadsheetStrings {
   charts: ChartsStrings;
   /** Goal seek, data tables and scenarios: announcements, commands and dialogs */
   whatif: WhatIfStrings;
+  /** Cell formats: values said in words, a format described, the Format cells dialog */
+  format: FormatStrings;
+  /** The menu of a cell */
+  menu: MenuStrings;
 }
 
 /** Messages to replace, by part: `{ grid: { editCommitted: 'Saved' } }`. */

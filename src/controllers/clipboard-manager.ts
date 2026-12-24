@@ -2,16 +2,18 @@ import {
   type CellData,
   type CellFormat,
   type GridData,
-  type NumberFormatOptions,
   type SelectionRange,
   cellKey,
 } from '../types.js';
-import { isStorableCode } from '../formats/options.js';
 import { parseDelimited, quoteDelimitedField } from '../utils/delimited.js';
 import { shiftFormulaReferences } from '../utils/references.js';
 import { arrayToFormula } from '../utils/list.js';
 import { literalFor } from '../utils/literal.js';
 import { randomUuid } from '../utils/ids.js';
+import { classRules, formatToStyle, sanitizeFormat, styleToFormat } from './clipboard-format.js';
+
+/** Chrome's option of `read()`; other browsers ignore it. */
+type UnsanitizedClipboard = { read(options: { unsanitized: string[] }): Promise<ClipboardItems> };
 
 /** Maps the index of a pasted row to the grid row it goes to (-1 drops it). */
 export type RowMapper = (index: number) => number;
@@ -289,7 +291,8 @@ export class ClipboardManager {
 
     // Try reading HTML from clipboard first
     try {
-      const items = await navigator.clipboard.read();
+      // As it was written, where the browser can: with Excel's style sheet and number formats. It is only parsed, never shown
+      const items = await (navigator.clipboard as UnsanitizedClipboard).read({ unsanitized: ['text/html'] });
       for (const item of items) {
         if (item.types.includes('text/html')) {
           const blob = await item.getType('text/html');
@@ -399,11 +402,14 @@ export class ClipboardManager {
     const table = doc.querySelector('table');
     if (!table) return null;
 
+    const rules = classRules(Array.from(doc.querySelectorAll('style'), (el) => el.textContent ?? '').join('\n'));
     type ParsedCell = { value: string; format?: CellFormat };
     // `table.rows` / `tr.cells` skip rows and cells of nested tables
     const trElements = Array.from(table.rows);
     const grid: ParsedCell[][] = trElements.map(() => []);
     let cellCount = 0;
+    // Formats whose font is in a style of their own cell
+    const ownFonts: CellFormat[] = [];
 
     for (let r = 0; r < trElements.length; r++) {
       const row = grid[r];
@@ -440,10 +446,11 @@ export class ClipboardManager {
           }
         }
         if (!format) {
-          const style = el.getAttribute('style');
-          if (style) {
-            format = this._parseStyleToFormat(style);
-          }
+          // Excel's formats are classes; a style of the cell's own goes before them
+          const own = el.getAttribute('style') ?? '';
+          const style = [...Array.from(el.classList, (name) => rules.get(name) ?? ''), own].join(';');
+          format = this._parseStyleToFormat(style);
+          if (format?.fontFamily !== undefined && /font-family/i.test(own)) ownFonts.push(format);
         }
 
         // The DOM clamps colSpan to 1..1000 and rowSpan to 0..65534;
@@ -461,6 +468,10 @@ export class ClipboardManager {
     }
 
     if (cellCount === 0) return null;
+    // The same font in every cell is the default of the program it is from, which some browsers write into each
+    if (cellCount > 1 && ownFonts.length === cellCount && ownFonts.every(({ fontFamily }) => fontFamily === ownFonts[0].fontFamily)) {
+      for (const format of ownFonts) delete format.fontFamily;
+    }
     // Fill holes left by ragged rows next to a rowspan, so every slot is a cell
     return grid.map((row) => Array.from(row, (cell) => cell ?? { value: '' }));
   }
@@ -629,132 +640,16 @@ export class ClipboardManager {
     return `<table${marker}>${rows.join('')}</table>`;
   }
 
-  /** Convert CellFormat to a CSS inline style string */
   private _formatToInlineStyle(format: CellFormat): string {
-    const parts: string[] = [];
-    if (format.bold) parts.push('font-weight: bold');
-    if (format.italic) parts.push('font-style: italic');
-    const decorations: string[] = [];
-    if (format.underline) decorations.push('underline');
-    if (format.strikethrough) decorations.push('line-through');
-    if (decorations.length > 0) parts.push(`text-decoration: ${decorations.join(' ')}`);
-    if (format.textColor) parts.push(`color: ${format.textColor}`);
-    if (format.backgroundColor) parts.push(`background-color: ${format.backgroundColor}`);
-    if (format.textAlign) parts.push(`text-align: ${format.textAlign}`);
-    if (format.verticalAlign) parts.push(`vertical-align: ${format.verticalAlign}`);
-    if (format.wrap) parts.push('white-space: normal');
-    if (format.fontSize) parts.push(`font-size: ${format.fontSize}px`);
-    return parts.join('; ');
+    return formatToStyle(format);
   }
 
-  /** Parse a CSS inline style string into a CellFormat (best-effort for external sources) */
   private _parseStyleToFormat(style: string): CellFormat | undefined {
-    if (!style) return undefined;
-    const fmt: CellFormat = {};
-
-    const fontWeight = this._extractStyleProp(style, 'font-weight');
-    if (fontWeight === 'bold' || (fontWeight && parseInt(fontWeight, 10) >= 600)) fmt.bold = true;
-
-    const fontStyle = this._extractStyleProp(style, 'font-style');
-    if (fontStyle === 'italic') fmt.italic = true;
-
-    const textDecoration = this._extractStyleProp(style, 'text-decoration');
-    if (textDecoration) {
-      if (textDecoration.includes('underline')) fmt.underline = true;
-      if (textDecoration.includes('line-through')) fmt.strikethrough = true;
-    }
-
-    const validColorPattern = /^[a-zA-Z0-9#(),.\s%/-]+$/;
-
-    const color = this._extractStyleProp(style, 'color');
-    if (color && color.length <= 100 && validColorPattern.test(color)) fmt.textColor = color;
-
-    const bgColor = this._extractStyleProp(style, 'background-color');
-    if (bgColor && bgColor.length <= 100 && validColorPattern.test(bgColor)) fmt.backgroundColor = bgColor;
-
-    const textAlign = this._extractStyleProp(style, 'text-align');
-    if (textAlign === 'left' || textAlign === 'center' || textAlign === 'right') {
-      fmt.textAlign = textAlign;
-    }
-
-    // vertical-align and white-space are deliberately not read back: Google
-    // Sheets and Excel emit them on every cell as their defaults, which would
-    // stamp a format onto every pasted cell. They round-trip via data-format.
-
-    const fontSize = this._extractStyleProp(style, 'font-size');
-    if (fontSize) {
-      const px = parseInt(fontSize, 10);
-      if (!isNaN(px) && px > 0 && px <= 200) fmt.fontSize = px;
-    }
-
-    return Object.keys(fmt).length > 0 ? fmt : undefined;
+    return styleToFormat(style);
   }
 
-  /** Validate and sanitize a parsed CellFormat from an external source */
   private _sanitizeFormat(raw: unknown): CellFormat | undefined {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-
-    const obj = raw as Record<string, unknown>;
-    const fmt: CellFormat = {};
-    const validColorPattern = /^[a-zA-Z0-9#(),.\s%/-]+$/;
-    const validAligns = new Set(['left', 'center', 'right']);
-    const validVerticalAligns = new Set(['top', 'middle', 'bottom']);
-
-    if (typeof obj.bold === 'boolean') fmt.bold = obj.bold;
-    if (typeof obj.italic === 'boolean') fmt.italic = obj.italic;
-    if (typeof obj.underline === 'boolean') fmt.underline = obj.underline;
-    if (typeof obj.strikethrough === 'boolean') fmt.strikethrough = obj.strikethrough;
-
-    if (typeof obj.textColor === 'string' && obj.textColor.length <= 100 && validColorPattern.test(obj.textColor)) {
-      fmt.textColor = obj.textColor;
-    }
-    if (typeof obj.backgroundColor === 'string' && obj.backgroundColor.length <= 100 && validColorPattern.test(obj.backgroundColor)) {
-      fmt.backgroundColor = obj.backgroundColor;
-    }
-    if (typeof obj.textAlign === 'string' && validAligns.has(obj.textAlign)) {
-      fmt.textAlign = obj.textAlign as CellFormat['textAlign'];
-    }
-    if (typeof obj.verticalAlign === 'string' && validVerticalAligns.has(obj.verticalAlign)) {
-      fmt.verticalAlign = obj.verticalAlign as CellFormat['verticalAlign'];
-    }
-    if (typeof obj.wrap === 'boolean') fmt.wrap = obj.wrap;
-    if (typeof obj.fontSize === 'number' && obj.fontSize > 0 && obj.fontSize <= 200) {
-      fmt.fontSize = obj.fontSize;
-    }
-    const numberFormat = this._sanitizeNumberFormat(obj.numberFormat);
-    if (numberFormat) fmt.numberFormat = numberFormat;
-
-    return Object.keys(fmt).length > 0 ? fmt : undefined;
-  }
-
-  private _sanitizeNumberFormat(raw: unknown): NumberFormatOptions | undefined {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-    const obj = raw as Record<string, unknown>;
-    const validTypes = new Set(['number', 'currency', 'percent', 'scientific', 'date']);
-    if (obj.type === 'custom') return isStorableCode(obj.code) ? { type: 'custom', code: obj.code } : undefined;
-    if (typeof obj.type !== 'string' || !validTypes.has(obj.type)) return undefined;
-
-    const nf: NumberFormatOptions = { type: obj.type as NumberFormatOptions['type'] };
-    // toFixed/toExponential throw outside 0..20 (0..100 in newer engines)
-    if (typeof obj.decimals === 'number' && Number.isInteger(obj.decimals) && obj.decimals >= 0 && obj.decimals <= 20) {
-      nf.decimals = obj.decimals;
-    }
-    if (typeof obj.currencySymbol === 'string' && obj.currencySymbol.length <= 8) {
-      nf.currencySymbol = obj.currencySymbol;
-    }
-    if (typeof obj.thousandsSep === 'boolean') nf.thousandsSep = obj.thousandsSep;
-    if (typeof obj.datePattern === 'string' && obj.datePattern.length <= 64) {
-      nf.datePattern = obj.datePattern;
-    }
-    return nf;
-  }
-
-  private _extractStyleProp(style: string, prop: string): string | undefined {
-    // Match "prop: value" stopping at ; or end of string.
-    // Use negative lookbehind to avoid matching "color" inside "background-color".
-    const regex = new RegExp(`(?<![\\w-])${prop}\\s*:\\s*([^;]+)`, 'i');
-    const match = style.match(regex);
-    return match ? match[1].trim() : undefined;
+    return sanitizeFormat(raw);
   }
 
   /** Escape special HTML characters */

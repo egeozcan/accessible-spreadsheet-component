@@ -13,6 +13,8 @@ import { tablesEn } from './ns/tables.js';
 import { pivotEn } from './ns/pivot.js';
 import { chartsEn } from './ns/charts.js';
 import { whatifEn } from './ns/whatif.js';
+import { formatEn } from './ns/format.js';
+import { menuEn } from './ns/menu.js';
 
 export const enStrings: SpreadsheetStrings = {
   grid: gridEn,
@@ -28,4 +30,6 @@ export const enStrings: SpreadsheetStrings = {
   pivot: pivotEn,
   charts: chartsEn,
   whatif: whatifEn,
+  format: formatEn,
+  menu: menuEn,
 };

@@ -13,6 +13,8 @@ import { tablesTr } from './ns/tables.js';
 import { pivotTr } from './ns/pivot.js';
 import { chartsTr } from './ns/charts.js';
 import { whatifTr } from './ns/whatif.js';
+import { formatTr } from './ns/format.js';
+import { menuTr } from './ns/menu.js';
 
 export const trStrings: SpreadsheetStrings = {
   grid: gridTr,
@@ -28,4 +30,6 @@ export const trStrings: SpreadsheetStrings = {
   pivot: pivotTr,
   charts: chartsTr,
   whatif: whatifTr,
+  format: formatTr,
+  menu: menuTr,
 };
