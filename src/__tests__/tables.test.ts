@@ -168,6 +168,23 @@ describe('tables in the grid', () => {
       expect(shown(el, '9:0')).toBe('30');
     });
 
+    it('shows the header an inserted column gets', async () => {
+      const { el } = await salesTable();
+      const header = () => [raw(el, '0:1'), el.getData().get('0:1')?.displayValue, el.toCSV().split('\n')[0].trim(), cellEl(el, '0:1')?.textContent];
+      const inserted = ['Column2', 'Column2', 'Region,Column2,Amount,Double'];
+      el.insertColumns(1);
+      await el.updateComplete;
+      expect(header().slice(0, 3)).toEqual(inserted);
+      expect(header()[3]).toContain('Column2');
+      el.undo();
+      expect(header()[1]).toBe('Amount');
+      el.redo();
+      expect(header().slice(0, 3)).toEqual(inserted);
+      el.undo();
+      el.applyRemote({ id: 'b:1', ops: [{ type: 'structure', sheet: el.getWorkbook().sheets[0].id, axis: 'col', kind: 'insert', index: 1, count: 1 }], sequenced: true, source: 'user', applied: true });
+      expect(header().slice(0, 3)).toEqual(inserted);
+    });
+
     it('undoes and redoes a header typed on a protected sheet, with the formulas that followed it', async () => {
       // One typed without the brackets a rename writes: undo puts it back as it was
       const { el } = await salesTable({ ...SALES, '9:0': '=SUM( Sales[Amount] )' });

@@ -7746,7 +7746,7 @@ export class Y11nSpreadsheet extends LitElement {
       const after = (row: number, col: number) => storedCell(now.get(cellKey(row, col - (col >= change.index ? change.count : 0))));
       for (const { row, col, rawValue } of insertedHeaders(objects.after.tables, change, after)) {
         const id = cellKey(row, col);
-        const cell: CellData = { rawValue, displayValue: '', type: 'text' };
+        const cell: CellData = { rawValue, displayValue: rawValue, type: 'text' };
         const known = cells.find((c) => c.id === id);
         if (known) known.after = cell;
         else cells.push({ id, before: undefined, after: cell });
