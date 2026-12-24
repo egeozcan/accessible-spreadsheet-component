@@ -1,0 +1,14 @@
+{
+  // The Excel converter (`y11n-spreadsheet/xlsx`) runs in browsers, workers and
+  // Node: it is compiled here without the DOM library and without @types. The few
+  // globals all of them share are declared in src/xlsx/platform.ts.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2021"],
+    "types": [],
+    "noEmit": true,
+    "paths": {}
+  },
+  "include": [],
+  "files": ["src/xlsx.ts"]
+}
