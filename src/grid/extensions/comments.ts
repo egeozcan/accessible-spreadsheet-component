@@ -167,8 +167,11 @@ export class CommentsExtension implements GridExtension {
   /** Wherever the focus is: the pointer opened it. */
   private readonly _escapePreview = (e: KeyboardEvent): void => {
     if (e.key !== 'Escape') return;
-    e.preventDefault();
-    e.stopPropagation();
+    // Not for a grid that was taken off the page with its preview open
+    if (this._host.connected) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
     this._closePreview();
   };
 

@@ -124,6 +124,8 @@ export interface ObjectsHost {
   readonly view: WorkbookView;
   readonly l10n: Localization;
   readonly readOnly: boolean;
+  /** Whether the grid is on a page */
+  readonly connected: boolean;
   /** Whether the user can't change objects here: read-only, or the sheet is protected. `refuse()` says why */
   readonly locked: boolean;
   /** Who comments here (`currentUser`) */

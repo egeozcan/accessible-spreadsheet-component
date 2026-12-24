@@ -4490,6 +4490,9 @@ export class Y11nSpreadsheet extends LitElement {
       get readOnly() {
         return grid.readOnly;
       },
+      get connected() {
+        return grid.isConnected;
+      },
       get locked() {
         return grid.readOnly || grid._activeState.protection !== null;
       },
