@@ -204,6 +204,8 @@
   {"f":"=TEXT(0.123456,\"h:mm:ss\")","e":"2:57:47","src":"expected"},
   {"f":"=TEXT(0.123456,\"h:mm\")","e":"2:57","src":"expected"},
   {"f":"=TEXT(0.999,\"h:mm\")","e":"23:58","src":"expected"},
+  {"f":"=TEXT(0.7083333,\"h:mm\")","e":"17:00","src":"expected"},
+  {"f":"=HOUR(0.7083333)&\":\"&TEXT(MINUTE(0.7083333),\"00\")=TEXT(0.7083333,\"h:mm\")","e":true,"src":"expected"},
   {"f":"=TEXT(1.5,\"[h]:mm\")","e":"36:00","src":"expected"},
   {"f":"=TEXT(1.5,\"[hh]:mm:ss\")","e":"36:00:00","src":"expected"},
   {"f":"=TEXT(1.5,\"[m]\")","e":"2160","src":"expected"},

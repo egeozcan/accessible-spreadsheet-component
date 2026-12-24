@@ -49,6 +49,7 @@ What your code may notice:
 - `SUBTOTAL` with the codes 101 to 111, and the options of `AGGREGATE` that say so, leave out rows hidden by hand.
 - In a workbook whose `calcLocale` is Turkish, `TEXT` reads date codes in Turkish (`gg.aa.yyyy`), as a Turkish Excel does. English ones (`dd.mm.yyyy`), which it used to read, are not date codes there any more: change them in stored formulas. Workbooks without a `calcLocale` are not affected.
 - The inline editor (`#editor`, `part="editor"`) and the field of the formula bar (`.formula-input`) are `<textarea>` elements, where they were `<input>`. Selectors such as `input.formula-input` in your tests or scripts no longer match.
+- A time is rounded to the second in every format, as `HOUR` and `MINUTE` round it: `TEXT(0.7083333, "h:mm")` is `17:00`, where it was `16:59`.
 - `sort()` returns `false` and moves nothing over cells that aren't merged alike in every row, and a formula shows `#SPILL!` when its results would cover merged cells.
 - `filter-change` has `sheet` when a slicer filtered a table on another sheet than the one shown.
 - `format-change` can have `borders` and `unlocked`, and its `cellIds` then include the cells beside the selection.

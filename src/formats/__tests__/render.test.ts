@@ -49,6 +49,26 @@ describe('renderNumber', () => {
     expect(tr(12345, '0.0E+00')).toBe('1,2E+04');
   });
 
+  it('rounds a time to the second, as HOUR() and MINUTE() do, whether seconds are shown or not', () => {
+    // 16:59:59.997, and a day that is all but over
+    for (const [value, code, text] of [
+      [0.7083333, 'h:mm', '17:00'],
+      [0.7083333, 'h:mm:ss', '17:00:00'],
+      [0.7083333, 'h AM/PM', '5 PM'],
+      [0.7083333, '[h]:mm', '17:00'],
+      [0.7083333, 'hh:mm:ss.000', '16:59:59.997'],
+      [45000.999999, 'yyyy-mm-dd h:mm', '2023-03-16 0:00'],
+      // 17:00:29.6 stays in its minute, and a date without a time on its day
+      [0.708675926, 'h:mm', '17:00'],
+      [45000.999999, 'yyyy-mm-dd', '2023-03-15'],
+    ] as const) {
+      expect(show(value, code).text, `${value} ${code}`).toBe(text);
+    }
+    expect(formatNumber(0.7083333, { type: 'date', datePattern: 'HH:mm' })).toBe('17:00');
+    expect(formatNumber(45000.999999, { type: 'date', datePattern: 'YYYY-MM-DD H:mm' })).toBe('2023-03-16 0:00');
+    expect(formatNumber(45000.999999, { type: 'date' })).toBe('2023-03-15');
+  });
+
   it('is what formatNumber() gives for a custom format', () => {
     expect(formatNumber(1234.5, { type: 'custom', code: '#,##0.0 "kg"' })).toBe('1,234.5 kg');
     expect(formatNumber(1234.5, { type: 'custom', code: '#,##0.0 "kg"' }, TR_TR)).toBe('1.234,5 kg');

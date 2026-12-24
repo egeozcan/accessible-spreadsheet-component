@@ -71,7 +71,8 @@ function clampDecimals(decimals: number | undefined): number {
 /** Render a date serial number with a `YYYY-MM-DD`-style pattern. */
 function formatDateSerial(serial: number, pattern: string): string {
   if (!Number.isFinite(serial)) return String(serial);
-  const d = dateSerialToDate(serial);
+  // With a time, rounded to the second as HOUR() and MINUTE() do
+  const d = dateSerialToDate(/H|mm|ss/.test(pattern) ? Math.round(serial * 86_400) / 86_400 : serial);
   const pad = (n: number, len = 2) => String(n).padStart(len, '0');
   const tokens: Record<string, string> = {
     YYYY: pad(d.getUTCFullYear(), 4),

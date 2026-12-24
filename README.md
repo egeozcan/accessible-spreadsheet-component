@@ -1244,7 +1244,7 @@ Files were checked with openpyxl and LibreOffice, not with Excel itself (see [Kn
 | `borders` | `CellBorders` | `{ top?, right?, bottom?, left? }`, each `{ style, color? }` with `style` one of `thin`, `medium`, `thick`, `dashed`, `dotted`, `double`, `hair` |
 | `numberFormat` | `NumberFormatOptions` | `{ type: 'number' \| 'currency' \| 'percent' \| 'scientific' \| 'date' \| 'custom', decimals?, currencySymbol?, thousandsSep?, datePattern?, code? }` |
 
-The `date` type renders date serial numbers (as returned by `DATE`, `TODAY`, `NOW`) using `datePattern` (default `YYYY-MM-DD`; tokens `YYYY YY MM M DD D HH H mm ss`).
+The `date` type renders date serial numbers (as returned by `DATE`, `TODAY`, `NOW`) using `datePattern` (default `YYYY-MM-DD`; tokens `YYYY YY MM M DD D HH H mm ss`). Times are rounded to the second, with or without seconds in the format, as `HOUR` and `MINUTE` do.
 
 **Number format codes.** The `custom` type takes a code as Excel writes it, in its en-US form and at most 255 characters:
 

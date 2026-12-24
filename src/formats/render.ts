@@ -234,13 +234,16 @@ function namesFor(section: FormatSection, locale: LocaleDefinition): LocaleDefin
   return ((section.language !== undefined && findLocale(section.language)) || locale).date;
 }
 
+const TIME_UNITS: ReadonlySet<string> = new Set(['hour', 'minute', 'second']);
+
 function renderDate(value: number, section: FormatSection, locale: LocaleDefinition, out: Builder): void {
   const names = namesFor(section, locale);
   const { tokens } = section;
   const digits = Math.max(0, ...tokens.map((t) => (t.t === 'subsecond' ? t.digits : 0)));
-  // The millisecond absorbs float drift; what is shown to the second is rounded to it, minutes and hours are not
+  // The millisecond absorbs float drift. A time is rounded to the second, as HOUR() and MINUTE() do, or to the
+  // fraction of it that is shown; its minutes and hours are not rounded, and a date alone stays on its day
   let ms = Math.round(value * MS_PER_DAY);
-  if (tokens.some((t) => t.t === 'date' && t.unit === 'second')) {
+  if (tokens.some((t) => t.t === 'dayPeriod' || (t.t === 'date' && TIME_UNITS.has(t.unit)))) {
     const step = 1000 / 10 ** digits;
     ms = Math.round(ms / step) * step;
   }
