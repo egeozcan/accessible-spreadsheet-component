@@ -4,6 +4,7 @@
  * and the kinds; adding a kind means adding it here.
  */
 import type {
+  NumberFormatOptions,
   SharedObjectKind,
   SheetChart,
   SheetComment,
@@ -119,8 +120,17 @@ export function fitSheetObjects(objects: SheetObjects, rows: number, cols: numbe
   return mapLists(objects, (key, list) => mapObjects(list, (o) => objectKind(key).fit(o, rows, cols)));
 }
 
-export function hasObjects(objects: SheetObjects): boolean {
-  return OBJECT_KEYS.some((key) => objects[key].length > 0);
+/** What version 2 of the workbook format knows; the other kinds came with version 3. */
+const VERSION_2 = new Set<ObjectKey>(['tables', 'pivots', 'charts', 'sparklines']);
+
+/** The version of the workbook format it takes to store the objects. */
+export function objectsVersion(objects: SheetObjects): 1 | 2 | 3 {
+  if (objects === NO_OBJECTS) return 1;
+  if (OBJECT_KEYS.some((key) => objects[key].length > 0 && !VERSION_2.has(key))) return 3;
+  // A pivot table may have a number format that version 2 doesn't know
+  const isNew = (format: NumberFormatOptions | null) => format?.type === 'custom';
+  if (objects.pivots.some((p) => p.valueFormats.some(isNew) || p.labelFormats.some(isNew))) return 3;
+  return OBJECT_KEYS.some((key) => objects[key].length > 0) ? 2 : 1;
 }
 
 /** A stored sheet's objects. */

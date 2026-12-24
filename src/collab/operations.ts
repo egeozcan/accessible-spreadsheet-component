@@ -26,7 +26,7 @@ import {
   type WorkbookProblem,
   type WorkbookSheet,
   isCellKey,
-  isColumnWidth,
+  isLineSize,
   isIndex,
   isObject,
   isSheetId,
@@ -244,7 +244,7 @@ export function parseOperations(json: unknown, limits: Partial<OperationLimits> 
           if (!isIndex(col, lim.cols) || seen.has(col)) return problem(`${cpath}.col`, 'must be a column index, once');
           seen.add(col);
           const width = own(column, 'width');
-          if (width !== null && !isColumnWidth(width)) return problem(`${cpath}.width`, 'must be a positive width in px, or null');
+          if (width !== null && !isLineSize(width)) return problem(`${cpath}.width`, 'must be a positive width in px, or null');
           out.push({ col, width });
         });
         return sheet === undefined ? undefined : { type, sheet, columns: out };
