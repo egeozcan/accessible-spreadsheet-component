@@ -165,7 +165,7 @@ import {
   parseOperations,
 } from './collab/operations.js';
 import { applyOperations } from './collab/apply.js';
-import { diffNames, diffObjects, diffWorkbooks } from './collab/diff.js';
+import { diffObjects, diffWorkbooks } from './collab/diff.js';
 import { jsonClone } from './utils/json.js';
 import {
   type CellDelta,
@@ -255,7 +255,7 @@ import { type SelectionSummary, summarizeSelection } from './grid/selection-summ
 import { type InputCell, editText, readTyped } from './grid/typed-input.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
 import { type OpenText, moveOpenText } from './grid/open-text.js';
-import { cellOps } from './grid/cell-ops.js';
+import { cellOps, nameOps } from './grid/ops.js';
 import { sendsFirst } from './grid/sends-first.js';
 import { Progressive } from './grid/progressive.js';
 import { type Intent, intentAction, moveIntent } from './grid/proposals.js';
@@ -282,7 +282,7 @@ import {
 import {
   type DataMenuSection, type HostDialog, type HostViewport, type InputProblem, type ObjectsHost, type PastedCells, type Step, type UserEdit, combineExtensions,
 } from './grid/objects-host.js';
-import { CopiedCells } from './grid/copied-cells.js';
+import { CopiedCells, PendingCut } from './grid/copied-cells.js';
 import { protectedSheetOf } from './grid/protection.js';
 import type { Command, SheetView } from './objects/command.js';
 import type { PivotModel } from './pivot/model.js';
@@ -750,7 +750,7 @@ export class Y11nSpreadsheet extends LitElement {
   });
   private _clipboardManager = new ClipboardManager();
   /** Only formulas actually cleared by the last cut can move on the next paste. */
-  private _pendingCut: { formulas: Set<string>; mutations: number; claimed: boolean } | null = null;
+  private _pendingCut: PendingCut | null = null;
 
   /** Internal data store - we keep a separate mutable copy */
   private _internalData: GridData = new Map();
@@ -2528,7 +2528,11 @@ export class Y11nSpreadsheet extends LitElement {
     this._applyServed(
       () => {
         this._prepareProposal(intent);
-        done = intent.kind === 'command' ? this._applyCommand(intent.run, withoutNewer(intent.run.sent!, newer ?? new Set(), this._view), false) : this._applyProposal(intent);
+        const { kind } = intent;
+        const ops = kind === 'command' ? withoutNewer(intent.run.sent!, newer ?? new Set(), this._view) : kind === 'history' ? [] : (this._proposalOps(intent) ?? []);
+        const apply = () => (done = kind === 'command' ? this._applyCommand(intent.run, ops, false) : this._applyProposal(intent));
+        if (kind === 'history') apply();
+        else this._keepingCut(ops, apply);
       },
       // The selection stays with its cells when it is another by now: it was not made for this change
       { own: true, follow: intent.at !== this._selectionAt(), done: () => done?.() }
@@ -2810,7 +2814,7 @@ export class Y11nSpreadsheet extends LitElement {
   private _applyRemoteNow(tx: Transaction, options: ApplyRemoteOptions, quiet = false): void {
     const { author } = options;
     const ctx: RemoteContext = { source: 'remote', author, skip: (op, reason) => options.onSkip?.(op, reason), quiet };
-    this._applyServed(() => this._applyOps(tx.ops, ctx), { author });
+    this._applyServed(() => this._keepingCut(tx.ops, () => this._applyOps(tx.ops, ctx)), { author });
     this.requestUpdate();
   }
 
@@ -2848,6 +2852,14 @@ export class Y11nSpreadsheet extends LitElement {
       const active = this.shadowRoot?.activeElement;
       if (!this._isEditing && (!active || this._gridHasFocus()) && !this._focusedOutside()) this._focusActiveCell();
     });
+  }
+
+  /** Make a change that is not the user's: cut cells it doesn't touch are still moved by the next paste. */
+  private _keepingCut(ops: readonly Operation[], work: () => void): void {
+    const shown = this._activeSheetId;
+    const follow = this._copied.follow(ops, this._mutationCount, this._pendingCut, this._sheetNames);
+    work();
+    if (shown === this._activeSheetId) follow(this._mutationCount);
   }
 
   /** The sheet shown and what is selected on it, to tell whether that changed. */
@@ -3909,7 +3921,7 @@ export class Y11nSpreadsheet extends LitElement {
       // Sequenced: the operations that turn the names into `next`, applied when confirmed
       const idOf = new Map(this._sheets.map((s) => [foldCase(s.name), s.uid]));
       const wanted: WorkbookName[] = next.map((n) => ({ name: n.name, refersTo: n.refersTo, sheet: idOf.get(foldCase(n.sheet ?? '')) ?? null }));
-      const ops = this._nameOps(before, wanted, rename);
+      const ops = nameOps(this._sheets, before, wanted, this._formulaEngine.functionNames(), rename);
       return ops.length === 0 || this._propose({ kind: 'names', ops });
     }
     apply();
@@ -4464,7 +4476,7 @@ export class Y11nSpreadsheet extends LitElement {
     rename?: { from: string; to: string }
   ): void {
     this._recalcAll();
-    if (before && source !== 'remote') this._emit(this._nameOps(before, this._workbookNames(), rename), source);
+    if (before && source !== 'remote') this._emit(nameOps(this._sheets, before, this._workbookNames(), this._formulaEngine.functionNames(), rename), source);
     this._dispatchNamesChange(source);
     this.requestUpdate();
   }
@@ -4478,25 +4490,6 @@ export class Y11nSpreadsheet extends LitElement {
     if (source === 'programmatic') throw new RangeError(`${method}: ${problem ?? `a formula would get longer than ${MAX_FORMULA_LENGTH} characters`}`);
     this._modeAnnouncement = this._t(problem ? 'notStorable' : 'formulaWouldBeTooLong', { max: MAX_FORMULA_LENGTH.toLocaleString(this._l10n.locale.tag) });
     return true;
-  }
-
-  /** The operations that turn the names `before` into `after`: the rename first, if there is one. */
-  private _nameOps(before: WorkbookName[], after: WorkbookName[], rename?: { from: string; to: string }): Operation[] {
-    const ops: Operation[] = [];
-    let expected = before;
-    if (rename) {
-      ops.push({ type: 'renameName', name: rename.from, newName: rename.to });
-      const workbook: Workbook = {
-        format: 'y11n-workbook',
-        version: 1,
-        sheets: this._sheets.map((s) => ({ id: s.uid, name: s.name, rows: 1, cols: 1, cells: {} })),
-        names: before,
-      };
-      const tx: Transaction = { id: 'local:0', ops: [...ops], sequenced: true, source: 'user', applied: true };
-      expected = applyOperations(workbook, tx, { functions: this._formulaEngine.functionNames() }).names ?? [];
-    }
-    ops.push(...diffNames(expected, after));
-    return ops;
   }
 
   private _dispatchNamesChange(source: NamesChangeDetail['source']): void {
@@ -10789,10 +10782,10 @@ export class Y11nSpreadsheet extends LitElement {
 
   private async _handleCopy(): Promise<void> {
     this._pendingCut = null;
-    this._copied.copy({ sheet: this._activeState.uid, objects: this._activeState.objects });
+    const range = this._selection.range;
+    this._copied.copy({ sheet: this._activeState.uid, objects: this._activeState.objects }, range);
     this._syncClipboardLocale();
     // Rows hidden by the filter are not copied
-    const range = this._selection.range;
     await this._clipboardManager.copy(this._internalData, range, this._unfilteredRowsIn(range), this._computedValue);
   }
 
@@ -10809,14 +10802,13 @@ export class Y11nSpreadsheet extends LitElement {
   private async _cut(): Promise<void> {
     if (this.readOnly || this._pasteInProgress) return;
 
-    const mutations = this._mutationCount;
-    // The clear itself accounts for one mutation. Any other edit (including
+    // The clear itself accounts for one mutation. Any other edit made here (including
     // one made by a change listener), undo or sheet switch cancels the move.
-    const cut = { formulas: new Set<string>(), mutations: mutations + 1, claimed: false };
+    const cut = new PendingCut(this._mutationCount + 1);
     this._pendingCut = cut;
     const source = { sheet: this._activeState.uid, objects: this._activeState.objects };
-    this._copied.copy(source);
     const range = this._selection.range;
+    this._copied.copy(source, range);
     this._syncClipboardLocale();
     const keysToDelete = await this._clipboardManager.cut(
       this._internalData,
@@ -10828,7 +10820,7 @@ export class Y11nSpreadsheet extends LitElement {
     // The grid changed while the clipboard was being written (rows moved, data
     // replaced, cells edited): clearing the saved coordinates could erase
     // something other than what was copied, so leave the data alone.
-    if (this._changedSince(mutations)) {
+    if (this._changedSince(cut.mutations - 1)) {
       this._modeAnnouncement = this._t('cutStale');
       return;
     }
@@ -10849,8 +10841,9 @@ export class Y11nSpreadsheet extends LitElement {
     const vetted = batch && this._vetUserBatch(batch);
     if (vetted && this._pendingCut === cut) {
       for (const { id, before, after } of vetted.deltas) {
-        if (after === '' && before.startsWith('=')) cut.formulas.add(id);
+        if (after === '' && before.startsWith('=')) cut.formulas.set(id, before);
       }
+      cut.cleared = true;
       this._executeUserBatch(vetted);
     }
     // What is on the cells goes with them once they were cleared, or had nothing to clear
@@ -10886,6 +10879,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   private async _paste(options: Required<PasteSpecialOptions>): Promise<void> {
     if (this.readOnly || this._pasteInProgress) return;
+    if (options.mode === 'comments' && !this._activeState.protection?.allowComments && this._refuseOnProtectedSheet('cannotChangeComments')) return;
 
     // Paste anchors at the top-left of the selection (not the head, which may
     // be the bottom-right corner after a Shift+arrow or drag selection).
