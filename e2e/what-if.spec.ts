@@ -127,6 +127,10 @@ test('a data table is made from the selection and says what its results are for'
   await page.keyboard.press('ArrowUp');
   await expect(spreadsheet.liveRegion).toContainText('Data table, B1 = 20, B2 = 50, C7: 900');
   await page.keyboard.press('Shift+F10');
+  await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Cut' })).toBeFocused();
+  // Copy, then what the cell is part of
+  await page.keyboard.press('c');
+  await page.keyboard.press('c');
   await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Change data table…' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog', { name: 'Change data table' }).getByLabel('Cells', { exact: true })).toHaveValue('A5:C7');
