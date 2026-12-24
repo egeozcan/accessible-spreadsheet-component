@@ -17,8 +17,8 @@ const FIRST = 'input:not(:disabled), select, [tabindex="0"], button:not(:disable
  * - on the active cell: merged cells are drawn in the place of their first
  *   visible cell, which is another one once a row or column of them is
  *   hidden, shown or filtered. The view stays where it is. There it goes too
- *   from anything of the grid that is no longer drawn: the sheet tabs with
- *   the last but one sheet.
+ *   from anything else of the grid that is no longer drawn, a menu or the
+ *   sheet tabs with the last but one sheet, and is then brought into view.
  * - in a dialog or popup that stays open: what the control was for is gone, a
  *   rule in the list of them or a comment.
  */
@@ -46,7 +46,7 @@ export class FocusKeeper implements ReactiveController {
     this._held = this._dialog = null;
     if (dialog?.isConnected) return void this._keepIn(dialog);
     if (!held || held.isConnected || !this._host.isConnected) return;
-    if (isLost()) this._active()?.focus({ preventScroll: true });
+    if (isLost()) this._active()?.focus({ preventScroll: held.matches('.ls-cell') });
   }
 
   /** A dialog draws itself after the grid, and may have a place of its own for the focus. */
