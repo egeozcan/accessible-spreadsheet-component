@@ -41,6 +41,14 @@ const KINDS: { readonly [K in ObjectKey]: ObjectKind<ObjectTypes[K]> } = {
 };
 
 export const OBJECT_KEYS = Object.keys(KINDS) as ObjectKey[];
+/** The event fired when a sheet's list of a kind changed. */
+export const OBJECT_EVENTS: Readonly<Record<ObjectKey, string>> = {
+  tables: 'table-change',
+  pivots: 'pivot-change',
+  charts: 'chart-change',
+  sparklines: 'chart-change',
+  scenarios: 'scenario-change',
+};
 export const NO_OBJECTS: SheetObjects = Object.freeze({ tables: [], pivots: [], charts: [], sparklines: [], scenarios: [] });
 
 /** A kind by its key, its objects as `SheetObject`s: what callers that treat all kinds alike use. */

@@ -6,7 +6,8 @@ import { normalizeObjects } from '../../objects/collection.js';
 import type { NormalizeContext } from '../../objects/kind.js';
 import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../../engine/workbook.js';
 import { addScenario, changeScenario, removeScenario, showScenario } from '../commands.js';
-import { SCENARIOS, scenarioCellsIn, scenarioNameProblem, scenarioSummary } from '../scenarios.js';
+import { SCENARIOS, cellList, scenarioCellsIn, scenarioNameProblem, scenarioSummary } from '../scenarios.js';
+import { summaryCells } from '../summary-sheet.js';
 import { area, at, testBook } from './helpers.js';
 
 const scenario = (id: string, name: string, cells: Record<string, string>, comment?: string): SheetScenario => ({
@@ -182,5 +183,54 @@ describe('scenario summary', () => {
   it('leaves out what there is nothing of', () => {
     const rows = scenarioSummary({ scenarios: [scenario('a', 'A', { B2: '5' })], results: [], labels: LABELS, evaluate: (_, cells) => cells.map(() => 1) });
     expect(rows.map((r) => r.kind)).toEqual(['title', 'header', 'section', 'input']);
+  });
+});
+
+describe('cells as text', () => {
+  const list = (...refs: string[]) => cellList(refs.map(at));
+
+  it('joins neighbours into ranges', () => {
+    expect(list('B2')).toBe('B2');
+    expect(list('B2', 'B3', 'B4', 'D1')).toBe('B2:B4, D1');
+    expect(list('B2', 'C2', 'B3', 'C3')).toBe('B2:C3');
+    expect(list('B4', 'B2', 'C9')).toBe('B4, B2, C9');
+  });
+
+  it('names the same cells in the same order when it is read again', () => {
+    const cell = fc.record({ row: fc.nat(4), col: fc.nat(3) });
+    fc.assert(
+      fc.property(fc.uniqueArray(cell, { selector: ({ row, col }) => `${row}:${col}`, minLength: 1, maxLength: 12 }), (cells) => {
+        const { view } = testBook({});
+        const read = scenarioCellsIn(view.sheet('main')!, cellList(cells).split(', ').map(area))!.map((c) => c.cell);
+        const key = (c: CellCoord) => `${c.row}:${c.col}`;
+        expect(new Set(read.map(key))).toEqual(new Set(cells.map(key)));
+        expect(read).toHaveLength(cells.length);
+      })
+    );
+  });
+});
+
+describe('a summary as cells', () => {
+  it('writes values that read back as they are, with the format of the cell compared', () => {
+    const percent = { type: 'percent' as const, decimals: 0 };
+    const cells = summaryCells(
+      [
+        { kind: 'title', cells: ['Summary'] },
+        { kind: 'header', cells: ['', 'Now', '2025'] },
+        { kind: 'input', cells: ['B2', 0.05, null], cell: at('B2') },
+        { kind: 'result', cells: ['B4', { error: '#DIV/0!' }, { rows: 1, cols: 2, values: [1, 'x'] }], cell: at('B4') },
+      ],
+      (cell) => (cell.row === 1 ? percent : null)
+    );
+    expect(cells).toEqual([
+      { key: '0:0', value: 'Summary', format: { bold: true, fontSize: 16 } },
+      { key: '1:1', value: 'Now', format: { bold: true, textAlign: 'right' } },
+      { key: '1:2', value: '="2025"', format: { bold: true, textAlign: 'right' } },
+      { key: '2:0', value: 'B2' },
+      { key: '2:1', value: '0.05', format: { numberFormat: percent } },
+      { key: '3:0', value: 'B4' },
+      { key: '3:1', value: '#DIV/0!' },
+      { key: '3:2', value: '={{1,"x"}}' },
+    ]);
   });
 });

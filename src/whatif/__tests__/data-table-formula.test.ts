@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { type DataTableInputs, dataTable } from '../data-table.js';
+import { type DataTableInputs, dataTable, isDataTable, readDataTable } from '../data-table.js';
 import { area, at, testBook } from './helpers.js';
 
 /** Inputs in B1 and B2; a formula in D4, values in E4:G4 and D5:D7. */
@@ -63,5 +63,30 @@ describe('the formula of a data table', () => {
     ['another spill in the way', 'D4:G7', both, { F5: '=SEQUENCE(2)' }, { problem: 'occupied', room: { cell: at('F5') } }],
   ])('refuses %s', (_, range, inputs, more, problem) => {
     expect(make(range, inputs, more, Object.keys(more).filter((ref) => (more as Record<string, string>)[ref] === ''))).toEqual(problem);
+  });
+});
+
+describe('changing a data table', () => {
+  it('reads the inputs of a formula, as references or names', () => {
+    expect(readDataTable('=TABLE(B1,B2)')).toEqual({ row: 'B1', col: 'B2' });
+    expect(readDataTable('= table(, $B$2, , 3)')).toEqual({ row: null, col: 'B2' });
+    expect(readDataTable('=TABLE(rate,)')).toEqual({ row: 'rate', col: null });
+  });
+
+  it('leaves alone what it can’t show', () => {
+    for (const formula of ['=SUM(B1,B2)', '=TABLE(OFFSET(A1,1,1),B2)', '=TABLE(B1:B2,B3)', '=TABLE(,)', '=TABLE(B1,B2)+1', '=TABLE(', 'TABLE(B1,B2)']) {
+      expect(readDataTable(formula), formula).toBeNull();
+    }
+    expect(isDataTable('=TABLES(1)')).toBe(false);
+  });
+
+  it('takes the place of its own results only', () => {
+    const { view } = testBook({ ...CELLS, E5: '=TABLE(B1,B2)', G7: 'x' });
+    const sheet = view.sheet('main')!;
+    const inputs = { row: at('B1'), col: at('B2') };
+    const own = (cell: { row: number; col: number }) => cell.row === 4 && cell.col === 4;
+    expect(dataTable(view, sheet, area('D4:F6'), inputs, own)).toEqual({ cell: at('E5'), formula: '=TABLE(B1,B2,2,2)' });
+    expect(dataTable(view, sheet, area('D4:F6'), inputs, () => false)).toEqual({ problem: 'occupied', room: { cell: at('E5') } });
+    expect(dataTable(view, sheet, area('D4:G7'), inputs, own)).toEqual({ problem: 'occupied', room: { cell: at('G7') } });
   });
 });

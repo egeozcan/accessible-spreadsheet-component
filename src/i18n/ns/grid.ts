@@ -162,6 +162,8 @@ export interface GridStrings {
   dialogFailed: Message;
   /** Name of the menu of things to insert (Alt+Shift+N) */
   insertMenu: Message;
+  /** Name of the menu of things to do with the data (Alt+Shift+D) */
+  dataMenu: Message;
   nameIsTable: Message;
   nameDeleted: Message;
   nameNotCells: Message;
@@ -505,6 +507,7 @@ export const gridEn: GridStrings = {
   dialogLoading: 'Loading…',
   dialogFailed: 'This could not be loaded. Try again',
   insertMenu: 'Insert',
+  dataMenu: 'Data',
   nameIsTable: '{name} is the name of a table',
   nameDeleted: 'Name deleted: {name}',
   nameNotCells: '{name} does not refer to cells',
@@ -786,6 +789,7 @@ export const gridTr: GridStrings = {
   dialogLoading: 'Yükleniyor…',
   dialogFailed: 'Yüklenemedi. Yeniden deneyin',
   insertMenu: 'Ekle',
+  dataMenu: 'Veri',
   nameIsTable: '{name} bir tablonun adı',
   nameDeleted: 'Ad silindi: {name}',
   nameNotCells: '{name} hücrelere başvurmuyor',

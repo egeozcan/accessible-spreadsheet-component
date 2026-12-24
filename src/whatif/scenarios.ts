@@ -15,6 +15,7 @@ export const MAX_SCENARIO_NAME = 255;
 export const MAX_SCENARIO_COMMENT = 2000;
 
 const keyOf = ({ row, col }: CellCoord): string => `${row}:${col}`;
+const sameCell = (a: CellCoord, b: CellCoord): boolean => a.row === b.row && a.col === b.col;
 
 function normalizeCells(input: unknown, ctx: NormalizeContext): ScenarioCell[] | null {
   const path = `${ctx.path}.cells`;
@@ -114,6 +115,23 @@ export function scenarioCellsIn(sheet: SheetView, ranges: readonly SelectionRang
     }
   }
   return [...cells.values()];
+}
+
+/** Cells as a user writes them: `B2:B4, D1`, blocks as ranges in the order the cells are in. */
+export function cellList(cells: readonly CellCoord[]): string {
+  const blocks: SelectionRange[] = [];
+  /** Whether a block goes on in the next one: side by side, or one below the other */
+  const joins = (a: SelectionRange, b: SelectionRange): boolean =>
+    (a.start.row === b.start.row && a.end.row === b.end.row && a.end.col + 1 === b.start.col) ||
+    (a.start.col === b.start.col && a.end.col === b.end.col && a.end.row + 1 === b.start.row);
+  for (const cell of cells) {
+    blocks.push({ start: cell, end: cell });
+    while (blocks.length > 1 && joins(blocks[blocks.length - 2], blocks[blocks.length - 1])) {
+      const { end } = blocks.pop()!;
+      blocks[blocks.length - 1] = { start: blocks[blocks.length - 1].start, end };
+    }
+  }
+  return blocks.map(({ start, end }) => (sameCell(start, end) ? coordToRef(start) : `${coordToRef(start)}:${coordToRef(end)}`)).join(', ');
 }
 
 export interface ScenarioSummaryLabels {

@@ -36,6 +36,8 @@ export interface HostDialog {
   render(): TemplateResult;
   /** Its element, which has `focusInitial()` */
   selector: string;
+  /** Told when it was closed, also by something else than itself */
+  closed?(): void;
 }
 
 /** Where the cells of the sheet shown are, in px from the first cell, and what of them is in view. */
@@ -63,6 +65,8 @@ export interface HostViewport {
   scrollBy(x: number, y: number): boolean;
 }
 
+export type DataMenuSection = 'whatIf';
+
 export interface MenuEntry {
   id: string;
   label: string;
@@ -71,6 +75,8 @@ export interface MenuEntry {
   disabled?: boolean;
   /** Set apart from the entry before it */
   separate?: boolean;
+  /** A part of the Data menu that can also be opened on its own (`openDataMenu('whatIf')`) */
+  section?: DataMenuSection;
   run(): void;
 }
 
@@ -92,13 +98,22 @@ export interface ObjectsHost {
   text(cell: CellCoord): string;
   /** The names of a table's columns */
   columns(table: SheetTable): readonly string[];
-  /** What formulas give: arrays computed without writing them, and what the results on the sheets are */
-  readonly computed: Pick<FormulaEngine, 'evaluateArray' | 'arrayLayout' | 'blockedSpill'>;
+  /** What formulas give: computed without writing it, and what the results on the sheets are */
+  readonly computed: Pick<
+    FormulaEngine,
+    'evaluateArray' | 'arrayLayout' | 'blockedSpill' | 'getSheetData' | 'cellValue' | 'evaluateWith' | 'referenceOf' | 'getNames'
+  >;
+  /** Compute something in the time a calculation may take (`calcBudget`); null when that was not enough */
+  within<T>(work: () => T): T | null;
   readonly viewport: HostViewport;
   /** The workbook as charts read it: formulas are on `sheet`, texts in the reader's locale */
   chartCells(sheet: SheetView): ChartCells;
   /** The value of a formula entered in a cell of the sheet shown, as text to store */
   evaluate(formula: string, cell: CellCoord): string;
+  /** What the user typed for a cell of the sheet shown as it is stored, or why it can't be */
+  typed(text: string, cell: CellCoord): { value: string; problem?: string };
+  /** A stored value as the user would edit it in a cell of the sheet shown */
+  edited(rawValue: string, cell: CellCoord): string;
   /** Whether a row of the sheet shown is in view, frozen or not */
   isRowInView(row: number): boolean;
 
@@ -185,6 +200,8 @@ export interface GridExtension {
   menu?(cell: CellCoord): { label: string; entries: MenuEntry[] } | null;
   /** Entries of the Insert menu */
   insert?(): MenuEntry[];
+  /** Entries of the Data menu */
+  data?(): MenuEntry[];
   /** Said after a sheet's name when the user shows it */
   sheetShown?(): string | null;
   /** What undone or redone operations were about ("table Sales"), or null when it is not this feature's */
@@ -243,6 +260,7 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
       return menus.length === 0 ? null : { label: menus[0].label, entries: menus.flatMap((m) => m.entries) };
     },
     insert: () => collect(all.map((e) => e.insert?.())),
+    data: () => collect(all.map((e) => e.data?.())),
     sheetShown: () => all.map((e) => e.sheetShown?.()).filter(Boolean).join('. ') || null,
     names: (ops) => all.map((e) => e.names?.(ops)).filter(Boolean).join(', ') || null,
     holdsFocus: () => all.some((e) => e.holdsFocus?.() === true),
