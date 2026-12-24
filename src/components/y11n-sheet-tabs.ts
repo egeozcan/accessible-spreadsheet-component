@@ -981,6 +981,14 @@ export class Y11nSheetTabs extends LitElement {
     if (refocus) this._runAfterRender(() => this._tab(id)?.focus());
   }
 
+  /** The sheet is gone: end its renaming. Returns the name that was typed for it, or null when there is none. */
+  loseRename(id: number): string | null {
+    const typed = id === this._renamingId ? this._renameInput()?.value.trim() : undefined;
+    if (!typed || typed === this._renamedFrom) return null;
+    this._endRename(false);
+    return typed;
+  }
+
   private _commitRename(refocus: boolean): void {
     const id = this._renamingId;
     if (id === null) return;

@@ -64,8 +64,8 @@ export class GridDialogs {
   private _returningTo: HTMLElement | null = null;
   /** What moved while the element of a dialog is loaded and first drawn; null otherwise */
   private _movedMeanwhile: MoveText[] | null = null;
-  /** Counts what was opened: a dialog that is loaded late doesn't open over what was asked for after it */
-  private _asked = 0;
+  /** What was asked for last, null once it is no longer wanted: a dialog that is loaded late doesn't open over what came after it, or on another sheet */
+  private _asked: object | null = null;
 
   /**
    * @param _parts - The popups of the grid's own
@@ -93,13 +93,15 @@ export class GridDialogs {
 
   /** What had the focus before a popup is opened, so that it gets it back; closes whatever is open. */
   begin(): void {
-    this._asked++;
     this.closeAll();
+    this._asked = {};
     this._opener = this._host.focusedOutside;
   }
 
-  /** Close every popup and dialog. A feature's own keeps the focus from getting lost with `'held'` (see `close()`). */
+  /** Close every popup and dialog, one that is being loaded too. A feature's own keeps the focus from getting lost with `'held'` (see `close()`). */
   closeAll({ names = true, objects = false }: { names?: boolean; objects?: false | 'held' } = {}): void {
+    this._asked = null;
+    this._movedMeanwhile = null;
     for (const part of this._parts) if (names || part !== this._names) part.close(false);
     this.close(objects);
   }
@@ -109,7 +111,7 @@ export class GridDialogs {
     const host = this._host;
     host.finishEdit();
     this.closeAll();
-    const asked = ++this._asked;
+    const asked = (this._asked = {});
     const { typed } = host;
     const opener = host.focusedOutside ?? this._returningTo;
     const { grid, collab } = host.l10n.strings;
@@ -118,17 +120,24 @@ export class GridDialogs {
     try {
       await dialog.load();
     } catch {
-      if (this._movedMeanwhile === moved) this._movedMeanwhile = null;
-      host.announce(host.l10n.t(grid.dialogFailed));
+      if (asked === this._asked) {
+        this._movedMeanwhile = null;
+        host.announce(host.l10n.t(grid.dialogFailed));
+      }
       return false;
     } finally {
       clearTimeout(waiting);
     }
-    if (!host.connected || asked !== this._asked) return false;
+    if (!host.connected) return false;
+    if (asked !== this._asked) {
+      // Another took its place, or the sheet it was asked for on is not shown any more
+      if (!this._asked) host.announce(host.l10n.t(grid.dialogNotOpened));
+      return false;
+    }
     // Whoever types by now would go on in the dialog, with half a text in the cell
     const busy = host.typed !== null && host.typed !== typed;
     if (busy || dialog.about?.gone) {
-      if (this._movedMeanwhile === moved) this._movedMeanwhile = null;
+      this._movedMeanwhile = null;
       host.announce(busy ? host.l10n.t(grid.dialogTooLate) : host.l10n.t(collab.dialogClosed, { reason: dialog.about!.gone }));
       return false;
     }
@@ -257,14 +266,18 @@ export class GridDialogs {
     if (this._parts.some((part) => part.isOpen && !part.isCurrent)) this.lose(this._host.l10n.t(this._host.l10n.strings.collab.contentGone));
   }
 
-  /** What is open is for something that is gone: it closes and says why; keys still meant for it do nothing in the grid. Returns what is said. */
-  lose(reason: string): string {
+  /**
+   * What is open, or a name typed in the sheet tabs, is for something that
+   * is gone: it closes and says why (`message`, or what a dialog says about
+   * it); keys still meant for it do nothing in the grid. Returns what is said.
+   */
+  lose(reason: string, message?: string): string {
     const host = this._host;
     if (host.root?.activeElement && !host.focusOnCells) {
       host.lostEdit.begin();
       void host.updateComplete.then(() => host.focusedOutside || host.focusCells());
     }
-    const message = this._dialog?.lost?.(reason) ?? host.l10n.t(host.l10n.strings.collab.dialogClosed, { reason });
+    message ??= this._dialog?.lost?.(reason) ?? host.l10n.t(host.l10n.strings.collab.dialogClosed, { reason });
     this.closeAll();
     this._opener = null;
     host.announce(host.lostEdit.said(message));

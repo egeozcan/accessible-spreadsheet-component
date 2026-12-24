@@ -10,6 +10,7 @@ import {
   layoutWithGaps,
   pageStep,
   pageWithin,
+  notePlace,
   placeOf,
   popupStyle,
   renderedLines,
@@ -159,6 +160,12 @@ describe('grid window', () => {
     expect(placeOf(p, 1)).toEqual({ start: 56, size: 28, covered: 0 });
     expect(placeOf(p, 2)).toEqual({ start: 44, size: 28, covered: 40 });
     expect(placeOf(p, 5).covered).toBe(0);
+  });
+
+  it('puts a note where it leaves a row free', () => {
+    const p = pane();
+    expect([0, 3, 4, 8].map((row) => notePlace(p, row))).toEqual([{ bottom: '4px' }, { bottom: '4px' }, { top: '4px' }, { top: '4px' }]);
+    expect(notePlace(pane({}, { view: 0 }), 8)).toEqual({ bottom: '4px' });
   });
 
   it('keeps a popup inside the view', () => {

@@ -203,9 +203,13 @@ export class Y11nScenarioDialog extends ModalDialog {
     this._draft = { ...this._draft, ...changes };
   }
 
+  private _fieldsNow(): ScenarioField[] | string {
+    return this.tools?.fields(this._draft.cells, this._draft.id) ?? [];
+  }
+
   /** The fields for the cells named; those already filled in keep what was typed. False when the text is wrong. */
   private _readFields(): boolean {
-    const fields = this.tools?.fields(this._draft.cells, this._draft.id) ?? [];
+    const fields = this._fieldsNow();
     if (typeof fields === 'string') {
       this.problem = { field: 'scenario-cells', text: fields };
       return false;
@@ -221,9 +225,17 @@ export class Y11nScenarioDialog extends ModalDialog {
     if (this.view.kind !== 'edit') return;
     const { cells, values } = this._draft;
     // What was typed goes with the cell it is for
-    const kept = Object.entries(values).map(([ref, text]) => [move(ref, 'cells'), text.startsWith('=') ? move(text, 'formula') : text]);
+    const kept = Object.entries(values).map(([ref, text]) => [move(ref, 'cells'), move(text, 'text')]);
     this._set({ cells: move(cells, 'cells'), values: Object.fromEntries(kept) });
-    this._readFields();
+    const fields = this._fieldsNow();
+    // Cells that are still being typed are not wrong yet: the fields there are stay those of the cells they were for
+    if (typeof fields !== 'string') this._fields = fields;
+    else {
+      this._fields = this._fields.map(({ ref, label, value }) => {
+        const now = move(ref, 'cells');
+        return { ref: now, label: label.replace(ref, () => now), value };
+      });
+    }
   }
 
   private _value({ ref, value }: ScenarioField): string {

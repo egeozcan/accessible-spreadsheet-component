@@ -16,7 +16,7 @@ import type { Workbook } from '../../engine/workbook.js';
 import type { Y11nSpreadsheet } from '../../y11n-spreadsheet.js';
 import { applyOperations } from '../apply.js';
 import type { Transaction } from '../operations.js';
-import { type World, shared, world } from './harness.js';
+import { type World, focusProblems, shared, world } from './harness.js';
 
 declare const process: { env: Record<string, string | undefined> };
 
@@ -341,7 +341,14 @@ describe('convergence', () => {
       fc.asyncProperty(fc.array(command, { minLength: 5, maxLength: 40 }), async (commands) => {
         document.body.innerHTML = '';
         const w = await world(INITIAL, ['Ana', 'Bo', 'Cy']);
-        for (const cmd of commands) await run(w, cmd);
+        for (const cmd of commands) {
+          await run(w, cmd);
+          // Each has one tab stop, a cell that is shown
+          for (const { grid, name } of w.clients) {
+            await grid.updateComplete;
+            expect(focusProblems(grid, false), `${name} after ${cmd.t}`).toEqual([]);
+          }
+        }
         await w.settle();
         const log: Transaction[] = w.sequencer.log.map((t) => ({ id: `seq:${t.seq}`, ops: t.ops, sequenced: t.sequenced, source: 'remote', applied: true }));
         const expected = shared(applyOperations(INITIAL, log));

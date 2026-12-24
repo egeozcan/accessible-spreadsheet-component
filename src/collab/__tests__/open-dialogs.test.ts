@@ -407,6 +407,168 @@ describe('the cells a dialog is open for or names', () => {
   });
 });
 
+describe('each text field of a dialog moves only what the dialog will read as cells', () => {
+  /** Those that keep their id: the value typed for a cell is named after it */
+  const all = (d: Dialog) => [...d.shadowRoot.querySelectorAll<HTMLInputElement>('input[type="text"], input:not([type]), textarea')].filter((el) => !el.readOnly && !el.disabled && !el.id.startsWith('scenario-value'));
+
+  /** Type in every text field of a dialog: `cells` and `formulas` move, the others don't. Returns which fields there are. */
+  async function check(open: (g: Y11nSpreadsheet) => unknown, selector: string, cells: readonly string[], formulas: readonly string[], prepare: (d: Dialog, a: Y11nSpreadsheet) => unknown = () => {}, before: (a: Y11nSpreadsheet) => unknown = () => {}): Promise<string[]> {
+    const { w, a } = await pair();
+    await select(a, 1, 1, 3, 2);
+    await before(a);
+    await w.settle();
+    void open(a);
+    const d = await opened(a, selector);
+    await prepare(d, a);
+    await d.updateComplete;
+    const ids = all(d).map((el) => el.id);
+    for (const [text, asCells, asFormula] of [
+      ['B2', 'B3', 'B3'],
+      ['Q4', 'Q5', 'Q5'],
+      ['A2 is ok', 'A2 is ok', 'A3 is ok'],
+      ['see B2', 'see B2', 'see B3'],
+      ['', '', ''],
+    ] as const) {
+      // One after the other: a dialog can read one field when another changes
+      for (const id of ids) {
+        if (!field(d, id)) continue;
+        const el = field(d, id);
+        el.focus();
+        el.value = text;
+        el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        await d.updateComplete;
+        await rowAbove(w);
+        await d.updateComplete;
+        expect([id, field(d, id)?.value]).toEqual([id, cells.includes(id) ? asCells : formulas.includes(id) ? asFormula : text]);
+      }
+    }
+    return ids;
+  }
+
+  const pick = async (d: Dialog, id: string, value: string) => {
+    const el = field(d, id) as unknown as HTMLSelectElement;
+    el.value = value;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    await d.updateComplete;
+  };
+
+  it('conditional formats', async () => {
+    const open = (g: Y11nSpreadsheet) => g.openConditionalFormatManager();
+    const form = (kind: string) => async (d: Dialog) => {
+      await click(d, 'cf-new');
+      await pick(d, 'cf-kind', kind);
+      if (kind === 'cellValue') await pick(d, 'cf-comparison', 'between');
+    };
+    const selector = 'y11n-conditional-format-dialog';
+    expect(await check(open, selector, ['cf-range'], [], form('cellValue'))).toEqual(expect.arrayContaining(['cf-range', 'cf-value', 'cf-value2', 'cf-label']));
+    expect(await check(open, selector, ['cf-range'], [], form('text'))).toContain('cf-text');
+    expect(await check(open, selector, ['cf-range'], ['cf-formula'], form('formula'))).toContain('cf-formula');
+  });
+
+  it('a stored rule with text that looks like a cell is saved with it', async () => {
+    const { w, a, b } = await pair();
+    a.addConditionalFormat({ range: { start: { row: 1, col: 3 }, end: { row: 9, col: 3 } }, condition: { type: 'cellValue', operator: 'equal', value: 'Q4' }, format: { bold: true } });
+    a.addConditionalFormat({ range: { start: { row: 1, col: 4 }, end: { row: 9, col: 4 } }, condition: { type: 'cellValue', operator: 'equal', value: '=Q4' }, format: { bold: true } });
+    await w.settle();
+    void a.openConditionalFormatManager();
+    const d = await opened(a, 'y11n-conditional-format-dialog');
+    for (const i of [0, 1]) {
+      const edit = [...d.shadowRoot.querySelectorAll<HTMLElement>('button')].filter((el) => /^edit/i.test(el.getAttribute('aria-label') ?? el.textContent!.trim()))[i];
+      edit.click();
+      await d.updateComplete;
+      await rowAbove(w);
+      await submit(d);
+      await w.settle();
+    }
+    expect(b.getConditionalFormats().map(({ condition }) => (condition as { value: string }).value).sort()).toEqual(['=Q6', 'Q4']);
+    await finish(w);
+  });
+
+  it('data validation', async () => {
+    const open = (g: Y11nSpreadsheet) => g.openValidationDialog();
+    const selector = 'y11n-validation-dialog';
+    const of = (type: string) => (d: Dialog) => pick(d, 'validation-type', type);
+    const limits = ['validation-min', 'validation-max'];
+    expect(await check(open, selector, limits, [], of('decimal'))).toEqual(limits);
+    expect(await check(open, selector, [], ['validation-formula'], of('custom'))).toEqual(['validation-formula']);
+    expect(await check(open, selector, [], [], of('list'))).toEqual(['validation-values']);
+    const cells = async (d: Dialog) => {
+      await of('list')(d);
+      d.shadowRoot.querySelector<HTMLInputElement>('input[value="cells"]')!.click();
+    };
+    expect(await check(open, selector, ['validation-reference'], [], cells)).toEqual(['validation-reference']);
+    for (const tab of ['prompt', 'error']) {
+      const texts = async (d: Dialog) => {
+        await of('custom')(d);
+        [...d.shadowRoot.querySelectorAll<HTMLElement>('[role="tab"]')][tab === 'prompt' ? 1 : 2].click();
+      };
+      expect(await check(open, selector, [], [], texts)).toEqual([`validation-${tab}-title`, `validation-${tab}-text`]);
+    }
+  });
+
+  it('a limit on its way to a number, a date or a time', async () => {
+    const { w, a } = await pair();
+    await select(a, 1, 1);
+    void a.openValidationDialog();
+    const d = await opened(a, 'y11n-validation-dialog');
+    await pick(d, 'validation-type', 'time');
+    for (const [text, now] of [['10:3', '10:3'], ['10:30', '10:30'], ['2026-01-05', '2026-01-05'], ['$B$2', '$B$3'], ['=B2', '=B3'], ['Other!B2', 'Other!B2']]) {
+      await type(d, 'validation-min', text);
+      await rowAbove(w);
+      await d.updateComplete;
+      expect(field(d, 'validation-min').value).toBe(now);
+    }
+  });
+
+  it('goal seek and data tables', async () => {
+    expect(await check((g) => g.openGoalSeek(), 'y11n-goal-seek-dialog', ['goal-cell', 'goal-changing'], [])).toEqual(['goal-cell', 'goal-value', 'goal-changing']);
+    const table = ['data-table-range', 'data-table-row', 'data-table-col'];
+    expect(await check((g) => g.openDataTableDialog(), 'y11n-data-table-dialog', table, [])).toEqual(table);
+  });
+
+  it('scenarios', async () => {
+    const edit = async (d: Dialog) => {
+      await click(d, 'scenario-add');
+      await tick();
+      await d.updateComplete;
+    };
+    expect(await check((g) => g.openScenarioManager(), 'y11n-scenario-dialog', ['scenario-cells'], [], edit)).toEqual(expect.arrayContaining(['scenario-name', 'scenario-cells', 'scenario-comment']));
+    // The value typed for a cell
+    const { w, a, b } = await pair();
+    a.addScenario({ name: 'Best', cells: [{ cell: { row: 1, col: 1 }, value: '99' }, { cell: { row: 2, col: 1 }, value: '1' }] });
+    await w.settle();
+    void a.openScenarioManager();
+    const d = await opened(a, 'y11n-scenario-dialog');
+    await click(d, 'scenario-edit');
+    await tick();
+    await d.updateComplete;
+    await type(d, 'scenario-value-B2', 'Q4');
+    await type(d, 'scenario-value-B3', '=Q4');
+    await rowAbove(w);
+    await submit(d);
+    await finish(w);
+    expect(b.getScenarios()[0].cells.map((c) => c.value)).toEqual(['Q4', '=Q5']);
+  });
+
+  it('charts, sparklines, tables and pivot tables', async () => {
+    const everything = (d: Dialog) => d.shadowRoot.querySelectorAll<HTMLElement>('button[aria-expanded="false"]').forEach((el) => el.click());
+    const chart = await check((g) => g.openChartDialog(), 'y11n-chart-dialog', ['chart-source', 'chart-cell'], [], everything);
+    expect(chart).toEqual(expect.arrayContaining(['chart-source', 'chart-title', 'chart-cell', 'chart-category-title']));
+    expect(await check((g) => g.openSparklineDialog(), 'y11n-sparkline-dialog', ['sparkline-source', 'sparkline-range'], [])).toEqual(['sparkline-source', 'sparkline-range']);
+    expect(await check((g) => g.openTableDialog(), 'y11n-table-dialog', ['table-range'], [])).toEqual(['table-name', 'table-range']);
+    expect(await check((g) => g.openPivotDialog(), 'y11n-pivot-dialog', ['pivot-source', 'pivot-cell'], [])).toEqual(expect.arrayContaining(['pivot-name']));
+  });
+
+  it('names, whose formula needs no "="', async () => {
+    const add = (d: Dialog) => click(d, 'name-new');
+    expect(await check((g) => g.openNameManager(), 'y11n-name-manager', [], ['name-refers'], add)).toEqual(['name-name', 'name-refers']);
+  });
+
+  it('comments', async () => {
+    expect(await check((g) => g.openComments(), 'y11n-comment-card', [], [])).toEqual(['comment-text']);
+  });
+});
+
 describe('what was open for cells that are deleted', () => {
   const OPEN: Array<[string, string, (g: Y11nSpreadsheet) => unknown]> = [
     ['validation', 'y11n-validation-dialog', (g) => g.openValidationDialog()],
@@ -537,6 +699,23 @@ describe('popups over the cells', () => {
     await finish(w);
   });
 
+  it('close the values of a cell deleted together with the row above, and keep the focus', async () => {
+    const { w, a, b } = await pair();
+    await write(b, 5, 5, '={{1;2;3}}');
+    await w.settle();
+    await select(a, 5, 5);
+    a.focus();
+    await a.showCellValues('5:5');
+    b.deleteRows(4, 2);
+    await w.settle();
+    await a.updateComplete;
+    await tick();
+    expect(a.shadowRoot!.querySelector('.ls-array-card')).toBeNull();
+    expect(a.shadowRoot!.activeElement?.getAttribute('role')).toBe('gridcell');
+    expect(said(a)).toContain('Bo deleted rows 5 to 6');
+    await finish(w);
+  });
+
   it('keep the choices of a cell open and put the one chosen there', async () => {
     const { w, a } = await pair();
     a.addValidation({ type: 'list', values: ['Pen', 'Nib'], ranges: [{ start: { row: 1, col: 0 }, end: { row: 1, col: 0 } }] });
@@ -609,6 +788,36 @@ describe('a dialog that is still being loaded', () => {
     await a.updateComplete;
     expect(a.shadowRoot!.querySelector('y11n-comment-card')).toBeNull();
     expect(a.shadowRoot!.querySelector('y11n-chart-dialog')).not.toBeNull();
+  });
+});
+
+describe('a dialog that is still being loaded while the sheet changes', () => {
+  const open = (g: Y11nSpreadsheet) => g.shadowRoot!.querySelector('y11n-size-dialog, y11n-chart-dialog');
+
+  it('does not open on another sheet, and says so', async () => {
+    const { w, a, b } = await pair();
+    await select(a, 1, 0);
+    let asked = a.openSizeDialog('row');
+    a.activateSheet('Other');
+    expect(await asked).toBe(false);
+    await a.updateComplete;
+    expect([open(a), said(a)]).toEqual([null, 'The dialog was not opened, because what it was for is no longer shown']);
+    // Nor when a co-editor deletes the sheet, or the workbook is replaced
+    asked = a.openSizeDialog('row');
+    b.removeSheet('Other');
+    await w.settle();
+    expect(await asked).toBe(false);
+    asked = a.openSizeDialog('row');
+    a.loadWorkbook(a.getWorkbook());
+    expect(await asked).toBe(false);
+    await a.updateComplete;
+    expect(open(a)).toBeNull();
+    // The next one opens, with its fields where they belong
+    expect(await a.openChartDialog()).toBe(true);
+    const d = await opened(a, 'y11n-chart-dialog');
+    await type(d, 'chart-source', 'A1:B2');
+    await rowAbove(w);
+    expect(field(d, 'chart-source').value).toBe('A2:B3');
   });
 });
 

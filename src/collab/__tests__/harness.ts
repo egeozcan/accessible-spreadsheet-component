@@ -92,6 +92,30 @@ export function converged(w: World, initial: Workbook): void {
   for (const c of w.clients) expect(shared(c.grid.getWorkbook()), c.name).toEqual(expected);
 }
 
+type Drawn = {
+  _isEditing: boolean;
+  _selection: { activeCell: { row: number; col: number } };
+  _rowAxis: { isHidden(i: number): boolean };
+  _colAxis: { isHidden(i: number): boolean };
+};
+
+/**
+ * What is wrong with where the keyboard is in a grid that is drawn: its active
+ * cell is shown, and the one tab stop its cells have; and focus that was in
+ * the grid (`had`) still is.
+ */
+export function focusProblems(grid: Y11nSpreadsheet, had: boolean): string[] {
+  const { _isEditing: editing, _selection: selection, _rowAxis: rows, _colAxis: cols } = grid as unknown as Drawn;
+  const { row, col } = selection.activeCell;
+  const out: string[] = [];
+  if (!editing && (rows.isHidden(row) || cols.isHidden(col))) out.push(`the active cell ${row}:${col} is hidden`);
+  const stops = [...grid.shadowRoot!.querySelectorAll<HTMLElement>('.ls-cell[tabindex="0"]')].map((el) => `${el.dataset.row}:${el.dataset.col}`);
+  if (stops.length !== 1 || stops[0] !== `${row}:${col}`) out.push(`tab stops: ${stops.join(', ') || 'none'}, active: ${row}:${col}`);
+  // Not when it is in another grid: a dialog of a co-editor's opened late, on what is a page of its own really
+  if (had && (document.activeElement ?? document.body) === document.body) out.push('the focus left the grid');
+  return out;
+}
+
 /** A workbook without what is each reader's own: filters, protection, read-only and unlocked flags. */
 export function shared(workbook: Workbook): Workbook {
   const copy = JSON.parse(JSON.stringify(workbook)) as Workbook;

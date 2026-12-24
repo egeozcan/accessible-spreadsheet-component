@@ -3,8 +3,11 @@
  * deleted its row, or the workbook was reloaded. Whoever types looks at the
  * text and not at the grid, and the focus is on another cell by then: what
  * they go on typing would replace what is in it. So those keys go nowhere
- * until the user does something meant for the grid.
+ * until the user does something meant for the grid, and a note over the grid
+ * says so as long as they do, for those who don't hear it announced.
  */
+import { type TemplateResult, html, nothing } from 'lit';
+import { inlineStyle } from '../directives/inline-style.js';
 
 /** Keys that change the state of the keyboard, not the grid. */
 const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'NumLock', 'Fn']);
@@ -19,19 +22,26 @@ const PAUSE = 1500;
 export class LostEdit {
   private _on = false;
   private _last = 0;
+  /** What was said last while the keys go nowhere */
+  private _note = '';
 
   /**
    * @param _ignored - A message with that the keys are ignored, and what ends that
    * @param _again - Says once more why they do nothing
+   * @param _changed - The note has to be drawn, or taken away
    */
   constructor(
     private readonly _ignored: (message: string) => string,
-    private readonly _again: () => void
+    private readonly _again: () => void,
+    private readonly _changed: () => void
   ) {}
 
   /** Why the edit ended, with what is typed now, if it goes nowhere. */
   said(message: string): string {
-    return this._on ? this._ignored(message) : message;
+    if (!this._on) return message;
+    this._note = this._ignored(message);
+    this._changed();
+    return this._note;
   }
 
   begin(): void {
@@ -40,13 +50,22 @@ export class LostEdit {
   }
 
   readonly end = (): void => {
+    if (!this._on) return;
     this._on = false;
+    this._note = '';
+    this._changed();
   };
+
+  /** The note over the grid. It is announced already, so screen readers don't come across it. */
+  render(place: Record<string, string>): TemplateResult | typeof nothing {
+    if (!this._note) return nothing;
+    return html`<div class="ls-lost-note" part="lost-edit-note" aria-hidden="true" style=${inlineStyle(place)}>${this._note}</div>`;
+  }
 
   /** The focus went somewhere else in the page: what is typed after it comes back is meant for the grid. */
   readonly left = (e: FocusEvent): void => {
     const to = e.relatedTarget as Node | null;
-    if (to && !(e.currentTarget as Node).contains(to)) this._on = false;
+    if (to && !(e.currentTarget as Node).contains(to)) this.end();
   };
 
   /** Whether a key pressed in the grid was meant for the text that is lost; the grid does nothing with it then. */
@@ -55,7 +74,7 @@ export class LostEdit {
     const ctrl = e.ctrlKey || e.metaKey;
     const typed = !ctrl && !e.altKey && [...e.key].length === 1;
     const edits = EDITS.has(e.key) || e.isComposing || (ctrl && TEXT_SHORTCUTS.has(e.key.toLowerCase())) || (e.key === 'Enter' && e.altKey);
-    if (!typed && !edits) this._on = false;
+    if (!typed && !edits) this.end();
     if (!typed && !edits && !ENDS.has(e.key)) return false;
     e.preventDefault();
     e.stopPropagation();

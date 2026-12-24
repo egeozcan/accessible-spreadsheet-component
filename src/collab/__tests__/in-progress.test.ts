@@ -209,6 +209,25 @@ describe('an edit open while an own change is confirmed', () => {
     converged(w, INITIAL);
   });
 
+  it('has its references moved while it is only half a formula', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const [a, b] = w.clients;
+    await startTyping(a.grid, 6, 3, '=B3&Other!A1&"');
+    editor(a.grid).setSelectionRange(3, 3);
+    b.grid.insertRows(1);
+    b.grid.renameSheet('Other', 'Prices');
+    await w.settle();
+    await settled(a.grid);
+    expect(inner(a.grid)._editValue).toBe('=B4&Prices!A1&"');
+    expect(editor(a.grid).selectionStart).toBe(3);
+    editor(a.grid).value += 'x"';
+    editor(a.grid).dispatchEvent(new Event('input', { bubbles: true }));
+    await press(a.grid, 'Enter');
+    await w.settle();
+    expect(raw(w, 1, '7:3')).toBe('=B4&Prices!A1&"x"');
+    converged(w, INITIAL);
+  });
+
   it('keeps what is typed in the formula bar, for the cell it was typed for', async () => {
     const w = await world(INITIAL, ['Ana', 'Bo']);
     const [a, b] = w.clients;
@@ -390,6 +409,29 @@ describe('a reload while a change is on its way', () => {
     expect(said(w, 0)).toBe('Edit of B7 cancelled: the workbook was reloaded. What you type is ignored until you press an arrow key, Enter, F2 or Escape');
     await w.settle();
     converged(w, INITIAL);
+  });
+
+  it('leaves whoever is in the formula bar there when nothing was typed', async () => {
+    const w = await world(INITIAL, ['Ana']);
+    const { grid } = w.clients[0];
+    await select(grid, 6, 1);
+    const bar = grid.shadowRoot!.querySelector<HTMLElement>('y11n-formula-bar')!;
+    const field = bar.shadowRoot!.querySelector<HTMLTextAreaElement>('.formula-input')!;
+    for (const options of [{}, { preserveView: true }, { preserveView: true, preserveEdit: true }]) {
+      field.focus();
+      const before = said(w, 0);
+      grid.loadWorkbook(INITIAL, options);
+      await settled(grid);
+      expect([grid.shadowRoot!.activeElement, bar.shadowRoot!.activeElement, said(w, 0)]).toEqual([bar, field, before]);
+      // What is typed now is for the cell the bar shows
+      field.value = '55';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+      await settled(grid);
+      const { row, col } = 'preserveView' in options ? { row: 6, col: 1 } : { row: 0, col: 0 };
+      expect(raw(w, 0, `${row}:${col}`)).toBe('55');
+      await select(grid, 6, 1);
+    }
   });
 
   it('puts back what the server has when a change made after the reload is refused', async () => {

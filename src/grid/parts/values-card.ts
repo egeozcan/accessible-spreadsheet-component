@@ -43,6 +43,12 @@ export class ValuesCard extends Popup<CardState, ValuesCardHost> {
     await this._focus('.ls-array-card-body');
   }
 
+  /** Another cell is active: it closes, but when its own was deleted, which is for `GridDialogs` to say. */
+  selected(active: string): void {
+    if (!this.isOpen || this.about!.gone || this.key === active) return;
+    this.close(this._element()?.contains((this._host.renderRoot as ShadowRoot).activeElement) ?? false);
+  }
+
   /** Show another level (into a nested array, or back out). */
   private _go(path: number[]): void {
     if (!this.state) return;

@@ -8,9 +8,9 @@ import type { Choice, Choices } from '../objects-host.js';
 import { type PartHost, Popup } from './host.js';
 
 export interface ChoiceHost extends PartHost {
-  /** Whether a cell can be given one of the rule's choices now: it is still the active cell, has the rule and can be written */
   /** The rule that gives a cell its choices */
   choiceRule(key: string): object | undefined;
+  /** Whether a cell can be given one of the rule's choices now: it is still the active cell, has the rule and can be written */
   canChoose(key: string, rule: object): boolean;
   /** What is stored in a cell */
   storedValue(key: string): string | undefined;
@@ -22,6 +22,8 @@ export interface ChoiceHost extends PartHost {
 interface ChoiceState {
   rule: object;
   choices: readonly Choice[];
+  /** The one that was in the cell when it was opened: what others write there meanwhile changes nothing about what the user picks */
+  selected: number;
 }
 
 export class ChoicePicker extends Popup<ChoiceState, ChoiceHost> {
@@ -35,7 +37,9 @@ export class ChoicePicker extends Popup<ChoiceState, ChoiceHost> {
     if (choices.length === 0) return false;
     this._host.announce('');
     const cell = parseKey(key);
-    this._show({ rule, choices }, { start: cell, end: cell });
+    const raw = this._host.storedValue(key);
+    const selected = Math.max(0, choices.findIndex(({ rawValue }) => rawValue === raw));
+    this._show({ rule, choices, selected }, { start: cell, end: cell });
     void this._focus('#validation-choices');
     return true;
   }
@@ -85,12 +89,11 @@ export class ChoicePicker extends Popup<ChoiceState, ChoiceHost> {
   render(): unknown {
     const { state } = this;
     if (!state) return nothing;
-    const { choices } = state;
+    const { choices, selected } = state;
     const { t } = this._host;
     const { cell } = this.about!;
-    const raw = this._host.storedValue(this.key!);
-    const selected = Math.max(0, choices.findIndex(({ rawValue }) => rawValue === raw));
-    return keyed(state, html`
+    // A new element for every opening, the same one while it follows its cell
+    return keyed(this.about, html`
       <div
         class="ls-choice-picker"
         role="dialog"

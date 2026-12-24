@@ -178,6 +178,8 @@ export interface GridStrings {
   dialogFailed: Message;
   /** A dialog was loaded after the user had begun to type in a cell */
   dialogTooLate: Message;
+  /** Another sheet was shown, or the workbook replaced, while it was loaded */
+  dialogNotOpened: Message;
   /** Name of the menu of things to insert (Alt+Shift+N) */
   insertMenu: Message;
   /** Name of the menu of things to do with the data (Alt+Shift+D) */
@@ -550,6 +552,7 @@ export const gridEn: GridStrings = {
   dialogLoading: 'Loading…',
   dialogFailed: 'This could not be loaded. Try again',
   dialogTooLate: 'The dialog was not opened, because you began to type',
+  dialogNotOpened: 'The dialog was not opened, because what it was for is no longer shown',
   insertMenu: 'Insert',
   dataMenu: 'Data',
   nameIsTable: '{name} is the name of a table',
@@ -855,6 +858,7 @@ export const gridTr: GridStrings = {
   dialogLoading: 'Yükleniyor…',
   dialogFailed: 'Yüklenemedi. Yeniden deneyin',
   dialogTooLate: 'Yazmaya başladığınız için pencere açılmadı',
+  dialogNotOpened: 'Pencerenin ilgili olduğu yer artık gösterilmediği için pencere açılmadı',
   insertMenu: 'Ekle',
   dataMenu: 'Veri',
   nameIsTable: '{name} bir tablonun adı',

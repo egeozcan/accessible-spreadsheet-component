@@ -11,8 +11,9 @@ import type { LocaleDefinition } from '../locale/locale.js';
 import { inRange, moveRange } from '../objects/collection.js';
 import type { CellCoord, SelectionRange } from '../types.js';
 import { adjustRulesForStructureChange } from '../utils/conditional-format.js';
-import { canonicalizeFormula, localizeFormula } from '../utils/formula-locale.js';
+import { canonicalizeFormula } from '../utils/formula-locale.js';
 import { adjustFormulaForStructureChange, renameSheetInFormula } from '../utils/references.js';
+import { moveTypedReferences } from '../utils/typed-references.js';
 
 /** What moves cells, or makes them go. */
 export type PlaceChange =
@@ -109,10 +110,10 @@ export class HeldPlaces {
   }
 }
 
-/** Parts of a list of references: `Data!A1:B3, 'a, b'!C2`. */
-const PARTS = /(?:'(?:[^']|'')*'|[^,;'])+/g;
-/** Not a number, a date or a time (`10:30` would be two rows) */
-const NAMES_CELLS = /^\s*(?:['$_]|\p{L})/u;
+/** What is typed between the separators of a list: `Data!A1:B3, 'a, b'!C2` */
+const PARTS = /(?:'(?:[^']|'')*(?:'|$)|[^,;'])+/g;
+/** What can be beside the reference in a part of a list: `#`, or the other end, which is still typed */
+const UNENDED = /^\s*#?(?::[$\p{L}\p{N}]*)?\s*$/u;
 
 /** What a change does to references typed in a dialog; null when it does nothing to any. */
 export function movedText(change: PlaceChange, shown: string, nameOf: (sheet: string) => string | undefined, locale: LocaleDefinition | null): MoveText | null {
@@ -129,13 +130,19 @@ export function movedText(change: PlaceChange, shown: string, nameOf: (sheet: st
   };
   return (text: string, kind: TextKind, { at = null, sheet = shown } = {}) => {
     if (kind === 'sheet') return change.type === 'renameSheet' && text === change.from ? change.name : text;
-    const bare = !text.trimStart().startsWith('=');
-    if (!bare || kind === 'formula') {
-      const formula = bare ? `=${text}` : text.trimStart();
-      const value = locale ? canonicalizeFormula(formula, locale).text : formula;
-      const moved = move(value, sheet, at);
-      return moved === value ? text : (locale ? localizeFormula(moved, locale) : moved).slice(bare ? 1 : 0);
+    const formula = /^\s*=/.test(text);
+    if (!formula && kind === 'text') return text;
+    const moved = (reference: string) => move(reference, sheet, at);
+    if (formula || kind === 'formula') {
+      const before = formula ? text.slice(0, text.indexOf('=')) : '';
+      const typed = formula ? text.slice(before.length) : `=${text}`;
+      const next = moveTypedReferences(typed, moved, [], locale ? canonicalizeFormula(typed, locale).text : typed).text;
+      return before + (formula ? next : next.slice(1));
     }
-    return text.replace(PARTS, (part) => (kind === 'value' && !NAMES_CELLS.test(part) ? part : move(`=${part}`, sheet, at).slice(1)));
+    return text.replace(PARTS, (part) => {
+      const around = moveTypedReferences(`=${part}`, () => '=').text.slice(1);
+      // `A2 is ok` names no cell
+      return UNENDED.test(around) ? moveTypedReferences(`=${part}`, moved).text.slice(1) : part;
+    });
   };
 }

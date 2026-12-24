@@ -101,6 +101,15 @@ In co-editing (the first five left grids with different content and no error):
 - A snapshot handed to `CollabSession.resync()` after a newer one put the grid back to the older.
 - The keyboard focus was lost when the data of the chart it was in went, for example with its rows. It goes to the chart's first button.
 - A sheet name being typed was replaced when a co-editor renamed that sheet, and text in the formula bar was dropped when an own large paste over its cell ended.
+- A formula typed only half way, with a quote or bracket still open, did not follow the rows, columns and sheets it refers to, and was stored with the wrong references.
+- What stays open over a co-editor's change (the choice picker, a list of rules or comments, a card of values) keeps the focus, the caret and what was picked in it.
+- After a sort, a deletion or a filter by others the active cell could be on a hidden row: the focus was lost, and Tab didn't reach the cells any more. The active cell is always one that is shown.
+- The focus was lost when a co-editor deleted the sheet whose tab had it. A name being typed for that sheet is said to be lost.
+- Why the keys do nothing after a co-editor's change ended an edit is shown over the grid too (`part="lost-edit-note"`), not only announced.
+- `loadWorkbook()` took the focus out of the formula bar, and the next keys with it, when nothing had been typed there.
+- A dialog still loading when the user changed sheets opened on the other sheet. It is dropped, and the user hears so.
+- An edit made while an own row or column change or a sort waited for the server was undone after it, though it was made later. An edit undone meanwhile can be redone (README: Collaboration has the limits).
+- Undo waited without a word, and for good, behind a change that nobody answered. It says that it waits; turning `collaborative` off makes what waits, and a session that stopped refuses it.
 
 
 ## [2.3.0] - 2026-12-23

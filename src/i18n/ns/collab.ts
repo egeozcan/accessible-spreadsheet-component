@@ -34,6 +34,8 @@ export interface CollabStrings {
   shownSheetDeleted: Message;
   /** Said assertively: `{reason}` is one of the sentences above */
   editCancelled: Message;
+  /** The same for a new name that was being typed for a sheet */
+  renameCancelled: Message;
   /** What becomes of the keys typed after that; `{message}` is what ended the edit */
   keysIgnored: Message;
   /** Why an edit ended (`editCancelled`): the whole workbook was replaced */
@@ -65,6 +67,8 @@ export interface CollabStrings {
   proposalGivenUp: Message;
   /** One of the three messages above (`{message}`), when an undo or redo was asked for after it */
   stepsDropped: Message;
+  /** An undo or redo asked for while a change waits for the server's answer (`{action}`: undo or redo) */
+  stepWaits: Message;
   /** Cell changes the server refused, written back: plural on `count` */
   changesRefused: Message;
   /** Changes given up on after retrying: plural on `count` */
@@ -105,6 +109,7 @@ export const collabEn: CollabStrings = {
   sheetDeleted: '{who} deleted the sheet {sheet}',
   shownSheetDeleted: '{who} deleted the sheet {sheet}. {next} is shown',
   editCancelled: 'Edit of {ref} cancelled: {reason}',
+  renameCancelled: 'The name {name} was not given: {reason}',
   keysIgnored: '{message}. What you type is ignored until you press an arrow key, Enter, F2 or Escape',
   workbookReloaded: 'the workbook was reloaded',
   dialogClosed: 'What was open has closed: {reason}',
@@ -135,6 +140,7 @@ export const collabEn: CollabStrings = {
   proposalDenied: '{action}: not done, the server refused it',
   proposalGivenUp: '{action}: not done, the server could not take it in time',
   stepsDropped: '{message}. What was to be undone or redone after it was left as it is',
+  stepWaits: '{action}: waits until the server has answered to the change before it',
   changesRefused: {
     one: 'The server refused your change to {count} cell; it is put back',
     other: 'The server refused your changes to {count} cells; they are put back',
@@ -186,6 +192,7 @@ export const collabTr: CollabStrings = {
   sheetDeleted: '{who}, {sheet} sayfasını sildi',
   shownSheetDeleted: '{who}, {sheet} sayfasını sildi. Şimdi {next} sayfası gösteriliyor',
   editCancelled: '{ref} hücresindeki düzenleme iptal edildi: {reason}',
+  renameCancelled: '{name} adı verilmedi: {reason}',
   keysIgnored: '{message}. Bir ok tuşuna, Enter, F2 veya Escape tuşuna basana kadar yazdıklarınız yok sayılır',
   workbookReloaded: 'çalışma kitabı yeniden yüklendi',
   dialogClosed: 'Açık olan pencere kapandı: {reason}',
@@ -216,6 +223,7 @@ export const collabTr: CollabStrings = {
   proposalDenied: '{action}: yapılamadı, sunucu izin vermedi',
   proposalGivenUp: '{action}: yapılamadı, sunucu değişikliği zamanında kabul edemedi',
   stepsDropped: '{message}. Ardından geri alınacak veya yinelenecek değişiklikler olduğu gibi bırakıldı',
+  stepWaits: '{action}: sunucu önceki değişikliğe yanıt verene kadar bekliyor',
   changesRefused: {
     one: 'Sunucu {count} hücredeki değişikliğinizi kabul etmedi; hücre eski hâline döndürüldü',
     other: 'Sunucu {count} hücredeki değişikliklerinizi kabul etmedi; hücreler eski hâline döndürüldü',

@@ -581,6 +581,25 @@ export const gridStyles = css`
     pointer-events: none;
   }
 
+  /* Why what is typed goes nowhere, as long as it does */
+  .ls-lost-note {
+    position: absolute;
+    left: 4px;
+    z-index: 12;
+    box-sizing: border-box;
+    width: fit-content;
+    max-width: min(480px, calc(100% - 8px));
+    padding: 4px 8px;
+    background: var(--ls-input-message-bg, #fffbe6);
+    color: var(--ls-input-message-color, #333);
+    border: 1px solid var(--ls-input-message-border, #8a6d00);
+    box-shadow: var(--_editor-shadow);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+    /* The cells under it can be clicked, which ends it */
+    pointer-events: none;
+  }
+
   /* The input message of a cell and what is wrong with a value that was kept */
   .ls-input-message {
     position: absolute;

@@ -3,11 +3,12 @@
  * Random histories of tables, formulas, rules, charts, slicers, merged cells, rows and columns with
  * their heights, hidden lines, borders and sorts:
  * undoing all of one gives the workbook it began with, redoing all of it the
- * one it ended with. `FC_SEED` and `FC_RUNS` as for the convergence test.
+ * one it ended with, and the active cell is always one that is shown. `FC_SEED` and `FC_RUNS` as for the convergence test.
  */
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
+import { focusProblems } from '../collab/__tests__/harness.js';
 import { go, mount, range, type } from './object-helpers.js';
 
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
@@ -104,7 +105,11 @@ describe('a random history', () => {
         book.sheets[0].comments = [{ id: 'c', cell: { row: 2, col: 1 }, author: { name: 'Ann' }, text: 'Hi', at: '2026-01-05T14:30:00Z' }];
         el.loadWorkbook(book);
         const start = el.getWorkbook();
-        for (const s of steps) await make(el, s);
+        for (const s of steps) {
+          await make(el, s);
+          await el.updateComplete;
+          expect(focusProblems(el, false), `after ${s.t}`).toEqual([]);
+        }
         const end = el.getWorkbook();
         while (el.canUndo) el.undo();
         expect(el.getWorkbook()).toEqual(start);

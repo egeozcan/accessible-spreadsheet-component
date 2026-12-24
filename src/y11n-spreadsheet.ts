@@ -157,6 +157,7 @@ import {
   type Operation,
   type RemoveNameOperation,
   type RenameNameOperation,
+  type RenameSheetOperation,
   type SetCellsOperation,
   type SetNameOperation,
   type Transaction,
@@ -200,6 +201,7 @@ import {
   pageStep,
   pageWithin,
   placeOf,
+  notePlace,
   popupStyle,
   scrollAfterResize,
   scrollToShow,
@@ -262,7 +264,7 @@ import { type DialogsHost, GridDialogs } from './grid/dialogs.js';
 import { cellOps, nameOps } from './grid/ops.js';
 import { sendsFirst } from './grid/sends-first.js';
 import { Progressive } from './grid/progressive.js';
-import { type Intent, type Proposal, intentAction, intentOperations, moveIntent, stepsAfter, waitingIntents } from './grid/proposals.js';
+import { type Intent, type Proposal, inTurn, intentAction, intentOperations, moveIntent, stepsAfter, waitingIntents } from './grid/proposals.js';
 import { InputCheck, choiceInput, lengthProblem, problemText } from './grid/validation.js';
 import { growsTooLong } from './grid/formula-growth.js';
 import { checkCells, checkedRange, checkedWidths, checkEdge, checkFilterValues, checkFormat, checkKey, checkMeta, checkNames, checkRule, checkRuleCount, checkSheet, checkText, checkWrites, isStorableData, isTooLong, objectProblem, sheetSize, tooManyRules } from './grid/storable.js';
@@ -326,7 +328,9 @@ import {
 import { type FormulaRewrite, applyTableOperation, formulaRewrite, insertedHeaders, tableSheet, usesNamesOf } from './tables/operations.js';
 import type { FormulaCell } from './tables/rewrite.js';
 import {
+  type HistoryChange,
   type StaleSummary,
+  changeOf,
   formatStaleMessage,
   restoreOverCells,
   rewriteBatchFormulas,
@@ -533,6 +537,7 @@ function currentTimeText(): string {
  * @fires presence-change - When the sheet shown, the active cell, the selection or whether a cell is edited changes
  *
  * @csspart editor - The inline cell editor input element
+ * @csspart lost-edit-note - The note that what is typed is ignored, after a co-editor's change ended an edit
  * @csspart validation-message - The message shown under the editor when a value is rejected
  */
 @customElement('y11n-spreadsheet')
@@ -671,8 +676,22 @@ export class Y11nSpreadsheet extends LitElement {
    * server accepted them; another sequenced action waits behind one that is
    * proposed. Cell edits, formats, widths, frozen panes and rules still apply
    * at once. Programmatic calls always apply at once (`applied: true`).
+   * Turned off, what still waits is made at once and emitted as applied.
    */
-  @property({ type: Boolean, reflect: true }) collaborative = false;
+  @property({ type: Boolean, reflect: true })
+  get collaborative(): boolean {
+    return this._collaborative;
+  }
+  set collaborative(value: boolean) {
+    this._collaborative = value;
+    // Nobody may answer the proposal any more: it is made as any other change is now, and what waits behind it after it
+    const proposal = value ? null : this._proposal;
+    if (!proposal) return;
+    this._proposal = null;
+    this._emitProposal(proposal.intent);
+    this._nextProposal();
+  }
+  private _collaborative = false;
   /**
    * Where co-editors are: each gets an outline and a name tag on their
    * active cell when their sheet is shown, read to screen readers on landing
@@ -745,7 +764,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _selection = new SelectionManager(this, this.rows, this.cols, (row) => this._isRowHidden(row), (col) => this._colAxis.isHidden(col), () => this._merges);
   /** While a cell is edited `updated()` focuses the editor */
-  protected readonly _focusKeeper = new FocusKeeper(this, '.ls-cell', () => (this._isEditing ? null : this._activeCellElement));
+  protected readonly _focusKeeper = new FocusKeeper(this, () => (this._isEditing ? null : this._activeCellElement));
   private _formulaEngine = new FormulaEngine({
     filteredRows: (name) => this._filteredRowsOf(name),
     hiddenRows: (name) => {
@@ -1051,6 +1070,8 @@ export class Y11nSpreadsheet extends LitElement {
       if (other || !this._choicePicker.isCurrent) this._choicePicker.close(!other);
     }
     this._dialogs.checkContent();
+    // Whatever hid it: the grid's tab stop is a cell that is drawn
+    if (!this._isEditing && this._leaveHidden(true)) void this.updateComplete.then(() => this._dispatchSelectionChange());
     if (changedProps.has('functions')) {
       // On first render the old value is undefined and this.functions is the
       // default empty object.  Skip the setFunctions call in that case so we
@@ -2129,7 +2150,8 @@ export class Y11nSpreadsheet extends LitElement {
     const typedOn = options.preserveView && options.preserveEdit && typing && wb.sheets.find((s) => s.id === typing.sheet);
     const typed = typedOn && parseKey(typing.key).row < typedOn.rows && parseKey(typing.key).col < typedOn.cols ? typing : null;
     let lost = '';
-    if (typing && !typed) this._loseEdit((lost = this._cancelled(typing.key, this._tc('workbookReloaded'))));
+    // With nothing typed nothing is lost: whoever is in the formula bar stays there
+    if (typing && !typed && !typing.untouched) this._loseEdit((lost = this._cancelled(typing.key, this._tc('workbookReloaded'))));
     if (options.preserveView && this._dialogs.isOpen) lost = this._dialogs.lose(this._tc('workbookReloaded'));
     this._dialogs.closeAll({ objects: 'held' });
     this._fillPreview = null;
@@ -2189,10 +2211,9 @@ export class Y11nSpreadsheet extends LitElement {
     this._redoStack = options.preserveHistory ? this._redoStack.filter((b) => b.sheetId === undefined || kept.has(b.sheetId)) : [];
     // A proposal made on the workbook that was replaced no longer fits it
     if (this._proposal || this._intents.length > 0) {
-      const intent = this._proposal?.intent ?? this._intents[0];
+      const discarded = this._notMade(this._proposal?.intent ?? this._intents[0], 'proposalDiscarded');
       this._proposal = null;
       this._intents = [];
-      const discarded = this._tc('proposalDiscarded', { action: this._tc(intentAction(intent)) });
       lost = lost ? `${lost}. ${discarded}` : discarded;
       this._modeAnnouncement = this._lostEdit.said(lost);
     }
@@ -2638,18 +2659,20 @@ export class Y11nSpreadsheet extends LitElement {
       ops,
       sequenced: true,
       source: intent.kind === 'history' ? intent.step : intent.kind === 'command' ? intent.run.source : 'user',
-      applied: false,
+      applied: !this.collaborative,
     };
     this.dispatchEvent(new CustomEvent<OperationDetail>('operation', { detail: { transaction }, bubbles: true, composed: true }));
+    if (transaction.applied) this.confirmTransaction(id);
     return true;
   }
 
   /** Say that an action was not made. An undo or redo asked for after it is not either: it was meant for the workbook with it. */
-  private _notMade(intent: Intent, why: 'proposalDiscarded' | 'proposalDenied' | 'proposalGivenUp'): void {
+  private _notMade(intent: Intent, why: 'proposalDiscarded' | 'proposalDenied' | 'proposalGivenUp'): string {
     const message = this._tc(why, { action: this._tc(intentAction(intent)) });
     const left = this._intents.filter((i) => i.kind !== 'step');
     this._modeAnnouncement = left.length < this._intents.length ? this._tc('stepsDropped', { message }) : message;
     this._intents = left;
+    return this._modeAnnouncement;
   }
 
   /** An undo or redo whose turn has come: made as what the server said is, since the user may be doing something else by now. */
@@ -2696,7 +2719,7 @@ export class Y11nSpreadsheet extends LitElement {
         const change: StructureChange = { axis, kind, index, count };
         const batch = this._structureBatch(change, state, this._sheetSelection(state));
         batch.sheetId = state.id;
-        this._commitBatch(batch, 'user');
+        this._commitInTurn(batch, state);
         return () => this._afterStructure(change, intent.done, state);
       }
       case 'sort': {
@@ -2717,7 +2740,7 @@ export class Y11nSpreadsheet extends LitElement {
             order: [...order],
           },
         };
-        this._commitBatch(batch, 'user');
+        this._commitInTurn(batch, state);
         return () => this._announceSort(intent.spec, 0);
       }
       case 'history': {
@@ -2856,8 +2879,8 @@ export class Y11nSpreadsheet extends LitElement {
     return { sheet, key: this._editingCellKey, text: this._editValue, marks: [this._refInsertStart, this._refInsertEnd, selectionStart, selectionEnd] };
   }
 
-  /** What is being typed follows a row or column change or a sort that comes from outside. */
-  private _moveOpenText(over: StructureOperation | SortOperation): void {
+  /** What is being typed follows a row or column change, a sort or a sheet's new name that comes from outside. */
+  private _moveOpenText(over: StructureOperation | SortOperation | RenameSheetOperation): void {
     const served = this._served;
     if (!served?.typing) return;
     const { key } = served.typing;
@@ -3195,7 +3218,8 @@ export class Y11nSpreadsheet extends LitElement {
   /** What is typed after an edit was lost. */
   private readonly _lostEdit = new LostEdit(
     (message) => this._tc('keysIgnored', { message }),
-    () => this._sayAgain(this._modeAnnouncement)
+    () => this._sayAgain(this._modeAnnouncement),
+    () => this.requestUpdate()
   );
   private _lostOnLoad = '';
 
@@ -4106,6 +4130,7 @@ export class Y11nSpreadsheet extends LitElement {
         composed: true,
       })
     );
+    this._leaveHidden();
     this._dispatchSelectionChange();
     this.requestUpdate();
     this.updateComplete.then(() => {
@@ -4282,7 +4307,10 @@ export class Y11nSpreadsheet extends LitElement {
     if (this._served) {
       // An edit elsewhere stays open; one on this sheet has nowhere to go
       const { typing } = this._served;
-      if (typing?.sheet === state.uid) this._loseEdit(this._cancelled(typing.key, this._happened({ type: 'removeSheet', sheet: state.uid })));
+      const reason = this._happened({ type: 'removeSheet', sheet: state.uid });
+      if (typing?.sheet === state.uid) this._loseEdit(this._cancelled(typing.key, reason));
+      const name = this.shadowRoot?.querySelector<Y11nSheetTabs>('y11n-sheet-tabs')?.loseRename(state.id);
+      if (name) this._dialogs.lose(reason, this._tc('renameCancelled', { name, reason }));
     } else {
       if (this._pasteInProgress) return false;
       this._syncPendingData();
@@ -4318,7 +4346,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (oldName === newName) return;
     this.flush();
     this._syncPendingData();
-    // One that comes from outside leaves an open edit alone (its text is not rewritten)
+    // One that comes from outside ends no edit
     if (this._isEditing && !this._served) {
       this._exitRefMode();
       this._commitEdit();
@@ -4326,6 +4354,7 @@ export class Y11nSpreadsheet extends LitElement {
     const namesBefore = JSON.stringify(this.getNames());
     // Rewrites the formulas of every sheet, and the defined names
     this._formulaEngine.renameSheet(oldName, newName);
+    this._moveOpenText({ type: 'renameSheet', sheet: state.uid, name: newName });
     state.name = newName;
 
     this._rewriteStoredFormulas((formula) => renameSheetInFormula(formula, oldName, newName));
@@ -5882,7 +5911,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** How many changes can be undone and redone, once what waits for the server is made. */
   private get _stepsLeft(): { undo: number; redo: number } {
-    return stepsAfter(this._undoStack.length, this._redoStack.length, waitingIntents(this._proposal, this._intents));
+    return stepsAfter(this._undoStack, this._redoStack, waitingIntents(this._proposal, this._intents));
   }
 
   /**
@@ -6894,10 +6923,22 @@ export class Y11nSpreadsheet extends LitElement {
     };
   }
 
-  /** The active cell holds the focus, so it must be on a row and in a column that are shown. Returns whether it moved. */
-  private _leaveHidden(): boolean {
+  /**
+   * The active cell holds the focus, so it must be on a row and in a column
+   * that are shown. Returns whether it moved. With `keepRange`, it moves
+   * within the selection when anything of that is shown.
+   */
+  private _leaveHidden(keepRange = false): boolean {
     const { row, col } = this._selection.activeCell;
     if (!this._rowAxis.isHidden(row) && !this._colAxis.isHidden(col)) return false;
+    if (keepRange) {
+      const { start, end } = this._selection.range;
+      const active = { row: this._rowAxis.nearestIn(row, start.row, end.row), col: this._colAxis.nearestIn(col, start.col, end.col) };
+      if (active.row >= 0 && active.col >= 0) {
+        this._selection.setSelection(this._selection.anchor, this._selection.head, active);
+        return true;
+      }
+    }
     const cell = { row: this._rowAxis.nearest(row), col: this._colAxis.nearest(col) };
     this._selection.setSelection(cell, cell, null);
     return true;
@@ -6905,11 +6946,12 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _restoreSelection(snapshot: SelectionSnapshot, beforeNotify?: () => void, focus = true): void {
     // One from outside, or the user's own from before: what is selected now stays
-    if (this._served?.follow) return void beforeNotify?.();
-    this._selection.setSelection(snapshot.anchor, snapshot.head, snapshot.active);
-    this._leaveHidden();
+    const stays = this._served?.follow;
+    if (!stays) this._selection.setSelection(snapshot.anchor, snapshot.head, snapshot.active);
+    const left = this._leaveHidden();
     beforeNotify?.();
-    this._dispatchSelectionChange();
+    if (!stays || left) this._dispatchSelectionChange();
+    if (stays) return;
     // A change made from outside (a toolbar, the page's own buttons) leaves the focus there
     if (focus) this._focusCellUnlessOutside();
   }
@@ -7079,9 +7121,11 @@ export class Y11nSpreadsheet extends LitElement {
   private _pushHistory(batch: CommandBatch, generation: number): void {
     batch.sheetId ??= this._activeSheetId;
     if (generation !== this._generationOf(batch.sheetId)) return;
-    batch.n = this._served?.confirms ?? ++this._recorded;
+    const { confirms } = this._served ?? {};
+    batch.n = confirms ?? ++this._recorded;
     this._undoStack.push(batch);
-    this._redoStack = [];
+    // What was undone while rows or columns waited can still be redone after them
+    this._redoStack = confirms !== undefined && (batch.structure || batch.sort) ? this._redoStack.filter((b) => b.n! > confirms) : [];
     if (this._undoStack.length > this._maxHistory) {
       this._undoStack.shift();
     }
@@ -7906,10 +7950,10 @@ export class Y11nSpreadsheet extends LitElement {
       state.selection = next;
       return;
     }
-    if (JSON.stringify(next) === JSON.stringify(snapshot)) return;
-    this._selection.setSelection(next.anchor, next.head, next.active);
-    this._leaveHidden();
-    this._dispatchSelectionChange();
+    const same = JSON.stringify(next) === JSON.stringify(snapshot);
+    if (!same) this._selection.setSelection(next.anchor, next.head, next.active);
+    // What came to be where the selection still is can be hidden
+    if (this._leaveHidden() || !same) this._dispatchSelectionChange();
   }
 
   // ─── Sorting ────────────────────────────────────────
@@ -9034,7 +9078,10 @@ export class Y11nSpreadsheet extends LitElement {
   private _step(step: 'undo' | 'redo', asked?: number): boolean {
     if (this.readOnly || this._pasteInProgress) return false;
     const last = this._nextStep(step, asked);
-    if (!last && asked === undefined && this._stepsLeft[step] > 0) return this._propose({ kind: 'step', step });
+    if (!last && asked === undefined && this._stepsLeft[step] > 0) {
+      this._modeAnnouncement = this._tc('stepWaits', { action: this._tc(step === 'undo' ? 'actionUndo' : 'actionRedo') });
+      return this._propose({ kind: 'step', step });
+    }
     // Left on the stack: it can be undone once the protection allows it again
     if (!last || this._refuseHistoryStep(last, step)) return false;
     this.requestUpdate();
@@ -9043,7 +9090,7 @@ export class Y11nSpreadsheet extends LitElement {
 
     // Rows, columns and sorts are sequenced: in collaborative mode, a proposal
     if (last.structure || last.sort) {
-      if (this.collaborative) return this._propose({ kind: 'history', step, batch: last });
+      if (this.collaborative) return this._propose({ kind: 'history', step, batch: last, n: asked });
       this._applyStructuralStep(last, step);
       return true;
     }
@@ -9110,7 +9157,8 @@ export class Y11nSpreadsheet extends LitElement {
   private _applyStructuralStep(batch: CommandBatch, step: 'undo' | 'redo', sent?: Operation[]): void {
     const { batch: fresh } = this._structuralStep(batch, step, !sent);
     const above = this._take(batch);
-    fresh.n = batch.n;
+    // One made again has the place in the history that it was asked for in
+    fresh.n = (step === 'redo' && sent && this._served?.confirms) || batch.n;
     (step === 'undo' ? this._redoStack : this._undoStack).push(step === 'undo' ? batch : fresh);
     if (this._undoStack.length > this._maxHistory) this._undoStack.shift();
     this._mutationCount++;
@@ -9123,8 +9171,8 @@ export class Y11nSpreadsheet extends LitElement {
     if (sent) this._applyOps(sent.slice(1), { source: step, skip: () => {} });
     // What the user did while the undo waited was done to the rows as they were
     if (step === 'undo' && above >= 0 && above < this._undoStack.length) {
-      this._transformHistory(state, fresh.structure ? { change: fresh.structure.change } : { sort: { ...fresh.sort!, range: fresh.sort!.detail.range } }, rules, tables, above);
-    }
+      this._transformHistory(state, changeOf(fresh), rules, tables, above);
+    } else if (step === 'redo' && sent) this._putInTurn(fresh, state, rules, tables);
   }
 
   /**
@@ -9310,69 +9358,56 @@ export class Y11nSpreadsheet extends LitElement {
    * With `from`, over an undo of the user's that waited for the server: only
    * the batches recorded meanwhile, from that one on.
    */
-  private _transformHistory(state: SheetState, over: { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } }, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[] = state.objects.tables, from = -1): void {
+  private _transformHistory(state: SheetState, over: HistoryChange, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[] = state.objects.tables, from = -1): void {
     const sid = state.id;
     let newest = -1;
     this._undoStack.forEach((b, i) => {
       if (b.sheetId === sid && (b.structure || b.sort) && from < 0) newest = i;
     });
-    const rulesAfter = this._sheetRules(state);
-    const { sort } = over as { sort?: Omit<SortOperation, 'type' | 'sheet'> };
-    const by = 'change' in over ? { sheet: state.uid, change: over.change } : ({ type: 'sort', sheet: state.uid, ...sort } as SortOperation);
-    const follow = (commands: OperationsBatch) => followBatch(commands, by, this._sheetNames);
+    const move = this._mover(state, over, rulesBefore, tablesBefore);
     const kept: CommandBatch[] = [];
     this._undoStack.forEach((b, i) => {
       if (i < from) return void kept.push(b);
-      if (b.commands) {
-        if (i <= newest && (b.sheetId === sid || JSON.stringify(b.commands).includes(state.uid))) return;
-        const commands = follow(b.commands);
-        const filter = b.sheetId === sid && b.filter && 'change' in over ? { before: moveLostFilters(b.filter.before, over.change), after: [] } : b.filter;
-        if (commands) kept.push({ ...b, commands, filter });
-        return;
-      }
-      if (b.sheetId === sid) {
-        if (i <= newest) return;
-        const moved = this._transformBatch(b, state, over, rulesBefore, rulesAfter, tablesBefore);
-        if (moved) kept.push(moved);
-        return;
-      }
-      kept.push('change' in over ? this._rewriteBatchFormulas(b, state.name, over.change) : b);
+      if (i <= newest && (b.sheetId === sid || (b.commands && JSON.stringify(b.commands).includes(state.uid)))) return;
+      const moved = move(b);
+      if (moved) kept.push(moved);
     });
     this._undoStack = kept;
     if (from >= 0) return;
-    this._redoStack = this._redoStack
-      .filter((b) => b.sheetId !== sid)
-      .flatMap((b) => {
-        if (b.commands) {
-          const commands = follow(b.commands);
-          return commands ? [{ ...b, commands }] : [];
-        }
-        return ['change' in over ? this._rewriteBatchFormulas(b, state.name, over.change) : b];
-      });
+    this._redoStack = this._redoStack.filter((b) => b.sheetId !== sid).flatMap((b) => move(b) ?? []);
     this._remoteWriters.delete(sid);
     this.requestUpdate();
   }
 
-  /** A cell, width or rule batch of the changed sheet, moved with its cells (null when nothing is left). */
-  private _transformBatch(
-    batch: CommandBatch,
-    state: SheetState,
-    over: { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } },
-    rulesBefore: readonly ConditionalFormatRule[],
-    rulesAfter: readonly ConditionalFormatRule[],
-    tablesBefore: readonly SheetTable[]
-  ): CommandBatch | null {
-    return transformBatchOverRemote(
-      batch,
-      state.name,
-      this._sheetRows(state),
-      this._sheetCols(state),
-      over,
-      rulesBefore,
-      rulesAfter,
-      { before: tablesBefore, after: state.objects.tables },
-      shiftFormula
-    );
+  /** Moves one batch over a change of a sheet's rows, columns or order that was just made; null when nothing is left of it. */
+  private _mover(state: SheetState, over: HistoryChange, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[]): (batch: CommandBatch) => CommandBatch | null {
+    const rulesAfter = this._sheetRules(state);
+    const by = 'change' in over ? { sheet: state.uid, change: over.change } : ({ type: 'sort', sheet: state.uid, ...over.sort } as SortOperation);
+    return (b) => {
+      if (b.commands) {
+        const commands = followBatch(b.commands, by, this._sheetNames);
+        const filter = b.sheetId === state.id && b.filter && 'change' in over ? { before: moveLostFilters(b.filter.before, over.change), after: [] } : b.filter;
+        return commands && { ...b, commands, filter };
+      }
+      if (b.sheetId === state.id) {
+        const tables = { before: tablesBefore, after: state.objects.tables };
+        return transformBatchOverRemote(b, state.name, this._sheetRows(state), this._sheetCols(state), over, rulesBefore, rulesAfter, tables, shiftFormula);
+      }
+      return 'change' in over ? this._rewriteBatchFormulas(b, state.name, over.change) : b;
+    };
+  }
+
+  /** Makes a row or column change or a sort that waited; what was done meanwhile stays after it in the history. */
+  private _commitInTurn(batch: CommandBatch, state: SheetState): void {
+    const rules = this._sheetRules(state);
+    const { tables } = state.objects;
+    this._commitBatch(batch, 'user');
+    this._putInTurn(batch, state, rules, tables);
+  }
+
+  private _putInTurn(made: CommandBatch, state: SheetState, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[]): void {
+    const move = this._mover(state, changeOf(made), rulesBefore, tablesBefore);
+    ({ undo: this._undoStack, redo: this._redoStack } = inTurn({ undo: this._undoStack, redo: this._redoStack }, made, move));
   }
 
   /** A batch of another sheet, its formulas that refer to `sheet` rewritten for a row/column change there. */
@@ -11374,7 +11409,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _dispatchSelectionChange(): void {
     this._statusNote = '';
-    if (this._valuesCard.key !== this._getActiveCellKey()) this._valuesCard.close(false);
+    this._valuesCard.selected(this._getActiveCellKey());
     const detail: SelectionChangeDetail = { range: this._selection.range };
     this.dispatchEvent(
       new CustomEvent('selection-change', { detail, bubbles: true, composed: true })
@@ -11614,7 +11649,7 @@ export class Y11nSpreadsheet extends LitElement {
           ${this._valuesCard.render()} ${this._choicePicker.render()}
           ${this._names.render(this._handleNameSave)} ${this._cfManager.render()}
 
-          ${this._dialogs.render()}
+          ${this._dialogs.render()} ${this._lostEdit.render(notePlace(this._rowPane, activeCell.row, this._merges.spanOf(activeCell).end.row))}
 
           <div
             class="ls-grid ${this._rowsSnap ? '' : 'free-scroll'}"

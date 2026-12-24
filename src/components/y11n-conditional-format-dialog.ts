@@ -907,7 +907,8 @@ export class Y11nConditionalFormatDialog extends LitElement implements Follows {
     const { range, value, value2, formula } = draft;
     const of = { at: parseA1Range(range) };
     followTyped(this.shadowRoot!, () => this.updateComplete, () =>
-      this._set({ range: move(range, 'cells'), value: move(value, 'value', of), value2: move(value2, 'value', of), formula: move(formula, 'formula', of) })
+      // What a cell is compared with is text (`Q4`) unless it starts with `=` (`operandFrom()`), like what it contains
+      this._set({ range: move(range, 'cells'), value: move(value, 'text', of), value2: move(value2, 'text', of), formula: move(formula, 'formula', of) })
     );
   }
 

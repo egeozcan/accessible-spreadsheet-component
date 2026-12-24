@@ -63,14 +63,20 @@ describe('what is typed in a dialog', () => {
     expect(move('SUM(A1:A3)', 'formula')).toBe('SUM(A2:A4)');
     expect(move('Sales', 'cells')).toBe('Sales');
     expect(move('A1:', 'cells')).toBe('A2:');
+    expect(move('A1:B', 'cells')).toBe('A2:B');
+    expect(move('A1#', 'cells')).toBe('A2#');
+    expect(move("B2, 'Other, tw", 'cells')).toBe("B3, 'Other, tw");
     expect(move('', 'cells')).toBe('');
+    expect(move('=B2&"see B3', 'formula')).toBe('=B3&"see B3');
+    expect(move("B2+'Oth", 'formula')).toBe("B3+'Oth");
   });
 
-  it('is left alone when it is a number, a date, a time or text on another sheet', () => {
+  it('is left alone when it is text, or on another sheet', () => {
     const move = moving(rows(0, 1));
-    for (const value of ['10:30', '12', '-3', '2026-01-05', '15%']) expect(move(value, 'value')).toBe(value);
-    expect(move('B1', 'value')).toBe('B2');
-    expect(move('=B1', 'value')).toBe('=B2');
+    for (const value of ['10:30', '12', '-3', '2026-01-05', '15%', 'Q4', 'Jan2', 'A2 is ok', 'B1']) expect(move(value, 'text')).toBe(value);
+    expect(move('=B1', 'text')).toBe('=B2');
+    expect(move(' =B1', 'text')).toBe(' =B2');
+    for (const value of ['A2 is ok', 'see B2', '(B2)', "'B2", "A 'B2"]) expect(move(value, 'cells')).toBe(value);
     expect(moving(rows(0, 1), 'Other, two')('A1', 'cells')).toBe('A1');
     expect(moving(rows(0, 1), 'Other, two')('A1', 'formula', { sheet: 'Data' })).toBe('A2');
   });
