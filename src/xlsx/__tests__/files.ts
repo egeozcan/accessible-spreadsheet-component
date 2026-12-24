@@ -1,6 +1,7 @@
 /** Files taken apart and put together again, for tests. */
 import { decodeText, encodeUtf8 } from '../platform.js';
-import { ZipReader, ZipWriter } from '../zip.js';
+import { ZipReader } from '../read/zip.js';
+import { ZipWriter } from '../write/zip.js';
 
 const LIMITS = { entries: 1000, unpackedBytes: 1 << 28, ratio: 2000 };
 

@@ -2,9 +2,11 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { XlsxError } from '../errors.js';
-import { crc32, inflateRaw } from '../inflate.js';
+import { inflateRaw } from '../read/inflate.js';
 import { encodeUtf8 } from '../platform.js';
-import { ZipReader, ZipWriter } from '../zip.js';
+import { ZipReader } from '../read/zip.js';
+import { ZipWriter } from '../write/zip.js';
+import { crc32 } from '../zip.js';
 
 // There are no types of Node here; which strategy packs with fixed codes, only zlib can be told
 const ZLIB = 'node:zlib';

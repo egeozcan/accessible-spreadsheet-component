@@ -7,14 +7,10 @@
  * from it goes through `parseWorkbook()` too.
  */
 import type { ConditionalFormatRule, SheetChart, SheetPivot, SheetSparkline } from '../types.js';
-import { isRecord } from '../objects/collection.js';
-import { hasOwn } from '../utils/json.js';
 import type { FormatMemo } from './number-formats.js';
-import type { PackageReader, PackageWriter, Relation } from './package.js';
-import { XML_HEADER, element, escapeText, parseXml } from './xml.js';
+import { XML_HEADER } from './xml.js';
 
-const NAMESPACE = 'urn:y11n-spreadsheet:workbook';
-const ITEM_ID = '{6B8F2B0E-3C64-4C0B-9E57-0D4B5A1F7C21}';
+export const NAMESPACE = 'urn:y11n-spreadsheet:workbook';
 
 export interface SheetMemo {
   id: string;
@@ -54,44 +50,4 @@ export function hashOf(texts: Iterable<string>): string {
   a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
   b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
   return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
-}
-
-export async function writeMemo(pkg: PackageWriter, book: string, memo: Memo): Promise<void> {
-  const path = pkg.path('customXml/item#.xml');
-  await pkg.add(path, 'application/xml', element('workbook', { xmlns: NAMESPACE, version: 1 }, escapeText(JSON.stringify(memo))));
-  pkg.relate(book, 'customXml', path);
-  const properties = pkg.path('customXml/itemProps#.xml');
-  const schema = 'http://schemas.openxmlformats.org/officeDocument/2006/customXml';
-  await pkg.add(
-    properties,
-    'application/vnd.openxmlformats-officedocument.customXmlProperties+xml',
-    element('ds:datastoreItem', { 'ds:itemID': ITEM_ID, 'xmlns:ds': schema }, element('ds:schemaRefs', {}, element('ds:schemaRef', { 'ds:uri': NAMESPACE })))
-  );
-  pkg.relate(path, 'customXmlProps', properties);
-}
-
-/** The memo among a workbook's `customXml` parts; the relations that are something else stay unread. */
-export async function readMemo(pkg: PackageReader, relations: Relation[]): Promise<Memo | null> {
-  for (const { target } of relations.filter((r) => r.type === 'customXml').slice(0, 100)) {
-    const seen = pkg.seen.has(target.toLowerCase());
-    const text = await pkg.text(target);
-    if (text?.slice(0, 500).includes(`"${NAMESPACE}"`)) {
-      for (const { target: properties } of await pkg.relations(target)) pkg.mark(properties);
-      try {
-        const memo: unknown = JSON.parse(parseXml(text).text);
-        if (isRecord(memo) && isRecord(memo.sheets)) return memo as unknown as Memo;
-      } catch {
-        // Changed by someone: as if it weren't there
-      }
-      return null;
-    }
-    if (!seen) pkg.seen.delete(target.toLowerCase());
-  }
-  return null;
-}
-
-export function sheetMemo(memo: Memo | null, name: string): SheetMemo | undefined {
-  if (!memo || !hasOwn(memo.sheets, name)) return undefined;
-  const sheet: unknown = memo.sheets[name];
-  return isRecord(sheet) ? (sheet as unknown as SheetMemo) : undefined;
 }

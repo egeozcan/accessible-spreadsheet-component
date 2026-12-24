@@ -118,6 +118,16 @@ describe('module boundaries', () => {
     expect(reach).toEqual([]);
   });
 
+  // `readXlsx()` and `writeXlsx()` load only their own half
+  it('keeps reading and writing Excel files apart', () => {
+    const half = (file: string) => /^xlsx\/(read|write)\//.exec(file)?.[1];
+    const crossing = EDGES.filter((e) => e.from.startsWith('xlsx/') && half(e.to) !== undefined && half(e.to) !== half(e.from));
+    expect(crossing).toEqual([]);
+    const entry = SOURCES['xlsx.ts'];
+    expect(entry).not.toMatch(/from '\.\/xlsx\/(read|write)\//);
+    for (const name of ['read', 'write']) expect(entry).toContain(`await import('./xlsx/${name}/book.js')`);
+  });
+
   it('has no cycles', () => {
     expect(cycles()).toEqual([...CYCLES]);
   });

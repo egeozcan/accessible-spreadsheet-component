@@ -1,5 +1,5 @@
 /** The theme written into files: Office's colours, but for the fourth accent, which is our tables' purple. */
-import { THEME, THEME_NAMES } from './colors.js';
+import { THEME, THEME_NAMES } from '../colors.js';
 import { NS } from './package.js';
 
 const solid = (tint = '') => `<a:solidFill><a:schemeClr val="phClr">${tint}</a:schemeClr></a:solidFill>`;

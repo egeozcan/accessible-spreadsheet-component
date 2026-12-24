@@ -45,4 +45,14 @@ describe('large sheets', () => {
     await expect(readXlsx(bytes, { signal, onProgress: () => (signal.aborted = true) })).rejects.toBe(signal.reason);
     await expect(writeXlsx(book(500), { signal })).rejects.toBe(signal.reason);
   });
+
+  it('can be stopped while it computes, right after', async () => {
+    const signal = { aborted: false, reason: new Error('Enough') };
+    const seen: number[] = [];
+    const workbook = book(1);
+    workbook.sheets[0].cells['0:0'] = { rawValue: '=STOP()' };
+    const functions = { STOP: () => ((signal.aborted = true), 1) };
+    await expect(writeXlsx(workbook, { signal, functions, onProgress: (done) => seen.push(done) })).rejects.toBe(signal.reason);
+    expect(Math.max(0, ...seen)).toBeLessThan(0.3);
+  });
 });

@@ -1,8 +1,8 @@
 /** Number formats of files, as `src/formats/` reads and writes them. */
-import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../engine/workbook.js';
-import { builtinFormatCode } from '../formats/builtin.js';
-import { formatCodeOf, isStorableCode, numberFormatKind, optionsForCode } from '../formats/options.js';
 import type { NumberFormatOptions } from '../types.js';
+import { builtinFormatCode } from '../formats/builtin.js';
+import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../engine/workbook.js';
+import { formatCodeOf, isStorableCode, numberFormatKind, optionsForCode } from '../formats/options.js';
 import { hasOwn } from '../utils/json.js';
 
 /** Simple formats that read back as another kind of format, by the code they were written with (`Memo.formats`). */

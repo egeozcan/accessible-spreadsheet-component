@@ -1,26 +1,27 @@
 /** From a file to a workbook. */
-import { FormulaEngine } from '../engine/formula-engine.js';
-import { DEFAULT_WORKBOOK_LIMITS, type Workbook, WorkbookError, type WorkbookLimits, type WorkbookName, parseWorkbook } from '../engine/workbook.js';
-import type { SelectionRange, SheetPivot } from '../types.js';
-import { isRecord } from '../objects/collection.js';
-import { readCells } from './cells.js';
-import { Palette } from './colors.js';
-import { XlsxError, damaged, tooLarge } from './errors.js';
-import { type Memo, type SheetMemo, hashOf, readMemo, sheetMemo } from './memo.js';
-import { dynamicMetadata } from './metadata.js';
-import { BookNames, sheetNames } from './names.js';
-import type { FormatMemo } from './number-formats.js';
-import type { Pace } from './pace.js';
-import { PackageReader, type Relation } from './package.js';
-import { READERS } from './parts.js';
-import { decodeText } from './platform.js';
-import { type BookReading, type SheetPart, SheetReading } from './reading.js';
-import type { Report, XlsxReportCode } from './report.js';
-import { readStrings } from './strings.js';
-import { StyleReader } from './styles.js';
-import { leaveElement, leaveExtension, leaveRelations, leaveUnseen, leaveWorkbook } from './unsupported.js';
-import { type XmlNode, XmlReader, alternative, boolAttr, child, children, decodeXString, indexAttr, relationAttr } from './xml.js';
+import { type Workbook, type WorkbookLimits, type WorkbookName, DEFAULT_WORKBOOK_LIMITS, WorkbookError, parseWorkbook } from '../../engine/workbook.js';
+import { isRecord } from '../../objects/collection.js';
+import { FormulaEngine } from '../../engine/formula-engine.js';
+import type { SelectionRange, SheetPivot } from '../../types.js';
+import { decodeText } from '../platform.js';
+import { XlsxError, damaged, tooLarge } from '../errors.js';
+import type { Report, XlsxReportCode } from '../report.js';
+import type { Pace } from '../pace.js';
+import type { FormatMemo } from '../number-formats.js';
+import { type Memo, type SheetMemo, hashOf } from '../memo.js';
 import { type ZipLimits, ZipReader } from './zip.js';
+import { type Relation, PackageReader } from './package.js';
+import { type BookReading, type SheetPart, SheetReading } from './sheet.js';
+import { READERS } from './parts.js';
+import { readMemo, sheetMemo } from './memo.js';
+import { StyleReader } from './styles.js';
+import { Palette } from './colors.js';
+import { readStrings } from './strings.js';
+import { BookNames, sheetNames } from './names.js';
+import { type XmlNode, XmlReader, alternative, boolAttr, child, children, decodeXString, indexAttr, relationAttr } from './xml.js';
+import { dynamicMetadata } from './metadata.js';
+import { leaveElement, leaveExtension, leaveRelations, leaveUnseen, leaveWorkbook } from './unsupported.js';
+import { readCells } from './cells.js';
 
 export interface ReadSettings {
   limits: Partial<WorkbookLimits & ZipLimits>;
@@ -156,7 +157,8 @@ class BookReader {
     const active = all[indexAttr(child(child(root, 'bookViews'), 'workbookView')?.attrs.activeTab) ?? 0];
     pace.stage(0.9, 1);
     await pace.pause();
-    const out = { workbook: this._parse(workbook), activeSheet: names[Math.max(0, kept.indexOf(active))] };
+    const out = { workbook: await this._parse(workbook), activeSheet: names[Math.max(0, kept.indexOf(active))] };
+    await pace.pause();
     await pace.progress(1);
     return out;
   }
@@ -246,8 +248,11 @@ class BookReader {
     }
   }
 
-  /** Check the result as any stored workbook; what a file has that isn't allowed is left out, one by one. */
-  private _parse(workbook: Workbook): Workbook {
+  /**
+   * Check the result as any stored workbook; what a file has that isn't
+   * allowed is left out, one by one. Each check is one step.
+   */
+  private async _parse(workbook: Workbook): Promise<Workbook> {
     for (let round = 0; ; round++) {
       try {
         return parseWorkbook(workbook, this._settings.limits);
@@ -255,6 +260,7 @@ class BookReader {
         if (!(error instanceof WorkbookError) || round >= MAX_REPAIRS || !repair(workbook, error, this._report)) {
           throw error instanceof WorkbookError ? new XlsxError('invalid-workbook', error.message, error.message, error) : error;
         }
+        await this._pace.pause();
       }
     }
   }

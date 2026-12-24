@@ -1,9 +1,9 @@
 /**
- * Inflate (RFC 1951) and CRC-32, for runtimes that can't stream raw deflate.
- * Decoding is by canonical code lengths, one bit at a time over a small
- * table: short rather than fast, and it never reads or writes out of bounds.
+ * Inflate (RFC 1951), for runtimes that can't stream raw deflate. Decoding
+ * is by canonical code lengths, one bit at a time over a small table: short
+ * rather than fast, and it never reads or writes out of bounds.
  */
-import { damaged } from './errors.js';
+import { damaged } from '../errors.js';
 
 const LENGTH_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
 const LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
@@ -151,21 +151,4 @@ export function inflateRaw(input: Uint8Array, onSize: (size: number) => void): U
     } else throw damaged('its compressed data is not valid');
   }
   return out.slice(0, size);
-}
-
-let crcTable: Uint32Array | null = null;
-
-/** The CRC-32 of some bytes; pass the last result to go on. */
-export function crc32(bytes: Uint8Array, crc = 0): number {
-  if (!crcTable) {
-    crcTable = new Uint32Array(256);
-    for (let i = 0; i < 256; i++) {
-      let c = i;
-      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-      crcTable[i] = c >>> 0;
-    }
-  }
-  let c = ~crc;
-  for (let i = 0; i < bytes.length; i++) c = crcTable[(c ^ bytes[i]) & 255] ^ (c >>> 8);
-  return ~c >>> 0;
 }

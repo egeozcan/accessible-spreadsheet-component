@@ -1,7 +1,9 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { XlsxError } from '../errors.js';
-import { XmlReader, child, decodeXString, element, encodeXString, escapeText, parseXml, relationAttr, textElement, xmlText } from '../xml.js';
+import { XmlReader, child, decodeXString, parseXml, relationAttr, xmlText } from '../read/xml.js';
+import { encodeXString, textElement } from '../write/xml.js';
+import { element, escapeText } from '../xml.js';
 
 describe('reading XML', () => {
   it('gives tags, attributes and text by local name', () => {
