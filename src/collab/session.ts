@@ -166,6 +166,8 @@ export class CollabSession {
   private _held: SequencerMessage[] = [];
   /** The last transactions applied */
   private _applied: SequencedTransaction[] = [];
+  /** Head of a snapshot that was too old and is asked for again: the same again is all there is */
+  private _tooOld: number | null = null;
   /** While what the server said is applied: what the grid's listeners change then is sent after it */
   private _applying = false;
   private _retryOf: number | null = null;
@@ -249,13 +251,26 @@ export class CollabSession {
    * changes cannot be moved over them and are dropped (announced). A proposal
    * waiting is dropped by the load, and what is being typed is kept unless
    * there were such changes. What came in since the snapshot was made is
-   * applied after it. A snapshot the grid can't read changes nothing and
-   * stops the session.
+   * applied after it. One older than what the grid shows gets what it lacks
+   * from the transactions that came in; where they are not known any more it
+   * is ignored, and asked for again when one is needed. A snapshot the grid
+   * can't read changes nothing and stops the session.
    */
   resync(snapshot: SessionSnapshot): void {
+    const needed = this._resyncing || this._error !== null;
+    const newest = this._forward(snapshot);
+    if (newest.head < this._head && !(needed && this._tooOld === newest.head)) {
+      if (!needed) return;
+      this._tooOld = newest.head;
+      this._error = null;
+      this._resyncing = true;
+      this._options.onResyncNeeded?.();
+      return;
+    }
+    this._tooOld = null;
     this._error = null;
     this._apply(() => {
-      this._load(this._forward(snapshot));
+      this._load(newest);
       while (this._held.length > 0 && !this._resyncing) this._handle(this._held.shift()!);
     });
   }
@@ -322,7 +337,8 @@ export class CollabSession {
     }
     this._head = snapshot.head;
     this._lastStructural = snapshot.lastStructuralSeq;
-    this._applied = [];
+    // Those before it are still what an older snapshot lacks
+    if (this._applied[this._applied.length - 1]?.seq !== snapshot.head) this._applied = [];
     this._resyncing = false;
     if (dropped.size > 0) this.grid.announceCollaboration?.('dropped', dropped.size);
     if (kept.length === 0) return;

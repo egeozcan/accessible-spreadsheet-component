@@ -478,7 +478,8 @@ async function make(w: World, s: Step, id: () => string, lost: string[]): Promis
   // An edit ends only with its cell; what was typed is then not written anywhere
   for (const [c, text] of before) {
     const now = typing(c.grid);
-    const token = /k\d+z/.exec(text)?.[0];
+    // Not the mark of a cell that something is open for
+    const token = /(?<!m)k\d+z/.exec(text)?.[0];
     if (now === null && token && !committed.includes(text)) lost.push(token);
     if (now !== null && token) expect(now, 'what is being typed').toContain(token);
   }

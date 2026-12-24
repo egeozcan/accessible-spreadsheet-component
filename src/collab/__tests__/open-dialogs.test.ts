@@ -496,6 +496,28 @@ describe('popups over the cells', () => {
     await finish(w);
   });
 
+  it('close the filter menu when an own undo that waited takes the filter away, and say so', async () => {
+    const { w, a } = await pair();
+    a.setFilter(FILTER);
+    await select(a, 6, 0);
+    a.focus();
+    a.insertRowsAtSelection('above');
+    a.undo();
+    a.undo();
+    await a.openFilterMenu(1);
+    expect(menu(a)).not.toBeNull();
+    await w.settle();
+    await a.updateComplete;
+    await tick();
+    expect([menu(a), a.getFilter()]).toEqual([null, null]);
+    const focused = a.shadowRoot!.activeElement!;
+    expect(focused?.getAttribute('role')).toBe('gridcell');
+    expect(said(a)).toContain('what it showed is gone');
+    focused.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, composed: true, cancelable: true }));
+    expect(inner(a)._isEditing).toBe(false);
+    await finish(w);
+  });
+
   it('keep the values of a cell open, and the focus when they are gone', async () => {
     const { w, a, b } = await pair();
     await write(b, 5, 5, '={{1;2;3}}');

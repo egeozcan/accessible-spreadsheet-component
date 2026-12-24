@@ -516,6 +516,51 @@ describe('what the server says while a snapshot is fetched', () => {
   });
 });
 
+describe('a snapshot that comes late', () => {
+  it('changes nothing after a newer one, whose transactions the session never saw', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const [a, b] = w.clients;
+    const early = w.sequencer.snapshot();
+    b.grid.fromCSV('one', { start: { row: 6, col: 0 } });
+    w.sequencer.process();
+    // Both fetched by the page: the one asked for last is there first
+    a.session.resync(w.sequencer.snapshot());
+    a.session.resync(early);
+    expect([a.session.head, raw(w, 0, '6:0')]).toEqual([1, 'one']);
+    await w.settle();
+    converged(w, INITIAL);
+  });
+
+  it('is brought forward also after an earlier one was', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const [a, b] = w.clients;
+    const early = w.sequencer.snapshot();
+    b.grid.fromCSV('one', { start: { row: 6, col: 0 } });
+    w.sequencer.process();
+    a.connection.deliver();
+    a.session.resync(early);
+    a.session.resync(early);
+    expect([a.session.head, raw(w, 0, '6:0')]).toEqual([1, 'one']);
+  });
+
+  it('is asked for again when it is needed, and loaded when there is no other', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo'], { lateSnapshots: true });
+    const [a, b] = w.clients;
+    const early = w.sequencer.snapshot();
+    b.grid.fromCSV('one', { start: { row: 6, col: 0 } });
+    w.sequencer.process();
+    a.session.resync(w.sequencer.snapshot());
+    w.sequencer.requestResync(a.connection.connectionId);
+    a.connection.deliver();
+    expect(a.session.resyncing).toBe(true);
+    a.session.resync(early);
+    expect([a.resyncs, a.session.resyncing, raw(w, 0, '6:0')]).toEqual([2, true, 'one']);
+    // A server that was put back to it
+    a.session.resync(early);
+    expect([a.session.head, a.session.resyncing, raw(w, 0, '6:0')]).toEqual([0, false, '']);
+  });
+});
+
 describe('what the page changes', () => {
   it('leaves an open edit and the formula bar alone when it formats a cell', async () => {
     const w = await world(INITIAL, ['Ana']);

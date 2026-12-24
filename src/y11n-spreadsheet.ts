@@ -7467,7 +7467,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._exitRefMode();
       this._cancelEdit();
     }
-    if (state.id === this._activeSheetId && state.protection?.allowFilter === false) this._filterMenu.close(false);
+    if (state.id === this._activeSheetId && state.protection?.allowFilter === false) this._dialogs.outdated(this._filterMenu);
     this.requestUpdate();
   }
 
@@ -8250,7 +8250,7 @@ export class Y11nSpreadsheet extends LitElement {
         changes = this._formulaEngine.changes;
       }
     }
-    this._filterMenu.close(false);
+    this._dialogs.outdated(this._filterMenu);
     const selection = side === 'after' ? batch.selectionAfter : batch.selectionBefore;
     // In a slicer the focus and the view stay where they are
     const cells = !this._extensions.holdsFocus();

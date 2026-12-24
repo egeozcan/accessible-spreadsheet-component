@@ -238,6 +238,11 @@ export class GridDialogs {
     if (lost) this.lose(lost.about!.gone);
   }
 
+  /** What a popup shows was replaced: it closes, and says so, instead of showing what was there before. */
+  outdated(part: OpenPart): void {
+    if (part.isOpen) this.lose(this._host.l10n.t(this._host.l10n.strings.collab.contentGone));
+  }
+
   /** What a popup shows can be taken away by anyone: a table with its filter, the values of a cell. */
   checkContent(): void {
     if (this._parts.some((part) => part.isOpen && !part.isCurrent)) this.lose(this._host.l10n.t(this._host.l10n.strings.collab.contentGone));
