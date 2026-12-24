@@ -8,7 +8,7 @@ import { hasOwn } from '../../utils/json.js';
 import { BORDER_STYLES } from '../../formats/borders.js';
 import { MAX_FONT_SIZE, MIN_FONT_SIZE } from '../../formats/font-size.js';
 import { type Issue, FONT_KINDS } from '../styles.js';
-import { type FormatMemo, codeOfId, readCode } from '../number-formats.js';
+import { type FormatMemo, type ShowsDay, codeOfId, daysOf, readCode } from '../number-formats.js';
 import { pointsToPixels } from '../units.js';
 import { blend } from '../colors.js';
 import { type XmlNode, boolAttr, child, children, indexAttr, numberAttr } from './xml.js';
@@ -26,14 +26,14 @@ export interface CellStyle {
   unlocked: boolean;
   /** The formula isn't to be seen while the sheet is protected */
   hidden: boolean;
-  /** Numbers are shown as dates or times */
-  date: boolean;
+  /** Which numbers are shown as days */
+  days: ShowsDay | null;
   issues: Issue[];
 }
 
-function readNumberFormat(code: string, memo?: FormatMemo, known = true): Read & { date: boolean } {
-  const { options, exact, date } = readCode(code, memo);
-  return { format: options ? { numberFormat: options } : {}, issues: exact && known ? [] : [{ code: 'number-formats', name: code }], date };
+function readNumberFormat(code: string, stored?: unknown, known = true): Read & Pick<CellStyle, 'days'> {
+  const { options, exact } = readCode(code, stored);
+  return { format: options ? { numberFormat: options } : {}, issues: exact && known ? [] : [{ code: 'number-formats', name: code }], days: options ? daysOf(options) : null };
 }
 
 /** A font of a file as CSS has it: with its kind after it, for readers who don't have the font. */
@@ -173,13 +173,13 @@ export class StyleReader {
     const fontsRead = fonts.map((f) => readFont(f, normal, this._palette));
     const fills = children(child(sheet, 'fills'), 'fill').map((f) => readFill(f, this._palette));
     const borders = children(child(sheet, 'borders'), 'border').map((b) => readBorder(b, this._palette));
-    const numbers = new Map<number, Read & { date: boolean }>();
+    const numbers = new Map<number, Read & Pick<CellStyle, 'days'>>();
     const numberFormat = (id: number) => {
       let read = numbers.get(id);
       if (!read) {
         const listed = this._codes.get(id);
         const { code, known } = listed === undefined ? codeOfId(id) : { code: listed, known: true };
-        numbers.set(id, (read = readNumberFormat(code, this._formats, known)));
+        numbers.set(id, (read = readNumberFormat(code, this._formats?.[id], known)));
       }
       return read;
     };
@@ -197,11 +197,11 @@ export class StyleReader {
         format: isEmpty(format) ? undefined : format,
         unlocked: !boolAttr(protection?.attrs.locked, true),
         hidden: boolAttr(protection?.attrs.hidden),
-        date: number.date,
+        days: number.days,
         issues: parts.flatMap((p) => p.issues),
       };
     });
-    if (this._cells.length === 0) this._cells.push({ unlocked: false, hidden: false, date: false, issues: [] });
+    if (this._cells.length === 0) this._cells.push({ unlocked: false, hidden: false, days: null, issues: [] });
     this._differential = children(child(sheet, 'dxfs'), 'dxf');
   }
 
@@ -219,7 +219,7 @@ export class StyleReader {
     delete font.format.fontSize;
     const number = child(node, 'numFmt');
     const parts: Read[] = [font, readFill(child(node, 'fill'), this._palette, true), readBorder(child(node, 'border'), this._palette)];
-    if (number) parts.push(readNumberFormat(number.attrs.formatCode ?? 'General', this._formats));
+    if (number) parts.push(readNumberFormat(number.attrs.formatCode ?? 'General', this._formats?.[indexAttr(number.attrs.numFmtId) ?? -1]));
     return { format: Object.assign({}, ...parts.map((p) => p.format)) as CellFormat, issues: parts.flatMap((p) => p.issues) };
   }
 

@@ -1,7 +1,7 @@
 /** Files that are not what they should be: always an `XlsxError`, soon, and nothing else. */
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { XlsxError, readXlsx, writeXlsx } from '../../xlsx.js';
+import { type ReadXlsxOptions, XlsxError, readXlsx, writeXlsx } from '../../xlsx.js';
 import { encodeUtf8 } from '../platform.js';
 import type { WorkbookSheet } from '../../engine/workbook.js';
 import { type SmallFile, changed, pack, smallFile, unpack } from './files.js';
@@ -12,7 +12,7 @@ const SLOW = 10_000;
 const MORE = Number((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.FC_MORE) || 1;
 
 /** The error of reading, or null when it could be read. Anything but an `XlsxError` without a cause fails. */
-async function problem(bytes: Uint8Array, options = {}): Promise<XlsxError | null> {
+async function problem(bytes: Uint8Array, options = {}, most = SLOW): Promise<XlsxError | null> {
   const start = Date.now();
   try {
     await readXlsx(bytes, options);
@@ -23,10 +23,10 @@ async function problem(bytes: Uint8Array, options = {}): Promise<XlsxError | nul
     if (error.code === 'damaged' && error.cause) throw error.cause;
     return error;
   } finally {
-    expect(Date.now() - start).toBeLessThan(SLOW);
+    expect(Date.now() - start).toBeLessThan(most);
   }
 }
-const codeOf = async (bytes: Uint8Array, options = {}) => (await problem(bytes, options))?.code ?? null;
+const codeOf = async (bytes: Uint8Array, options = {}, most = SLOW) => (await problem(bytes, options, most))?.code ?? null;
 
 describe('files that are something else', () => {
   it('are told apart', async () => {
@@ -122,7 +122,7 @@ describe('files that want too much', () => {
   });
 
   it('cannot take long with names, strings and shared formulas', async () => {
-    const names = Array.from({ length: 5000 }, (_, i) => `<definedName name="n${i}" localSheetId="0">Sheet1!$A$1+n${i + 1}</definedName>`).join('');
+    const names = Array.from({ length: 5000 }, (_, i) => `<definedName name="name_${i}" localSheetId="0">Sheet1!$A$1+name_${i + 1}</definedName>`).join('');
     const formula = `<c r="A1"><f t="shared" si="0" ref="A1:A20000">${'SUM(B1,'.repeat(50)}1${')'.repeat(50)}</f></c>`;
     const rows = Array.from({ length: 20_000 }, (_, i) => `<row r="${i + 2}"><c r="A${i + 2}"><f t="shared" si="0"/></c></row>`).join('');
     const file = await smallFile({ sheets: [`<sheetData><row r="1">${formula}</row>${rows}</sheetData>`], workbook: `<definedNames>${names}</definedNames>`, strings: `<si><t>${'_x0041'.repeat(100_000)}</t></si>` });
@@ -179,6 +179,68 @@ describe('many small things on a sheet', () => {
     }
   }, 120_000);
 
+  it('do not become much more than they are where cells share them', async () => {
+    const cells = (count: number, cell: (ref: string, i: number) => string) =>
+      `<sheetData>${many(count / 100, (r) => `<row r="${r + 1}">${many(100, (c) => cell(`${String.fromCharCode(65 + Math.floor(c / 26))}${String.fromCharCode(65 + (c % 26))}${r + 1}`, r * 100 + c))}</row>`)}</sheetData>`;
+    const limits = { ratio: 1e9 };
+    const { process } = globalThis as unknown as { process: { memoryUsage(): { heapUsed: number } } };
+    const before = process.memoryUsage().heapUsed;
+    // One text that starts like a formula, in many cells
+    const text = await readXlsx(await smallFile({ sheets: [cells(200_000, (r) => `<c r="${r}" t="s"><v>0</v></c>`)], strings: `<si><t>=${'x"'.repeat(3900)}</t></si>` }), { limits });
+    expect(Object.keys(text.workbook.sheets[0].cells)).toHaveLength(200_000);
+    expect(text.workbook.sheets[0].cells['1999:99'].rawValue.length).toBeGreaterThan(6000);
+    expect(process.memoryUsage().heapUsed - before).toBeLessThan(500e6);
+    // One formula for many cells: short ones are fine, but not when they would take more than any file may
+    const shared = (count: number, formula: string) => smallFile({ sheets: [cells(count, (r, i) => `<c r="${r}"><f t="shared" si="0"${i ? '/>' : ` ref="AA1:DV9999">${formula}</f>`}</c>`)] });
+    expect(await codeOf(await shared(200_000, '$A1+$B$2*2'), { limits })).toBeNull();
+    expect(await codeOf(await shared(200_000, `SUM(${many(1300, () => '$A1,')}1)`), { limits }, 60_000)).toBe('too-large');
+  }, 120_000);
+
+  it('take time as their number grows where there are many sheets, names or parts', async () => {
+    const list = (items: string) => `<Relationships>${items}</Relationships>`;
+    const bookOf = async (count: number, sheet: (i: number) => string, relation: (i: number) => string, more = '') =>
+      changed(await smallFile({ sheets: ['<sheetData/>'], workbook: more }), (name, text) =>
+        name === 'xl/workbook.xml' ? text.replace('<sheets>', `<sheets>${many(count, sheet)}`) : name === 'xl/_rels/workbook.xml.rels' ? text.replace('<Relationship ', `${many(count, relation)}<Relationship `) : text
+      );
+    const relation = (i: number, type: string) => `<Relationship Id="q${i}" Type="x/${type}" Target="worksheets/w${i}.xml"/>`;
+    const names = `<definedNames>${many(N, (i) => `<definedName name="name_${i}" localSheetId="${N}">Sheet1!A${i + 1}</definedName>`)}</definedNames>`;
+    const files: Array<[name: string, bytes: Uint8Array, code: string | null, options?: ReadXlsxOptions]> = [
+      ['sheets', await bookOf(2 * N, (i) => `<sheet name="${i}" r:id="q${i}"/>`, (i) => relation(i, 'worksheet')), 'too-large'],
+      ['sheets that are left out', await bookOf(2 * N, (i) => `<sheet name="${i}" state="hidden" r:id="q${i % 2 ? i : 0}"/>`, (i) => relation(i, 'worksheet')), null, { hiddenSheets: 'skip' }],
+      ['names beside sheets that are left out', await bookOf(N, (i) => `<sheet name="${i}" state="hidden" r:id="q0"/>`, (i) => relation(i, 'worksheet'), names), 'invalid-workbook', { hiddenSheets: 'skip' }],
+      [
+        'drawings',
+        await smallFile({
+          sheets: ['<sheetData/><drawing r:id="rId1"/>'],
+          related: [['drawing', 'xl/drawings/d.xml', `<wsDr>${many(N, (i) => `<oneCellAnchor><graphicFrame><graphic><graphicData><chart r:id="c${N - i}"/></graphicData></graphic></graphicFrame></oneCellAnchor>`)}</wsDr>`]],
+          parts: { 'xl/drawings/_rels/d.xml.rels': list(many(N, (i) => `<Relationship Id="c${i}" Type="x/chart" Target="no${i}.xml"/>`)) },
+        }),
+        null,
+      ],
+      ['lists of rules', await smallFile({ sheets: [`<sheetData/>${many(N, (i) => `<dataValidations><dataValidation type="list" sqref="A${i + 1}"><formula1>"a"</formula1></dataValidation></dataValidations>`)}`] }), null],
+      [
+        'conditional formats over many ranges',
+        await smallFile({ sheets: [`<sheetData/><conditionalFormatting sqref="${many(N, (i) => `A${2 * i + 1} `)}">${many(N, (i) => `<cfRule type="expression" priority="${i}"><formula>A1=${i}</formula></cfRule>`)}</conditionalFormatting>`] }),
+        null,
+      ],
+      [
+        'one chart in many places',
+        await smallFile({
+          sheets: ['<sheetData/><drawing r:id="rId1"/>'],
+          related: [['drawing', 'xl/drawings/d.xml', `<wsDr>${many(N, () => '<oneCellAnchor><from><col>1</col><row>1</row></from><ext cx="1" cy="1"/><graphicFrame><graphic><graphicData><chart r:id="c"/></graphicData></graphic></graphicFrame></oneCellAnchor>')}</wsDr>`]],
+          parts: { 'xl/drawings/_rels/d.xml.rels': list('<Relationship Id="c" Type="x/chart" Target="chart.xml"/>'), 'xl/drawings/chart.xml': `<chartSpace><chart><plotArea>${'<x/>'.repeat(50_000)}</plotArea></chart></chartSpace>` },
+        }),
+        null,
+      ],
+      ['the author of notes', await smallFile({ sheets: ['<sheetData/>'], related: [['comments', 'xl/c.xml', `<comments><authors><author>${'_x0041_'.repeat(100_000)}</author></authors><commentList>${many(20_000, (i) => `<comment ref="A${i + 1}" authorId="0"><text><t>x</t></text></comment>`)}</commentList></comments>`]] }), null],
+    ];
+    for (const [name, bytes, code, options] of files) {
+      const started = Date.now();
+      expect(await codeOf(bytes, options), name).toBe(code);
+      expect(Date.now() - started, name).toBeLessThan(5000);
+    }
+  }, 300_000);
+
   it('are held by a file, however large they are', async () => {
     const values = 'x'.repeat(30_000);
     const { workbook, report } = await readXlsx(
@@ -211,7 +273,7 @@ describe('names of the language', () => {
 
   it('do not get through the part only we write', async () => {
     const { bytes } = await writeXlsx(richWorkbook());
-    const evil = await changed(bytes, (name, text) => (name === 'customXml/item1.xml' ? text.replace(/>\{.*\}</s, '>{"__proto__":{"polluted":1},"calcLocale":{"a":1},"sheets":{"__proto__":{"rows":-1},"Main":{"id":"../x","rows":1e99,"cols":"9","tables":5,"pivots":[null,{"cell":null}],"charts":[1]}}}<') : text));
+    const evil = await changed(bytes, (name, text) => (name === 'customXml/item1.xml' ? text.replace(/>\{.*\}</s, '>{"__proto__":{"polluted":1},"calcLocale":{"a":1},"formats":{"__proto__":{"type":"date"},"0":5,"164":{"type":true,"decimals":1e99}},"tables":[5,{"a":1}],"names":[null,"x",1e9],"sheets":[{"id":"../x","rows":1e99,"cols":"9","pivots":[null,{"cell":null},{"cell":{"row":9,"col":1},"name":5}],"ids":{"charts":["__proto__",1],"merges":"x"},"lists":{"charts":[1]},"comments":[1]},null,{"id":"__proto__","ids":5,"lists":[]}]}<') : text));
     const { workbook } = await readXlsx(evil);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(workbook.sheets[0]).toMatchObject({ id: 'sheet1', name: 'Main' });

@@ -3,14 +3,16 @@ import { type Token, MAX_FORMULA_LENGTH, formatStruct, isValidName, parseFormula
 import { foldCase } from '../../engine/values.js';
 import { type Segment, Analysis, PREFIX, Rewriter, isIntersection, plainFunction } from '../formulas.js';
 
-/** What is known of the workbook when its formulas are read. */
+/** What is known of the workbook when its formulas are read. A `sheet` is where a name is used, as the file calls it; null for a name as it is here. */
 export interface ReadNames {
   /** Whether a function exists, by its name in upper case */
   hasFunction(name: string): boolean;
   /** Whether a defined name stands for several cells */
-  isMany(name: string): boolean;
+  isMany(name: string, sheet: string | null): boolean;
   /** Whether there is a defined name (a LAMBDA can be called by it) */
-  hasName(name: string): boolean;
+  hasName(name: string, sheet: string | null): boolean;
+  /** Whether a name or a table is in the file but not here, so that nothing can be worked out with it */
+  isGone(name: string, sheet: string | null): boolean;
   /** What a name is called here, as read on a sheet (or with one in front); null when it is the same */
   nameFor(name: string, sheet: string): string | null;
   /** What a sheet is called here; null when it is the same, undefined when there is none */
@@ -37,8 +39,9 @@ const QUOTED_SHEET = /'((?:[^']|'')+)'!/y;
 const SHEET = /([\p{L}_][\p{L}\p{N}_.]*)!/uy;
 const NAME = /[\p{L}_\\][\p{L}\p{N}_.\\?]*/uy;
 
-/** `Sales!Rate` and `[0]!Rate` by the name the workbook has for it now; null when that isn't it. */
-function unscopeNames(body: string, names: ReadNames): string | null {
+/** `Sales!Rate` and `[0]!Rate` by the name the workbook has for it now, and where those of a sheet are; null when that isn't it. */
+function unscopeNames(body: string, names: ReadNames): { body: string; known: Set<number> } | null {
+  const known = new Set<number>();
   let out = '';
   let changed = false;
   for (let i = 0; i < body.length; ) {
@@ -64,6 +67,8 @@ function unscopeNames(body: string, names: ReadNames): string | null {
       NAME.lastIndex = at;
       const name = NAME.exec(body)?.[0];
       if (name && isValidName(name) && body[at + name.length] !== ':') {
+        if (names.sheetFor(sheet) === undefined || names.isGone(name, sheet)) return null;
+        known.add(out.length);
         out += names.nameFor(name, sheet) ?? name;
         i = at + name.length;
         changed = true;
@@ -78,7 +83,7 @@ function unscopeNames(body: string, names: ReadNames): string | null {
     out += word;
     i += word.length;
   }
-  return changed ? out : null;
+  return changed ? { body: out, known } : null;
 }
 
 /**
@@ -89,17 +94,21 @@ export function readFormula(text: string, place: ReadPlace, names: ReadNames): R
   if (body.trim() === '' || body.length > MAX_FORMULA_LENGTH * 2) return UNSUPPORTED;
   let tokens: Token[];
   let analysis: Analysis;
+  let known: ReadonlySet<number> = new Set();
+  /** Where a name is looked up from */
+  const from = (token: Token) => (known.has(token.start) ? null : place.sheet);
   try {
     try {
       tokens = tokenizeFormula(body);
     } catch (e) {
       const unscoped = body.includes('!') ? unscopeNames(body, names) : null;
       if (unscoped === null) return /\[\d+\][^"]*!/.test(body.slice(0, 1000)) ? EXTERNAL : UNSUPPORTED;
-      tokens = tokenizeFormula((body = unscoped));
+      ({ body, known } = unscoped);
+      tokens = tokenizeFormula(body);
     }
     if (readsAnotherFile(tokens)) return EXTERNAL;
     if (spansSheets(tokens)) return UNSUPPORTED;
-    analysis = new Analysis(tokens, names.isMany);
+    analysis = new Analysis(tokens, (name, token) => names.isMany(name, from(token)));
   } catch {
     return UNSUPPORTED;
   }
@@ -121,19 +130,22 @@ export function readFormula(text: string, place: ReadPlace, names: ReadNames): R
         }
       } else if (/^_xlpm\./i.test(source)) out.replaced.set(i, source.slice(6));
       else {
-        const renamed = names.nameFor(source, place.sheet);
-        if (renamed !== null) out.replaced.set(i, renamed);
-        else {
-          out.replaced.set(i, names.hasName(source) || analysis.variables.has(i) ? source : name);
-          if (!analysis.variables.has(i) && !names.hasFunction(name) && !names.hasName(source)) unknown.add(name);
-        }
+        const sheet = from(token);
+        const variable = analysis.variables.has(i);
+        if (!variable && !names.hasFunction(name) && names.isGone(source, sheet)) return UNSUPPORTED;
+        const renamed = sheet === null ? null : names.nameFor(source, sheet);
+        const named = names.hasName(source, sheet);
+        out.replaced.set(i, variable ? source : renamed ?? (named ? source : name));
+        if (!named && !variable && !names.hasFunction(name)) unknown.add(name);
       }
     } else if (token.type === 'NAME') {
       const plain = token.value.replace(/^(?:_xlpm|_xleta)\./i, '');
       const struct = tokens[i + 1]?.type === 'STRUCT';
       if (plain !== token.value) out.replaced.set(i, plain);
-      else if (!struct && !analysis.variables.has(i)) {
-        const renamed = names.nameFor(token.value, place.sheet);
+      else if (!analysis.variables.has(i)) {
+        const sheet = from(token);
+        if (names.isGone(token.value, sheet)) return UNSUPPORTED;
+        const renamed = struct || sheet === null ? null : names.nameFor(token.value, sheet);
         if (renamed !== null) out.replaced.set(i, renamed);
       }
     } else if (token.type === 'STRUCT') {

@@ -7,7 +7,8 @@ import { rangeToA1 } from '../../utils/conditional-format.js';
 import { attributes, element } from '../xml.js';
 import { FILE_STYLES } from '../tables.js';
 import type { SheetWriting } from './sheet.js';
-import { writeFormula } from './formulas.js';
+import type { XlsxReportCode } from '../report.js';
+import { type WriteNames, writeFormula } from './formulas.js';
 import { encodeXString, textElement } from './xml.js';
 import { NS } from './package.js';
 import { type SheetFilter, sheetFilters } from '../../engine/sheet-filters.js';
@@ -15,26 +16,30 @@ import { filterXml } from './filter.js';
 
 const FILE_TOTALS: Partial<Record<TableTotal, string>> = { countNumbers: 'countNums' };
 
-/** The texts of a table's header cells, which have to be the names of its columns. */
-export function headerCells(sheet: SheetWriting['sheet']): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const { range } of sheet.tables ?? []) {
+/** The names of a sheet's table columns by their header cells: here, and in the file, whose cells have to say just that. */
+export function headerCells(sheet: SheetWriting['sheet'], names: WriteNames): Map<string, { name: string; text: string }> {
+  const out = new Map<string, { name: string; text: string }>();
+  for (const { name: table, range } of sheet.tables ?? []) {
     const { start, end } = range;
     const keys = Array.from({ length: end.col - start.col + 1 }, (_, i) => `${start.row}:${start.col + i}`);
-    columnNames(keys.map((key) => sheet.cells[key])).forEach((name, i) => out.set(keys[i], name));
+    columnNames(keys.map((key) => sheet.cells[key])).forEach((name, i) => out.set(keys[i], { name, text: names.columnFor(table, name)! }));
   }
   return out;
 }
 
-/** Whether a header cell says something else than the name of its column. */
-export function isRenamedHeader(cell: RenderedCell, name: string): boolean {
-  return cell.value !== name || headerText({ rawValue: cell.raw }) !== name;
+/** What has to be told of a header cell that says something else than the name of its column. */
+export function headerIssue(cell: RenderedCell, text: string): XlsxReportCode | null {
+  if (typeof cell.value === 'string' && cell.value.replace(/\r\n?/g, '\n') === text) return null;
+  return typeof cell.value === 'string' && cell.value.length > text.length && headerText({ rawValue: cell.raw }) !== '' ? 'long-text' : 'table-headers';
 }
+
+/** A line break in an attribute Excel reads names from. */
+export const columnAttribute = (text: string) => encodeXString(text).replace(/\n/g, '_x000a_');
 
 export async function writeTables(target: SheetWriting): Promise<void> {
   const { sheet, book } = target;
   const { cells } = sheet;
-  const headers = headerCells(sheet);
+  const headers = headerCells(sheet, book.names);
   const filters = new Map(sheetFilters(sheet).map((f) => [f.table, f]));
   let parts = '';
   for (const table of sheet.tables ?? []) {
@@ -42,12 +47,12 @@ export async function writeTables(target: SheetWriting): Promise<void> {
     const rows = dataRows(table);
     let columns = '';
     for (let col = start.col; col <= end.col; col++) {
-      const name = headers.get(`${start.row}:${col}`)!;
+      const { name, text } = headers.get(`${start.row}:${col}`)!;
       const raw = cells[`${rows.first}:${col}`]?.rawValue ?? '';
       let calculated = raw.startsWith('=') ? writeFormula(raw, book.names, table.name) : null;
       for (let row = rows.first + 1; calculated && row <= rows.last; row++) if (cells[`${row}:${col}`]?.rawValue !== raw) calculated = null;
       let content = calculated?.text && !calculated.array ? textElement('calculatedColumnFormula', encodeXString(calculated.text)) : '';
-      const attrs: Record<string, string | number | undefined> = { id: col - start.col + 1, name: encodeXString(name) };
+      const attrs: Record<string, string | number | undefined> = { id: col - start.col + 1, name: columnAttribute(text) };
       if (table.totalsRow) {
         const stored = cells[`${end.row}:${col}`]?.rawValue ?? '';
         const total = totalOf(table, name, stored);
@@ -71,6 +76,7 @@ export async function writeTables(target: SheetWriting): Promise<void> {
       filter = { range: headerAndData(table), columns: [] };
       target.unfiltered.push(table.id);
     }
+    const as = book.names.tableFor(table.name)!;
     const info = {
       name: FILE_STYLES[style.name],
       showFirstColumn: style.firstColumn,
@@ -79,7 +85,7 @@ export async function writeTables(target: SheetWriting): Promise<void> {
       showColumnStripes: style.bandedColumns,
     };
     const xml =
-      `<table${attributes({ xmlns: NS.main, id, name: table.name, displayName: table.name, ref: rangeToA1(table.range), totalsRowCount: table.totalsRow ? 1 : undefined, totalsRowShown: table.totalsRow ? undefined : false })}>` +
+      `<table${attributes({ xmlns: NS.main, id, name: as, displayName: as, ref: rangeToA1(table.range), totalsRowCount: table.totalsRow ? 1 : undefined, totalsRowShown: table.totalsRow ? undefined : false })}>` +
       (filter ? filterXml(filter) : '') +
       element('tableColumns', { count: end.col - start.col + 1 }, columns) +
       element('tableStyleInfo', info) +

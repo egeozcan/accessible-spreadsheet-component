@@ -7,10 +7,11 @@ import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
 import { ERRORS } from '../cells.js';
 import type { Issue } from '../styles.js';
+import { daysOf } from '../number-formats.js';
 import { type WriteNames, dataTableOf, writeFormula } from './formulas.js';
 import type { StringWriter } from './strings.js';
 import type { StyleWriter } from './styles.js';
-import { isRenamedHeader } from './tables.js';
+import { headerIssue } from './tables.js';
 import { encodeXString } from './xml.js';
 
 function areaAt(row: number, col: number, rows: number, cols: number): string {
@@ -23,7 +24,7 @@ export interface CellsToWrite {
   rendered: readonly RenderedCell[];
   stored: Readonly<Record<string, WorkbookCell>>;
   /** The texts that header cells of tables have to have */
-  headers: ReadonlyMap<string, string>;
+  headers: ReadonlyMap<string, { text: string }>;
   /** The number format of a cell, a pivot table's included */
   numberFormat(key: string): NonNullable<WorkbookCell['format']>['numberFormat'];
   tableAt(row: number, col: number): string | undefined;
@@ -56,8 +57,9 @@ export async function writeCells(cells: CellsToWrite, target: CellTarget): Promi
     const { value, raw } = cell;
     const header = cells.headers.get(cell.key);
     if (header !== undefined) {
-      if (isRenamedHeader(cell, header)) add('table-headers', place);
-      return text(header);
+      const issue = headerIssue(cell, header.text);
+      if (issue) add(issue, place);
+      return text(header.text);
     }
     if (raw === '' && cell.spilledFrom === undefined) return { attrs: {}, xml: '' };
     // Text that only looks like a formula, a number, …: `="00123"`
@@ -109,6 +111,8 @@ export async function writeCells(cells: CellsToWrite, target: CellTarget): Promi
       if (numberFormat && !format?.numberFormat) format = { ...format, numberFormat };
     }
     if (!format && !stored?.unlocked) return 0;
+    // Excel has a 29 February 1900, and so its days before it are one less
+    if (typeof cell.value === 'number' && cell.value < 61 && cell.value >= 0 && format?.numberFormat && daysOf(format.numberFormat)?.(cell.value)) add('dates-1900', { row, col });
     const { index, issues } = styles.cell(format, stored?.unlocked);
     reportIssues(issues, (issue) => add(issue.code, { row, col, name: issue.name }));
     return index;

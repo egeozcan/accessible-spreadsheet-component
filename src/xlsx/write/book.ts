@@ -2,12 +2,13 @@
 import { type HeadlessLoadOptions, type RenderedCell, HeadlessWorkbook } from '../../engine/headless.js';
 import { type Workbook, type WorkbookLimits, type WorkbookSheet, WorkbookError, parseWorkbook } from '../../engine/workbook.js';
 import { colToLetter } from '../../types.js';
+import { RangeIndex } from '../../objects/range-index.js';
 import { FormulaEngine } from '../../engine/formula-engine.js';
 import { foldCase } from '../../engine/values.js';
 import { XlsxError } from '../errors.js';
 import type { Report } from '../report.js';
 import type { Pace } from '../pace.js';
-import { type Memo, RECALLED, type SheetMemo, hashOf } from '../memo.js';
+import { type Memo, hashOf } from '../memo.js';
 import { attributes, element } from '../xml.js';
 import { NS, PackageWriter } from './package.js';
 import type { FileBytes } from '../zip.js';
@@ -22,12 +23,14 @@ import { headerCells } from './tables.js';
 import { writeCells } from './cells.js';
 import { themeXml } from './theme.js';
 import { METADATA_XML } from './metadata.js';
-import { writeMemo } from './memo.js';
+import { sheetMemoOf, writeMemo } from './memo.js';
 
 export interface WriteSettings extends Pick<HeadlessLoadOptions, 'functions' | 'sheetCells' | 'now' | 'deadline'> {
   limits: Partial<WorkbookLimits>;
   /** Name of the sheet to show first */
   activeSheet?: string;
+  /** Keep what the file format has no place for, also what a person wrote */
+  keepDetails?: boolean;
 }
 
 const BOOK = 'xl/workbook.xml';
@@ -44,7 +47,7 @@ function check(json: unknown, limits: WriteSettings['limits']): Workbook {
 }
 
 /** The cells to write: also those a merged cell covers, which still hold what they did, and header cells of tables without a text. */
-function cellsOf(sheet: WorkbookSheet, computed: HeadlessWorkbook, headers: ReadonlyMap<string, string>): RenderedCell[] {
+function cellsOf(sheet: WorkbookSheet, computed: HeadlessWorkbook, headers: ReadonlyMap<string, unknown>): RenderedCell[] {
   const rendered = computed.cells(sheet.id);
   if (headers.size === 0 && !sheet.merges) return rendered;
   const missing = new Set(headers.keys());
@@ -65,7 +68,8 @@ function cellsOf(sheet: WorkbookSheet, computed: HeadlessWorkbook, headers: Read
 /** Which table a cell is in, by name. */
 function tableFinder({ tables = [] }: WorkbookSheet): (row: number, col: number) => string | undefined {
   if (tables.length === 0) return () => undefined;
-  return (row, col) => tables.find(({ range: { start, end } }) => row >= start.row && row <= end.row && col >= start.col && col <= end.col)?.name;
+  const index = new RangeIndex(tables.map((t) => t.range));
+  return (row, col) => tables[index.at(row, col)]?.name;
 }
 
 function usedRange(cells: readonly RenderedCell[]): string {
@@ -101,12 +105,14 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
   for (const name of [...custom]) if (own.has(name)) custom.delete(name);
 
   const pkg = new PackageWriter(new ZipWriter(), pace);
-  const names = new FileNames(workbook, known, custom);
-  const book: BookWriting = { pkg, report, pace, workbook, path: BOOK, styles: new StyleWriter(), strings: new StringWriter(), names, computed, tables: tablesOf(workbook) };
+  const names = new FileNames(workbook, known, custom, report);
+  const book: BookWriting = { pkg, report, pace, workbook, path: BOOK, styles: new StyleWriter(), strings: new StringWriter(), names, computed, tables: tablesOf(workbook), pivots: 0 };
   pkg.relate('', 'officeDocument', BOOK);
   pkg.path('xl/worksheets/sheet#.xml');
 
-  const memo: Memo = { ...(workbook.calcLocale ? { calcLocale: workbook.calcLocale } : {}), sheets: Object.create(null) as Memo['sheets'] };
+  const memo: Memo = { ...(workbook.calcLocale ? { calcLocale: workbook.calcLocale } : {}), sheets: [] };
+  // Where names are others in the file, what goes by the old ones would not fit it
+  const whole = settings.keepDetails === true && !names.renamed;
   const activeAt = Math.max(0, workbook.sheets.findIndex((s) => settings.activeSheet !== undefined && foldCase(s.name) === foldCase(settings.activeSheet)));
   const ownNames: Array<{ name: string; sheet?: number; text: string }> = [];
   let sheets = '';
@@ -118,7 +124,7 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
     for (const write of WRITERS) await write(target, i === activeAt);
     // What is on a local sheet is for this viewer only
     if (sheet.local) report.add('local-sheets', undefined, { name: sheet.name });
-    const headers = headerCells(sheet);
+    const headers = headerCells(sheet, names);
     const cells = sheet.local ? [] : cellsOf(sheet, computed, headers);
     const written = await writeCells(
       { rendered: cells, stored: sheet.cells, headers, numberFormat: (key) => computed.numberFormat(sheet.id, key), tableAt: tableFinder(sheet), rows: target.rows },
@@ -131,7 +137,7 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
     await pkg.add(path, `${TYPES}.worksheet+xml`, xml);
     sheets += element('sheet', { name: sheet.name, sheetId: i + 1, 'r:id': pkg.relate(BOOK, 'worksheet', path) });
     for (const { name, text, global } of target.ownNames) ownNames.push({ name, text, sheet: global ? undefined : i });
-    memo.sheets[sheet.name] = sheetMemoOf(target, hashOf([xml, ...target.related]));
+    memo.sheets.push(sheetMemoOf(target, hashOf([xml, ...target.related]), whole));
     if (sheet.meta) report.add('host-data');
     await pace.progress(1);
   }
@@ -146,10 +152,11 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
   await part('xl/styles.xml', `${TYPES}.styles+xml`, 'styles', book.styles.xml());
   if (book.strings.size > 0) await part('xl/sharedStrings.xml', `${TYPES}.sharedStrings+xml`, 'sharedStrings', book.strings.xml());
   if (dynamic) await part('xl/metadata.xml', `${TYPES}.sheetMetadata+xml`, 'sheetMetadata', METADATA_XML);
-  if (workbook.names?.length) memo.names = Object.fromEntries(workbook.names.map(({ name, sheet }) => [names.nameFor(name) ?? name, sheet]));
-  memo.formats = book.styles.memo();
+  const definedNames = names.write(report, ownNames);
+  if (definedNames.sheets.length > 0) memo.names = definedNames.sheets.map((at) => (at === null ? null : at + 1));
+  if (book.tables.size > 0) memo.tables = [...book.tables.keys()];
+  memo.formats = book.styles.memo(whole);
   await writeMemo(pkg, BOOK, memo);
-  const definedNames = names.xml(report, ownNames);
   const extensions = slicerCachesXml(book);
   await pkg.add(
     BOOK,
@@ -157,7 +164,7 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
     `<workbook${attributes({ xmlns: NS.main, 'xmlns:r': NS.r })}><workbookPr/>` +
       (workbook.protection?.structure ? '<workbookProtection lockStructure="1"/>' : '') +
       `<bookViews>${element('workbookView', { activeTab: activeAt || undefined })}</bookViews><sheets>${sheets}</sheets>` +
-      (definedNames ? `<definedNames>${definedNames}</definedNames>` : '') +
+      (definedNames.xml ? `<definedNames>${definedNames.xml}</definedNames>` : '') +
       element('calcPr', { calcId: CALC_ID, fullCalcOnLoad: true }) +
       (extensions ? `<extLst>${extensions}</extLst>` : '') +
       '</workbook>'
@@ -173,17 +180,4 @@ function tablesOf({ sheets }: Workbook): Map<string, BookTable> {
   const out = new Map<string, BookTable>();
   for (const sheet of sheets) for (const table of sheet.tables ?? []) out.set(table.id, { table, sheet, number: out.size + 1, sliced: sliced.has(table.id) });
   return out;
-}
-
-function sheetMemoOf({ sheet, comments, unfiltered }: SheetWriting, hash: string): SheetMemo {
-  const { id, rows, cols, local, tables, hiddenRows, filter, tableFilters } = sheet;
-  const memo: SheetMemo = { id, rows, cols, hash };
-  if (local) memo.local = local;
-  if (tables) memo.tables = tables.map((t) => ({ name: t.name, id: t.id }));
-  if (comments.length > 0) memo.comments = comments;
-  if (unfiltered.length > 0) memo.unfiltered = unfiltered;
-  if (hiddenRows && (filter ?? tableFilters)) memo.hiddenRows = hiddenRows;
-  if (sheet.pivots) memo.pivots = sheet.pivots;
-  for (const key of RECALLED) if (sheet[key]) (memo as unknown as Record<string, unknown>)[key] = sheet[key];
-  return memo;
 }

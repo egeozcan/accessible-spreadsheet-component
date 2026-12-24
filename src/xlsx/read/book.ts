@@ -2,18 +2,22 @@
 import { type Workbook, type WorkbookLimits, type WorkbookName, DEFAULT_WORKBOOK_LIMITS, WorkbookError, parseWorkbook } from '../../engine/workbook.js';
 import { isRecord } from '../../objects/collection.js';
 import { FormulaEngine } from '../../engine/formula-engine.js';
-import type { SelectionRange, SheetPivot } from '../../types.js';
+import type { SelectionRange } from '../../types.js';
 import { decodeText } from '../platform.js';
 import { XlsxError, damaged, tooLarge } from '../errors.js';
 import type { Report, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
 import type { FormatMemo } from '../number-formats.js';
-import { type Memo, RECALLED, type SheetMemo, hashOf } from '../memo.js';
+import { RECALLED, type SheetMemo, hashOf } from '../memo.js';
+import { isObjectId } from '../../objects/kind.js';
 import { sheetFilters, storeSheetFilters } from '../../engine/sheet-filters.js';
 import { type ZipLimits, ZipReader } from './zip.js';
-import { type Relation, PackageReader } from './package.js';
+import { type Relation, PackageReader, relationById } from './package.js';
 import { type BookReading, type SheetPart, SheetReading } from './sheet.js';
+import { foldCase } from '../../engine/values.js';
 import { READERS } from './parts.js';
+import { tableName } from './tables.js';
+import { hasDayNumber } from './days.js';
 import { recallComments } from './comments.js';
 import { readMemo, sheetMemo } from './memo.js';
 import { StyleReader } from './styles.js';
@@ -31,6 +35,8 @@ export interface ReadSettings {
   /** Names of functions of the host */
   functions: Iterable<string>;
   hiddenSheets: 'include' | 'skip';
+  /** What to call who wrote a note that doesn't say */
+  noAuthor: string;
 }
 
 const ZIP_LIMITS: ZipLimits = { entries: 10_000, unpackedBytes: 256 * 1024 * 1024, ratio: 500 };
@@ -53,6 +59,8 @@ interface FileSheet {
   /** As the file calls it */
   name: string;
   hidden: boolean;
+  /** Its `sheetId` */
+  number: number | undefined;
   target: string | undefined;
 }
 
@@ -98,6 +106,8 @@ class BookReader {
     const stylesheet = await optional('styles');
     const strings = related('sharedStrings');
     const memo = await readMemo(pkg, relations);
+    // LibreOffice carries it along too, but numbers sheets and tables by where they are: it can't be known which is which
+    const numbers = ['xl', undefined].includes(child(root, 'fileVersion')?.attrs.appName);
     pace.stage(0, 0.2);
     const book: BookReading = {
       pkg,
@@ -110,25 +120,32 @@ class BookReader {
       date1904: boolAttr(child(root, 'workbookPr')?.attrs.date1904),
       dynamic: dynamicMetadata(await optional('sheetMetadata')),
       unknownFunctions: this._settings.unknownFunctions,
+      noAuthor: this._settings.noAuthor,
       relations,
       tableNames: new Set(),
+      tableIds: numbers && Array.isArray(memo?.tables) ? memo.tables : [],
+      goneTables: new Set(),
+      pivots: 0,
       cells: 0,
+      made: 0,
     };
     await pace.progress(1);
 
-    const { all, kept } = await this._sheets(root, relations);
+    const { all, kept } = await this._sheets(root, relations, book.goneTables);
     const names = sheetNames(kept.map((s) => s.name), report);
-    const ids = this._ids(names, memo);
+    const memos = kept.map((s) => (numbers ? sheetMemo(memo, s.number) : undefined));
+    const ids = this._ids(memos);
     const sheets: SheetReading[] = [];
     for (const [i, { name, target }] of kept.entries()) {
-      sheets.push(new SheetReading(book, name, target!, await pkg.relations(target!), sheetMemo(memo, names[i]), ids[i], names[i]));
+      sheets.push(new SheetReading(book, name, target!, await pkg.relations(target!), memos[i], ids[i], names[i]));
     }
     for (const sheet of sheets) for (const part of READERS) await part.prepare?.(sheet);
 
     const functions = new Set(new FormulaEngine().functionNames());
     for (const name of this._settings.functions) functions.add(name.toUpperCase());
-    const here = all.map((s) => ({ name: s.name, as: kept.includes(s) ? names[kept.indexOf(s)] : null }));
-    book.names = new BookNames(children(child(root, 'definedNames'), 'definedName'), here, book.tableNames, functions, report);
+    const at = new Map(kept.map((s, i) => [s, i]));
+    const here = all.map((s) => ({ name: s.name, as: names[at.get(s) ?? -1] ?? null }));
+    book.names = new BookNames(children(child(root, 'definedNames'), 'definedName'), here, book.tableNames, book.goneTables, functions, report);
 
     const trusted = new Set<SheetReading>();
     for (const [i, sheet] of sheets.entries()) {
@@ -142,6 +159,7 @@ class BookReader {
     for (const sheet of sheets) {
       for (const part of READERS) await part.finish?.(sheet);
       Object.assign(sheet.out, sheet.size());
+      // What only fits the sheet as it was: one that was local and has something on it now is not local any more
       if (sheet.memo) recall(sheet, sheet.memo, trusted.has(sheet));
       await pace.progress(1);
     }
@@ -152,61 +170,69 @@ class BookReader {
     leaveUnseen(pkg, report);
 
     const workbook: Workbook = { format: 'y11n-workbook', version: 1, sheets: sheets.map((s) => s.out) };
-    const definedNames = book.names.names(here.map((s) => (s.as === null ? null : ids[names.indexOf(s.as)])), all.map((s) => s.name), isRecord(memo?.names) ? memo.names : undefined);
+    // Names have no ids: which is which is known only while nothing has changed
+    const same = trusted.size === sheets.length && Array.isArray(memo?.names) ? new Map(all.map((s, i) => [s.number, i])) : undefined;
+    const homes = same && memo!.names!.map((number) => (number === null ? null : same.get(number)));
+    const definedNames = book.names.names(all.map((s) => ids[at.get(s) ?? -1] ?? null), homes);
+    if (book.date1904) for (const { name, refersTo } of definedNames) if (hasDayNumber(refersTo)) report.add('date-formulas', undefined, { name });
     if (definedNames.length > 0) workbook.names = definedNames;
     if (boolAttr(protection?.attrs.lockStructure)) workbook.protection = { structure: true };
     if (typeof memo?.calcLocale === 'string') workbook.calcLocale = memo.calcLocale;
     const active = all[indexAttr(child(child(root, 'bookViews'), 'workbookView')?.attrs.activeTab) ?? 0];
     pace.stage(0.9, 1);
     await pace.pause();
-    const out = { workbook: await this._parse(workbook), activeSheet: names[Math.max(0, kept.indexOf(active))] };
+    const out = { workbook: await this._parse(workbook), activeSheet: names[at.get(active) ?? 0] };
     await pace.pause();
     await pace.progress(1);
     return out;
   }
 
   /** The sheets with cells in the file, and those of them that are read. */
-  private async _sheets(root: XmlNode, relations: readonly Relation[]): Promise<{ all: FileSheet[]; kept: FileSheet[] }> {
-    const { _report: report } = this;
+  private async _sheets(root: XmlNode, relations: readonly Relation[], goneTables: Set<string>): Promise<{ all: FileSheet[]; kept: FileSheet[] }> {
+    const { _report: report, _pace: pace } = this;
+    const limit = this._settings.limits.sheets ?? DEFAULT_WORKBOOK_LIMITS.sheets;
     const all: FileSheet[] = [];
     const kept: FileSheet[] = [];
     for (const { attrs } of children(child(root, 'sheets'), 'sheet')) {
-      const relation = relations.find((r) => r.id === relationAttr(attrs) && !r.external);
-      const sheet: FileSheet = { name: decodeXString(attrs.name ?? ''), hidden: (attrs.state ?? 'visible') !== 'visible', target: relation?.target };
+      const relation = relationById(relations, relationAttr(attrs));
+      const sheet: FileSheet = { name: decodeXString(attrs.name ?? ''), hidden: (attrs.state ?? 'visible') !== 'visible', number: indexAttr(attrs.sheetId), target: relation?.target };
       all.push(sheet);
       const place = { name: sheet.name };
       if (relation?.type !== 'worksheet') {
         report.add('other-sheets', undefined, place);
-        if (relation) await this._markSheet(relation.target);
+        if (relation) await this._markSheet(relation.target, goneTables);
       } else if (sheet.hidden && this._settings.hiddenSheets === 'skip') {
         report.add('sheets-skipped', undefined, place);
-        await this._markSheet(relation.target);
+        await this._markSheet(relation.target, goneTables);
       } else {
         if (sheet.hidden) report.add('hidden-sheets', undefined, place);
-        kept.push(sheet);
+        if (kept.push(sheet) > limit) throw tooLarge(`more than ${limit} sheets`);
       }
+      if (pace.due) await pace.pause();
     }
-    const limit = this._settings.limits.sheets ?? DEFAULT_WORKBOOK_LIMITS.sheets;
     if (kept.length === 0) throw new XlsxError('not-xlsx', 'The workbook has no sheet with cells');
-    if (kept.length > limit) throw tooLarge(`more than ${limit} sheets`);
     if (new Set(kept.map((s) => s.target)).size < kept.length) throw damaged('two of its sheets are the same');
     return { all, kept };
   }
 
   /** A sheet that is left out takes what belongs to it along. */
-  private async _markSheet(target: string): Promise<void> {
-    this._pkg.mark(target);
-    for (const relation of await this._pkg.relations(target)) {
-      if (relation.external || this._pkg.seen.has(relation.target.toLowerCase())) continue;
-      await this._markSheet(relation.target);
+  private async _markSheet(target: string, goneTables: Set<string>): Promise<void> {
+    const { _pkg: pkg } = this;
+    if (pkg.seen.has(target.toLowerCase())) return;
+    pkg.mark(target);
+    for (const { type, target: next, external } of await pkg.relations(target)) {
+      if (external || pkg.seen.has(next.toLowerCase())) continue;
+      if (type === 'table') {
+        const table = await pkg.xml(next);
+        pkg.seen.delete(next.toLowerCase());
+        if (table) goneTables.add(foldCase(tableName(table)));
+      }
+      await this._markSheet(next, goneTables);
     }
   }
 
-  private _ids(names: readonly string[], memo: Memo | null): string[] {
-    const ids: string[] = names.map((name) => {
-      const id: unknown = sheetMemo(memo, name)?.id;
-      return typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : '';
-    });
+  private _ids(memos: ReadonlyArray<SheetMemo | undefined>): string[] {
+    const ids: string[] = memos.map((memo) => (isObjectId(memo?.id) ? memo.id : ''));
     const taken = new Set<string>();
     return ids.map((id, i) => {
       let free = id;
@@ -268,32 +294,51 @@ class BookReader {
   }
 }
 
-/** What is said of lists that the memo has as they were. */
-const KNOWN_BETTER: readonly XlsxReportCode[] = [
-  'charts', 'chart-details', 'sparklines', 'sparkline-details', 'conditional-formats', 'conditional-details', 'merges', 'validations', 'validation-details', 'comments', 'comment-details',
-  'slicers', 'slicer-details', 'scenarios', 'scenario-details', 'protection-options',
-];
+/** What is said of a list that the memo has as it was. */
+const KNOWN_BETTER: Readonly<Record<(typeof RECALLED)[number], readonly XlsxReportCode[]>> = {
+  charts: ['charts', 'chart-details'],
+  sparklines: ['sparklines', 'sparkline-details'],
+  conditionalFormats: ['conditional-formats', 'conditional-details'],
+  merges: ['merges'],
+  validations: ['validations', 'validation-details'],
+  slicers: ['slicers', 'slicer-details'],
+  scenarios: ['scenarios', 'scenario-details'],
+};
 
-/** What of a sheet a memo has, when what the file has is still what was written with it. */
+/** Objects with the ids they had, when it is all of them. */
+function withIds<T extends { id: string }>(items: readonly T[] | undefined, ids: unknown): T[] | undefined {
+  if (!items || !Array.isArray(ids) || ids.length !== items.length || !ids.every(isObjectId) || new Set(ids).size < ids.length) return undefined;
+  return items.map((item, i) => ({ ...item, id: ids[i] }));
+}
+
+/** What a memo has of a sheet; most of it only when the file still has what was written with it. */
 function recall(sheet: SheetReading, memo: SheetMemo, trusted: boolean): void {
   const { out } = sheet;
-  if (memo.local === true) out.local = true;
   // A pivot table is where its formula is
-  const pivots = (Array.isArray(memo.pivots) ? memo.pivots : []).filter((p: SheetPivot | null) => {
-    const { row, col } = p?.cell ?? {};
+  const pivots = [...sheet.pivots.values()].filter(({ cell: { row, col } }) => {
     const key = `${row}:${col}`;
     return Object.prototype.hasOwnProperty.call(out.cells, key) && /^=(GROUPBY|PIVOTBY)\(/i.test(out.cells[key].rawValue);
   });
-  if (pivots.length > 0) out.pivots = pivots;
+  if (pivots.length > 0) out.pivots = pivots.map((p) => ({ ...p, name: p.name ?? `PivotTable${++sheet.book.pivots}` }));
   if (!trusted) return;
-  for (const key of RECALLED) if (Array.isArray(memo[key])) (out as unknown as Record<string, unknown>)[key] = memo[key];
+  if (memo.local === true) out.local = true;
+  const lists = out as unknown as Record<string, Array<{ id: string }> | undefined>;
+  for (const key of RECALLED) {
+    const before: unknown = memo.lists?.[key];
+    if (Array.isArray(before)) {
+      lists[key] = before as Array<{ id: string }>;
+      sheet.book.report.forget(sheet.name, KNOWN_BETTER[key]);
+    } else lists[key] = withIds(lists[key], memo.ids?.[key]) ?? lists[key];
+    if (!lists[key]) delete lists[key];
+  }
   if (Array.isArray(memo.comments)) out.comments = recallComments(out.comments ?? [], memo.comments);
   if (Array.isArray(memo.hiddenRows)) out.hiddenRows = memo.hiddenRows;
   if (Array.isArray(memo.unfiltered)) {
     const known = new Set<unknown>(memo.unfiltered);
     storeSheetFilters(out, sheetFilters(out).filter((f) => f.columns.length > 0 || !known.has(f.table)));
   }
-  sheet.book.report.forget(sheet.name, KNOWN_BETTER);
+  // Said when the file was written
+  sheet.book.report.forget(sheet.name, ['comment-details', 'protection-options']);
 }
 
 const REPAIRS: Readonly<Record<string, XlsxReportCode>> = {

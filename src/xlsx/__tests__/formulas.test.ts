@@ -8,16 +8,17 @@ const reading: ReadNames = {
   hasFunction: (name) => known.has(name),
   isMany: (name) => name === 'Prices',
   hasName: (name) => ['Prices', 'Rate', 'Double', 'Rate_2'].includes(name),
+  isGone: () => false,
   nameFor: (name, sheet) => (name === 'Rate' && sheet === 'Data' ? 'Rate_2' : null),
   sheetFor: (name) => (name === 'Old' ? 'New name' : name === 'Gone' ? undefined : null),
 };
 const writing: WriteNames = {
   isCustom: (name) => name === 'MYFN',
   hasFunction: reading.hasFunction,
-  isMany: reading.isMany,
-  hasName: reading.hasName,
-  isTable: (name) => name === 'Sales',
-  hasColumns: (table) => table === 'Sales',
+  isMany: (name) => name === 'Prices',
+  hasName: (name) => reading.hasName(name, null),
+  tableFor: (name) => ({ sales: 'Sales', r: '_R' })[name.toLowerCase()] ?? null,
+  columnFor: (_, column) => (column === 'Two lines' ? 'Two\nlines' : column),
   hasSheet: () => true,
   nameFor: (name) => (name === 'Rate_2' ? 'Rate2' : null),
 };
@@ -43,6 +44,23 @@ describe('formulas both ways', () => {
     ['=SUMPRODUCT((A1:A3="x")*LEN(B1:B3))', 'SUMPRODUCT((A1:A3="x")*LEN(B1:B3))'],
     ['=LOOKUP(2,1/(A1:A5>0),B1:B5)', 'LOOKUP(2,1/(A1:A5>0),B1:B5)'],
     ['=SUM(IF(A1:A3>1,1))', 'array SUM(IF(A1:A3>1,1))'],
+    // Functions that have always taken arrays, where they do
+    ['=MATCH(1,INDEX((A1:A3=2)*(B1:B3="y"),0,1),0)', 'MATCH(1,INDEX((A1:A3=2)*(B1:B3="y"),0,1),0)'],
+    ['=SUM(INDEX(LEN(A1:A3),0))', 'SUM(INDEX(LEN(A1:A3),0))'],
+    ['=INDEX(LINEST(B1:B3,A1:A3^{1,2}),1,1)', 'INDEX(LINEST(B1:B3,A1:A3^{1,2}),1,1)'],
+    ['=SUM(INDEX(A1:C3,1,@B1:B3))', 'SUM(INDEX(A1:C3,1,B1:B3))'],
+    ['=AGGREGATE(15,6,A1:A3/(B1:B3="y"),1)', '_xlfn.AGGREGATE(15,6,A1:A3/(B1:B3="y"),1)'],
+    ['=AGGREGATE(14,6,A1:A3,@B1:B3)', '_xlfn.AGGREGATE(14,6,A1:A3,B1:B3)'],
+    ['=AGGREGATE(9,5,A1:A3,B1:B3)', '_xlfn.AGGREGATE(9,5,A1:A3,B1:B3)'],
+    ['=LOOKUP(@A1:A3,B:B,C:C)', 'LOOKUP(A1:A3,B:B,C:C)'],
+    ['=SUMPRODUCT(MMULT(A1:B2*1,{1;1}))', 'SUMPRODUCT(MMULT(A1:B2*1,{1;1}))'],
+    ['=T.TEST(A1:A3*1,B1:B3*1,2,@C1:C3)', '_xlfn.T.TEST(A1:A3*1,B1:B3*1,2,C1:C3)'],
+    ['=FTEST(A1:A3*1,B1:B3*1)+CHISQ.TEST(A1:A3*1,B1:B3*1)', 'FTEST(A1:A3*1,B1:B3*1)+_xlfn.CHISQ.TEST(A1:A3*1,B1:B3*1)'],
+    ['=FORECAST(@A1:A3,B1:B3*1,C1:C3*1)', 'FORECAST(A1:A3,B1:B3*1,C1:C3*1)'],
+    ['=PROB(A1:A3*1,B1:B3*1,@C1:C3)', 'PROB(A1:A3*1,B1:B3*1,C1:C3)'],
+    ['=COVARIANCE.S(A1:A3*1,B1:B3*1)', '_xlfn.COVARIANCE.S(A1:A3*1,B1:B3*1)'],
+    ['=MATCH(1,(@A1:A3=2)*(@B1:B3="y"),0)', 'MATCH(1,(A1:A3=2)*(B1:B3="y"),0)'],
+    ['=XLOOKUP(@A1:A3,B:B,C:C)', '_xlfn.XLOOKUP(A1:A3,B:B,C:C)'],
     ['=IF(A1,@B1:B3,@Prices)', 'IF(A1,B1:B3,Prices)'],
     ['=SUM(IF(A1,B1:B3,Prices))', 'SUM(IF(A1,B1:B3,Prices))'],
     ['=INDEX(A:A,MATCH(1,B:B,0))', 'INDEX(A:A,MATCH(1,B:B,0))'],
@@ -140,6 +158,16 @@ describe('writing formulas', () => {
     ['=SUM (A1)', 'SUM(A1)'],
     ['=sum(a1)+rate_2', 'SUM(A1)+rate_2'],
     ['=Rate_2', 'Rate2'],
+    // Sheets with names Excel takes for something else
+    ["=Q1!A1+Jan2024!A1:B2+RC!A1+r1c1!$A$1+C!A:A+TRUE!A1", "array 'Q1'!A1+'Jan2024'!A1:B2+'RC'!A1+'r1c1'!$A$1+'C'!A:A+'TRUE'!A1"],
+    ["=Data!A1+Crc!A1+'It''s'!1:2", "array Data!A1+Crc!A1+'It''s'!1:2"],
+    ['=R[A]+SUM(R)', 'array _R[A]+SUM(_R[])'],
+    ['=SUM(Sales[Two lines])', 'SUM(Sales[Two\nlines])'],
+    // Texts longer than Excel reads in one piece
+    [`=A1&"${'a'.repeat(255)}"`, `A1&"${'a'.repeat(255)}"`],
+    [`=A1&"${'a'.repeat(254)}\u{1f600}""b"`, `A1&("${'a'.repeat(254)}"&"\u{1f600}""b")`],
+    [`=LEN("${'"'.repeat(1200)}")`, `LEN(("${'"'.repeat(510)}"&"${'"'.repeat(510)}"&"${'"'.repeat(180)}"))`],
+    [`=SUM({1,"${'a'.repeat(256)}"})`, 'unsupported'],
   ])('%s is %s', (ours, theirs) => {
     expect(write(ours)).toBe(theirs);
   });

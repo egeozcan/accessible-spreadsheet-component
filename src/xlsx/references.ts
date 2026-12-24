@@ -16,6 +16,11 @@ export function rangeOf({ kind, sheet = '', start, end }: RefInfo, own: string):
   };
 }
 
+/** A sheet's name in front of a reference, quoted also where only Excel takes it for something else: a row, a column, a truth value. */
+export function fileSheetPrefix(name: string): string {
+  return /^(?:R\d*(?:C\d*)?|C\d*|TRUE|FALSE)$/i.test(name) ? `'${name}'!` : sheetPrefix(name);
+}
+
 /** Where `$` goes; both by default. */
 export interface Fixed {
   row: boolean;
@@ -25,5 +30,5 @@ export interface Fixed {
 /** A range as formulas write it: `Data!$A$1:$C$9`. */
 export function referenceText({ sheet, start, end }: SheetRange, own?: string, fixed: Fixed = { row: true, col: true }): string {
   const text = rangeToA1({ start, end }).replace(/([A-Z]+)(\d+)/g, (_, col: string, row: string) => (fixed.col ? '$' : '') + col + (fixed.row ? '$' : '') + row);
-  return (sheet === own ? '' : sheetPrefix(sheet)) + text;
+  return (sheet === own ? '' : fileSheetPrefix(sheet)) + text;
 }

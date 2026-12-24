@@ -8,7 +8,8 @@ import { ICON_SET_LABELS, rangeToA1 } from '../../utils/conditional-format.js';
 import { type AttributeValues, element, escapeText } from '../xml.js';
 import { BAR, DRAWN, EXTENSION, NEGATIVE_BAR, PLAIN } from '../conditional.js';
 import type { SheetWriting } from './sheet.js';
-import { ruleWriter } from './rules.js';
+import { textLiteral } from './formulas.js';
+import { namesTables, ruleWriter } from './rules.js';
 import { cssToHex } from './colors.js';
 import { encodeXString } from './xml.js';
 
@@ -21,8 +22,8 @@ const TEXT_OPERATORS: Readonly<Record<ConditionalTextOperator, string>> = { cont
 /** What Excel writes beside a rule about dates or texts, `A1` being the first cell. */
 function describing(condition: ConditionalFormatCondition, cell: string): string {
   if (condition.type === 'text') {
-    const text = `"${condition.text.replace(/"/g, '""')}"`;
-    const pattern = `"${condition.text.replace(/[~*?]/g, '~$&').replace(/"/g, '""')}"`;
+    const text = textLiteral(condition.text);
+    const pattern = textLiteral(condition.text.replace(/[~*?]/g, '~$&'));
     switch (condition.operator) {
       case 'contains':
         return `NOT(ISERROR(SEARCH(${pattern},${cell})))`;
@@ -75,6 +76,8 @@ interface WrittenRule {
   content: string;
   /** Looks at another sheet */
   elsewhere: boolean;
+  /** Has cells where it had a table */
+  fixed?: boolean;
 }
 
 export function writeConditional(target: SheetWriting): void {
@@ -84,6 +87,7 @@ export function writeConditional(target: SheetWriting): void {
 
   const formulaText = (formula: string, written: WrittenRule): string | null => {
     const out = ruleFormula(formula);
+    if (out && namesTables(formula)) written.fixed = true;
     if (out?.elsewhere) written.elsewhere = true;
     return out && out.text;
   };
@@ -99,7 +103,7 @@ export function writeConditional(target: SheetWriting): void {
     const cell = coordToRef(range.start);
     const out: WrittenRule = { attrs: {}, formulas: [], content: '', elsewhere: false };
     const operand = (value: ConditionalOperand): boolean => {
-      const text = typeof value === 'number' ? String(value) : value.startsWith('=') ? formulaText(value, out) : `"${value.replace(/"/g, '""')}"`;
+      const text = typeof value === 'number' ? String(value) : value.startsWith('=') ? formulaText(value, out) : textLiteral(value);
       if (text !== null) out.formulas.push(text);
       return text !== null;
     };
@@ -183,6 +187,7 @@ export function writeConditional(target: SheetWriting): void {
     const written = write(rule, id);
     if (!written) return target.add('conditional-formats', rule.range.start);
     if (rule.label) target.add('conditional-details', rule.range.start);
+    if (written.fixed) target.add('fixed-sources', rule.range.start);
     const { index, xml, issues } = book.styles.rule(DRAWN.has(rule.condition.type) ? {} : (rule.format ?? {}));
     target.addIssues(issues, 'conditional-details');
     const attrs = { priority: i + 1, stopIfTrue: rule.stopIfTrue || undefined };

@@ -1,6 +1,7 @@
 /** Reads tables, `xl/tables/table1.xml`. */
 import type { SheetTable, TableStyleName } from '../../types.js';
 import { rangesOverlap } from '../../objects/collection.js';
+import { RangeIndex } from '../../objects/range-index.js';
 import { TABLES, isTableName } from '../../tables/table.js';
 import { isObjectId } from '../../objects/kind.js';
 import { foldCase } from '../../engine/values.js';
@@ -39,25 +40,25 @@ export function tableByNumber(book: BookReading, id: string | undefined): FileTa
   return byNumber.get(book)?.get(id ?? '');
 }
 /** Whose ids are taken, by workbook */
-const idsOf = new WeakMap<BookReading, Set<string>>();
+const idsOf = new WeakMap<BookReading, { taken: Set<string>; next: number }>();
 
-/** The id the table had when the file was written, else a new one. */
-function idFor(sheet: SheetReading, name: string): string {
-  const { book, memo } = sheet;
+/** The id the table with a number in the file had when it was written, else a new one. */
+function idFor({ book }: SheetReading, number: string | undefined): string {
   let ids = idsOf.get(book);
-  if (!ids) idsOf.set(book, (ids = new Set()));
-  const known: unknown = (Array.isArray(memo?.tables) ? memo.tables : []).find((t) => t?.name === name)?.id;
-  let id = isObjectId(known) ? known : `table${book.tableNames.size}`;
-  for (let n = 1; ids.has(id); n++) id = `table${n}`;
-  ids.add(id);
+  if (!ids) idsOf.set(book, (ids = { taken: new Set(), next: 1 }));
+  const known: unknown = book.tableIds[(indexAttr(number) ?? 0) - 1];
+  let id = isObjectId(known) ? known : '';
+  while (id === '' || ids.taken.has(id)) id = `table${ids.next++}`;
+  ids.taken.add(id);
   return id;
 }
+export const tableName = ({ attrs }: XmlNode) => decodeXString(attrs.displayName ?? attrs.name ?? '');
 const columnName = (name: string) => decodeXString(name).replace(/\r\n?|\n/g, ' ');
 
 function readTable(node: XmlNode, sheet: SheetReading): void {
   const { attrs } = node;
-  const { tableNames } = sheet.book;
-  const name = decodeXString(attrs.displayName ?? attrs.name ?? '');
+  const { tableNames, goneTables } = sheet.book;
+  const name = tableName(node);
   const range = parseRange(attrs.ref);
   const totals = indexAttr(attrs.totalsRowCount) ?? 0;
   const tables = tablesOf.get(sheet) ?? [];
@@ -71,9 +72,12 @@ function readTable(node: XmlNode, sheet: SheetReading): void {
     range.end.col < cols &&
     !tables.some((t) => rangesOverlap(t.table.range, range));
   if (attrs.tableType === 'queryTable') sheet.add('queries');
-  if (!fits || !isTableName(name) || tableNames.has(foldCase(name)) || tables.length >= TABLES.limit) return sheet.add('tables', { name });
+  if (!fits || !isTableName(name) || tableNames.has(foldCase(name)) || tables.length >= TABLES.limit) {
+    goneTables.add(foldCase(name));
+    return sheet.add('tables', { name });
+  }
   tableNames.add(foldCase(name));
-  const id = idFor(sheet, name);
+  const id = idFor(sheet, attrs.id);
   const style = child(node, 'tableStyleInfo');
   const look = readStyle(style?.attrs.name, sheet.book.styles);
   if (!look.exact) sheet.add('table-styles', { name });
@@ -123,13 +127,8 @@ export const TABLES_PART: SheetPart = {
     }
     const tables = tablesOf.get(sheet) ?? [];
     if (tables.length === 0) return;
-    sheet.tableAt = (row, col) => {
-      for (const { table } of tables) {
-        const { start, end } = table.range;
-        if (row >= start.row && row <= end.row && col >= start.col && col <= end.col) return table.name;
-      }
-      return undefined;
-    };
+    const index = new RangeIndex(tables.map((t) => t.table.range));
+    sheet.tableAt = (row, col) => tables[index.at(row, col)]?.table.name;
   },
 
   finish(sheet) {

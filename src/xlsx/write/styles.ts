@@ -5,7 +5,7 @@ import { builtinFormatId } from '../../formats/builtin.js';
 import { element } from '../xml.js';
 import { type Issue, FONT_KINDS } from '../styles.js';
 import { pixelsToPoints } from '../units.js';
-import { type FormatMemo, readCode, writeCode } from '../number-formats.js';
+import { type FormatMemo, readCode, withoutTexts, writeCode } from '../number-formats.js';
 import { colorElement, cssToHex } from './colors.js';
 import { NS } from './package.js';
 
@@ -93,7 +93,8 @@ function alignmentXml(format: CellFormat): string {
 }
 
 export class StyleWriter {
-  private readonly _codes = new Table();
+  /** Number formats of the file's own, with their ids */
+  private readonly _codes = new Map<string, number>();
   private readonly _fonts = new Table([`<font>${fontXml({}, [])}</font>`]);
   // The first two are fixed
   private readonly _fills = new Table([NO_FILL, '<fill><patternFill patternType="gray125"/></fill>']);
@@ -103,7 +104,7 @@ export class StyleWriter {
   private readonly _known = new Map<string, { index: number; issues: Issue[] }>();
 
   /** What each code was written for; null when it was for several formats, which reading can't tell apart */
-  private readonly _formats = new Map<string, NumberFormatOptions | null>();
+  private readonly _formats = new Map<string, { id: number; options: NumberFormatOptions | null }>();
 
   private _numberFormat(options: NumberFormatOptions | undefined, issues: Issue[]): { id: number; code: string } {
     if (!options) return { id: 0, code: 'General' };
@@ -112,14 +113,16 @@ export class StyleWriter {
       issues.push({ code: 'number-formats', name: options.datePattern ?? options.code });
       return { id: 0, code: 'General' };
     }
+    let id = builtinFormatId(code) ?? this._codes.get(code);
+    if (id === undefined) this._codes.set(code, (id = 164 + this._codes.size));
     const before = this._formats.get(code);
-    this._formats.set(code, before === undefined || jsonEqual(before, options) ? options : null);
-    return { id: builtinFormatId(code) ?? 164 + this._codes.add(element('numFmt', { numFmtId: 164 + this._codes.size, formatCode: code })), code };
+    this._formats.set(code, { id, options: before === undefined || jsonEqual(before.options, options) ? options : null });
+    return { id, code };
   }
 
   /** The formats that are others when their codes are read by themselves. */
-  memo(): FormatMemo | undefined {
-    const own = [...this._formats].filter((entry): entry is [string, NumberFormatOptions] => entry[1] !== null && !jsonEqual(readCode(entry[0]).options, entry[1]));
+  memo(whole: boolean): FormatMemo | undefined {
+    const own = [...this._formats].flatMap(([code, { id, options }]) => (options === null || jsonEqual(readCode(code).options, options) ? [] : [[id, whole ? { ...options } : withoutTexts(options)] as const]));
     return own.length > 0 ? Object.fromEntries(own) : undefined;
   }
 
@@ -169,11 +172,10 @@ export class StyleWriter {
   }
 
   xml(): string {
-    const count = (table: Table, name: string) => (table.size > 0 ? table.xml(name) : '');
     return element(
       'styleSheet',
       { xmlns: NS.main },
-      count(this._codes, 'numFmts') +
+      (this._codes.size > 0 ? element('numFmts', { count: this._codes.size }, [...this._codes].map(([formatCode, numFmtId]) => element('numFmt', { numFmtId, formatCode })).join('')) : '') +
         this._fonts.xml('fonts') +
         this._fills.xml('fills') +
         this._borders.xml('borders') +

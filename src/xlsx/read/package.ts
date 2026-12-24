@@ -12,6 +12,19 @@ export interface Relation {
   external: boolean;
 }
 
+const byId = new WeakMap<readonly Relation[], Map<string, Relation>>();
+
+/** The relationship to a part of the file with an id. */
+export function relationById(relations: readonly Relation[], id: string | undefined): Relation | undefined {
+  if (id === undefined) return undefined;
+  let ids = byId.get(relations);
+  if (!ids) {
+    byId.set(relations, (ids = new Map()));
+    for (const relation of relations) if (!relation.external && !ids.has(relation.id)) ids.set(relation.id, relation);
+  }
+  return ids.get(id);
+}
+
 /** `../tables/table1.xml` seen from `xl/worksheets/sheet1.xml` */
 export function resolvePath(from: string, target: string): string {
   if (target.startsWith('/')) return target.slice(1);

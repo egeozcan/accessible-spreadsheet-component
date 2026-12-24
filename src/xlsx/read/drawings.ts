@@ -3,6 +3,7 @@ import { CHARTS, DEFAULT_CHART_SIZE, MAX_CHART_SIZE, MIN_CHART_SIZE } from '../.
 import type { ChartAnchor, SheetChart } from '../../types.js';
 import { emuToPixels } from '../units.js';
 import { type ChartContent, readChart } from './charts.js';
+import { relationById } from './package.js';
 import type { SheetPart, SheetReading } from './sheet.js';
 import { shownSizes } from './sizes.js';
 import { type XmlNode, alternative, child, decodeXString, descend, indexAttr, numberAttr, parseXml, relationAttr } from './xml.js';
@@ -27,6 +28,8 @@ interface Drawn {
   charts: Array<{ chart: ChartContent; alt: string; box: Box }>;
   /** By name */
   slicers: Map<string, Box>;
+  /** Chart parts read, by their path: many drawings can show the same one */
+  read: Map<string, ReturnType<typeof readChart>>;
   /** Made when the first one asks for it */
   sizes?: ReturnType<typeof shownSizes>;
 }
@@ -35,7 +38,7 @@ const drawnOn = new WeakMap<SheetReading, Drawn>();
 
 function drawnFor(sheet: SheetReading): Drawn {
   let drawn = drawnOn.get(sheet);
-  if (!drawn) drawnOn.set(sheet, (drawn = { charts: [], slicers: new Map() }));
+  if (!drawn) drawnOn.set(sheet, (drawn = { charts: [], slicers: new Map(), read: new Map() }));
   return drawn;
 }
 
@@ -78,13 +81,16 @@ async function readFrame(frame: XmlNode, anchor: XmlNode | null, relations: Awai
   }
   const { name, alt } = nameOf(frame);
   if (content?.name !== 'chart') return sheet.add('shapes', { name });
-  const target = relations.find((r) => r.id === relationAttr(content.attrs) && !r.external)?.target;
-  const xml = target === undefined ? null : await pkg.text(target);
-  if (target !== undefined) for (const related of await pkg.relations(target)) if (!related.external) pkg.mark(related.target);
-  if (xml === null) return sheet.add('charts', { name });
-  sheet.related.push(xml);
-  const read = anchor && readChart(parseXml(xml), sheet);
-  const { charts } = drawnFor(sheet);
+  const target = relationById(relations, relationAttr(content.attrs))?.target;
+  if (target === undefined) return sheet.add('charts', { name });
+  const { charts, read: known } = drawnFor(sheet);
+  if (!known.has(target)) {
+    const xml = await pkg.text(target);
+    for (const related of await pkg.relations(target)) if (!related.external) pkg.mark(related.target);
+    if (xml !== null) sheet.related.push(xml);
+    known.set(target, xml === null ? null : readChart(parseXml(xml), sheet));
+  }
+  const read = anchor && known.get(target);
   const box = read && charts.length < CHARTS.limit ? boxOf(anchor!, sheet) : null;
   if (!read || !box) return sheet.add('charts', { name });
   if (read.simplified) sheet.add('chart-details', { name: read.chart.title ?? name });

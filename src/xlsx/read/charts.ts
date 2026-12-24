@@ -5,6 +5,8 @@ import { isRound } from '../../charts/geometry.js';
 import { SERIES_COLORS } from '../../charts/palette.js';
 import type { ChartPlaces, SeriesPlaces, SeriesValues } from '../chart-sources.js';
 import { type XmlNode, boolAttr, child, children, decodeXString, descend, indexAttr, numberAttr } from './xml.js';
+import { daysOf, readCode } from '../number-formats.js';
+import { DAYS_1904 } from './days.js';
 import type { SheetReading } from './sheet.js';
 import { sourceFields } from './chart-sources.js';
 import { readReference } from './references.js';
@@ -272,8 +274,13 @@ class ChartReader {
       const out: ChartAxis = {};
       const title = this._title(child(axis, 'title'));
       if (title) out.title = title;
-      const min = numberAttr(val(child(scaling, 'min')));
-      const max = numberAttr(val(child(scaling, 'max')));
+      const format = readCode(child(axis, 'numFmt')?.attrs.formatCode ?? 'General').options;
+      const days = this._sheet.book.date1904 && format ? daysOf(format) : null;
+      const limit = (name: string) => {
+        const value = numberAttr(val(child(scaling, name)));
+        return value !== undefined && days?.(value) ? value + DAYS_1904 : value;
+      };
+      const [min, max] = [limit('min'), limit('max')];
       if (min !== undefined || max !== undefined) {
         if (!scaled || (min !== undefined && max !== undefined && min >= max)) this._simplified = true;
         else {

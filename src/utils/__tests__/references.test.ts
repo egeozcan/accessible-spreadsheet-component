@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   adjustFormulaForStructureChange as adjust,
+  formulaShifter,
   shiftFormulaReferences as shift,
   type StructureChange,
 } from '../references.js';
@@ -81,6 +82,15 @@ describe('adjustFormulaForStructureChange', () => {
 
   it('accepts lowercase references', () => {
     expect(adjust('=sum(a1:a3)', insertRows(0))).toBe('=sum(A2:A4)');
+  });
+});
+
+describe('formulaShifter', () => {
+  it('moves a formula as shiftFormulaReferences() does, to any number of places', () => {
+    for (const formula of ['=A1', '=1+2', '=SUM($A1:B$2,"A1")&Other!C3', "='My sheet'!A:A*2:$3 ", '=A1 +', '=A1#', 'A1', '=', '=LOG10(XFD1048576)', '="x']) {
+      const move = formulaShifter(formula);
+      for (const [rows, cols] of [[0, 0], [1, 2], [-1, 0], [0, -1], [5, 5]]) expect(move(rows, cols), formula).toBe(shift(formula, rows, cols));
+    }
   });
 });
 

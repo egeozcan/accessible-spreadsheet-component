@@ -10,6 +10,7 @@ import { referenceText } from '../references.js';
 import { encodeXString } from './xml.js';
 import { placesOf } from './chart-sources.js';
 import type { SheetWriting } from './sheet.js';
+import { namesSource } from './rules.js';
 import { cssToHex } from './colors.js';
 import { NS } from './package.js';
 
@@ -231,6 +232,7 @@ export function writeChart(chart: SheetChart, target: SheetWriting): string | nu
   const place = auto ? (round ? 'right' : 'bottom') : chart.legend;
   const legend = chart.legend === 'none' || (auto && !round && count < 2) ? '' : `<c:legend>${c('legendPos', place[0])}${c('overlay', false)}</c:legend>`;
   if (simplified) target.add('chart-details', { name: chart.title });
+  else if (namesSource(chart.source)) target.add('fixed-sources', chart.anchor);
   const spaces: AttributeValues = { 'xmlns:c': NS.c, 'xmlns:a': NS.a, 'xmlns:r': NS.r };
   return element(
     'c:chartSpace',

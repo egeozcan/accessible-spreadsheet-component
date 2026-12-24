@@ -1,17 +1,18 @@
 /** Reads the cells of a worksheet, `<sheetData>`. */
-import { type CellFormat, type SelectionRange, type SheetPivot, dateToSerial } from '../../types.js';
-import { shiftFormulaReferences } from '../../utils/references.js';
+import { type CellFormat, type SelectionRange, dateToSerial } from '../../types.js';
+import { formulaShifter } from '../../utils/references.js';
 import { jsonEqual } from '../../utils/json.js';
 import { damaged, tooLarge } from '../errors.js';
 import type { ReportPlace } from '../report.js';
 import { ERRORS } from '../cells.js';
+import type { PivotMemo } from '../memo.js';
 import { type XmlAttributes, type XmlReader, decodeXString, indexAttr } from './xml.js';
 import { type SheetPart, type SheetReading, parseCell, parseRange } from './sheet.js';
 import { readText } from './strings.js';
 import type { CellStyle } from './styles.js';
+import type { ReadFormula } from './formulas.js';
+import { DAYS_1904 } from './days.js';
 
-/** Days from 1899-12-30, where we count from, to 1904-01-01, where some files do */
-const DAYS_1904 = 1462;
 /** Columns array formulas may cover in one sheet, all together: no real one comes near */
 const MAX_COVERED = 5_000_000;
 
@@ -31,9 +32,9 @@ interface CellElement {
 
 class CellReader {
   /** The first cell of each shared formula, by its index */
-  private readonly _shared = new Map<string, { row: number; col: number; formula: string | null }>();
+  private readonly _shared = new Map<string, { row: number; col: number; read: ReadFormula; shift: ReturnType<typeof formulaShifter> | null }>();
   /** By column: down to which row a formula above puts its values, and which one */
-  private readonly _covered = new Map<number, { to: number; pivot?: SheetPivot }>();
+  private readonly _covered = new Map<number, { to: number; pivot?: PivotMemo }>();
   private _coveredColumns = 0;
   /** What-if tables, until every cell that may be in front of them is read */
   private readonly _dataTables: Array<{ row: number; col: number; inputs: string; rows: number; cols: number }> = [];
@@ -122,25 +123,34 @@ class CellReader {
     const style = sheet.book.styles.cell(indexAttr(attrs.s));
     for (const issue of style.issues) sheet.add(issue.code, { ...place, name: issue.name });
     if (attrs.vm !== undefined && attrs.t !== 'e') sheet.add('rich-values', place);
+    if (style.days) this._noteDay(cell, style.days, place);
     const covered = this._covered.get(col);
     if (covered && row <= covered.to && !(formula && formula.attrs.t !== 'shared' && formula.text)) {
       // A value the formula above puts here; how it looks is the cell's own, unless the pivot table says so
       if (cell.value !== null) this._spilled.add(`${row}:${col}`);
-      if (sheet.keepsValues) sheet.values.set(`${row}:${col}`, this._value(cell, style, place));
+      if (sheet.keepsValues) sheet.values.set(`${row}:${col}`, this._value(cell, style, place, false));
       return sheet.store(row, col, '', style, withoutPivotFormat(style.format, covered.pivot));
     }
     let raw = formula ? this._formula(row, col, formula, sheet.book.dynamic.has(indexAttr(attrs.cm) ?? -1)) : null;
     if (raw === null) raw = this._value(cell, style, place);
     else {
       if (style.hidden) sheet.add('hidden-formulas', place);
-      if (sheet.keepsValues) sheet.values.set(`${row}:${col}`, this._value(cell, style, place));
+      if (sheet.keepsValues) sheet.values.set(`${row}:${col}`, this._value(cell, style, place, false));
     }
     sheet.store(row, col, raw, style, withoutPivotFormat(style.format, formula ? this._pivotAt(row, col) : undefined));
   }
 
-  private _pivotAt(row: number, col: number): SheetPivot | undefined {
-    const pivots = this._sheet.memo?.pivots;
-    return Array.isArray(pivots) ? pivots.find((p) => p?.cell?.row === row && p.cell.col === col) : undefined;
+  private _noteDay({ attrs, value }: CellElement, days: NonNullable<CellStyle['days']>, place: { row: number; col: number }): void {
+    const sheet = this._sheet;
+    if (sheet.book.date1904) return sheet.days.add(place.row, place.col);
+    if (!value || (attrs.t ?? 'n') !== 'n') return;
+    // Excel has a 29 February 1900, and so its days before it are one less
+    const number = Number(value);
+    if (number < 61 && days(number)) sheet.add('dates-1900', place);
+  }
+
+  private _pivotAt(row: number, col: number): PivotMemo | undefined {
+    return this._sheet.pivots.size > 0 ? this._sheet.pivots.get(`${row}:${col}`) : undefined;
   }
 
   /** The raw value of a cell with a formula, or null when its value is all there is to it. */
@@ -149,18 +159,21 @@ class CellReader {
     const place = { row, col };
     if (attrs.t === 'shared' && attrs.si !== undefined) {
       const first = this._shared.get(attrs.si);
-      if (text === '' && first) return first.formula && shiftFormulaReferences(first.formula, row - first.row, col - first.col);
-      if (text === '') return null;
-      const formula = sheet.formula(decodeXString(text), 'plain', place);
-      this._shared.set(attrs.si, { row, col, formula });
-      return formula;
+      if (text === '' && first) return sheet.accept(first.read, place) && sheet.spend((first.shift ??= formulaShifter(first.read.formula!))(row - first.row, col - first.col));
+      if (text === '') {
+        sheet.add('unsupported-formulas', place);
+        return null;
+      }
+      const read = sheet.read(decodeXString(text), 'plain', row, col);
+      this._shared.set(attrs.si, { row, col, read, shift: null });
+      return sheet.accept(read, place);
     }
     if (attrs.t === 'dataTable') return this._dataTable(row, col, attrs);
     if (text === '') return null;
-    if (attrs.t !== 'array') return sheet.formula(decodeXString(text), 'plain', place);
+    if (attrs.t !== 'array') return sheet.formula(decodeXString(text), 'plain', row, col);
     const range = parseRange(attrs.ref) ?? { start: place, end: place };
     const single = range.start.row === range.end.row && range.start.col === range.end.col;
-    const formula = sheet.formula(decodeXString(text), single && !dynamic ? 'cell' : 'array', place);
+    const formula = sheet.formula(decodeXString(text), single && !dynamic ? 'cell' : 'array', row, col);
     if (formula === null) return null;
     if (!single) this._cover(row, col, range);
     if (!single && !dynamic) sheet.add('array-formulas', place);
@@ -209,7 +222,8 @@ class CellReader {
     for (let c = col; c <= range.end.col; c++) this._covered.set(c, { to: range.end.row, pivot });
   }
 
-  private _value({ attrs, value, inline }: CellElement, style: CellStyle, place: ReportPlace): string {
+  /** @param stored - Whether it is what the cell gets, not only what its formula gave */
+  private _value({ attrs, value, inline }: CellElement, style: CellStyle, place: ReportPlace, stored = true): string {
     const sheet = this._sheet;
     const type = attrs.t ?? 'n';
     if (type === 'inlineStr') return sheet.literal(inline ?? decodeXString(value ?? ''), place);
@@ -219,7 +233,7 @@ class CellReader {
         const shared = sheet.book.strings[indexAttr(value.trim()) ?? -1];
         if (!shared) throw damaged(`"${sheet.name}" refers to a text that isn't there`);
         if (shared.rich) sheet.add('rich-text', place);
-        return sheet.literal(shared.text, place);
+        return sheet.literal(shared, place);
       }
       case 'str':
         return sheet.literal(decodeXString(value), place);
@@ -239,8 +253,8 @@ class CellReader {
         const number = Number(value);
         if (value.trim() === '') return '';
         if (!Number.isFinite(number)) throw damaged(`"${sheet.name}" has a number that isn't one`);
-        if (!sheet.book.date1904 || !style.date) return String(number);
-        sheet.book.report.add('dates-1904');
+        if (!sheet.book.date1904 || !style.days?.(number)) return String(number);
+        if (stored) sheet.book.report.add('dates-1904');
         return String(number + DAYS_1904);
       }
     }
@@ -248,7 +262,7 @@ class CellReader {
 }
 
 /** A cell's own format: none when it is only the number format its pivot table gives it. */
-function withoutPivotFormat(format: CellFormat | undefined, pivot: SheetPivot | undefined): CellFormat | null {
+function withoutPivotFormat(format: CellFormat | undefined, pivot: PivotMemo | undefined): CellFormat | null {
   if (!format || !pivot) return format ?? null;
   const given = [pivot.valueFormats, pivot.labelFormats].flatMap((list) => (Array.isArray(list) ? list : []));
   return given.some((numberFormat) => numberFormat && jsonEqual(format, { numberFormat })) ? null : format;

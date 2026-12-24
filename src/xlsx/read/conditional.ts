@@ -11,6 +11,7 @@ import { BAR, DRAWN, EXTENSION, NEGATIVE_BAR, PLAIN } from '../conditional.js';
 import { type XmlNode, boolAttr, child, children, decodeXString, descend, indexAttr, numberAttr } from './xml.js';
 import { type SheetPart, type SheetReading, parseRanges } from './sheet.js';
 import { firstCell } from '../rules.js';
+import { DAYS_1904, isLikelyDay } from './days.js';
 import { readRuleFormula } from './rules.js';
 
 const COMPARISONS = new Set(['greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual', 'equal', 'notEqual', 'between', 'notBetween']);
@@ -71,14 +72,21 @@ class RuleReader {
   constructor(
     private readonly _sheet: SheetReading,
     private readonly _rule: FileRule,
-    private readonly _bars: Found['bars']
+    private readonly _bars: Found['bars'],
+    private readonly _inside: readonly SelectionRange[]
   ) {}
 
   /** A formula as a rule has it, or null when there can be none. */
   private _formula(text: string | undefined): string | null {
-    const read = readRuleFormula(this._sheet, text);
+    const read = readRuleFormula(this._sheet, text, this._inside[0].start);
     if (read?.unknown) this.simplified = true;
     return read && read.formula;
+  }
+
+  /** A number the cells are compared with: a day when they are days. */
+  private _number(value: number): number {
+    const { book, days } = this._sheet;
+    return book.date1904 && isLikelyDay(value) && days.anyIn(this._inside) ? value + DAYS_1904 : value;
   }
 
   private _formulas(): string[] {
@@ -89,7 +97,7 @@ class RuleReader {
     const formula = this._formula(text);
     if (formula === null) return null;
     const node = parseFormula(formula.slice(1));
-    if (node.t === 'num') return node.v;
+    if (node.t === 'num') return this._number(node.v);
     if (node.t === 'unary' && node.op === '-' && node.x.t === 'num') return -node.x.v;
     return node.t === 'str' && !node.v.startsWith('=') ? node.v : formula;
   }
@@ -99,7 +107,7 @@ class RuleReader {
     const value = numberAttr(cfvo?.attrs.val ?? child(cfvo, 'f')?.text);
     if (cfvo && !boolAttr(cfvo.attrs.gte, true)) this.simplified = true;
     if (type === 'min' || type === 'max') return { type };
-    if (value !== undefined && type === 'num') return { type: 'number', value };
+    if (value !== undefined && type === 'num') return { type: 'number', value: this._number(value) };
     if (value !== undefined && (type === 'percent' || type === 'percentile')) return { type, value: Math.min(100, Math.max(0, value)) };
     // A formula, which may be another one for every cell
     this.simplified = true;
@@ -166,8 +174,9 @@ class RuleReader {
     };
   }
 
-  /** The condition of the rule; `first` is the first cell of all its ranges, `range` where it is wanted. */
-  condition(range: SelectionRange): ConditionalFormatCondition | null {
+  /** The condition of the rule, for the first of its ranges. */
+  condition(): ConditionalFormatCondition | null {
+    const [range] = this._inside;
     const { node } = this._rule;
     const { attrs } = node;
     const type = attrs.type ?? '';
@@ -259,12 +268,19 @@ export const CONDITIONAL: SheetPart = {
     const { rules, bars } = foundFor(sheet);
     const { styles, limits } = sheet.book;
     const out: ConditionalFormatRule[] = [];
+    // Many rules can have the same ranges, and many of them
+    const onSheet = new Map<readonly SelectionRange[], { inside: SelectionRange[]; first: SelectionRange['start'] }>();
+    const placed = (ranges: readonly SelectionRange[]) => {
+      let place = onSheet.get(ranges);
+      if (!place) onSheet.set(ranges, (place = { inside: ranges.flatMap((range) => sheet.clip(range) ?? []), first: ranges.length > 0 ? firstCell(ranges) : { row: 0, col: 0 } }));
+      return place;
+    };
     for (const rule of [...rules].sort((a, b) => a.priority - b.priority)) {
       const { node, ranges } = rule;
-      const inside = ranges.flatMap((range) => sheet.clip(range) ?? []);
-      const reader = new RuleReader(sheet, rule, bars);
-      const condition = inside.length > 0 ? reader.condition(inside[0]) : null;
-      if (!condition || out.length + inside.length > limits.conditionalFormatsPerSheet) {
+      const { inside, first } = placed(ranges);
+      const reader = new RuleReader(sheet, rule, bars, inside);
+      const condition = inside.length > 0 && out.length + inside.length <= limits.conditionalFormatsPerSheet ? reader.condition() : null;
+      if (!condition) {
         sheet.add('conditional-formats', ranges[0]?.start);
         continue;
       }
@@ -273,7 +289,7 @@ export const CONDITIONAL: SheetPart = {
       const style = Object.fromEntries(Object.entries({ bold, italic, underline, strikethrough, textColor, backgroundColor }).filter(([, v]) => v !== undefined));
       if (reader.simplified || issues.length > 0 || Object.keys(rest).length > 0 || (inside.length > 1 && TOGETHER.has(condition.type))) sheet.add('conditional-details', inside[0].start);
       // Relative references are written for the first cell of all the ranges together
-      const written = condition.type === 'formula' && (numberAttr(node.attrs.stdDev) ?? 0) > 0 ? inside[0].start : firstCell(ranges);
+      const written = condition.type === 'formula' && (numberAttr(node.attrs.stdDev) ?? 0) > 0 ? inside[0].start : first;
       for (const range of inside) {
         const own: ConditionalFormatRule = { id: `cf${out.length + 1}`, range, condition: moved(condition, range.start.row - written.row, range.start.col - written.col) };
         if (Object.keys(style).length > 0) own.format = style;

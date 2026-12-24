@@ -43,6 +43,8 @@ const SEVERITY: Partial<Record<XlsxReportCode, XlsxSeverity>> = {
   'data-tables': 'changed',
   iteration: 'changed',
   'dates-1904': 'info',
+  'date-formulas': 'changed',
+  'dates-1900': 'changed',
   'hidden-rows': 'changed',
   'hidden-columns': 'changed',
   'hidden-formulas': 'changed',
@@ -64,6 +66,7 @@ const SEVERITY: Partial<Record<XlsxReportCode, XlsxSeverity>> = {
   'scenario-details': 'info',
   'host-data': 'info',
   'name-scopes': 'changed',
+  renamed: 'changed',
   'table-styles': 'info',
   'table-headers': 'changed',
   'filter-criteria': 'changed',
@@ -72,6 +75,8 @@ const SEVERITY: Partial<Record<XlsxReportCode, XlsxSeverity>> = {
   'chart-details': 'changed',
   'sparkline-details': 'changed',
   'pivot-tables': 'changed',
+  'pivot-details': 'changed',
+  'fixed-sources': 'changed',
   properties: 'info',
 };
 

@@ -26,6 +26,8 @@ export interface BookWriting {
   readonly computed: HeadlessWorkbook;
   /** The tables of all sheets by their ids, with their numbers in the file */
   readonly tables: ReadonlyMap<string, BookTable>;
+  /** Pivot tables so far */
+  pivots: number;
 }
 
 export interface BookTable {

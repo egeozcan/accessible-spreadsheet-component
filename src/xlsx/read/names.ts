@@ -8,7 +8,6 @@ import { MAX_SHEET_NAME_LENGTH, freeSheetName, sheetNameProblem } from '../../ut
 import { foldCase } from '../../engine/values.js';
 import { MAX_FORMULA_LENGTH, isValidName } from '../../engine/parser.js';
 import type { WorkbookName } from '../../engine/workbook.js';
-import { hasOwn } from '../../utils/json.js';
 import { mapFormulaReferences } from '../../utils/references.js';
 import type { Report } from '../report.js';
 import { standsForMany } from '../formulas.js';
@@ -38,6 +37,10 @@ interface FileName {
   sheet?: number;
   text: string;
   many: boolean;
+  /** Its formula as the grid has it; null when it can't be carried over */
+  read: ReadFormula;
+  /** Names whose formulas use it */
+  users: FileName[];
 }
 
 export class BookNames implements ReadNames {
@@ -46,48 +49,80 @@ export class BookNames implements ReadNames {
   private readonly _byName = new Map<string, FileName>();
   private readonly _here = new Map<string, FileName>();
   private readonly _sheets = new Map<string, { index: number; as: string }>();
+  /** Indexes of the sheets by what they are called here */
+  private readonly _byOwnName = new Map<string, number>();
+  /** Names left out before anything was read of them, by the same keys as `_byName` */
+  private readonly _left = new Set<string>();
+  /** Whose formula is being read, to know who uses whom */
+  private _user: FileName | null = null;
 
   /**
    * @param sheets - The sheets as the file calls them, with their names here; null for one that is not read
    * @param tables - Names of tables, which names can't have
+   * @param goneTables - Names of the file's tables that are not among them, folded
    */
   constructor(
     nodes: XmlNode[],
     sheets: ReadonlyArray<{ name: string; as: string | null }>,
-    tables: ReadonlySet<string>,
+    private readonly _tables: ReadonlySet<string>,
+    private readonly _goneTables: ReadonlySet<string>,
     private readonly _functions: ReadonlySet<string>,
     private readonly _report: Report
   ) {
     sheets.forEach(({ name, as }, index) => {
-      if (as !== null && !this._sheets.has(foldCase(name))) this._sheets.set(foldCase(name), { index, as });
+      if (as === null || this._sheets.has(foldCase(name))) return;
+      this._sheets.set(foldCase(name), { index, as });
+      this._byOwnName.set(foldCase(as), index);
     });
-    const found: Array<Omit<FileName, 'as' | 'many'>> = [];
+    const key = ({ name, sheet }: { name: string; sheet?: number }) => (sheet === undefined ? foldCase(name) : `${sheet}!${foldCase(name)}`);
+    const found: Array<Pick<FileName, 'name' | 'sheet' | 'text'>> = [];
     for (const { attrs, text } of nodes) {
       const name = decodeXString(attrs.name ?? '');
       const sheet = indexAttr(attrs.localSheetId);
       if (/^_xlnm\.(Print_Area|Print_Titles)$/i.test(name)) this._report.add('print-setup', sheets[sheet ?? -1]?.as ?? undefined);
       // What Excel itself keeps under a hidden name
-      if (/^_xl/i.test(name) || (CACHE_NAME.test(name) && text.trim() === '#N/A')) continue;
-      if (boolAttr(attrs.vbProcedure) || boolAttr(attrs.xlm)) this._report.add('macros');
-      else if (!isValidName(name) || name.length > 255 || (sheet !== undefined && !sheets[sheet])) this._report.add('names', undefined, { name });
-      else if (sheet === undefined || sheets[sheet].as !== null) found.push({ name, sheet, text: decodeXString(text) });
+      const internal = /^_xl/i.test(name) || (CACHE_NAME.test(name) && text.trim() === '#N/A');
+      const macro = boolAttr(attrs.vbProcedure) || boolAttr(attrs.xlm);
+      const valid = isValidName(name) && name.length <= 255 && (sheet === undefined || !!sheets[sheet]);
+      if (internal || macro || !valid) {
+        this._left.add(key({ name: name.replace(/^_xlnm\./i, ''), sheet }));
+        if (!internal) this._report.add(macro ? 'macros' : 'names', undefined, macro ? {} : { name });
+      } else if (sheet === undefined || sheets[sheet].as !== null) found.push({ name, sheet, text: decodeXString(text) });
     }
     // The workbook's own names keep theirs
-    const taken = new Set(tables);
-    const key = ({ name, sheet }: { name: string; sheet?: number }) => (sheet === undefined ? foldCase(name) : `${sheet}!${foldCase(name)}`);
+    const taken = new Set(this._tables);
     for (const entry of [...found.filter((n) => n.sheet === undefined), ...found.filter((n) => n.sheet !== undefined)]) {
       if (this._byName.has(key(entry))) continue;
       let as = entry.name;
       for (let n = 2; taken.has(foldCase(as)); n++) as = `${entry.name}_${n}`;
       taken.add(foldCase(as));
       if (entry.sheet !== undefined || as !== entry.name) this._report.add('name-scopes', undefined, { name: as });
-      const full: FileName = { ...entry, as, many: false };
+      const full: FileName = { ...entry, as, many: false, read: { formula: null, reason: 'unsupported' }, users: [] };
       this._names.push(full);
       this._byName.set(key(entry), full);
       this._here.set(foldCase(as), full);
     }
     // A name can stand for another one: twice is as deep as anyone goes
     for (let round = 0; round < 2; round++) for (const n of this._names) n.many = standsForMany(n.text, (name) => this._find(name, n.sheet)?.many ?? false);
+    this._readAll(sheets.map((s) => s.name));
+  }
+
+  /** What each name stands for; one that uses another that can't be carried over can't be either. */
+  private _readAll(fileNames: readonly string[]): void {
+    for (const n of this._names) {
+      this._user = n;
+      const read = this.read(n.text, { sheet: fileNames[n.sheet ?? 0] ?? '', as: 'array' });
+      n.read = read.formula !== null && read.formula.length > MAX_FORMULA_LENGTH ? { formula: null, reason: 'unsupported' } : read;
+    }
+    this._user = null;
+    const gone = this._names.filter((n) => n.read.formula === null);
+    for (let n = gone.pop(); n; n = gone.pop()) {
+      for (const user of n.users) {
+        if (user.read.formula === null) continue;
+        user.read = { formula: null, reason: 'unsupported' };
+        gone.push(user);
+      }
+    }
   }
 
   private _find(name: string, sheet: number | undefined): FileName | undefined {
@@ -96,12 +131,28 @@ export class BookNames implements ReadNames {
   }
 
   hasFunction = (name: string): boolean => this._functions.has(name);
-  isMany = (name: string): boolean => (this._byName.get(foldCase(name)) ?? this._here.get(foldCase(name)))?.many ?? false;
-  hasName = (name: string): boolean => this._byName.has(foldCase(name)) || this._here.has(foldCase(name));
+  /** The name used on a sheet as the file calls it, or as it is called here (null). */
+  private _used(name: string, sheet: string | null): FileName | undefined {
+    return sheet === null ? this._here.get(foldCase(name)) : this._find(name, this._sheets.get(foldCase(sheet))?.index);
+  }
+
+  isMany = (name: string, sheet: string | null): boolean => this._used(name, sheet)?.many ?? false;
+  hasName = (name: string, sheet: string | null): boolean => this._used(name, sheet) !== undefined;
 
   nameFor = (name: string, sheet: string): string | null => {
-    const found = this._find(name, this._sheets.get(foldCase(sheet))?.index);
+    const found = this._used(name, sheet);
     return found && found.as !== found.name ? found.as : null;
+  };
+
+  isGone = (name: string, sheet: string | null): boolean => {
+    const found = this._used(name, sheet);
+    if (found && this._user) found.users.push(this._user);
+    if (found) return !this._user && found.read.formula === null;
+    const key = foldCase(name);
+    // Here every name is the whole workbook's: one of another sheet, or a new one, would be taken for it
+    if (sheet !== null && this._here.has(key)) return true;
+    const index = sheet === null ? undefined : this._sheets.get(foldCase(sheet))?.index;
+    return this._left.has(key) || (index !== undefined && this._left.has(`${index}!${key}`)) || (this._goneTables.has(key) && !this._tables.has(key));
   };
 
   sheetFor = (name: string): string | null | undefined => {
@@ -116,30 +167,23 @@ export class BookNames implements ReadNames {
 
   /**
    * The names for the workbook. `ids` are those of its sheets, by index in
-   * the file; `known` the sheets names had when the file was written.
+   * the file; `known` the sheets names had when the file was written, by
+   * their index too, as long as these are the names it was written with.
    */
-  names(ids: ReadonlyArray<string | null>, fileNames: readonly string[], known: Readonly<Record<string, unknown>> = {}): WorkbookName[] {
+  names(ids: ReadonlyArray<string | null>, known: unknown): WorkbookName[] {
     const out: WorkbookName[] = [];
-    for (const { as, sheet, text } of this._names) {
-      const own = fileNames[sheet ?? 0] ?? '';
-      const read = this.read(text, { sheet: own, as: 'array' });
-      if (read.formula === null || read.formula.length > MAX_FORMULA_LENGTH) {
-        this._report.add(read.formula === null && read.reason === 'external' ? 'external-links' : 'names', undefined, { name: as });
-        continue;
-      }
+    const usual = ids.find((i) => i !== null) ?? null;
+    const before = Array.isArray(known) && known.length === this._names.length ? known : [];
+    this._names.forEach(({ as, sheet, read }, i) => {
+      if (read.formula === null) return this._report.add(read.reason === 'external' ? 'external-links' : 'names', undefined, { name: as });
       for (const name of read.unknown) this._report.add('unknown-functions', undefined, { name });
-      const before = hasOwn(known, as) ? known[as] : undefined;
-      if (before === null || ids.includes(before as string)) {
-        out.push({ name: as, refersTo: read.formula, sheet: before as string | null });
-        continue;
-      }
+      if (before[i] === null) return void out.push({ name: as, refersTo: read.formula, sheet: null });
       // The sheet its references are on; which one it is matters only for references without a sheet
       let first: string | undefined;
       mapFormulaReferences(read.formula, (ref) => ((first ??= ref.sheet), null));
-      const index = sheet ?? [...this._sheets.values()].find((s) => first !== undefined && foldCase(s.as) === foldCase(first))?.index;
-      const id = (index === undefined ? undefined : ids[index]) ?? ids.find((i) => i !== null) ?? null;
-      out.push({ name: as, refersTo: read.formula, sheet: id });
-    }
+      const index = indexAttr(String(before[i])) ?? sheet ?? (first === undefined ? undefined : this._byOwnName.get(foldCase(first)));
+      out.push({ name: as, refersTo: read.formula, sheet: (index === undefined ? null : ids[index]) ?? usual });
+    });
     return out;
   }
 }

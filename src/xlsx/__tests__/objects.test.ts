@@ -1,12 +1,12 @@
 /** What lies on the cells of a sheet or belongs to them: sizes, merged cells, validation, comments, slicers, scenarios. From XML as Excel writes it, and what a file can't have. */
 import { describe, expect, it } from 'vitest';
-import { readXlsx, writeXlsx } from '../../xlsx.js';
+import { type ReadXlsxOptions, readXlsx, writeXlsx } from '../../xlsx.js';
 import type { Workbook, WorkbookSheet } from '../../engine/workbook.js';
 import { commentThreads } from '../../comments/comment.js';
 import { type SmallFile, changed, smallFile, unpack, withoutMemo } from './files.js';
 
-async function read(file: SmallFile) {
-  const { workbook, report } = await readXlsx(await smallFile(file));
+async function read(file: SmallFile, options?: ReadXlsxOptions) {
+  const { workbook, report } = await readXlsx(await smallFile(file), options);
   return { workbook, sheet: workbook.sheets[0], report, said: report.map((e) => `${e.code}${e.cells ? ` ${e.cells.join(' ')}` : ''}`) };
 }
 async function write(sheet: object, more: object = {}) {
@@ -34,6 +34,23 @@ describe('sizes', () => {
     const { sheet, said } = await read({ sheets: ['<sheetFormatPr defaultRowHeight="15" zeroHeight="1"/><sheetData><row r="1"/><row r="2"/><row r="4" hidden="1"/></sheetData>'] });
     expect(sheet.hiddenRows).toEqual([[2, sheet.rows - 1]]);
     expect(said).toEqual([]);
+  });
+
+  it('are as in Excel where the file leaves out how wide columns are, also when it is written again', async () => {
+    const width = async (xml: string) => {
+      const { sheet, workbook } = await read({ sheets: [`${xml}<sheetData/>`] });
+      const { bytes } = await writeXlsx(workbook);
+      expect((await readXlsx(await withoutMemo(bytes))).workbook.sheets[0].defaultColWidth).toBe(sheet.defaultColWidth);
+      return [sheet.defaultColWidth, /defaultColWidth="([^"]*)"/.exec((await unpack(bytes))['xl/worksheets/sheet1.xml'])![1]];
+    };
+    // 64 px, which Excel calls 8.43, and the steps it makes for other numbers of digits
+    expect(await width('')).toEqual([64, '9.142857']);
+    expect(await width('<sheetFormatPr defaultRowHeight="15"/>')).toEqual([64, '9.142857']);
+    expect(await width('<sheetFormatPr baseColWidth="10" defaultRowHeight="15"/>')).toEqual([80, '11.428571']);
+    expect(await width('<sheetFormatPr baseColWidth="10" defaultColWidth="20.7109375" defaultRowHeight="15"/>')).toEqual([145, '20.714286']);
+    // Ours are 100 px, and say so
+    const own = await readXlsx((await write({})).bytes);
+    expect(own.workbook.sheets[0].defaultColWidth).toBeUndefined();
   });
 
   it('are cut where Excel has no larger ones', async () => {
@@ -180,6 +197,9 @@ describe('comments', () => {
     ]);
     expect(said).toEqual(['comments D4', 'comment-details B2', 'notes B2 C3']);
     expect(report.find((e) => e.code === 'comment-details')!.count).toBe(2);
+    const turkish = await read({ sheets: ['<sheetData/>'], related: [['comments', 'xl/comments1.xml', NOTES('<comment ref="C3" authorId="2"><text><t>Kim?</t></text></comment>')]] }, { locale: 'tr' });
+    expect(turkish.sheet.comments![0].author).toEqual({ name: 'Bilinmiyor' });
+    expect(turkish.report[0].message).toContain('“Bilinmiyor”');
   });
 
   it('as threads, with who wrote them', async () => {
@@ -293,7 +313,7 @@ describe('slicers', () => {
     expect(parts['xl/tables/table1.xml']).toContain('<autoFilter ref="A1:B4"></autoFilter>');
     expect(said).toEqual(['slicers E1', 'slicer-details']);
     const { sheets: [sheet], names } = (await readXlsx(bytes)).workbook;
-    expect([sheet.filter, sheet.tableFilters, sheet.slicers!.length, names!.length]).toEqual([undefined, undefined, 4, 1]);
+    expect([sheet.filter, sheet.tableFilters, sheet.slicers!.length, names!.length]).toEqual([undefined, undefined, 2, 1]);
   });
 });
 
@@ -314,7 +334,7 @@ describe('scenarios', () => {
     expect(xml).toContain('<scenario name="Best" count="1"><inputCells r="B2" val="8"/></scenario><scenario name="best (2)"');
     expect(xml).toContain(`comment="${'c'.repeat(255)}"`);
     expect(said).toEqual(['scenario-details B2']);
-    expect((await readXlsx(bytes)).workbook.sheets[0].scenarios![0].cells).toEqual(at('=A1*2'));
+    expect((await readXlsx(bytes)).workbook.sheets[0].scenarios).toMatchObject([{ id: 'a', cells: at('8') }, { id: 'b', name: 'best (2)' }]);
   });
 });
 
