@@ -76,9 +76,10 @@ function scrollingRoom(pane: Pane): number {
 /**
  * The scroll position that shows a line, or those up to `last` (merged
  * cells): the present one when they are in view, else the nearest that puts
- * them there.
+ * them there. With `snaps`, the nearest at which a line starts, where the
+ * browser would go too, but maybe to the one before.
  */
-export function scrollToShow(pane: Pane, line: number, last = line): number {
+export function scrollToShow(pane: Pane, line: number, last = line, snaps = false): number {
   const { axis, scroll, frozen, header } = pane;
   // Frozen lines never need scrolling; the others must clear the frozen area, which covers the start of the view
   if (line < frozen) return scroll;
@@ -95,7 +96,11 @@ export function scrollToShow(pane: Pane, line: number, last = line): number {
   if (start - covered < scroll) return Math.max(0, start - covered);
   // Without the header, which would hide the line
   const room = (pane.view || pane.initial) - header;
-  return start + size > scroll + room ? start + size - room : scroll;
+  if (start + size <= scroll + room) return scroll;
+  const top = start + size - room;
+  if (!snaps) return top;
+  const at = axis.at(top);
+  return Math.min(axis.start(at) < top ? axis.start(at + 1) : top, start - covered);
 }
 
 /**

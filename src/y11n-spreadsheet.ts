@@ -2257,9 +2257,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._dispatchSelectionChange();
     this.requestUpdate();
     this.updateComplete.then(() => {
-      if (this._activeSheetId !== active.id || !this._grid) return;
-      this._grid.scrollTop = active.scrollTop;
-      this._grid.scrollLeft = active.scrollLeft;
+      if (this._activeSheetId === active.id) this._scrollGrid(active.scrollTop, active.scrollLeft);
     });
     return true;
   }
@@ -3265,10 +3263,9 @@ export class Y11nSpreadsheet extends LitElement {
       const grid = this._grid;
       if (!grid) return;
       // Once the rows that moved are fitted again
-      const top = change.axis === 'row' ? this._rowAxis.start(move(anchor.row, this.rows)) + anchor.dy : null;
-      const left = change.axis === 'col' ? this._colAxis.start(move(anchor.col, this.cols)) + anchor.dx : null;
-      if (top !== null && Math.abs(grid.scrollTop - top) >= 1) grid.scrollTop = top;
-      if (left !== null && Math.abs(grid.scrollLeft - left) >= 1) grid.scrollLeft = left;
+      const top = change.axis === 'row' ? this._rowAxis.start(move(anchor.row, this.rows)) + anchor.dy : grid.scrollTop;
+      const left = change.axis === 'col' ? this._colAxis.start(move(anchor.col, this.cols)) + anchor.dx : grid.scrollLeft;
+      if (Math.abs(grid.scrollTop - top) >= 1 || Math.abs(grid.scrollLeft - left) >= 1) this._scrollGrid(top, left);
     });
   }
 
@@ -3912,7 +3909,7 @@ export class Y11nSpreadsheet extends LitElement {
     const start = clamp(target.start);
     // The first cell of the range becomes the active one
     this._restoreSelection({ anchor: clamp(target.end), head: start, active: null });
-    this._ensureCellVisible(this._selection.activeCell.row, start.col);
+    this._goToActiveCell(start.col);
     this.requestUpdate();
     return true;
   }
@@ -4137,12 +4134,8 @@ export class Y11nSpreadsheet extends LitElement {
     this.requestUpdate();
     this.updateComplete.then(() => {
       if (this._activeSheetId !== state.id) return;
-      const grid = this._grid;
-      if (grid) {
-        // Where it was left, moved by the rows that were fitted since
-        grid.scrollTop = this._scrollTop;
-        grid.scrollLeft = this._scrollLeft;
-      }
+      // Where it was left, moved by the rows that were fitted since
+      this._scrollGrid(this._scrollTop, this._scrollLeft);
       if (hadFocus && !this._isEditing) this._focusActiveCell();
     });
   }
@@ -4909,7 +4902,7 @@ export class Y11nSpreadsheet extends LitElement {
         const state = stateOf(sheet);
         if (!state || !grid._activateSheet(state, 'user')) return;
         grid._restoreSelection({ anchor: range.start, head: range.end, active: active ?? null }, undefined, false);
-        grid._ensureCellVisible(grid._selection.activeCell.row, range.start.col);
+        grid._goToActiveCell(range.start.col);
         grid.requestUpdate();
       },
       focusCells: () => grid._focusCellUnlessOutside(),
@@ -5002,14 +4995,7 @@ export class Y11nSpreadsheet extends LitElement {
         const steps = Math.trunc(rest / step);
         rest -= steps * step;
         const end = scrollTop + el.clientHeight >= el.scrollHeight - 1;
-        if (x) el.scrollLeft += x;
-        if (steps) {
-          // Rows snap only once those there are drawn: it would go back to one that is, such as the active cell's
-          el.style.scrollSnapType = 'none';
-          el.scrollTop += steps * step;
-          grid._scrollTop = el.scrollTop;
-          void grid.updateComplete.then(() => (el.style.scrollSnapType = ''));
-        }
+        if (x || steps) grid._scrollGrid(scrollTop + steps * step, scrollLeft + x);
         return el.scrollTop !== scrollTop || el.scrollLeft !== scrollLeft || (y > 0 && !end) || (y < 0 && scrollTop > 0);
       },
     };
@@ -5922,8 +5908,7 @@ export class Y11nSpreadsheet extends LitElement {
    * @returns Whether a change was undone
    */
   undo(): boolean {
-    if (!this._readyForCommand()) return false;
-    return this._undo();
+    return this._stepFor('undo');
   }
 
   /**
@@ -5932,8 +5917,14 @@ export class Y11nSpreadsheet extends LitElement {
    * @returns Whether a change was redone
    */
   redo(): boolean {
-    if (!this._readyForCommand()) return false;
-    return this._redo();
+    return this._stepFor('redo');
+  }
+
+  /** Undo or redo for a button, which can keep the focus: the cell is brought into view all the same. */
+  private _stepFor(step: 'undo' | 'redo'): boolean {
+    const made = this._readyForCommand() && this._step(step);
+    if (made && !this._proposal && this._focusedOutside()) this._goToActiveCell();
+    return made;
   }
 
   /** Copy the selection to the clipboard, as Ctrl+C does. */
@@ -9045,14 +9036,6 @@ export class Y11nSpreadsheet extends LitElement {
     follow: (controller, cancel) => this._followGesture(controller, cancel),
   });
 
-  private _undo(): boolean {
-    return this._step('undo');
-  }
-
-  private _redo(): boolean {
-    return this._step('redo');
-  }
-
   /** The change that undo or redo takes next; null when none is recorded, or when it waits for one that is on its way. */
   private _nextStep(step: 'undo' | 'redo', asked?: number): CommandBatch | null {
     const stack = step === 'undo' ? this._undoStack : this._redoStack;
@@ -10066,7 +10049,7 @@ export class Y11nSpreadsheet extends LitElement {
         const within = shift ? null : pageWithin(this._rowPane, this._selection.activeCell.row, dir);
         if (within !== null) {
           // At once, for a key that is held down: the scroll event comes later
-          if (this._grid) this._grid.scrollTop = this._scrollTop = within;
+          this._scrollGrid(within, this._scrollLeft);
           break;
         }
         const from = shift ? this._selection.head : this._selection.point;
@@ -10170,7 +10153,7 @@ export class Y11nSpreadsheet extends LitElement {
       case 'y':
         if (ctrl) {
           e.preventDefault();
-          this._redo();
+          this._step('redo');
         } else {
           handled = false;
         }
@@ -10179,8 +10162,7 @@ export class Y11nSpreadsheet extends LitElement {
       case 'z':
         if (ctrl) {
           e.preventDefault();
-          if (shift) this._redo();
-          else this._undo();
+          this._step(shift ? 'redo' : 'undo');
         } else {
           handled = false;
         }
@@ -11453,20 +11435,45 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _ensureCellVisible(row: number, col: number): void {
-    const gridEl = this._grid;
-    if (!gridEl) return;
     const { start, end } = this._merges.spanOf({ row, col });
-    const nextScrollTop = scrollToShow(this._rowPane, start.row, end.row);
-    const nextScrollLeft = scrollToShow(this._colPane, start.col, end.col);
-    if (nextScrollTop !== this._scrollTop || nextScrollLeft !== this._scrollLeft) {
-      this._scrollTop = nextScrollTop;
-      this._scrollLeft = nextScrollLeft;
-      gridEl.scrollTop = nextScrollTop;
-      gridEl.scrollLeft = nextScrollLeft;
-      // The browser clamps to the scrollable size without firing a scroll
-      // event when the position doesn't change: keep the state in sync
-      this._scrollLeft = gridEl.scrollLeft;
-    }
+    const top = scrollToShow(this._rowPane, start.row, end.row, this._rowsSnap);
+    const left = scrollToShow(this._colPane, start.col, end.col);
+    if (top !== this._scrollTop || left !== this._scrollLeft) this._scrollGrid(top, left);
+  }
+
+  /** Bring the active cell into view, also where it doesn't get the focus: now, and once its sheet is drawn, which can leave less room (scrollbars). */
+  private _goToActiveCell(col = this._selection.activeCell.col): void {
+    const show = () => this._ensureCellVisible(this._selection.activeCell.row, col);
+    show();
+    void this.updateComplete.then(show);
+  }
+
+  /** How often the grid was scrolled by `_scrollGrid()` */
+  private _scrolls = 0;
+
+  /**
+   * Scroll to a position, near or far, and stay there: rows only snap to
+   * those that are drawn, so the grid would go back to one of them, such as
+   * the active cell's, before the rows there are. It goes there at once and
+   * again when they are, since a sheet that was just shown or has grown can
+   * be higher only then.
+   */
+  private _scrollGrid(top: number, left: number): void {
+    const el = this._grid;
+    if (!el) return;
+    el.style.scrollSnapType = 'none';
+    this._scrollTop = el.scrollTop = top;
+    this._scrollLeft = el.scrollLeft = left;
+    const scrolls = ++this._scrolls;
+    void this.updateComplete.then(() => {
+      if (scrolls !== this._scrolls) return; // The last one gets there, for all
+      el.scrollTop = this._scrollTop;
+      el.scrollLeft = this._scrollLeft;
+      // The browser keeps it within what there is, without an event when that is where it was
+      this._scrollTop = el.scrollTop;
+      this._scrollLeft = el.scrollLeft;
+      el.style.scrollSnapType = '';
+    });
   }
 
   // ─── Cell Size ──────────────────────────────────────
