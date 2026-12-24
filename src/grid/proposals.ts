@@ -6,23 +6,121 @@ import type { AddSheetOperation, MoveSheetOperation, Operation, RemoveSheetOpera
 import type { CollabStrings } from '../i18n/strings.js';
 import type { SortDetail } from '../types.js';
 import { type StructureChange, shiftIndex } from '../utils/references.js';
+import { validateSheetName } from '../utils/sheet-names.js';
 import { type CommandRun, followRun } from './commands.js';
 import type { CommandBatch, SheetState } from './state-types.js';
 
 /**
  * A sequenced user action in collaborative mode: what it means to do, so it
  * can be proposed again on the workbook as it is when the server refused it.
- * `stale` marks one that can no longer be made; `at` is what was selected.
+ * `stale` marks one that can no longer be made; `at` is what was selected;
+ * `n` its number among the recorded batches (`CommandBatch.n`).
  */
-export type Intent = { stale?: boolean; at?: string } & (
+export type Intent = { stale?: boolean; at?: string; n?: number } & (
   | { kind: 'structure'; sheet: number; change: StructureChange; done?: () => void }
   | { kind: 'sort'; sheet: number; spec: Omit<SortDetail, 'source'>; targets: number[]; order: number[]; recompute?: boolean }
-  /** `since`: what the newest batch recorded before it is numbered */
-  | { kind: 'history'; step: 'undo' | 'redo'; batch: CommandBatch; since: number }
+  /** Undo or redo of a row or column change or a sort, which stays recorded until it is confirmed */
+  | { kind: 'history'; step: 'undo' | 'redo'; batch: CommandBatch }
+  /** An undo or redo asked for while something waited: what it is for is known when its turn comes */
+  | { kind: 'step'; step: 'undo' | 'redo' }
   | { kind: 'sheet'; op: AddSheetOperation | RemoveSheetOperation | RenameSheetOperation | MoveSheetOperation; done?(): void }
   | { kind: 'names'; ops: Operation[] }
   | { kind: 'command'; run: CommandRun }
 );
+
+/** An intent sent to the server: the operations sent, and what was written here since. */
+export interface Proposal {
+  id: string;
+  intent: Intent;
+  ops: Operation[];
+  newer: Operation[];
+}
+
+/** Everything that waits, in the order it is made. */
+export function waitingIntents(proposal: Proposal | null, queue: readonly Intent[]): Intent[] {
+  return proposal ? [proposal.intent, ...queue] : [...queue];
+}
+
+/** How many changes there are to undo and redo after what waits is made. */
+export function stepsAfter(undo: number, redo: number, waiting: readonly Intent[]): { undo: number; redo: number } {
+  for (const intent of waiting) {
+    const step = 'step' in intent ? intent.step : intent.kind === 'command' && intent.run.batch ? intent.run.source : null;
+    if (step === 'undo') [undo, redo] = [undo - 1, redo + 1];
+    else if (step === 'redo') [undo, redo] = [undo + 1, redo - 1];
+    else if (intent.kind !== 'sheet' && intent.kind !== 'names') [undo, redo] = [undo + 1, 0];
+  }
+  return { undo, redo };
+}
+
+/** What a proposal's operations are made of. */
+export interface ProposalHost {
+  readonly sheets: readonly SheetState[];
+  size(state: SheetState): { rows: number; cols: number };
+  /** The rows of a sort and their order as the cells are now; null when that can't be told */
+  order(state: SheetState, spec: Omit<SortDetail, 'source'>): { targets: number[]; order: number[] } | null;
+  /** What undoing or redoing a row or column change or a sort sends */
+  step(batch: CommandBatch, step: 'undo' | 'redo'): Operation[];
+  plan(run: CommandRun): Operation[] | null;
+}
+
+/** The operations an intent sends on the workbook as it is now, or null when it no longer fits. */
+export function intentOperations(intent: Intent, host: ProposalHost): Operation[] | null {
+  if (intent.stale) return null;
+  const { sheets } = host;
+  switch (intent.kind) {
+    case 'structure': {
+      const state = sheets.find((s) => s.id === intent.sheet);
+      if (!state) return null;
+      const { axis, kind, index, count } = intent.change;
+      const size = host.size(state)[axis === 'row' ? 'rows' : 'cols'];
+      if (kind === 'insert' ? index > size : index + count > size) return null;
+      if (kind === 'delete' && count >= size) return null;
+      return [{ type: 'structure', sheet: state.uid, axis, kind, index, count }];
+    }
+    case 'sort': {
+      const state = sheets.find((s) => s.id === intent.sheet);
+      if (!state) return null;
+      const { range, keys, hasHeader } = intent.spec;
+      const { rows, cols } = host.size(state);
+      if (range.end.row >= rows || range.end.col >= cols) return null;
+      if (intent.recompute) {
+        // The rows moved: sort again what is there now
+        const now = host.order(state, intent.spec);
+        if (!now) return null;
+        Object.assign(intent, now, { recompute: false });
+        if (now.order.every((src, i) => src === now.targets[i])) return null;
+      }
+      return [
+        {
+          type: 'sort',
+          sheet: state.uid,
+          range: { start: { ...range.start }, end: { ...range.end } },
+          keys: keys.map((k) => ({ ...k })),
+          hasHeader,
+          targets: [...intent.targets],
+          order: [...intent.order],
+        },
+      ];
+    }
+    case 'history':
+      return sheets.some((s) => s.id === intent.batch.sheetId) ? host.step(intent.batch, intent.step) : null;
+    case 'sheet': {
+      const { op } = intent;
+      const state = sheets.find((s) => s.uid === op.sheet);
+      const wrongName = (name: string) => validateSheetName(name, sheets.filter((s) => s !== state).map((s) => s.name));
+      if (op.type === 'addSheet') return state || wrongName(op.name) ? null : [{ ...op }];
+      if (!state) return null;
+      if (op.type === 'removeSheet') return sheets.length > 1 ? [{ ...op }] : null;
+      return op.type === 'renameSheet' && (state.name === op.name || wrongName(op.name)) ? null : [{ ...op }];
+    }
+    case 'names':
+      return intent.ops.map((op) => ({ ...op }));
+    case 'command':
+      return host.plan(intent.run);
+    case 'step':
+      return null;
+  }
+}
 
 /** What an intent is called in announcements about it. */
 export function intentAction(intent: Intent): keyof CollabStrings {
@@ -32,6 +130,7 @@ export function intentAction(intent: Intent): keyof CollabStrings {
     case 'sort':
       return 'actionSort';
     case 'history':
+    case 'step':
       return intent.step === 'undo' ? 'actionUndo' : 'actionRedo';
     case 'sheet':
       return 'actionSheet';

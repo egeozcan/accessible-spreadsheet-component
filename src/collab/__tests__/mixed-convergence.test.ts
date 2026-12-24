@@ -181,9 +181,10 @@ async function act(w: World, s: Step, id: () => string): Promise<void> {
         }
       });
     case 'undo':
-      return void g.undo();
     case 'redo':
-      return void g.redo();
+      // Several in a row, before the server says anything
+      for (let i = 0; i <= n; i++) g[s.t]();
+      return;
     case 'show':
       return void g.activateSheet(g.sheets[n % g.sheets.length]);
     case 'escape':
