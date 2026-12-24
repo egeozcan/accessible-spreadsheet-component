@@ -316,7 +316,9 @@ export function totalsRowIsFree(view: WorkbookView, sheet: SheetView, table: She
   const { start, end } = table.range;
   const row = end.row + 1;
   const range = { start: { row, col: start.col }, end: { row, col: end.col } };
-  return row < sheet.rows && !sheet.objects().tables.some((t) => rangesOverlap(t.range, range)) && isBlankRange(view, sheet, range);
+  const { tables, merges } = sheet.objects();
+  // Merged cells can't be in a table, blank or not
+  return row < sheet.rows && ![...tables, ...merges].some((other) => rangesOverlap(other.range, range)) && isBlankRange(view, sheet, range);
 }
 
 /** Turn the totals row on (with a label and a total of the last column, as Excel does) or off. */

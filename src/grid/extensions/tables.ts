@@ -207,14 +207,14 @@ export class TablesExtension implements GridExtension {
   committed(edit: UserEdit): Step[] {
     if (!this._host.autoExpand || this._host.locked || (edit.operation !== 'edit' && edit.operation !== 'paste' && edit.operation !== 'fill')) return [];
     const sheet = this._sheet;
-    const { tables } = sheet.objects();
+    const { tables, merges } = sheet.objects();
     if (tables.length === 0) return [];
     const steps: Step[] = [];
     const written = new Set(edit.deltas.filter((d) => d.before === '' && d.after !== '').map((d) => d.id));
     /** Whether cells next to a table were just written, and hold nothing else */
     const joins = (cells: SelectionRange): boolean => {
       if (cells.end.row >= sheet.rows || cells.end.col >= sheet.cols) return false;
-      if (tables.some((t) => rangesOverlap(t.range, cells))) return false;
+      if ([...tables, ...merges].some((other) => rangesOverlap(other.range, cells))) return false;
       let any = false;
       for (let row = cells.start.row; row <= cells.end.row; row++) {
         for (let col = cells.start.col; col <= cells.end.col; col++) {

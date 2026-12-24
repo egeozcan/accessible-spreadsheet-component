@@ -211,6 +211,30 @@ describe('tables in the grid', () => {
       expect(before.sheets).toHaveLength(1);
     });
 
+    it('moves merged cells below it down for a row or totals, and does not grow into them', async () => {
+      const { el } = await salesTable();
+      el.mergeCells(range(4, 0, 5, 1));
+      const offered = vi.fn();
+      el.addEventListener('before-table-change', offered);
+      await type(el, 4, 0, 'Note');
+      expect([el.getTables()[0].range.end.row, offered.mock.calls.length]).toEqual([3, 0]);
+      await go(el, 3, 2);
+      expect(el.addTableRow()).toBe(true);
+      await el.updateComplete;
+      expect(said(el)).toBe('Row 5 inserted for Sales; the cells below moved down, beside the table too');
+      expect(el.getTables()[0].range).toEqual(range(0, 0, 4, 2));
+      expect(el.getMergedRanges()).toEqual([range(5, 0, 6, 1)]);
+      expect(raw(el, '5:0')).toBe('Note');
+      expect((el as unknown as Internals)._selection.activeCell).toEqual({ row: 4, col: 0 });
+      await type(el, 5, 0, '');
+      await go(el, 1, 0);
+      await press(el, 'F10', { shiftKey: true });
+      ((await openMenu(el)).shadowRoot!.querySelector('[data-id="table-totals"]') as HTMLElement).click();
+      await el.updateComplete;
+      expect(el.getTables()[0]).toMatchObject({ totalsRow: true, range: range(0, 0, 5, 2) });
+      expect(el.getMergedRanges()).toEqual([range(6, 0, 7, 1)]);
+    });
+
     it('turns totals on by moving what is below down, and off again', async () => {
       const { el } = await salesTable({ ...SALES, '4:0': 'Note' });
       await go(el, 1, 0);

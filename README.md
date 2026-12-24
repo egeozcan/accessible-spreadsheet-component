@@ -720,7 +720,7 @@ While the user works in a table:
 
 The styles are `plain`, `blue`, `green`, `orange`, `purple` and `grey`, with banded rows or columns and a bold first or last column (`style: { name, bandedRows, bandedColumns, firstColumn, lastColumn }`).
 
-Limits and differences from Excel: a table cannot hold the results of a formula that spills; adding a row inserts a whole sheet row when something is below the table; filling a structured reference sideways does not move it to the next column. Deleting the header row or all data rows, but not the whole table, is refused for the user; from code, the table goes.
+Limits and differences from Excel: a table cannot hold the results of a formula that spills; adding a row inserts a whole sheet row when something is below the table, merged cells included, blank or not; filling a structured reference sideways does not move it to the next column. Deleting the header row or all data rows, but not the whole table, is refused for the user; from code, the table goes.
 
 **Accessibility.** Entering a table is announced with its name and size ("Sales table, 12 rows, 5 columns"), and so is leaving it. Moving across, the name of the column comes first when it changes ("Amount, C5, 120"), and header and totals cells say that they are ("Amount, column header, Sales table"). Alt+Shift+H reads the table's own headings. Everything the table does on its own (growing, filling, renaming) is announced. In forced-colors mode lines, not fills, mark the header, the totals and the edge.
 
