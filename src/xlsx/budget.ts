@@ -29,6 +29,9 @@
  * | styles                    | formats x their parts  | each once, whatever refers to it             |
  * | columns of tables         | tables x columns       | each when its name is made or compared       |
  * | written XML               | everything above       | each character, until it is packed           |
+ * | cells that are computed   | rows x columns         | each, `TAKES` of `write/computing.ts`        |
+ * | values of formulas        | formulas x their cells | the engine: `maxBytes`, `maxSteps`           |
+ * | cells under rules         | rules x ranges x ranges | each part of a range that is left           |
  */
 import { tooLarge } from './errors.js';
 
