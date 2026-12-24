@@ -81,6 +81,18 @@ describe('linesToRender()', () => {
     expect(long.rows.filter((row) => !none.rows.includes(row))).toEqual([3]);
     expect(long.cols).toEqual(none.cols);
   });
+
+  it('leaves hidden lines out, also those with a merge that is hidden as a whole', () => {
+    const hidden = { hidden: [new Set([2, 4, 5])] };
+    for (const rest of [{}, { frozen: 6 }]) {
+      const [rows, cols] = [rowPane(hidden, rest), colPane(hidden, rest)];
+      const plain = linesToRender(rows, cols, [], index(rows, cols));
+      expect([plain.rows.slice(0, 4), plain.cols.slice(0, 4)]).toEqual([[0, 1, 3, 6], [0, 1, 3, 6]]);
+      // In a hidden row, in two, in a hidden column, in two
+      const merges = index(rows, cols, range(2, 6, 2, 7), range(4, 0, 5, 3), range(6, 2, 7, 2), range(8, 4, 9, 5));
+      expect(linesToRender(rows, cols, [], merges)).toEqual(plain);
+    }
+  });
 });
 
 it('fits only to the text of cells merged within one row', () => {

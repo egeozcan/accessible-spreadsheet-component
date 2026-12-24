@@ -54,9 +54,11 @@ export function linesToRender(
   for (const [top, bottom] of runs(rows.axis, lines.rows)) {
     for (const [left, right] of colRuns) {
       for (const { range } of merges.intersecting({ start: { row: top, col: left }, end: { row: bottom, col: right } })) {
-        const { row, col } = merges.displayOf(range.start);
-        knownRows.add(row);
-        knownCols.add(col);
+        // Between lines that are shown there can be some whose rows or columns are all hidden
+        const display = merges.mergeAt(range.start)?.display;
+        if (!display) continue;
+        knownRows.add(display.row);
+        knownCols.add(display.col);
       }
     }
   }

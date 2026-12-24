@@ -264,7 +264,9 @@ export class FormatCommands {
     for (const { range: merged } of merges.intersecting(range)) {
       const inside = (axis: AxisLayout, side: 'row' | 'col') =>
         axis.visibleBetween(Math.max(merged.start[side], range.start[side]), Math.min(merged.end[side], range.end[side])).length;
-      const { row, col } = merges.displayOf(merged.start);
+      const display = merges.mergeAt(merged.start)?.display;
+      if (!display) continue;
+      const { row, col } = display;
       const shown = row >= range.start.row && row <= range.end.row && col >= range.start.col && col <= range.end.col;
       count += inside(rows, 'row') * inside(cols, 'col') - (shown ? 1 : 0);
     }
