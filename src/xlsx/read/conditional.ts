@@ -246,13 +246,13 @@ export const CONDITIONAL: SheetPart = {
   read(node, sheet, extension) {
     const found = foundFor(sheet);
     if (!extension) {
-      const ranges = parseRanges(node.attrs.sqref);
+      const ranges = parseRanges(node.attrs.sqref, sheet.budget);
       ranges.forEach((range) => sheet.claim(range));
       for (const rule of children(node, 'cfRule')) found.rules.push({ priority: indexAttr(rule.attrs.priority) ?? 0, ranges, node: rule, extended: false });
       return;
     }
     for (const block of children(child(node, 'conditionalFormattings'), 'conditionalFormatting')) {
-      const ranges = parseRanges(child(block, 'sqref')?.text);
+      const ranges = parseRanges(child(block, 'sqref')?.text, sheet.budget);
       for (const rule of children(block, 'cfRule')) {
         // Without a priority it adds to a rule of the old form
         if (rule.attrs.priority === undefined) found.bars.set((rule.attrs.id ?? '').toLowerCase(), { node: rule, ranges });
@@ -264,10 +264,12 @@ export const CONDITIONAL: SheetPart = {
     }
   },
 
-  finish(sheet) {
+  async finish(sheet) {
     const { rules, bars } = foundFor(sheet);
-    const { styles, limits } = sheet.book;
+    const { styles, limits, pace } = sheet.book;
     const out: ConditionalFormatRule[] = [];
+    // Those that come to nothing take their time too
+    let tries = limits.conditionalFormatsPerSheet * 4;
     // Many rules can have the same ranges, and many of them
     const onSheet = new Map<readonly SelectionRange[], { inside: SelectionRange[]; first: SelectionRange['start'] }>();
     const placed = (ranges: readonly SelectionRange[]) => {
@@ -276,10 +278,11 @@ export const CONDITIONAL: SheetPart = {
       return place;
     };
     for (const rule of [...rules].sort((a, b) => a.priority - b.priority)) {
+      if (pace.due) await pace.pause();
       const { node, ranges } = rule;
       const { inside, first } = placed(ranges);
       const reader = new RuleReader(sheet, rule, bars, inside);
-      const condition = inside.length > 0 && out.length + inside.length <= limits.conditionalFormatsPerSheet ? reader.condition() : null;
+      const condition = inside.length > 0 && out.length + inside.length <= limits.conditionalFormatsPerSheet && tries-- > 0 ? reader.condition() : null;
       if (!condition) {
         sheet.add('conditional-formats', ranges[0]?.start);
         continue;
@@ -291,6 +294,7 @@ export const CONDITIONAL: SheetPart = {
       // Relative references are written for the first cell of all the ranges together
       const written = condition.type === 'formula' && (numberAttr(node.attrs.stdDev) ?? 0) > 0 ? inside[0].start : first;
       for (const range of inside) {
+        if (pace.due) await pace.pause();
         const own: ConditionalFormatRule = { id: `cf${out.length + 1}`, range, condition: moved(condition, range.start.row - written.row, range.start.col - written.col) };
         if (Object.keys(style).length > 0) own.format = style;
         if (boolAttr(node.attrs.stopIfTrue)) own.stopIfTrue = true;

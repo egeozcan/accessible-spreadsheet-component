@@ -1,6 +1,9 @@
 /** `xl/metadata.xml`: tells dynamic array formulas from the array formulas of older versions of Excel. */
 import { type XmlNode, child, children, descend, indexAttr } from './xml.js';
 
+/** What of `<metadata>` is read */
+export const METADATA = ['metadataTypes', 'futureMetadata', 'cellMetadata'];
+
 /** The values of `cm` that mark a dynamic array formula. */
 export function dynamicMetadata(root: XmlNode | null): Set<number> {
   const out = new Set<number>();

@@ -8,6 +8,7 @@ import type { Pace } from '../pace.js';
 import { isRecord } from '../../objects/collection.js';
 import type { PivotMemo, SheetMemo } from '../memo.js';
 import { tooLarge } from '../errors.js';
+import { type Budget, COST } from './budget.js';
 import { type PackageReader, type Relation, relationById } from './package.js';
 import type { CellStyle, StyleReader } from './styles.js';
 import type { Literal, SharedText } from './strings.js';
@@ -83,7 +84,7 @@ export class SheetReading {
   keepsValues = false;
   readonly values = new Map<string, string>();
   /** In a file that counts days from 1904 */
-  readonly days = new DayCells();
+  readonly days: DayCells;
   /** The tables here, as cells ask for them */
   tableAt: (row: number, col: number) => string | undefined = () => undefined;
   /** The text of parts related to this one, in the order they were read, for `SheetMemo.hash` */
@@ -106,6 +107,7 @@ export class SheetReading {
     name: string
   ) {
     this.out = { id, name, rows: 0, cols: 0, cells: {} };
+    this.days = new DayCells(this.budget);
     for (const pivot of Array.isArray(memo?.pivots) ? memo.pivots : []) {
       if (isRecord(pivot) && isRecord(pivot.cell)) this.pivots.set(`${pivot.cell.row}:${pivot.cell.col}`, pivot);
     }
@@ -113,6 +115,11 @@ export class SheetReading {
 
   get name(): string {
     return this.out.name;
+  }
+
+  /** For what is kept of it, unless a limit says how much that can be. */
+  get budget(): Budget {
+    return this.book.pkg.budget;
   }
 
   add(code: XlsxReportCode, place?: ReportPlace): void {
@@ -276,6 +283,13 @@ export function parseRange(ref: string | undefined): SelectionRange | null {
 }
 
 /** The ranges of a list of references separated by spaces (`sqref`). */
-export function parseRanges(sqref: string | undefined): SelectionRange[] {
-  return (sqref ?? '').split(/\s+/).flatMap((ref) => parseRange(ref) ?? []);
+export function parseRanges(sqref: string | undefined, budget: Budget): SelectionRange[] {
+  const out: SelectionRange[] = [];
+  for (const [ref] of (sqref ?? '').matchAll(/\S+/g)) {
+    const range = parseRange(ref);
+    if (!range) continue;
+    budget.spend(COST.range);
+    out.push(range);
+  }
+  return out;
 }

@@ -75,11 +75,13 @@ function lastColumn({ first, end, fixed }: Block): SheetRange {
   return { sheet, start: { row: start.row, col: start.col + by }, end: { row: to.row, col: to.col + by } };
 }
 
-function readGroup(group: XmlNode, sheet: SheetReading, out: SheetSparkline[]): void {
+async function readGroup(group: XmlNode, sheet: SheetReading, out: SheetSparkline[]): Promise<void> {
+  const { pace } = sheet.book;
   const { attrs } = group;
   const singles: Single[] = [];
   let lost = 0;
   for (const spark of children(child(group, 'sparklines'), 'sparkline')) {
+    if (pace.due) await pace.pause();
     const cell = parseCell(child(spark, 'sqref')?.text.trim());
     const source = readReference(sheet, child(spark, 'f')?.text);
     const { rows, cols } = sheet.size();
@@ -125,9 +127,9 @@ export const SPARKLINES_PART: SheetPart = {
       }
     }
   },
-  finish(sheet) {
+  async finish(sheet) {
     const out: SheetSparkline[] = [];
-    for (const group of groups.get(sheet) ?? []) readGroup(group, sheet, out);
+    for (const group of groups.get(sheet) ?? []) await readGroup(group, sheet, out);
     if (out.length > 0) sheet.out.sparklines = out;
   },
 };

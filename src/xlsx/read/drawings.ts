@@ -6,7 +6,7 @@ import { type ChartContent, readChart } from './charts.js';
 import { relationById } from './package.js';
 import type { SheetPart, SheetReading } from './sheet.js';
 import { shownSizes } from './sizes.js';
-import { type XmlNode, alternative, child, decodeXString, descend, indexAttr, numberAttr, parseXml, relationAttr } from './xml.js';
+import { type XmlNode, alternative, child, decodeXString, descend, indexAttr, numberAttr, relationAttr } from './xml.js';
 
 const MAX_ALT = 2000;
 
@@ -88,7 +88,8 @@ async function readFrame(frame: XmlNode, anchor: XmlNode | null, relations: Awai
     const xml = await pkg.text(target);
     for (const related of await pkg.relations(target)) if (!related.external) pkg.mark(related.target);
     if (xml !== null) sheet.related.push(xml);
-    known.set(target, xml === null ? null : readChart(parseXml(xml), sheet));
+    // Charts bring copies of all their numbers along: nothing of that is kept
+    known.set(target, xml === null ? null : pkg.budget.lend(() => readChart(pkg.parse(xml, ['chart']), sheet)));
   }
   const read = anchor && known.get(target);
   const box = read && charts.length < CHARTS.limit ? boxOf(anchor!, sheet) : null;
@@ -99,7 +100,9 @@ async function readFrame(frame: XmlNode, anchor: XmlNode | null, relations: Awai
 
 /** Everything in an anchor or a group; a chart in a group has no place of its own. */
 async function readContent(nodes: readonly XmlNode[], anchor: XmlNode | null, relations: Parameters<typeof readFrame>[2], sheet: SheetReading): Promise<void> {
+  const { pace } = sheet.book;
   for (const node of nodes.flatMap(alternative)) {
+    if (pace.due) await pace.pause();
     if (node.name === 'graphicFrame') await readFrame(node, anchor, relations, sheet);
     else if (node.name === 'pic') sheet.add('images', { name: nameOf(node).name });
     else if (node.name === 'grpSp') await readContent(node.children, null, relations, sheet);
@@ -160,14 +163,18 @@ export const DRAWINGS: SheetPart = {
     const relations = await pkg.relations(target);
     // Pictures are reported once for each place they are shown in
     for (const r of relations) if (!r.external && r.type !== 'chart') pkg.mark(r.target);
-    for (const anchor of parseXml(xml).children.flatMap(alternative)) await readContent(anchor.children, anchor, relations, sheet);
+    for (const anchor of pkg.parse(xml).children.flatMap(alternative)) await readContent(anchor.children, anchor, relations, sheet);
   },
 
-  finish(sheet) {
+  async finish(sheet) {
+    const { pace } = sheet.book;
     const least = { width: MIN_CHART_SIZE, height: MIN_CHART_SIZE };
-    const charts = drawnFor(sheet).charts.map(
-      ({ chart, alt, box }, i): SheetChart => ({ id: `chart${i + 1}`, ...chart, ...(alt ? { alt } : {}), anchor: settle(sheet, box, least, DEFAULT_CHART_SIZE) })
-    );
+    const charts: SheetChart[] = [];
+    for (const { chart, alt, box } of drawnFor(sheet).charts) {
+      // Over a million hidden rows it is a long way
+      if (pace.due) await pace.pause();
+      charts.push({ id: `chart${charts.length + 1}`, ...chart, ...(alt ? { alt } : {}), anchor: settle(sheet, box, least, DEFAULT_CHART_SIZE) });
+    }
     if (charts.length > 0) sheet.out.charts = charts;
   },
 };

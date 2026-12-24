@@ -1,9 +1,12 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { XlsxError } from '../errors.js';
-import { XmlReader, child, decodeXString, parseXml, relationAttr, xmlText } from '../read/xml.js';
+import { Budget } from '../read/budget.js';
+import { XmlReader, child, decodeXString, parseXml as parse, relationAttr, xmlText } from '../read/xml.js';
 import { encodeXString, textElement } from '../write/xml.js';
 import { element, escapeText } from '../xml.js';
+
+const parseXml = (text: string) => parse(text, new Budget());
 
 describe('reading XML', () => {
   it('gives tags, attributes and text by local name', () => {
@@ -25,7 +28,7 @@ describe('reading XML', () => {
   });
 
   it('skips an element', () => {
-    const reader = new XmlReader('<a><b><c>x</c></b><d/></a>');
+    const reader = new XmlReader('<a><b><c>x</c></b><d/></a>', new Budget());
     reader.next();
     reader.next();
     reader.skip();

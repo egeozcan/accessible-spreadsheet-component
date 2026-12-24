@@ -1,8 +1,8 @@
 /** Finds our own part of a file (`../memo.ts`). */
 import { isRecord } from '../../objects/collection.js';
+import { XlsxError } from '../errors.js';
 import { type Memo, type SheetMemo, NAMESPACE } from '../memo.js';
 import type { PackageReader, Relation } from './package.js';
-import { parseXml } from './xml.js';
 
 /** The memo among a workbook's `customXml` parts; the relations that are something else stay unread. */
 export async function readMemo(pkg: PackageReader, relations: Relation[]): Promise<Memo | null> {
@@ -12,9 +12,13 @@ export async function readMemo(pkg: PackageReader, relations: Relation[]): Promi
     if (text?.slice(0, 500).includes(`"${NAMESPACE}"`)) {
       for (const { target: properties } of await pkg.relations(target)) pkg.mark(properties);
       try {
-        const memo: unknown = JSON.parse(parseXml(text).text);
+        const json = pkg.parse(text, []).text;
+        // Of two characters it can make a list
+        pkg.budget.spend(json.length * 20);
+        const memo: unknown = JSON.parse(json);
         if (isRecord(memo) && Array.isArray(memo.sheets)) return memo as unknown as Memo;
-      } catch {
+      } catch (error) {
+        if (error instanceof XlsxError && error.code === 'too-large') throw error;
         // Changed by someone: as if it weren't there
       }
       return null;

@@ -10,8 +10,9 @@ import { isRecord } from '../../objects/collection.js';
 import { isObjectId } from '../../objects/kind.js';
 import { THREAD_AUTHOR } from '../comments.js';
 import type { CommentMemo } from '../memo.js';
+import { COST } from './budget.js';
 import { type BookReading, type SheetPart, type SheetReading, parseCell } from './sheet.js';
-import { type XmlNode, boolAttr, child, children, decodeXString, indexAttr, parseXml } from './xml.js';
+import { type XmlNode, boolAttr, child, children, decodeXString, indexAttr } from './xml.js';
 
 const MAX_AUTHOR = 255;
 /** For a note in a file that doesn't say when it was saved */
@@ -46,7 +47,10 @@ async function readBookComments(book: BookReading): Promise<BookComments> {
   const target = relations.find((r) => r.type === 'person' && !r.external)?.target;
   const peopleXml = target === undefined ? null : await pkg.text(target);
   const people = new Map<string, SheetComment['author']>();
-  if (peopleXml !== null) for (const { attrs } of children(parseXml(peopleXml), 'person')) people.set(attrs.id ?? '', authorOf(book, attrs.displayName, attrs.userId));
+  for (const { attrs } of peopleXml === null ? [] : children(pkg.parse(peopleXml, []), 'person')) {
+    pkg.budget.spend(COST.item * 2);
+    people.set(attrs.id ?? '', authorOf(book, attrs.displayName, attrs.userId));
+  }
   let saved = NO_TIME;
   const properties = (await pkg.relations('')).find((r) => r.type === 'core-properties' && !r.external)?.target;
   if (properties !== undefined) {
@@ -91,10 +95,12 @@ class Collected {
   }
 }
 
-function readThreads(root: XmlNode, sheet: SheetReading, { people, saved }: BookComments, into: Collected): void {
+async function readThreads(root: XmlNode, sheet: SheetReading, { people, saved }: BookComments, into: Collected): Promise<void> {
+  const { pace } = sheet.book;
   /** The first comment of each thread by the ids of its comments in the file */
   const threads = new Map<string, SheetComment>();
   for (const node of children(root, 'threadedComment')) {
+    if (pace.due) await pace.pause();
     const { ref, dT, personId, id, parentId, done } = node.attrs;
     const first = parentId === undefined ? undefined : threads.get(parentId);
     const cell = first?.cell ?? parseCell(ref);
@@ -121,10 +127,15 @@ function readNoteText(node: XmlNode | undefined): { text: string; rich: boolean 
   return { text: decodeXString(parts.map((p) => (p.name === 't' ? p.text : children(p, 't').map((t) => t.text).join(''))).join('')), rich: looks.size > 1 };
 }
 
-function readNotes(root: XmlNode, sheet: SheetReading, { saved }: BookComments, threaded: boolean, into: Collected): number {
-  const authors = children(child(root, 'authors'), 'author').map(({ text }) => ({ thread: text.startsWith(THREAD_AUTHOR), author: authorOf(sheet.book, text) }));
+async function readNotes(root: XmlNode, sheet: SheetReading, { saved }: BookComments, threaded: boolean, into: Collected): Promise<number> {
+  const { pace } = sheet.book;
+  const authors = children(child(root, 'authors'), 'author').map(({ text }) => {
+    sheet.budget.spend(COST.item);
+    return { thread: text.startsWith(THREAD_AUTHOR), author: authorOf(sheet.book, text) };
+  });
   let notes = 0;
   for (const node of children(child(root, 'commentList'), 'comment')) {
+    if (pace.due) await pace.pause();
     const by = authors[indexAttr(node.attrs.authorId) ?? -1];
     if (by?.thread && threaded) continue;
     const { text, rich } = readNoteText(child(node, 'text'));
@@ -156,18 +167,20 @@ export const COMMENTS_PART: SheetPart = {
         if (text !== null) xml.push(text);
       }
       sheet.related.push(...xml);
-      return xml.map(parseXml);
+      return xml.map((text) => pkg.parse(text));
     };
     const notes = await read('comments');
     const threads = await read('threadedComment');
-    for (const root of threads) readThreads(root, sheet, shared, into);
+    for (const root of threads) await readThreads(root, sheet, shared, into);
     const threaded = into.comments.length > 0;
     let count = 0;
-    for (const root of notes) count += readNotes(root, sheet, shared, threaded, into);
+    for (const root of notes) count += await readNotes(root, sheet, shared, threaded, into);
     // Notes that are always shown are no comments of ours
     for (const { target } of count > 0 ? sheet.relations.filter((r) => r.type === 'vmlDrawing' && !r.external) : []) {
-      const shown = ((await pkg.text(target)) ?? '').split('<x:Visible').length - 1;
-      if (shown > 0) sheet.add('comment-details', { count: Math.min(shown, count) });
+      const drawn = (await pkg.text(target)) ?? '';
+      let shown = 0;
+      for (let at = -1; shown < count && (at = drawn.indexOf('<x:Visible', at + 1)) >= 0; ) shown++;
+      if (shown > 0) sheet.add('comment-details', { count: shown });
     }
     found.set(sheet, into.comments);
   },

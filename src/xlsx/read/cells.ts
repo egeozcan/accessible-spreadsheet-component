@@ -12,6 +12,7 @@ import { readText } from './strings.js';
 import type { CellStyle } from './styles.js';
 import type { ReadFormula } from './formulas.js';
 import { DAYS_1904 } from './days.js';
+import { COST } from './budget.js';
 
 /** Columns array formulas may cover in one sheet, all together: no real one comes near */
 const MAX_COVERED = 5_000_000;
@@ -56,27 +57,30 @@ class CellReader {
       if (event === 'close' && reader.depth < depth) return this._finishDataTables();
       if (event !== 'open') continue;
       if (reader.name !== 'row') {
-        reader.skip();
+        await reader.leave(pace);
         continue;
       }
       const given = reader.attrs.r;
       row = given === undefined ? row + 1 : Number(given) - 1;
       if (!parseCell(`A${row + 1}`)) throw damaged(`"${sheet.name}" has a row ${given}`);
       for (const part of this._parts) part.readRow?.(row, reader.attrs, sheet);
-      this._readRow(reader, row);
+      await this._readRow(reader, row);
       if (pace.due) await pace.progress(reader.at / reader.source.length);
     }
   }
 
-  private _readRow(reader: XmlReader, row: number): void {
+  private async _readRow(reader: XmlReader, row: number): Promise<void> {
+    const { pace } = this._sheet.book;
     const depth = reader.depth;
     let col = -1;
-    for (;;) {
+    for (let i = 1; ; i++) {
+      // A row has as many cells as it likes: the same one over and over
+      if (i % 1000 === 0 && pace.due) await pace.pause();
       const event = reader.next();
       if (event === 'close' && reader.depth < depth) return;
       if (event !== 'open') continue;
       if (reader.name !== 'c') {
-        reader.skip();
+        await reader.leave(pace);
         continue;
       }
       const { r } = reader.attrs;
@@ -107,8 +111,8 @@ class CellReader {
           if (rich) this._sheet.add('rich-text', { row, col });
         } else reader.skip();
       } else if (event === 'text') {
-        if (into === 'f') cell.formula!.text += reader.text;
-        else if (into === 'v') cell.value += reader.text;
+        if (into === 'f') cell.formula!.text = reader.append(cell.formula!.text);
+        else if (into === 'v') cell.value = reader.append(cell.value!);
       } else {
         into = null;
         if (reader.depth < depth) return cell;
@@ -127,17 +131,28 @@ class CellReader {
     const covered = this._covered.get(col);
     if (covered && row <= covered.to && !(formula && formula.attrs.t !== 'shared' && formula.text)) {
       // A value the formula above puts here; how it looks is the cell's own, unless the pivot table says so
-      if (cell.value !== null) this._spilled.add(`${row}:${col}`);
-      if (sheet.keepsValues) sheet.values.set(`${row}:${col}`, this._value(cell, style, place, false));
+      if (cell.value !== null) {
+        sheet.budget.spend(COST.item);
+        this._spilled.add(`${row}:${col}`);
+      }
+      this._keepValue(cell, style, place);
       return sheet.store(row, col, '', style, withoutPivotFormat(style.format, covered.pivot));
     }
     let raw = formula ? this._formula(row, col, formula, sheet.book.dynamic.has(indexAttr(attrs.cm) ?? -1)) : null;
     if (raw === null) raw = this._value(cell, style, place);
     else {
       if (style.hidden) sheet.add('hidden-formulas', place);
-      if (sheet.keepsValues) sheet.values.set(`${row}:${col}`, this._value(cell, style, place, false));
+      this._keepValue(cell, style, place);
     }
     sheet.store(row, col, raw, style, withoutPivotFormat(style.format, formula ? this._pivotAt(row, col) : undefined));
+  }
+
+  /** What the file has as the value of a formula, for filters. */
+  private _keepValue(cell: CellElement, style: CellStyle, place: { row: number; col: number }): void {
+    const sheet = this._sheet;
+    if (!sheet.keepsValues) return;
+    sheet.budget.spend(COST.item);
+    sheet.values.set(`${place.row}:${place.col}`, this._value(cell, style, place, false));
   }
 
   private _noteDay({ attrs, value }: CellElement, days: NonNullable<CellStyle['days']>, place: { row: number; col: number }): void {
@@ -165,6 +180,7 @@ class CellReader {
         return null;
       }
       const read = sheet.read(decodeXString(text), 'plain', row, col);
+      sheet.budget.spend(COST.item * 3 + text.length);
       this._shared.set(attrs.si, { row, col, read, shift: null });
       return sheet.accept(read, place);
     }

@@ -10,7 +10,7 @@ import { FILE_STYLES } from '../tables.js';
 import type { StyleReader } from './styles.js';
 import { ACCENTS, nearestAccent } from './colors.js';
 import { type BookReading, type SheetPart, type SheetReading, parseRange } from './sheet.js';
-import { type XmlNode, boolAttr, child, children, decodeXString, indexAttr, parseXml } from './xml.js';
+import { type XmlNode, boolAttr, child, children, decodeXString, indexAttr } from './xml.js';
 import { noteTableFilter } from './filter.js';
 
 /** The nearest of our styles; a style of Excel's has the colour of one of the theme's accents, by its number. */
@@ -114,13 +114,14 @@ export const TABLES_PART: SheetPart = {
 
   // Formulas in the cells say `[#This Row]`, so tables come first
   async prepare(sheet) {
-    const { pkg } = sheet.book;
+    const { pkg, pace } = sheet.book;
     for (const relation of sheet.relations) {
       if (relation.type !== 'table' || relation.external) continue;
       const xml = await pkg.text(relation.target);
       if (xml === null) continue;
+      if (pace.due) await pace.pause();
       sheet.related.push(xml);
-      const { node, filtered } = parseTable(xml);
+      const { node, filtered } = parseTable(pkg.parse(xml, ['autoFilter', 'tableColumns']));
       if (node) readTable(node, sheet);
       sheet.keepsValues ||= filtered;
       for (const query of await pkg.relations(relation.target)) pkg.mark(query.target);
@@ -131,13 +132,15 @@ export const TABLES_PART: SheetPart = {
     sheet.tableAt = (row, col) => tables[index.at(row, col)]?.table.name;
   },
 
-  finish(sheet) {
+  async finish(sheet) {
+    const { pace } = sheet.book;
     const tables = tablesOf.get(sheet) ?? [];
     const { cells } = sheet.out;
     for (const { table, columns } of tables) {
+      if (pace.due) await pace.pause();
       const { start, end } = table.range;
       const key = (i: number) => `${start.row}:${start.col + i}`;
-      const names = columnNames(Array.from({ length: end.col - start.col + 1 }, (_, i) => cells[key(i)]));
+      const names = columnNames(Array.from({ length: Math.min(end.col - start.col + 1, columns.length) }, (_, i) => cells[key(i)]));
       // What the file calls a column is what formulas call it, whatever its cell says
       names.forEach((name, i) => {
         const wanted = columns[i];
@@ -150,7 +153,6 @@ export const TABLES_PART: SheetPart = {
   },
 };
 
-function parseTable(xml: string): { node: XmlNode | null; filtered: boolean } {
-  const node = parseXml(xml);
+function parseTable(node: XmlNode): { node: XmlNode | null; filtered: boolean } {
   return { node: node.name === 'table' ? node : null, filtered: !!child(child(node, 'autoFilter'), 'filterColumn') };
 }

@@ -5,6 +5,7 @@
  */
 import type { SelectionRange } from '../../types.js';
 import { RangeIndex } from '../../objects/range-index.js';
+import { type Budget, COST } from './budget.js';
 
 /** Days from 1899-12-30, where we count from, to 1904-01-01 */
 export const DAYS_1904 = 1462;
@@ -25,6 +26,8 @@ export class DayCells {
   private readonly _last = new Map<number, SelectionRange>();
   private _index: RangeIndex | null = null;
 
+  constructor(private readonly _budget: Budget) {}
+
   add(row: number, col: number): void {
     const last = this._last.get(col);
     if (last?.end.row === row - 1) {
@@ -32,6 +35,7 @@ export class DayCells {
       return;
     }
     const run = { start: { row, col }, end: { row, col } };
+    this._budget.spend(COST.range);
     this._last.set(col, run);
     this._runs.push(run);
   }

@@ -81,8 +81,9 @@ const SEVERITY: Partial<Record<XlsxReportCode, XlsxSeverity>> = {
 };
 
 const MAX_CELLS = 100;
-/** Runs of cells kept while collecting, so that a file can't make the report larger than itself */
+/** Runs of cells kept while collecting, for one entry and for all, so that a file can't make the report larger than itself */
 const MAX_RUNS = 5000;
+const MAX_ALL_RUNS = 200_000;
 const MAX_NAMES = 10;
 
 interface Run {
@@ -112,6 +113,7 @@ export interface ReportPlace {
 
 export class Report {
   private readonly _entries = new Map<string, Collected>();
+  private _runs = 0;
 
   add(code: XlsxReportCode, sheet?: string, place: ReportPlace = {}): void {
     const key = `${code} ${sheet ?? ''}`;
@@ -123,7 +125,7 @@ export class Report {
     if (row === undefined || col === undefined) return;
     const last = entry.last.get(col);
     if (last && (row === last.to || row === last.to + 1)) last.to = row;
-    else if (entry.runs.length < MAX_RUNS) {
+    else if (entry.runs.length < MAX_RUNS && this._runs++ < MAX_ALL_RUNS) {
       const run = { col, from: row, to: row };
       entry.runs.push(run);
       entry.last.set(col, run);

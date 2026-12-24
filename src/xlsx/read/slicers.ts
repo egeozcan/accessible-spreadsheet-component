@@ -6,7 +6,7 @@ import { PIVOT_SLICERS, TABLE_SLICERS, USUAL_STYLE } from '../slicers.js';
 import { drawnAt } from './drawings.js';
 import { type BookReading, type SheetPart, type SheetReading, collect } from './sheet.js';
 import { tableByNumber } from './tables.js';
-import { type XmlAttributes, boolAttr, child, children, decodeXString, indexAttr, parseXml } from './xml.js';
+import { type XmlAttributes, boolAttr, child, children, decodeXString, indexAttr } from './xml.js';
 
 const MOST = SLICERS.limit * 4;
 
@@ -24,7 +24,7 @@ async function readCaches({ pkg, relations }: BookReading): Promise<Map<string, 
   for (const { type, target, external } of relations) {
     const xml = type === 'slicerCache' && !external ? await pkg.text(target) : null;
     if (xml === null) continue;
-    const root = parseXml(xml);
+    const root = pkg.parse(xml, ['extLst']);
     const table = children(child(root, 'extLst'), 'ext').flatMap((ext) => child(ext, 'tableSlicerCache') ?? [])[0];
     out.set(decodeXString(root.attrs.name ?? ''), { xml, table: table?.attrs });
   }
@@ -50,16 +50,18 @@ export const SLICERS_PART: SheetPart = {
       let known = ofBook.get(book);
       if (!known) ofBook.set(book, (known = readCaches(book)));
       const caches = await known;
-      const slicers = children(parseXml(xml), 'slicer').map(({ attrs }): Found => ({ attrs, cache: caches.get(decodeXString(attrs.cache ?? '')) }));
+      const slicers = children(book.pkg.parse(xml, []), 'slicer').map(({ attrs }): Found => ({ attrs, cache: caches.get(decodeXString(attrs.cache ?? '')) }));
       sheet.related.push(xml, ...new Set(slicers.flatMap((s) => s.cache?.xml ?? [])));
       collect(found, sheet, slicers);
     }
   },
 
   // The tables of all sheets are known by then
-  finish(sheet) {
+  async finish(sheet) {
+    const { pace } = sheet.book;
     const out: SheetSlicer[] = [];
     for (const { attrs, cache } of found.get(sheet) ?? []) {
+      if (pace.due) await pace.pause();
       const { name = '', caption, columnCount, showCaption, style } = attrs;
       const source = tableByNumber(sheet.book, cache?.table?.tableId);
       const at = source?.columnIds.indexOf(cache?.table?.column ?? '') ?? -1;

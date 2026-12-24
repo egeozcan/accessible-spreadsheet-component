@@ -5,6 +5,7 @@ import { shiftFormulaReferences } from '../../utils/references.js';
 import { MAX_LIST_VALUE, MAX_LIST_VALUES, MAX_VALIDATION_RANGES, VALIDATIONS, VALIDATION_OPERATORS, VALIDATION_TYPES, hasLimits, takesTwo } from '../../validation/rule.js';
 import { type SheetPart, type SheetReading, collect, parseRanges } from './sheet.js';
 import { firstCell } from '../rules.js';
+import { type Budget, COST } from './budget.js';
 import { DAYS_1904, isLikelyDay } from './days.js';
 import { readRuleFormula } from './rules.js';
 import { type XmlAttributes, type XmlNode, boolAttr, child, children, decodeXString } from './xml.js';
@@ -23,7 +24,7 @@ interface FileRule {
 
 const found = new WeakMap<SheetReading, FileRule[]>();
 
-function fileRule(node: XmlNode): FileRule {
+function fileRule(node: XmlNode, budget: Budget): FileRule {
   // In the extension, what else are attributes and texts are elements
   const formula = (name: string) => {
     const at = child(node, name);
@@ -31,14 +32,15 @@ function fileRule(node: XmlNode): FileRule {
   };
   return {
     attrs: node.attrs,
-    ranges: parseRanges(node.attrs.sqref ?? child(node, 'sqref')?.text),
+    ranges: parseRanges(node.attrs.sqref ?? child(node, 'sqref')?.text, budget),
     formulas: [formula('formula1'), formula('formula2')],
     list: child(node, 'list')?.text,
   };
 }
 
 /** The values of a list that is written out, null when its source is a formula. */
-function listValues({ formulas, list }: FileRule): string[] | null {
+function listValues({ formulas, list }: FileRule, budget: Budget): string[] | null {
+  budget.spend((list ?? formulas[0] ?? '').length * COST.split);
   if (list !== undefined) return parseDelimited(decodeXString(list))[0] ?? [];
   const text = decodeXString(formulas[0] ?? '').trim();
   if (text.length < 2 || text[0] !== '"' || text[text.length - 1] !== '"') return null;
@@ -68,7 +70,7 @@ function readRule(rule: FileRule, sheet: SheetReading, inside: readonly Selectio
     if (!VALIDATION_OPERATORS.includes(operator) || !formula(0) || (takesTwo(operator) && !formula(1))) return null;
     if (operator !== 'between') out.operator = operator;
   } else if (type !== 'any') {
-    const values = type === 'list' ? listValues(rule) : null;
+    const values = type === 'list' ? listValues(rule, sheet.budget) : null;
     if (values) {
       const texts = values.map((v) => v.trim()).filter((v) => v !== '');
       if (texts.length === 0) return null;
@@ -114,18 +116,22 @@ export const VALIDATION: SheetPart = {
 
   read(node, sheet, extension) {
     const list = extension ? child(node, 'dataValidations') : node;
-    const rules = children(list, 'dataValidation').map(fileRule);
+    const rules = children(list, 'dataValidation').map((rule) => fileRule(rule, sheet.budget));
     for (const { ranges } of rules) ranges.forEach((range) => sheet.claim(range));
     collect(found, sheet, rules);
   },
 
-  finish(sheet) {
+  async finish(sheet) {
+    const { pace, limits } = sheet.book;
     const out: SheetValidation[] = [];
-    const most = Math.min(VALIDATIONS.limit * 4, sheet.book.limits.objectsPerSheet);
+    const most = Math.min(VALIDATIONS.limit * 4, limits.objectsPerSheet);
+    // Those that come to nothing take their time too
+    let tries = most * 2;
     for (const fileRule of found.get(sheet) ?? []) {
+      if (pace.due) await pace.pause();
       const { ranges, attrs } = fileRule;
       const inside = ranges.flatMap((range) => sheet.clip(range) ?? []);
-      const read = inside.length > 0 && out.length < most ? readRule(fileRule, sheet, inside) : null;
+      const read = inside.length > 0 && out.length < most && tries-- > 0 ? readRule(fileRule, sheet, inside) : null;
       if (!read) {
         // `none` without a message is no rule
         if (attrs.type !== undefined && attrs.type !== 'none') sheet.add('validations', ranges[0]?.start);
