@@ -3,13 +3,13 @@
  * they write, what a user's checks leave of them, and what of a proposal is
  * still to be written when it is confirmed.
  */
-import type { CellFormat } from '../types.js';
 import { compactOperations, followBatch, freshOperations } from '../collab/batch.js';
 import { type LwwOperation, type Operation, isSequenced, operationFields } from '../collab/operation-types.js';
 import { OBJECT_KEYS, type SheetObject, type SheetObjects, withList } from '../sheet-objects.js';
 import { findObject, withObject } from '../objects/collection.js';
 import type { Command, SheetView, WorkbookView } from '../objects/command.js';
 import { headerText, headerValue } from '../tables/columns.js';
+import { writtenFormat } from '../utils/cells.js';
 import { jsonEqual } from '../utils/json.js';
 import type { CellDelta, CommandBatch } from './state-types.js';
 
@@ -58,9 +58,9 @@ export function writtenCells(ops: readonly Operation[], sheet: SheetView): CellD
       const cell = sheet.cell(write.key);
       const before = cell?.rawValue ?? '';
       const delta: CellDelta = { id: write.key, before, after: write.value ?? before };
-      if (write.format !== undefined) {
+      if (write.format !== undefined || write.borders !== undefined) {
         delta.formatBefore = cell?.format;
-        delta.formatAfter = (write.format as CellFormat | null) ?? undefined;
+        delta.formatAfter = writtenFormat(cell?.format, write);
       }
       deltas.push(delta);
     }

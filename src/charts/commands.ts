@@ -3,15 +3,10 @@ import type { SelectionRange, SheetChart, SheetSparkline } from '../types.js';
 import type { Operation } from '../collab/operation-types.js';
 import { findObject, rangeWithout, rangesOverlap } from '../objects/collection.js';
 import type { Command, WorkbookView } from '../objects/command.js';
-import { type StructureChange, adjustFormulaForStructureChange, shiftFormulaReferences } from '../utils/references.js';
+import { followObject } from '../objects/follow.js';
+import { shiftFormulaReferences } from '../utils/references.js';
 import { CHARTS } from './chart.js';
 import { SPARKLINES } from './sparkline.js';
-
-/** Its source after rows or columns moved on another sheet. */
-function followSource<T extends { source: string }>(object: T, view: WorkbookView, on: string, changed: string, change: StructureChange): T {
-  const scope = { formulaSheet: view.sheet(on)?.name, changedSheet: view.sheet(changed)?.name };
-  return { ...object, source: adjustFormulaForStructureChange(object.source, change, scope) };
-}
 
 export function addChart(view: WorkbookView, sheetId: string, chart: SheetChart): Command {
   return {
@@ -22,7 +17,7 @@ export function addChart(view: WorkbookView, sheetId: string, chart: SheetChart)
       return [{ type: 'setObject', sheet: sheetId, list: 'charts', object: CHARTS.fit(chart, sheet.rows, sheet.cols)! }];
     },
     follow(sheet, change) {
-      const moved = sheet === sheetId ? CHARTS.adjust(chart, change, view.sheet(sheetId)?.name ?? '') : followSource(chart, view, sheetId, sheet, change);
+      const moved = followObject(CHARTS, chart, view, sheetId, sheet, change);
       return moved && addChart(view, sheetId, moved);
     },
   };
@@ -78,7 +73,7 @@ export function putSparklines(view: WorkbookView, sheetId: string, sparklines: S
       return [...cleared, { type: 'setObject', sheet: sheetId, list: 'sparklines', object }];
     },
     follow(sheet, change) {
-      const moved = sheet === sheetId ? SPARKLINES.adjust(sparklines, change, view.sheet(sheetId)?.name ?? '') : followSource(sparklines, view, sheetId, sheet, change);
+      const moved = followObject(SPARKLINES, sparklines, view, sheetId, sheet, change);
       return moved && putSparklines(view, sheetId, moved, newId);
     },
   };

@@ -88,7 +88,7 @@ export interface TablesStrings {
   /** `{conflict}` is what `conflictFormula` and the like of the grid's strings say */
   nameConflict: Message;
   badRange: Message;
-  problems: Record<'outside' | 'tooSmall' | 'overlap' | 'spill' | 'tooMany' | 'headerRow' | 'totalsRow', Message>;
+  problems: Record<'outside' | 'tooSmall' | 'overlap' | 'merged' | 'spill' | 'tooMany' | 'headerRow' | 'totalsRow', Message>;
 }
 
 export const tablesEn: TablesStrings = {
@@ -174,6 +174,7 @@ export const tablesEn: TablesStrings = {
     outside: 'These cells are not on the sheet',
     tooSmall: 'A table needs a header row and at least one row of data',
     overlap: 'These cells overlap another table',
+    merged: 'There are merged cells here. A table can’t contain them',
     spill: 'These cells hold the results of a formula that spills. A table can’t contain them',
     tooMany: 'This sheet has as many tables as it can hold',
     headerRow: 'The header row must stay where it is, and the range must overlap the table',
@@ -264,6 +265,7 @@ export const tablesTr: TablesStrings = {
     outside: 'Bu hücreler sayfada değil',
     tooSmall: 'Bir tablo için başlık satırı ve en az bir veri satırı gerekir',
     overlap: 'Bu hücreler başka bir tabloyla çakışıyor',
+    merged: 'Burada birleştirilmiş hücreler var. Bir tablo bunları içeremez',
     spill: 'Bu hücrelerde taşan bir formülün sonuçları var. Bir tablo bunları içeremez',
     tooMany: 'Bu sayfada olabilecek en çok sayıda tablo var',
     headerRow: 'Başlık satırı yerinde kalmalı ve aralık tabloyla örtüşmeli',

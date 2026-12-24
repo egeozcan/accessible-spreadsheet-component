@@ -42,6 +42,8 @@ export interface SheetView {
   readonly cols: number;
   /** A cell as stored; undefined when there is none (a spilled value is none) */
   cell(key: string): { rawValue: string; format?: CellFormat } | undefined;
+  /** The stored cells of a range, row by row: without a walk over blank ones, so also of whole columns */
+  cellsIn(range: SelectionRange): Array<{ key: string; cell: { rawValue: string; format?: CellFormat } }>;
   columnWidth(col: number): number | null;
   /** A height set by hand, or null */
   rowHeight(row: number): number | null;

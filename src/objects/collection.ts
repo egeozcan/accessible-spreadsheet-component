@@ -3,7 +3,7 @@
  * grids that made the same changes in another order store the same thing.
  * Every function returns a new list, or the same one when nothing changes.
  */
-import type { SelectionRange } from '../types.js';
+import { type SelectionRange, parseKey } from '../types.js';
 import { hasOwn, jsonEqual } from '../utils/json.js';
 import { type StructureChange, shiftIndex } from '../utils/references.js';
 import type { NormalizeContext, ObjectKind } from './kind.js';
@@ -123,6 +123,16 @@ export function sameRange(a: SelectionRange, b: SelectionRange): boolean {
 
 export function rangesOverlap(a: SelectionRange, b: SelectionRange): boolean {
   return a.start.row <= b.end.row && b.start.row <= a.end.row && a.start.col <= b.end.col && b.start.col <= a.end.col;
+}
+
+/** The cells of a map or list of entries that are in a range, row by row. */
+export function entriesIn<T>(entries: Iterable<readonly [key: string, cell: T]>, range: SelectionRange): Array<{ key: string; cell: T }> {
+  const found: Array<{ row: number; col: number; key: string; cell: T }> = [];
+  for (const [key, cell] of entries) {
+    const { row, col } = parseKey(key);
+    if (inRange(range, row, col)) found.push({ row, col, key, cell });
+  }
+  return found.sort((a, b) => a.row - b.row || a.col - b.col).map(({ key, cell }) => ({ key, cell }));
 }
 
 /** What is left of a range when another is taken out of it: up to four ranges. */

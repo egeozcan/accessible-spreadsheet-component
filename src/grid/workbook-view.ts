@@ -4,6 +4,7 @@ import { displayText } from '../engine/display.js';
 import type { FormulaEngine } from '../engine/formula-engine.js';
 import { foldCase } from '../engine/values.js';
 import type { SheetView, WorkbookView } from '../objects/command.js';
+import { entriesIn } from '../objects/collection.js';
 import { storedCell } from '../utils/cells.js';
 import type { SheetState } from './state-types.js';
 
@@ -35,6 +36,11 @@ function sheetView(state: SheetState, source: ViewSource): SheetView {
       return source.cols(state);
     },
     cell: (key) => storedCell(source.cells(state).get(key)),
+    cellsIn: (range) =>
+      entriesIn(source.cells(state), range).flatMap(({ key, cell }) => {
+        const stored = storedCell(cell);
+        return stored ? [{ key, cell: stored }] : [];
+      }),
     columnWidth: (col) => source.widths(state).get(col) ?? null,
     // The grid doesn't hold these yet: as a sheet without any
     rowHeight: () => null,

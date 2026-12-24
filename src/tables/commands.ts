@@ -19,7 +19,7 @@ import { type TableTotal, totalFormula } from './totals.js';
 const at = (row: number, col: number) => `${row}:${col}`;
 
 /** Why a range can't be (or become) a table. */
-export type TableRangeProblem = 'outside' | 'tooSmall' | 'overlap' | 'spill' | 'tooMany';
+export type TableRangeProblem = 'outside' | 'tooSmall' | 'overlap' | 'merged' | 'spill' | 'tooMany';
 
 /** What stands in the way of a table at `range`, or null. `except` is the table being resized. */
 export function tableRangeProblem(
@@ -32,8 +32,9 @@ export function tableRangeProblem(
   const sheet = view.sheet(sheetId);
   if (!sheet || range.end.row >= sheet.rows || range.end.col >= sheet.cols) return 'outside';
   if (range.end.row - range.start.row < (totalsRow ? 2 : 1)) return 'tooSmall';
-  const { tables } = sheet.objects();
+  const { tables, merges } = sheet.objects();
   if (tables.some((t) => t.id !== except && rangesOverlap(t.range, range))) return 'overlap';
+  if (merges.some((m) => rangesOverlap(m.range, range))) return 'merged';
   if (except === undefined && tables.length >= TABLES.limit) return 'tooMany';
   const old = except === undefined ? undefined : findObject(tables, except)?.range;
   for (let row = range.start.row; row <= range.end.row; row++) {
