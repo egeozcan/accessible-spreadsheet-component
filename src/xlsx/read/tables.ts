@@ -10,7 +10,7 @@ import { FILE_STYLES } from '../tables.js';
 import type { StyleReader } from './styles.js';
 import { ACCENTS, nearestAccent } from './colors.js';
 import { type BookReading, type SheetPart, type SheetReading, parseRange } from './sheet.js';
-import { type XmlNode, boolAttr, child, children, decodeXString, indexAttr } from './xml.js';
+import { type XmlNode, boolAttr, child, children, decodeXString, indexAttr, onceFor } from './xml.js';
 import { noteTableFilter } from './filter.js';
 import { COST } from '../budget.js';
 
@@ -34,20 +34,19 @@ export interface FileTable {
   columnIds: ReadonlyMap<string, number>;
 }
 
-const tablesOf = new WeakMap<SheetReading, FileTable[]>();
+const tablesOf = onceFor((_: SheetReading): FileTable[] => []);
 /** The tables of all sheets by their number in the file, which slicers know them by */
-const byNumber = new WeakMap<BookReading, Map<string, FileTable>>();
+const byNumber = onceFor((_: BookReading) => new Map<string, FileTable>());
 
 export function tableByNumber(book: BookReading, id: string | undefined): FileTable | undefined {
-  return byNumber.get(book)?.get(id ?? '');
+  return byNumber(book).get(id ?? '');
 }
 /** Whose ids are taken, by workbook */
-const idsOf = new WeakMap<BookReading, { taken: Set<string>; next: number }>();
+const idsOf = onceFor((_: BookReading) => ({ taken: new Set<string>(), next: 1 }));
 
 /** The id the table with a number in the file had when it was written, else a new one. */
 function idFor({ book }: SheetReading, number: string | undefined): string {
-  let ids = idsOf.get(book);
-  if (!ids) idsOf.set(book, (ids = { taken: new Set(), next: 1 }));
+  const ids = idsOf(book);
   const known: unknown = book.tableIds[(indexAttr(number) ?? 0) - 1];
   let id = isObjectId(known) ? known : '';
   // Bound: once over the ids there are, for all tables together
@@ -64,7 +63,7 @@ async function readTable(node: XmlNode, sheet: SheetReading): Promise<void> {
   const name = tableName(node);
   const range = parseRange(attrs.ref);
   const totals = indexAttr(attrs.totalsRowCount) ?? 0;
-  const tables = tablesOf.get(sheet) ?? [];
+  const tables = tablesOf(sheet);
   // It is compared with each of the others
   if (sheet.book.pace.step(tables.length)) await sheet.book.pace.pause();
   const { rows, cols } = sheet.book.limits;
@@ -107,9 +106,7 @@ async function readTable(node: XmlNode, sheet: SheetReading): Promise<void> {
     columnIds: new Map(columns.map((c, i): [string, number] => [c.attrs.id ?? '', i]).reverse()),
   };
   tables.push(found);
-  tablesOf.set(sheet, tables);
-  const numbers = byNumber.get(sheet.book) ?? new Map<string, FileTable>();
-  byNumber.set(sheet.book, numbers.set(attrs.id ?? '', found));
+  byNumber(sheet.book).set(attrs.id ?? '', found);
   sheet.uses(range.end.row, range.end.col);
   await noteTableFilter(sheet, child(node, 'autoFilter'), found.table);
 }
@@ -131,7 +128,7 @@ export const TABLES_PART: SheetPart = {
       sheet.keepsValues ||= filtered;
       await pace.each(await pkg.relations(relation.target), (query) => pkg.mark(query.target));
     });
-    const tables = tablesOf.get(sheet) ?? [];
+    const tables = tablesOf(sheet);
     if (tables.length === 0) return;
     const index = new RangeIndex(tables.map((t) => t.table.range));
     sheet.tableAt = (row, col) => tables[index.at(row, col)]?.table.name;
@@ -139,7 +136,7 @@ export const TABLES_PART: SheetPart = {
 
   async finish(sheet) {
     const { pace } = sheet.book;
-    const tables = tablesOf.get(sheet) ?? [];
+    const tables = tablesOf(sheet);
     const { cells } = sheet.out;
     await pace.each(tables, async ({ table, columns }) => {
       // A name is made for each, which is compared with those before it

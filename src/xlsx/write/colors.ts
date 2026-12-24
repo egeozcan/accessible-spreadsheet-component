@@ -1,6 +1,6 @@
 /** CSS colours as the ARGB files want. */
 import { type Rgb, blend, format, fromHsl, parse } from '../colors.js';
-import { element } from '../xml.js';
+import { element } from './xml.js';
 
 /** Every CSS colour name with its value: `red` may be the colour of a cell here, but not in a file. */
 const NAMED =

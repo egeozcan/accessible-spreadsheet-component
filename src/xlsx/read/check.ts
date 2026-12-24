@@ -17,6 +17,8 @@ import type { Pace } from '../pace.js';
 import type { Report, XlsxReportCode } from '../report.js';
 import { foldCase } from '../../engine/values.js';
 
+const parse = (book: object, limits?: Partial<WorkbookLimits>): Workbook => parseWorkbook({ format: 'y11n-workbook', version: 1, ...book }, limits);
+
 /** How often a list is checked for what is wrong between two of its things, before all of it is left out */
 const ROUNDS = 5;
 /** Cells checked at once */
@@ -56,7 +58,7 @@ class Check {
   /** A workbook that has nothing else that could be wrong with it. */
   private _parse(book: Partial<Workbook>): Workbook {
     try {
-      return parseWorkbook({ format: 'y11n-workbook', version: 1, ...book }, this._limits);
+      return parse(book, this._limits);
     } catch (error) {
       throw error instanceof WorkbookError ? new XlsxError('invalid-workbook', error.message, error.message, error) : error;
     }
@@ -65,7 +67,7 @@ class Check {
   private _isLocale(calcLocale: string | undefined): boolean {
     if (calcLocale === undefined) return false;
     try {
-      return parseWorkbook({ format: 'y11n-workbook', version: 1, sheets: [{ id: 's', name: 's', rows: 1, cols: 1 }], calcLocale }).calcLocale === calcLocale;
+      return parse({ sheets: [{ id: 's', name: 's', rows: 1, cols: 1 }], calcLocale }).calcLocale === calcLocale;
     } catch {
       return false;
     }
@@ -74,7 +76,7 @@ class Check {
   /** Try some of a sheet by itself: how it is stored, or what is wrong with it. */
   private _try({ name, rows, cols }: WorkbookSheet, fields: Fields): WorkbookSheet | WorkbookError {
     try {
-      return parseWorkbook({ format: 'y11n-workbook', version: 1, sheets: [{ id: 's', name, rows, cols, ...fields }] }, this._limits).sheets[0];
+      return parse({ sheets: [{ id: 's', name, rows, cols, ...fields }] }, this._limits).sheets[0];
     } catch (error) {
       if (error instanceof WorkbookError) return error;
       throw error;
@@ -168,7 +170,7 @@ class Check {
       (name) => {
         try {
           if (out.length >= most || taken.has(foldCase(name.name))) throw new WorkbookError([]);
-          out.push(...(parseWorkbook({ format: 'y11n-workbook', version: 1, sheets: shells, names: [name] }, this._limits).names ?? []));
+          out.push(...(parse({ sheets: shells, names: [name] }, this._limits).names ?? []));
           taken.add(foldCase(name.name));
         } catch (error) {
           if (!(error instanceof WorkbookError)) throw error;

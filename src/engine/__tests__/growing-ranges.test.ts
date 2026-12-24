@@ -15,6 +15,8 @@ describe('ranges that grow from one start', () => {
   it('give what each of them gives alone, also after a change', () => {
     fc.assert(
       fc.property(fc.array(value, { minLength: ROWS, maxLength: ROWS }), fc.constantFrom(...CRITERIA), fc.nat(ROWS - 1), value, fc.boolean(), (column, criterion, at, other, upwards) => {
+        // A criterion with several values gives several results, which spill
+        if (criterion === 'A5') [column, other] = [column.map((v) => (v === '={{1;2}}' ? '' : v)), other === '={{1;2}}' ? '' : other];
         const data: GridData = new Map();
         column.forEach((raw, row) => {
           if (raw) data.set(`${row}:0`, cell(raw));

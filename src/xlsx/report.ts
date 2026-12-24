@@ -1,5 +1,5 @@
 /** What was lost or changed between a file and a workbook, one entry for each kind of thing on each sheet. */
-import { type XlsxReportStrings, type XlsxStrings, xlsxEn } from '../i18n/ns/xlsx.js';
+import { type XlsxReportStrings, type XlsxStrings, type XlsxWriteStrings, xlsxEn } from '../i18n/ns/xlsx.js';
 import { Localization } from '../i18n/localize.js';
 import { resolveLocale } from '../locale/locale.js';
 import { colToLetter } from '../types.js';
@@ -158,9 +158,9 @@ export class Report {
     for (const code of codes) this._entries.delete(`${code} ${sheet}`);
   }
 
-  /** The entries, what is lost first. */
-  entries(l10n: XlsxLocalization): XlsxReportEntry[] {
-    const strings = l10n.strings.report;
+  /** The entries, what is lost first. `more`: the messages of the half that writes, for a language without them */
+  entries(l10n: XlsxLocalization, more?: XlsxWriteStrings): XlsxReportEntry[] {
+    const strings = { ...more, ...l10n.strings.report } as XlsxReportStrings;
     const order: XlsxSeverity[] = ['lost', 'changed', 'info'];
     return [...this._entries.values()]
       .map((e): XlsxReportEntry => {

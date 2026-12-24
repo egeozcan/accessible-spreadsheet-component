@@ -2,15 +2,14 @@
 import type { ChartAnchor } from '../../types.js';
 import { hasLine } from '../../utils/line-ranges.js';
 import { SLICER } from '../slicers.js';
-import { USUAL_HEIGHT } from '../sizes.js';
-import { GRID_COLUMN, pixelsToEmu, pointsToPixels } from '../units.js';
+import { GRID_COLUMN, pointsToPixels } from '../units.js';
+import { USUAL_HEIGHT, pixelsToEmu } from './units.js';
 import { placeOfCell } from '../memo.js';
-import { attributes, element } from '../xml.js';
 import { WORK } from '../budget.js';
 import type { SheetWriting } from './sheet.js';
 import { writeChart } from './charts.js';
 import { NS } from './package.js';
-import { encodeXString } from './xml.js';
+import { attributes, element, encodeXString } from './xml.js';
 
 const place = (name: string, col: number, dx: number, row: number, dy: number) =>
   `<xdr:${name}><xdr:col>${col}</xdr:col><xdr:colOff>${pixelsToEmu(dx)}</xdr:colOff><xdr:row>${row}</xdr:row><xdr:rowOff>${pixelsToEmu(dy)}</xdr:rowOff></xdr:${name}>`;

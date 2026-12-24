@@ -12,13 +12,12 @@ import { rangeToA1 } from '../../utils/conditional-format.js';
 import { quoteDelimitedField } from '../../utils/delimited.js';
 import { formulaShifter } from '../../utils/references.js';
 import { placeOfRanges } from '../memo.js';
-import { type AttributeValues, element } from '../xml.js';
 import { LISTS, MAX_FORMULA, MAX_TEXT, MAX_TITLE } from '../validation.js';
 import { COST, WORK } from '../budget.js';
 import type { SheetWriting } from './sheet.js';
 import { firstCell } from '../rules.js';
 import { namesTables, ruleWriter } from './rules.js';
-import { encodeXString, textElement } from './xml.js';
+import { type AttributeValues, element, encodeXString, textElement } from './xml.js';
 
 /** Functions a list may come from: they give cells, not values */
 const REFERENCES = new Set(['INDIRECT', 'OFFSET', 'INDEX', 'CHOOSE', 'IF', 'IFS', 'SWITCH', 'XLOOKUP']);

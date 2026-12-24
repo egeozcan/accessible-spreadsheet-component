@@ -149,6 +149,14 @@ describe('a filter of a sheet', () => {
     expect(await rowsOf([[f('5*2', '0'), true], [f('5*30', '0')]], more(90), { limits })).toMatchObject({ values: undefined, byHand: [[1, 1]], said: ['filter-criteria', 'filter-values'] });
   });
 
+  it('has the share for computing only: showing what cells have is not part of it', async () => {
+    // With what computing leaves of its share, the texts of the column could not be made
+    const long = `<numFmts><numFmt numFmtId="164" formatCode="${'0'.repeat(200)}"/></numFmts><cellXfs><xf/><xf numFmtId="164"/></cellXfs>`;
+    const rows = Array.from({ length: 3000 }, (_, i): [string] => [f(`${i}+1`, '0', ' s="1"')]);
+    const { workbook } = await rowsOf(rows, more(2998), { limits: { work: 12e6 } }, { styles: long });
+    expect(workbook.sheets[0].filter!.columns[0].values).toHaveLength(2);
+  });
+
   it('goes by them for a function only the host has', async () => {
     expect(await rowsOf([[f('PRICE_OF(1)', '10')], [f('PRICE_OF(2)', '2'), true], [f('PRICE_OF(3)', null)]], more(9), { functions: ['PRICE_OF'] })).toMatchObject({ values: undefined, byHand: [[2, 2]] });
     expect(await rowsOf([[f('PRICE_OF(1)', '10')], [f('PRICE_OF(2)', '2'), true]], more(9), { functions: ['PRICE_OF'] })).toMatchObject({ values: ['10'], byHand: undefined, said: ['filter-criteria'] });
@@ -159,9 +167,9 @@ describe('a filter of a sheet', () => {
     expect(await rowsOf([[n(1.01, one)], [n(1.04, one)], [n(3, one)]], more(1.02))).toMatchObject({ values: ['1.0', '3.0'], byHand: [[1, 1]], said: ['filter-criteria'] });
   });
 
-  it('takes the word of the file for numbers its program writes in another way, and only for those', async () => {
+  it('goes by the rows for numbers its program writes in another way, and only for those', async () => {
     const one = ' s="1"';
-    expect(await rowsOf([[n(1000.5, one)], [n(7, one), true], [n(5, one)]], list('5.0', '1.000,5'))).toMatchObject({ values: ['5.0', '1.000,5', '1000.5'], byHand: undefined, said: ['filter-criteria'] });
+    expect(await rowsOf([[n(1000.5, one)], [n(7, one), true], [n(5, one)]], list('5.0', '1.000,5'))).toMatchObject({ values: ['1000.5', '5.0'], byHand: undefined, said: ['filter-criteria'] });
     // A text would be the same in both
     expect((await rowsOf([['<c t="str"><v>a</v></c>'], ['<c t="str"><v>b</v></c>'], ['<c t="str"><v>c</v></c>', true]], list('b'))).values).toEqual(['b']);
   });
@@ -179,6 +187,19 @@ describe('a filter of a sheet', () => {
     for (const criterion of ['<colorFilter dxfId="0"/>', '<iconFilter iconSet="3Arrows"/>', '<dynamicFilter type="today"/>']) {
       expect(await rowsOf(rows, criterion)).toMatchObject({ values: ['1', '3'], byHand: undefined, said: ['filter-criteria'] });
     }
+  });
+
+  it('shares its rows with a filter beside it', async () => {
+    // Row 4 is hidden for the first table, row 3 for the second, row 5 by hand
+    const rows = [[1, 1], [1, 2], [2, 1], [1, 1], [1, 1]].map(([a, c], i) => `<row r="${i + 2}"${i > 0 && i < 4 ? ' hidden="1"' : ''}><c r="A${i + 2}"><v>${a}</v></c><c r="C${i + 2}"><v>${c}</v></c></row>`);
+    const table = (id: number, col: string): [string, string, string] => ['table', `xl/tables/table${id}.xml`, `<table id="${id}" name="Table_${id}" displayName="Table_${id}" ref="${col}1:${col}6"><autoFilter ref="${col}1:${col}6"><filterColumn colId="0">${list('1')}</filterColumn></autoFilter><tableColumns count="1"><tableColumn id="1" name="H${id}"/></tableColumns></table>`];
+    const file = await smallFile({
+      sheets: [`<sheetData><row r="1"><c r="A1" t="str"><v>H1</v></c><c r="C1" t="str"><v>H2</v></c></row>${rows.join('')}</sheetData><tableParts count="2"><tablePart r:id="rId1"/><tablePart r:id="rId2"/></tableParts>`],
+      related: [table(1, 'A'), table(2, 'C')],
+    });
+    const { tableFilters, hiddenRows } = (await readXlsx(file)).workbook.sheets[0];
+    expect(tableFilters!.map((f) => f.columns)).toEqual([[{ col: 0, values: ['1'] }], [{ col: 2, values: ['1'] }]]);
+    expect(hiddenRows).toEqual([[4, 4]]);
   });
 
   it('has days that are counted from 1904 where cells have them', async () => {

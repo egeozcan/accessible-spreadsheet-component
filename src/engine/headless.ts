@@ -233,6 +233,20 @@ function keyOf(cell: string, method: string): string {
   }
 }
 
+/** @internal */
+export interface ShownCell {
+  cell: CellData;
+  value: CellValue;
+  /** What `text()` takes */
+  steps: number;
+  text(): string;
+}
+/** @internal */
+export interface ShownCells {
+  keys: Iterable<string>;
+  get(key: string): ShownCell | undefined;
+}
+
 export class HeadlessWorkbook {
   private constructor(
     private readonly _engine: FormulaEngine,
@@ -567,16 +581,25 @@ export class HeadlessWorkbook {
 
   /**
    * The cells of a sheet as the engine has them, with their value and what they show: what filters go by.
+   * The limits this was loaded with are for computing: who asks for a text counts its `steps`.
    *
    * @throws {RangeError} If there is no sheet with that id
    * @internal
    */
-  shownCells(sheetId: string): { cells: GridData; value(key: string): CellValue; text(key: string, cell: CellData): string } {
+  shownCells(sheetId: string): ShownCells {
     const { name } = this._require(sheetId, 'shownCells');
+    const cells = this._engine.getSheetData(name);
     return {
-      cells: this._engine.getSheetData(name),
-      value: (key) => this._engine.cellValue(key, name),
-      text: (key, cell) => this._text(name, key, cell),
+      keys: cells.keys(),
+      get: (key) => {
+        const cell = cells.get(key);
+        return cell && {
+          cell,
+          value: this._engine.cellValue(key, name),
+          steps: this._textSteps(name, key, cell),
+          text: () => (isFormatted(this._engine, key, cell, name) ? displayText(this._engine, key, cell, name) : cell.displayValue),
+        };
+      },
     };
   }
 
@@ -616,10 +639,12 @@ export class HeadlessWorkbook {
    * more than all of the workbook, and most of them nobody asks for.
    */
   private _text(sheet: string, key: string, cell: CellData): string {
-    this._engine.count(1);
-    if (!isFormatted(this._engine, key, cell, sheet)) return cell.displayValue;
-    this._engine.count(formatSteps(numberFormatOf(this._engine, key, cell, sheet)));
-    return displayText(this._engine, key, cell, sheet);
+    this._engine.count(this._textSteps(sheet, key, cell));
+    return isFormatted(this._engine, key, cell, sheet) ? displayText(this._engine, key, cell, sheet) : cell.displayValue;
+  }
+
+  private _textSteps(sheet: string, key: string, cell: CellData): number {
+    return 1 + (isFormatted(this._engine, key, cell, sheet) ? formatSteps(numberFormatOf(this._engine, key, cell, sheet)) : 0);
   }
 
   private _render(sheet: HeadlessSheet, key: string, cell: CellData, plain = false): RenderedCell {

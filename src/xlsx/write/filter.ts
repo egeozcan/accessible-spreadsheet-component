@@ -3,8 +3,7 @@ import { type SheetFilter, sheetFilters } from '../../engine/sheet-filters.js';
 import { rangeToA1 } from '../../utils/conditional-format.js';
 import { rangesOverlap } from '../../objects/collection.js';
 import { fileSheetPrefix } from '../references.js';
-import { attributes, escapeAttribute } from '../xml.js';
-import { encodeXString } from './xml.js';
+import { attributes, encodeXString, escapeAttribute } from './xml.js';
 import type { SheetWriting } from './sheet.js';
 
 export async function filterXml({ range, columns }: Pick<SheetFilter, 'range' | 'columns'>, target: SheetWriting): Promise<string> {

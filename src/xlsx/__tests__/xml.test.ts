@@ -3,8 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { XlsxError } from '../errors.js';
 import { Pace } from '../pace.js';
 import { XmlReader, child, decodeXString, parseXml as parse, relationAttr, xmlText } from '../read/xml.js';
-import { encodeXString, textElement } from '../write/xml.js';
-import { element, escapeText } from '../xml.js';
+import { element, encodeXString, escapeText, textElement } from '../write/xml.js';
 
 const parseXml = (text: string) => parse(text, new Pace());
 

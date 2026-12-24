@@ -7,6 +7,8 @@
 import { isPivotFormula } from '../../pivot/formula.js';
 import { isObjectId } from '../../objects/kind.js';
 import { isRecord } from '../../objects/collection.js';
+import { hasOwn } from '../../utils/json.js';
+import type { ChartAnchor, SelectionRange } from '../../types.js';
 import type { WorkbookSheet } from '../../engine/workbook.js';
 import { RECALLED, type RecalledList, type SheetMemo, hashOf, placeOfCell, placeOfRanges } from '../memo.js';
 import type { XlsxReportCode } from '../report.js';
@@ -22,13 +24,16 @@ const KNOWN_BETTER: readonly XlsxReportCode[] = [
 
 type Item<K extends RecalledList> = NonNullable<WorkbookSheet[K]>[number];
 
+const drawnPlace = ({ anchor }: { anchor: ChartAnchor }) => placeOfCell(cellInFile(anchor));
+const rangePlace = ({ range }: { range: SelectionRange }) => placeOfRanges([range]);
+
 /** Where the file has each thing: `SheetWriting.placed()` is given the same. */
 const PLACES: { readonly [K in RecalledList]: (item: Item<K>) => string } = {
-  charts: ({ anchor }) => placeOfCell(cellInFile(anchor)),
-  slicers: ({ anchor }) => placeOfCell(cellInFile(anchor)),
-  sparklines: ({ range }) => placeOfRanges([range]),
-  conditionalFormats: ({ range }) => placeOfRanges([range]),
-  merges: ({ range }) => placeOfRanges([range]),
+  charts: drawnPlace,
+  slicers: drawnPlace,
+  sparklines: rangePlace,
+  conditionalFormats: rangePlace,
+  merges: rangePlace,
   validations: ({ ranges }) => placeOfRanges(ranges),
   scenarios: ({ cells }) => placeOfCell(cells[0].cell),
   pivots: ({ cell }) => placeOfCell(cell),
@@ -85,7 +90,7 @@ function recallPivots(sheet: SheetReading, known: unknown): void {
   for (const entry of Array.isArray(known) ? known : []) {
     const cell = Array.isArray(entry) ? parseCell(String(entry[1])) : null;
     const key = cell ? `${cell.row}:${cell.col}` : '';
-    if (!cell || seen.has(key) || !Object.prototype.hasOwnProperty.call(out.cells, key) || !isPivotFormula(out.cells[key].rawValue)) continue;
+    if (!cell || seen.has(key) || !hasOwn(out.cells, key) || !isPivotFormula(out.cells[key].rawValue)) continue;
     seen.add(key);
     const name = `PivotTable${++book.pivots}`;
     (out.pivots ??= []).push({ id: `pivot${seen.size}`, name, cell, valueFormats: [], labelFormats: [], style: 'pivot' });

@@ -5,7 +5,7 @@ const DIGIT = 7;
 /** Default size of the grid's cells (`--ls-cell-width`, `--ls-cell-height`), in px. */
 export const GRID_COLUMN = 100;
 export const GRID_ROW = 28;
-const EMU_PER_PIXEL = 9525;
+export const EMU_PER_PIXEL = 9525;
 
 /** Column widths are counted in digits of the default font, padding included. */
 export function widthToPixels(width: number): number {
@@ -26,14 +26,6 @@ export function pointsToPixels(points: number): number {
   return Math.round((points / 0.75) * 100) / 100;
 }
 
-export function pixelsToPoints(px: number): number {
-  return Math.round(px * 0.75 * 100) / 100;
-}
-
 export function emuToPixels(emu: number): number {
   return Math.round(emu / EMU_PER_PIXEL);
-}
-
-export function pixelsToEmu(px: number): number {
-  return Math.round(px * EMU_PER_PIXEL);
 }

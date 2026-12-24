@@ -1,6 +1,7 @@
 /** Writes the parts of an Office file and the relationships between them. */
 import type { Pace } from '../pace.js';
-import { XML_HEADER, element } from '../xml.js';
+import { XML_HEADER } from '../xml.js';
+import { element } from './xml.js';
 import { encodeUtf8 } from '../platform.js';
 import { WORK } from '../budget.js';
 import { relationsPath } from '../package.js';

@@ -81,9 +81,8 @@ export class Palette {
     // Bound: a colour has a few changes; more than that is no colour
     for (const change of color.children.slice(0, 100)) {
       const by = (numberAttr(change.attrs.val) ?? 100_000) / 100_000;
-      if (change.name === 'lumMod') l *= by;
+      if (change.name === 'lumMod' || change.name === 'shade') l *= by;
       else if (change.name === 'lumOff') l += by;
-      else if (change.name === 'shade') l *= by;
       else if (change.name === 'tint') l = l * by + (1 - by);
       else if (change.name === 'satMod') s *= by;
     }

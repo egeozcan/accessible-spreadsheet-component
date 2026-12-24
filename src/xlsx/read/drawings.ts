@@ -7,7 +7,7 @@ import { relationById } from './package.js';
 import type { Pace } from '../pace.js';
 import type { SheetPart, SheetReading } from './sheet.js';
 import { shownSizes } from './sizes.js';
-import { type XmlNode, alternative, child, decodeXString, descend, indexAttr, numberAttr, relationAttr } from './xml.js';
+import { type XmlNode, alternative, child, decodeXString, descend, indexAttr, numberAttr, onceFor, relationAttr } from './xml.js';
 
 const MAX_ALT = 2000;
 
@@ -35,13 +35,7 @@ interface Drawn {
   sizes?: ReturnType<typeof shownSizes>;
 }
 
-const drawnOn = new WeakMap<SheetReading, Drawn>();
-
-function drawnFor(sheet: SheetReading): Drawn {
-  let drawn = drawnOn.get(sheet);
-  if (!drawn) drawnOn.set(sheet, (drawn = { charts: [], slicers: new Map(), read: new Map() }));
-  return drawn;
-}
+const drawnFor = onceFor((_: SheetReading): Drawn => ({ charts: [], slicers: new Map(), read: new Map() }));
 
 const emu = (text: string | undefined) => Math.max(0, emuToPixels(numberAttr(text) ?? 0));
 

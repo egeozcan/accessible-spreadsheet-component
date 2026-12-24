@@ -1,12 +1,11 @@
 /** Writes scenarios. In a file they fill in values: a formula of ours goes in as what it gives. */
 import { coordToRef } from '../../types.js';
-import { attributes, element } from '../xml.js';
 import { placeOfCell } from '../memo.js';
 import { MAX_COMMENT } from '../scenarios.js';
 import type { SheetWriting } from './sheet.js';
 import { TakenNames } from './free-names.js';
 import { WORK } from '../budget.js';
-import { encodeXString } from './xml.js';
+import { attributes, element, encodeXString } from './xml.js';
 
 export async function writeScenarios(target: SheetWriting): Promise<void> {
   const { sheet, book } = target;

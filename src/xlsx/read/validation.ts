@@ -1,14 +1,13 @@
 /** Reads data validation, from where it has always been and from the extension Excel puts rules in that look at other sheets. */
 import type { SelectionRange, SheetValidation, SheetValidationOperator, SheetValidationType } from '../../types.js';
 import { parseDelimited } from '../../utils/delimited.js';
-import { shiftFormulaReferences } from '../../utils/references.js';
 import { MAX_LIST_VALUE, MAX_LIST_VALUES, MAX_VALIDATION_RANGES, VALIDATIONS, VALIDATION_OPERATORS, VALIDATION_TYPES, hasLimits, takesTwo } from '../../validation/rule.js';
-import { type SheetPart, type SheetReading, collect } from './sheet.js';
+import { type SheetPart, type SheetReading } from './sheet.js';
 import { firstCell } from '../rules.js';
 import { type Budget, COST } from '../budget.js';
 import { DAYS_1904, isLikelyDay } from './days.js';
 import { readRuleFormula } from './rules.js';
-import { type XmlAttributes, type XmlNode, boolAttr, child, children, decodeXString } from './xml.js';
+import { type XmlAttributes, type XmlNode, boolAttr, child, children, decodeXString, onceFor } from './xml.js';
 
 const EXTENSION = '{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}';
 const MAX_TITLE = 255;
@@ -22,7 +21,7 @@ interface FileRule {
   list?: string;
 }
 
-const found = new WeakMap<SheetReading, FileRule[]>();
+const foundOn = onceFor((_: SheetReading): FileRule[] => []);
 
 async function fileRule(node: XmlNode, sheet: SheetReading): Promise<FileRule> {
   // In the extension, what else are attributes and texts are elements
@@ -102,24 +101,13 @@ function readRule(rule: FileRule, sheet: SheetReading, inside: readonly Selectio
   return { rule: out, simplified };
 }
 
-/** The rule written for one cell, for another one. */
-function moved(sheet: SheetReading, rule: Omit<SheetValidation, 'id' | 'ranges'>, rows: number, cols: number): Omit<SheetValidation, 'id' | 'ranges'> {
-  sheet.move(rule.formula1, rule.formula2);
-  const out = { ...rule };
-  if (rule.formula1 !== undefined) out.formula1 = shiftFormulaReferences(rule.formula1, rows, cols);
-  if (rule.formula2 !== undefined) out.formula2 = shiftFormulaReferences(rule.formula2, rows, cols);
-  return out;
-}
-
 export const VALIDATION: SheetPart = {
   elements: ['dataValidations'],
   extensions: [EXTENSION],
 
   async read(node, sheet, extension) {
     const list = extension ? child(node, 'dataValidations') : node;
-    const rules: FileRule[] = [];
-    await sheet.book.pace.each(children(list, 'dataValidation'), async (rule) => void rules.push(await fileRule(rule, sheet)));
-    collect(found, sheet, rules);
+    await sheet.book.pace.each(children(list, 'dataValidation'), async (rule) => void foundOn(sheet).push(await fileRule(rule, sheet)));
   },
 
   async finish(sheet) {
@@ -128,7 +116,7 @@ export const VALIDATION: SheetPart = {
     const most = Math.min(VALIDATIONS.limit * 4, limits.objectsPerSheet);
     // Those that come to nothing take their time too
     let tries = most * 2;
-    await pace.each(found.get(sheet) ?? [], async (fileRule) => {
+    await pace.each(foundOn(sheet), async (fileRule) => {
       const { ranges, attrs } = fileRule;
       const inside = await sheet.clipAll(ranges);
       const read = inside.length > 0 && out.length < most && tries-- > 0 ? readRule(fileRule, sheet, inside) : null;
@@ -144,7 +132,8 @@ export const VALIDATION: SheetPart = {
         if (pace.step()) await pace.pause();
         const { row, col } = inside[i].start;
         // Of rules that overlap the one with the lowest id counts: the first in the file
-        out.push({ id: `rule${String(out.length + 1).padStart(4, '0')}`, ranges: inside.slice(i, i + MAX_VALIDATION_RANGES), ...moved(sheet, read.rule, row - first.row, col - first.col) });
+        const rule = { id: `rule${String(out.length + 1).padStart(4, '0')}`, ranges: inside.slice(i, i + MAX_VALIDATION_RANGES), ...read.rule };
+        out.push(VALIDATIONS.mapFormulas(rule, (formula) => sheet.shifted(formula, row - first.row, col - first.col)));
       }
     });
     if (out.length > 0) sheet.out.validations = out;

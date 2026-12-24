@@ -5,9 +5,9 @@ import { hasOwn } from '../../utils/json.js';
 import { daysOf } from '../number-formats.js';
 import { DAYS_1904 } from './days.js';
 import { type SheetPart, type SheetReading, parseCell } from './sheet.js';
-import { boolAttr, children, decodeXString } from './xml.js';
+import { boolAttr, children, decodeXString, onceFor } from './xml.js';
 
-const found = new WeakMap<SheetReading, SheetScenario[]>();
+const foundOn = onceFor((_: SheetReading): SheetScenario[] => []);
 
 export const SCENARIOS_PART: SheetPart = {
   elements: ['scenarios'],
@@ -15,7 +15,7 @@ export const SCENARIOS_PART: SheetPart = {
   async read(node, sheet) {
     const { limits, pace } = sheet.book;
     const most = Math.min(SCENARIOS.limit * 4, limits.objectsPerSheet);
-    const out: SheetScenario[] = [];
+    const out = foundOn(sheet);
     await pace.each(children(node, 'scenario'), async (scenario) => {
       const { attrs } = scenario;
       const name = decodeXString(attrs.name ?? '');
@@ -38,11 +38,10 @@ export const SCENARIOS_PART: SheetPart = {
       cells.forEach(({ cell }) => sheet.uses(cell.row, cell.col));
       out.push({ id: `scenario${String(out.length + 1).padStart(4, '0')}`, name: name.slice(0, MAX_SCENARIO_NAME), ...(comment ? { comment: comment.slice(0, MAX_SCENARIO_COMMENT) } : {}), cells });
     });
-    found.set(sheet, out);
   },
 
   async finish(sheet) {
-    const out = found.get(sheet) ?? [];
+    const out = foundOn(sheet);
     if (sheet.book.date1904) {
       await sheet.book.pace.each(out.flatMap((s) => s.cells), (input) => {
         const key = `${input.cell.row}:${input.cell.col}`;

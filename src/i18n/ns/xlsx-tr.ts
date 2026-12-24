@@ -1,7 +1,7 @@
 /** The Excel converter's messages in Turkish: loaded only for who asks for them, unlike those of other parts, since the converter has a size to keep. */
-import type { XlsxStrings } from './xlsx.js';
+import type { XlsxReportStrings, XlsxStrings } from './xlsx.js';
 
-export const xlsxTr: XlsxStrings = {
+export const xlsxTr: XlsxStrings & { report: XlsxReportStrings } = {
   noAuthor: 'Bilinmiyor',
   report: {
     'number-formats': '{count} hücrenin sayı biçimi, bulunan en yakın biçimle gösteriliyor: {names}',

@@ -4,12 +4,11 @@
  * old form too, each with a half of what they are.
  */
 import { type ConditionalColorStop, type ConditionalDatePeriod, type ConditionalFormatCondition, type ConditionalFormatRule, type ConditionalIconSetName, type ConditionalOperand, type ConditionalTextOperator, type ConditionalThreshold, type SelectionRange, coordToRef } from '../../types.js';
-import { shiftFormulaReferences } from '../../utils/references.js';
 import { parseFormula } from '../../engine/parser.js';
 import { ICON_SET_LABELS, rangeToA1 } from '../../utils/conditional-format.js';
 import { BAR, DRAWN, EXTENSION, NEGATIVE_BAR, PLAIN } from '../conditional.js';
-import { type XmlNode, boolAttr, child, children, decodeXString, descend, indexAttr, numberAttr } from './xml.js';
-import type { SheetPart, SheetReading } from './sheet.js';
+import { type XmlNode, boolAttr, child, children, decodeXString, descend, indexAttr, numberAttr, onceFor } from './xml.js';
+import { type SheetPart, type SheetReading, own } from './sheet.js';
 import { firstCell } from '../rules.js';
 import { DAYS_1904, isLikelyDay } from './days.js';
 import { readRuleFormula } from './rules.js';
@@ -56,13 +55,7 @@ interface Found {
   bars: Map<string, { node: XmlNode; ranges: SelectionRange[] }>;
 }
 
-const foundOn = new WeakMap<SheetReading, Found>();
-
-function foundFor(sheet: SheetReading): Found {
-  let found = foundOn.get(sheet);
-  if (!found) foundOn.set(sheet, (found = { rules: [], bars: new Map() }));
-  return found;
-}
+const foundFor = onceFor((_: SheetReading): Found => ({ rules: [], bars: new Map() }));
 
 /** A rule whose formulas are written for the first cell of its range. */
 class RuleReader {
@@ -154,7 +147,7 @@ class RuleReader {
 
   private _iconSet(node: XmlNode): ConditionalFormatCondition | null {
     const name = node.attrs.iconSet ?? '3TrafficLights1';
-    const known = Object.prototype.hasOwnProperty.call(ICONS, name) ? ICONS[name] : undefined;
+    const known = own(ICONS, name);
     if (!known) return null;
     if (!known.exact || boolAttr(node.attrs.custom)) this.simplified = true;
     const count = ICON_SET_LABELS[known.set].length;
@@ -181,8 +174,10 @@ class RuleReader {
     const { attrs } = node;
     const type = attrs.type ?? '';
     const formulas = this._formulas();
-    if (Object.prototype.hasOwnProperty.call(PLAIN, type)) return { type: PLAIN[type as keyof typeof PLAIN] };
-    if (Object.prototype.hasOwnProperty.call(TEXTS, type) && attrs.text) return { type: 'text', operator: TEXTS[type], text: decodeXString(attrs.text) };
+    const plain = own(PLAIN, type);
+    if (plain) return { type: plain };
+    const operator = own(TEXTS, type);
+    if (operator && attrs.text) return { type: 'text', operator, text: decodeXString(attrs.text) };
     switch (type) {
       case 'cellIs': {
         const operator = attrs.operator ?? 'equal';
@@ -230,12 +225,13 @@ class RuleReader {
 
 /** A condition written for one cell, for another one. */
 function moved(sheet: SheetReading, condition: ConditionalFormatCondition, rows: number, cols: number): ConditionalFormatCondition {
-  if (condition.type === 'formula') sheet.move(condition.formula);
-  else if (condition.type === 'cellValue') sheet.move(condition.value, condition.value2);
-  const shift = <T extends ConditionalOperand | undefined>(operand: T): T => (typeof operand === 'string' ? (shiftFormulaReferences(operand, rows, cols) as T) : operand);
-  if (condition.type === 'formula') return { ...condition, formula: shift(condition.formula) };
-  if (condition.type !== 'cellValue') return condition;
-  return { ...condition, value: shift(condition.value), ...(condition.value2 === undefined ? {} : { value2: shift(condition.value2) }) };
+  const out = { ...condition };
+  if (out.type === 'formula') out.formula = sheet.shifted(out.formula, rows, cols);
+  if (out.type === 'cellValue') {
+    out.value = sheet.shifted(out.value, rows, cols);
+    if (out.value2 !== undefined) out.value2 = sheet.shifted(out.value2, rows, cols);
+  }
+  return out;
 }
 
 /** What is worked out from all cells of a rule together: it is another rule when its ranges are taken apart. */
@@ -248,16 +244,17 @@ export const CONDITIONAL: SheetPart = {
   async read(node, sheet, extension) {
     const found = foundFor(sheet);
     const { pace } = sheet.book;
+    const add = (rule: XmlNode, ranges: SelectionRange[]) => void found.rules.push({ priority: indexAttr(rule.attrs.priority) ?? 0, ranges, node: rule, extended: !!extension });
     if (!extension) {
       const ranges = await sheet.ranges(node.attrs.sqref);
-      return pace.each(children(node, 'cfRule'), (rule) => void found.rules.push({ priority: indexAttr(rule.attrs.priority) ?? 0, ranges, node: rule, extended: false }));
+      return pace.each(children(node, 'cfRule'), (rule) => add(rule, ranges));
     }
     await pace.each(children(child(node, 'conditionalFormattings'), 'conditionalFormatting'), async (block) => {
       const ranges = await sheet.ranges(child(block, 'sqref')?.text);
       await pace.each(children(block, 'cfRule'), (rule) => {
         // Without a priority it adds to a rule of the old form
         if (rule.attrs.priority === undefined) found.bars.set((rule.attrs.id ?? '').toLowerCase(), { node: rule, ranges });
-        else found.rules.push({ priority: indexAttr(rule.attrs.priority) ?? 0, ranges, node: rule, extended: true });
+        else add(rule, ranges);
       });
     });
   },
@@ -269,12 +266,7 @@ export const CONDITIONAL: SheetPart = {
     // Those that come to nothing take their time too
     let tries = limits.conditionalFormatsPerSheet * 4;
     // Many rules can have the same ranges, and many of them
-    const onSheet = new Map<readonly SelectionRange[], { inside: SelectionRange[]; first: SelectionRange['start'] }>();
-    const placed = async (ranges: readonly SelectionRange[]) => {
-      let place = onSheet.get(ranges);
-      if (!place) onSheet.set(ranges, (place = { inside: await sheet.clipAll(ranges), first: ranges.length > 0 ? firstCell(ranges) : { row: 0, col: 0 } }));
-      return place;
-    };
+    const placed = onceFor(async (ranges: readonly SelectionRange[]) => ({ inside: await sheet.clipAll(ranges), first: ranges.length > 0 ? firstCell(ranges) : { row: 0, col: 0 } }));
     await pace.each([...rules].sort((a, b) => a.priority - b.priority), async (rule) => {
       const { node, ranges } = rule;
       const { inside, first } = await placed(ranges);

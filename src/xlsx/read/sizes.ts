@@ -9,7 +9,7 @@ import { DEFAULT_WIDTH, MAX_WIDTH, USUAL_DIGITS } from '../sizes.js';
 import { GRID_COLUMN, GRID_ROW, digitsToPixels, pointsToPixels, widthToPixels } from '../units.js';
 import type { SheetPart, SheetReading } from './sheet.js';
 import { COST } from '../budget.js';
-import { type XmlAttributes, boolAttr, children, indexAttr, numberAttr } from './xml.js';
+import { type XmlAttributes, boolAttr, children, indexAttr, numberAttr, onceFor } from './xml.js';
 
 const isDefault = (width: number) => Math.abs(width - DEFAULT_WIDTH) < 1e-4;
 /** A size as the grid can have it, in px */
@@ -25,13 +25,7 @@ interface Sizes {
   digits: number | null;
 }
 
-const sizesOf = new WeakMap<SheetReading, Sizes>();
-
-function sizesFor(sheet: SheetReading): Sizes {
-  let sizes = sizesOf.get(sheet);
-  if (!sizes) sizesOf.set(sheet, (sizes = { cols: [], heights: new Map(), named: null, digits: USUAL_DIGITS }));
-  return sizes;
-}
+const sizesFor = onceFor((_: SheetReading): Sizes => ({ cols: [], heights: new Map(), named: null, digits: USUAL_DIGITS }));
 
 function wholeStyle(sheet: SheetReading, index: string | undefined): void {
   const style = index === undefined ? undefined : sheet.book.styles.cell(indexAttr(index));
@@ -121,7 +115,7 @@ export const SIZES: SheetPart = {
       if (boolAttr(hidden) || height === 0) sheet.hiddenRows.add(row);
       if (boolAttr(customHeight) && height !== undefined && height > 0) sizesFor(sheet).heights.set(row, size(pointsToPixels(height)));
     }
-    const named = sizesOf.get(sheet)?.named;
+    const named = sizesFor(sheet).named;
     if (named) {
       sheet.budget.spend(COST.item / 2);
       named.add(row);

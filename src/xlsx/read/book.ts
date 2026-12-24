@@ -197,7 +197,7 @@ class BookReader {
     await pace.pause();
     const checked = await checkWorkbook(workbook, this._settings.limits, report, pace);
     await pace.progress(0.5);
-    const out = { workbook: await applyFilters(checked, sheets, restored, own), activeSheet: names[at.get(active) ?? 0] };
+    const out = { workbook: await applyFilters(checked, sheets, restored, own, pace), activeSheet: names[at.get(active) ?? 0] };
     await pace.progress(1);
     return out;
   }
@@ -213,12 +213,10 @@ class BookReader {
       const sheet: FileSheet = { name: decodeXString(attrs.name ?? ''), hidden: (attrs.state ?? 'visible') !== 'visible', number: indexAttr(attrs.sheetId), target: relation?.target };
       all.push(sheet);
       const place = { name: sheet.name };
-      if (relation?.type !== 'worksheet') {
-        report.add('other-sheets', undefined, place);
+      const isSkipped = sheet.hidden && this._settings.hiddenSheets === 'skip';
+      if (relation?.type !== 'worksheet' || isSkipped) {
+        report.add(relation?.type !== 'worksheet' ? 'other-sheets' : 'sheets-skipped', undefined, place);
         if (relation) await this._markSheet(relation.target, goneTables);
-      } else if (sheet.hidden && this._settings.hiddenSheets === 'skip') {
-        report.add('sheets-skipped', undefined, place);
-        await this._markSheet(relation.target, goneTables);
       } else {
         if (sheet.hidden) report.add('hidden-sheets', undefined, place);
         if (kept.push(sheet) > limit) throw tooLarge(`more than ${limit} sheets`, { name: 'sheets', most: limit });

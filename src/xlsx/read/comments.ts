@@ -10,7 +10,7 @@ import { isObjectId } from '../../objects/kind.js';
 import { THREAD_AUTHOR, commentGuid } from '../comments.js';
 import { COST } from '../budget.js';
 import { type BookReading, type SheetPart, type SheetReading, parseCell } from './sheet.js';
-import { type XmlNode, boolAttr, child, children, decodeXString, indexAttr } from './xml.js';
+import { type XmlNode, boolAttr, child, children, decodeXString, indexAttr, onceFor } from './xml.js';
 
 const MAX_AUTHOR = 255;
 /** For a note in a file that doesn't say when it was saved */
@@ -38,9 +38,7 @@ interface BookComments {
   saved: string;
 }
 
-const ofBook = new WeakMap<BookReading, Promise<BookComments>>();
-
-async function readBookComments(book: BookReading): Promise<BookComments> {
+const commentsOf = onceFor(async (book: BookReading): Promise<BookComments> => {
   const { pkg, pace, relations } = book;
   const target = relations.find((r) => r.type === 'person' && !r.external)?.target;
   const peopleXml = target === undefined ? null : await pkg.text(target);
@@ -59,9 +57,7 @@ async function readBookComments(book: BookReading): Promise<BookComments> {
     saved = readTime(child(root, 'modified')?.text) ?? readTime(child(root, 'created')?.text) ?? NO_TIME;
   }
   return { people, saved };
-}
-
-const found = new WeakMap<SheetReading, SheetComment[]>();
+});
 
 /** Puts comments together with ids that are free on the sheet. */
 class Collected {
@@ -153,9 +149,7 @@ export const COMMENTS_PART: SheetPart = {
     const { pkg, pace } = book;
     const parts = sheet.relations.filter((r) => !r.external && (r.type === 'comments' || r.type === 'threadedComment'));
     if (parts.length === 0) return;
-    let known = ofBook.get(book);
-    if (!known) ofBook.set(book, (known = readBookComments(book)));
-    const shared = await known;
+    const shared = await commentsOf(book);
     const into = new Collected(sheet);
     const read = async (type: string) => {
       const roots: XmlNode[] = [];
@@ -180,12 +174,7 @@ export const COMMENTS_PART: SheetPart = {
       for (let at = -1; shown < count && (at = drawn.indexOf('<x:Visible', at + 1)) >= 0; shown++) if (pace.step()) await pace.pause();
       if (shown > 0) sheet.add('comment-details', { count: shown });
     });
-    found.set(sheet, into.comments);
-  },
-
-  finish(sheet) {
-    const comments = found.get(sheet) ?? [];
-    if (comments.length > 0) sheet.out.comments = comments;
+    if (into.comments.length > 0) sheet.out.comments = into.comments;
   },
 };
 

@@ -5,12 +5,19 @@
  */
 import { type CellCoord, type SheetComment, coordToRef } from '../../types.js';
 import { type CommentThread, MAX_COMMENT_LENGTH, commentThreads } from '../../comments/comment.js';
-import { THREAD_AUTHOR, commentGuid, guidFrom, guidOf } from '../comments.js';
-import { attributes, element } from '../xml.js';
+import { THREAD_AUTHOR, commentGuid, guidFrom } from '../comments.js';
 import { COST, WORK } from '../budget.js';
-import { encodeXString, textElement } from './xml.js';
+import { attributes, element, encodeXString, textElement } from './xml.js';
 import { NS } from './package.js';
 import type { BookWriting, SheetWriting } from './sheet.js';
+
+const GUID = /^\{?([0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12})\}?$/i;
+
+/** An id of ours that is a GUID already, as one in a file has it; null when it is none. */
+function guidOf(id: string): string | null {
+  const m = GUID.exec(id);
+  return m && m[1] === m[1].toUpperCase() ? `{${m[1]}}` : null;
+}
 
 const THREADS = 'http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments';
 const RELATIONS = 'http://schemas.microsoft.com/office/2017/10/relationships';

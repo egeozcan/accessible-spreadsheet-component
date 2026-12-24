@@ -7,8 +7,8 @@
 import type { CellValue } from '../../types.js';
 import { cellMatchesCriteria, compileWildcard } from '../../engine/functions.js';
 import { foldText, numberToText } from '../../engine/values.js';
-import { dateSerialToDate, dateToSerial } from '../../utils/date-serial.js';
-import { type XmlNode, boolAttr, children, decodeXString, indexAttr, numberAttr } from './xml.js';
+import { dateSerialToDate } from '../../utils/date-serial.js';
+import { type XmlNode, boolAttr, children, decodeXString, numberAttr } from './xml.js';
 
 /** What a cell in a filtered column has and shows; one that shows nothing is a blank. */
 export interface FilteredValue {
@@ -19,36 +19,44 @@ export interface FilteredValue {
 }
 type Test = (cell: FilteredValue) => boolean;
 
-export type Criterion =
-  | { is: 'list'; values: string[]; blank: boolean; days: Array<[from: number, to: number]> }
-  | { is: 'test'; blank: boolean; test: Test }
-  /** One that goes by all numbers of the column */
-  | { is: 'of numbers'; test: (numbers: number[]) => (value: number) => boolean };
+export interface Criterion {
+  /** The texts of a list */
+  values?: string[];
+  /** A list with no more to it than its texts and blanks: the grid's filter as it is */
+  isList?: boolean;
+  blank: boolean;
+  /** It goes by all numbers of the column, which `test` gets */
+  ofNumbers?: boolean;
+  test(numbers: number[]): Test;
+}
+const ofNumbers = (test: (numbers: number[]) => (value: number) => boolean): Criterion => ({
+  ofNumbers: true,
+  blank: false,
+  test: (numbers) => {
+    const among = test(numbers);
+    return ({ value }) => typeof value === 'number' && among(value);
+  },
+});
 
-const OPERATORS: Readonly<Record<string, string>> = { equal: '=', notEqual: '<>', greaterThan: '>', greaterThanOrEqual: '>=', lessThan: '<', lessThanOrEqual: '<=' };
+const OPERATORS = new Map([['equal', '='], ['notEqual', '<>'], ['greaterThan', '>'], ['greaterThanOrEqual', '>='], ['lessThan', '<'], ['lessThanOrEqual', '<=']]);
+/** Undefined for LibreOffice's `**none**`, which is "not empty" there */
+const operatorOf = (node: XmlNode): string | undefined => OPERATORS.get(node.attrs.operator ?? 'equal');
 
 const attr = (node: XmlNode, name: string): string => decodeXString(node.attrs[name] ?? '');
 
-/** The days, hours, … of a group of dates in a list, as serials. */
-function dateGroup({ attrs }: XmlNode): [from: number, to: number] | null {
-  const parts = ['year', 'month', 'day', 'hour', 'minute', 'second'];
-  const given = parts.map((part, i) => indexAttr(attrs[part]) ?? (i === 1 || i === 2 ? 1 : 0));
-  const last = parts.indexOf(attrs.dateTimeGrouping ?? '');
-  if (last < 0 || !attrs.year) return null;
-  const [from, to] = [0, 1].map((more) => {
-    const [year, month, day, ...time] = given.map((n, i) => (i === last ? n + more : n));
-    return dateToSerial(year, month - 1, day, ...(time as [number, number, number]));
-  });
-  // Half a second of what a number can't hold exactly
-  return [from - 5e-6, to - 5e-6];
-}
+const TIME_PARTS = [['year', ''], ['month', '-'], ['day', '-'], ['hour', 'T'], ['minute', ':'], ['second', ':']] as const;
 
-/** LibreOffice writes `**none**` for "not empty" */
-const unknownOperator = (node: XmlNode): boolean => node.attrs.operator !== undefined && !(node.attrs.operator in OPERATORS);
+/** A year, month, …, second of a list as dates begin that are in it: `2026-03`. */
+function dateGroup({ attrs }: XmlNode): string | null {
+  const last = TIME_PARTS.findIndex(([part]) => part === attrs.dateTimeGrouping);
+  if (last < 0 || !attrs.year) return null;
+  return TIME_PARTS.slice(0, last + 1).map(([part, before]) => before + (attrs[part] ?? '').padStart(before ? 2 : 4, '0')).join('');
+}
+const DATE_LENGTHS = [4, 7, 10, 13, 16, 19];
 
 /** `x > 1000`: numbers with numbers, texts with texts, and `=` and `<>` with wildcards, as in `COUNTIF`. */
 function comparison(node: XmlNode, moved: number): { test: Test; blank: boolean } {
-  const operator = OPERATORS[node.attrs.operator ?? 'equal'];
+  const operator = operatorOf(node)!;
   let operand = attr(node, 'val');
   // A space is how files say blank
   if (operand.trim() === '') return { test: () => operator !== '=', blank: operator === '=' };
@@ -69,14 +77,10 @@ function comparison(node: XmlNode, moved: number): { test: Test; blank: boolean 
 function dynamic({ attrs }: XmlNode, moved: number): Criterion | null {
   const { type = '' } = attrs;
   if (/^(above|below)Average$/.test(type)) {
-    const above = type === 'aboveAverage';
-    return {
-      is: 'of numbers',
-      test: (numbers) => {
-        const average = numbers.reduce((sum, n) => sum + n, 0) / numbers.length;
-        return (n) => (above ? n > average : n < average);
-      },
-    };
+    return ofNumbers((numbers) => {
+      const average = numbers.reduce((sum, n) => sum + n, 0) / numbers.length;
+      return (n) => (type === 'aboveAverage' ? n > average : n < average);
+    });
   }
   const part = /^([MQ])(\d+)$/.exec(type);
   const from = numberAttr(attrs.val);
@@ -89,7 +93,7 @@ function dynamic({ attrs }: XmlNode, moved: number): Criterion | null {
     // "This month" is the one there was when it was applied
     inside = (n) => n >= from + moved && n < to + moved;
   } else return null;
-  return { is: 'test', blank: false, test: ({ value }) => typeof value === 'number' && inside(value) };
+  return ofNumbers(() => inside);
 }
 
 /**
@@ -100,48 +104,45 @@ function dynamic({ attrs }: XmlNode, moved: number): Criterion | null {
 export function readCriterion(node: XmlNode, moved: number): Criterion | null {
   if (node.name === 'filters') {
     const values = children(node, 'filter').map((f) => attr(f, 'val'));
-    const days = children(node, 'dateGroupItem').flatMap((group) => {
-      const range = dateGroup(group);
-      return range ? [range] : [];
-    });
+    const days = new Set(children(node, 'dateGroupItem').flatMap((group) => dateGroup(group) ?? []));
     const blank = boolAttr(node.attrs.blank) || values.includes('');
-    return { is: 'list', values: [...new Set(values.filter((v) => v !== ''))], blank, days };
+    const texts = [...new Set(values.filter((v) => v !== ''))];
+    return { values: texts, isList: days.size === 0, blank, test: () => listTest(texts, days) };
   }
   if (node.name === 'customFilters') {
     const given = children(node, 'customFilter');
-    if (given.length === 0 || given.some(unknownOperator)) return null;
+    if (given.length === 0 || !given.every(operatorOf)) return null;
     const tests = given.map((f) => comparison(f, moved));
-    const all = boolAttr(node.attrs.and);
+    const joined = (is: (test: (typeof tests)[number]) => boolean) => (boolAttr(node.attrs.and) ? tests.every(is) : tests.some(is));
     return {
-      is: 'test',
-      blank: all ? tests.every((t) => t.blank) : tests.some((t) => t.blank),
-      test: (cell) => (all ? tests.every((t) => t.test(cell)) : tests.some((t) => t.test(cell))),
+      blank: joined((t) => t.blank),
+      test: () => (cell) => joined((t) => t.test(cell)),
     };
   }
   if (node.name === 'top10') {
     const { val, top, percent } = node.attrs;
     const count = numberAttr(val) ?? 10;
     const largest = top === undefined || boolAttr(top);
-    return {
-      is: 'of numbers',
-      test: (numbers) => {
-        const sorted = numbers.sort((a, b) => (largest ? b - a : a - b));
-        const last = sorted[Math.max(1, Math.min(sorted.length, Math.floor(boolAttr(percent) ? (sorted.length * count) / 100 : count))) - 1];
-        return (n) => (largest ? n >= last : n <= last);
-      },
-    };
+    return ofNumbers((numbers) => {
+      const sorted = numbers.sort((a, b) => (largest ? b - a : a - b));
+      const last = sorted[Math.max(1, Math.min(sorted.length, Math.floor(boolAttr(percent) ? (sorted.length * count) / 100 : count))) - 1];
+      return (n) => (largest ? n >= last : n <= last);
+    });
   }
   return node.name === 'dynamicFilter' ? dynamic(node, moved) : null;
 }
 
 /** Whether a list has what a cell shows: its text, whatever its case, or the plain number. */
-export function listTest({ values, days }: Extract<Criterion, { is: 'list' }>): Test {
+function listTest(values: readonly string[], days: ReadonlySet<string>): Test {
   const texts = new Set(values.map((v) => foldText(v.trim())));
   // Writers that don't format numbers have them plain
   const numbers = new Set(values.map((v) => (v.trim() === '' ? NaN : Number(v))));
   return ({ value, text, items }) => {
     if (items) return items.some((item) => texts.has(foldText(item.trim())));
     if (texts.has(foldText(text.trim()))) return true;
-    return typeof value === 'number' && (numbers.has(value) || days.some(([from, to]) => value >= from && value < to));
+    if (typeof value !== 'number' || numbers.has(value) || days.size === 0) return numbers.has(value as number);
+    // Half a second of what a number can't hold exactly
+    const date = dateSerialToDate(value + 5e-6);
+    return !Number.isNaN(date.getTime()) && DATE_LENGTHS.some((length) => days.has(date.toISOString().slice(0, length)));
   };
 }
