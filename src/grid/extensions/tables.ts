@@ -485,22 +485,22 @@ export class TablesExtension implements GridExtension {
     const sheet = this._sheet;
     const table = id === undefined ? undefined : findObject(sheet.objects().tables, id);
     if (!table || this._host.refuse() || !this._allowed('grow', table)) return false;
-    const { start } = table.range;
     const row = dataRows(table).last + 1;
-    const goTo = () => {
-      const cell = { row, col: start.col };
-      this._host.select(sheet.id, { start: cell, end: cell });
+    /** Its last row, which can be elsewhere once the server took it */
+    const added = () => {
+      const now = findObject(sheet.objects().tables, table.id) ?? table;
+      return { row: dataRows(now).last, col: now.range.start.col };
     };
+    const goTo = () => this._host.select(sheet.id, { start: added(), end: added() });
     if (!table.totalsRow && totalsRowIsFree(this._host.view, sheet, table)) {
       const grown = growTable(sheet.id, table.id, { rows: 1 });
-      return this._host.run(grown, { announce: this._t('rowAdded', { row: row + 1, name: table.name }), done: goTo });
+      return this._host.run(grown, { announce: () => this._t('rowAdded', { row: added().row + 1, name: table.name }), done: goTo });
     }
     return this._insertRow(sheet, table, row, () => {
-      const inserted = this._t('rowInserted', { row: row + 1, name: table.name });
       // Above a totals row, the new row is in the table already
       if (!table.totalsRow) this._host.run(growTable(sheet.id, table.id, { rows: 1 }));
       goTo();
-      this._host.announce(inserted);
+      this._host.announce(this._t('rowInserted', { row: added().row + 1, name: table.name }));
     });
   }
 
@@ -609,20 +609,22 @@ export class TablesExtension implements GridExtension {
     const id = this._host.newId();
     const make = (cells: SelectionRange) => {
       const table: SheetTable = { id, name, range: cells, totalsRow: false, style };
+      const place = this._host.hold(cells);
       return this._host.run(createTable(sheet.id, table), {
         done: () => {
           // One sentence for all of it: each part would replace the one before
-          const parts = [this._t('created', { name, ref: rangeToA1(cells) })];
+          const parts = [this._t('created', { name, ref: rangeToA1(place.range) })];
           if (filter) this._setFilterButtons(id, true);
           if (totalsRow && this._toggleTotals(id)) parts.push(this._t('totalsOn', { name }));
           this._host.announce(parts.join('. '));
-          this._host.select(sheet.id, { start: cells.start, end: cells.start });
+          this._host.select(sheet.id, { start: place.cell, end: place.cell });
         },
       });
     };
     if (hasHeaders) return make(range) ? null : failed;
-    const withHeader = { start: range.start, end: { row: range.end.row + 1, col: range.end.col } };
-    return this._insertRow(sheet, null, range.start.row, () => void make(withHeader)) ? null : failed;
+    const data = this._host.hold(range);
+    const withHeader = () => ({ start: { row: data.cell.row - 1, col: data.cell.col }, end: data.range.end });
+    return this._insertRow(sheet, null, range.start.row, () => void make(withHeader())) ? null : failed;
   }
 
   /** Change a table as asked for in the dialog; what is wrong with it, or null. */

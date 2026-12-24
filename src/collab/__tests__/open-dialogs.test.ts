@@ -578,3 +578,73 @@ async function write(g: Y11nSpreadsheet, row: number, col: number, value: string
   (g as unknown as { _commitRawValue(key: string, value: string): void })._commitRawValue(`${row}:${col}`, value);
   await g.updateComplete;
 }
+
+describe('a dialog that is still being loaded', () => {
+  const typed = async (a: Y11nSpreadsheet, text: string) => {
+    a.focus();
+    a.shadowRoot!.querySelector('.ls-grid')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true, composed: true }));
+    await a.updateComplete;
+    const editor = a.shadowRoot!.querySelector<HTMLTextAreaElement>('#editor')!;
+    editor.value = text;
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  it('does not open over what the user began to type meanwhile', async () => {
+    const { w, a } = await pair();
+    await select(a, 6, 1);
+    const asked = a.openComments();
+    await typed(a, 'half');
+    expect(await asked).toBe(false);
+    await a.updateComplete;
+    expect(a.shadowRoot!.querySelector('y11n-comment-card')).toBeNull();
+    expect([inner(a)._isEditing, a.shadowRoot!.querySelector<HTMLTextAreaElement>('#editor')!.value, raw(w, 0, '6:1')]).toEqual([true, 'half', '']);
+    expect(said(a)).toContain('not opened');
+  });
+
+  it('gives way to one that was asked for after it', async () => {
+    const { a } = await pair();
+    await select(a, 1, 0);
+    const [first, second] = [a.openComments(), a.openChartDialog()];
+    expect([await first, await second]).toEqual([false, true]);
+    await a.updateComplete;
+    expect(a.shadowRoot!.querySelector('y11n-comment-card')).toBeNull();
+    expect(a.shadowRoot!.querySelector('y11n-chart-dialog')).not.toBeNull();
+  });
+});
+
+describe('what an own change that waited does when the server took it', () => {
+  it('leaves the edit alone that was begun meanwhile', async () => {
+    const { w, a } = await pair();
+    await select(a, 0, 0, 3, 2);
+    void a.openTableDialog();
+    await submit(await opened(a, 'y11n-table-dialog'));
+    expect(a.getTables()).toEqual([]);
+    await select(a, 6, 1);
+    a.focus();
+    a.shadowRoot!.querySelector('.ls-grid')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true, composed: true }));
+    await a.updateComplete;
+    const editor = a.shadowRoot!.querySelector<HTMLTextAreaElement>('#editor')!;
+    editor.value = 'half';
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    w.sequencer.process();
+    w.clients[0].connection.deliver();
+    await a.updateComplete;
+    expect(a.getTables()).toHaveLength(1);
+    expect([inner(a)._isEditing, a.shadowRoot!.querySelector<HTMLTextAreaElement>('#editor')?.value, raw(w, 0, '6:1')]).toEqual([true, 'half', '']);
+    await finish(w);
+  });
+
+  it('selects a new table where it is by then', async () => {
+    const { w, a, b } = await pair();
+    await select(a, 0, 0, 3, 2);
+    void a.openTableDialog();
+    const d = await opened(a, 'y11n-table-dialog');
+    // First at the server; Ana hears of it after she saved
+    b.insertRows(0);
+    await submit(d);
+    await finish(w);
+    expect(a.getTables()[0].range.start).toEqual({ row: 1, col: 0 });
+    expect(said(a)).toContain('A2:C5');
+    expect(a.getTables()[0].range.start).toEqual((a as unknown as { _selection: { activeCell: CellCoord } })._selection.activeCell);
+  });
+});

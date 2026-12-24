@@ -493,6 +493,8 @@ afterEach(() => {
 
 describe('co-editing in the middle of things', () => {
   it('ends with the same workbook everywhere, and commits nothing half-typed', async () => {
+    // Loaded, so that a history goes the same way alone as after others
+    await Promise.all([import('../../components/y11n-comment-card.js'), import('../../components/y11n-validation-dialog.js'), import('../../components/y11n-chart-dialog.js')]);
     for (const type of ['blur', 'focusout']) document.addEventListener(type, notFromOthers, true);
     vi.stubGlobal('requestAnimationFrame', (f: FrameRequestCallback) => frames.push(f));
     Object.defineProperty(navigator, 'clipboard', {

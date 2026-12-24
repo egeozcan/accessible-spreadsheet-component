@@ -31,6 +31,8 @@ export interface DialogsHost {
   readonly lostEdit: LostEdit;
   /** End an edit before a dialog of a feature opens */
   finishEdit(): void;
+  /** What is being typed for a cell; null for nothing */
+  readonly typed: string | null;
   focusCells(): void;
   announce(text: string): void;
   requestUpdate(): void;
@@ -62,6 +64,8 @@ export class GridDialogs {
   private _returningTo: HTMLElement | null = null;
   /** What moved while the element of a dialog is loaded and first drawn; null otherwise */
   private _movedMeanwhile: MoveText[] | null = null;
+  /** Counts what was opened: a dialog that is loaded late doesn't open over what was asked for after it */
+  private _asked = 0;
 
   /**
    * @param _parts - The popups of the grid's own
@@ -89,6 +93,7 @@ export class GridDialogs {
 
   /** What had the focus before a popup is opened, so that it gets it back; closes whatever is open. */
   begin(): void {
+    this._asked++;
     this.closeAll();
     this._opener = this._host.focusedOutside;
   }
@@ -104,6 +109,8 @@ export class GridDialogs {
     const host = this._host;
     host.finishEdit();
     this.closeAll();
+    const asked = ++this._asked;
+    const { typed } = host;
     const opener = host.focusedOutside ?? this._returningTo;
     const { grid, collab } = host.l10n.strings;
     const waiting = setTimeout(() => host.announce(host.l10n.t(grid.dialogLoading)), 500);
@@ -117,10 +124,12 @@ export class GridDialogs {
     } finally {
       clearTimeout(waiting);
     }
-    if (!host.connected) return false;
-    if (dialog.about?.gone) {
+    if (!host.connected || asked !== this._asked) return false;
+    // Whoever types by now would go on in the dialog, with half a text in the cell
+    const busy = host.typed !== null && host.typed !== typed;
+    if (busy || dialog.about?.gone) {
       if (this._movedMeanwhile === moved) this._movedMeanwhile = null;
-      host.announce(host.l10n.t(collab.dialogClosed, { reason: dialog.about.gone }));
+      host.announce(busy ? host.l10n.t(grid.dialogTooLate) : host.l10n.t(collab.dialogClosed, { reason: dialog.about!.gone }));
       return false;
     }
     this._opener = opener;

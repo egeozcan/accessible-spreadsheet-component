@@ -206,6 +206,24 @@ test.describe('what is open over the grid', () => {
     expect(await page.evaluate(() => (document.getElementById('b') as any).getValidations().map((v: any) => [v.formula1, v.ranges[0].start.row, v.ranges[0].end.row]))).toEqual([['=B3>0', 2, 3]]);
   });
 
+  test('an own table that waited for the server leaves the text alone that is typed when it is made', async ({ page }) => {
+    await cell(page, 0, 0).click();
+    await page.evaluate(() => void (document.getElementById('a') as any).openTableDialog());
+    await expect(inGrid(page, '#table-name')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(inGrid(page, 'y11n-table-dialog')).toHaveCount(0);
+    await cell(page, 5, 4).click();
+    await page.keyboard.type('Ink');
+    await settle(page);
+    await page.keyboard.type(' blue');
+    await page.keyboard.press('Enter');
+    await settle(page);
+    expect(await page.evaluate(() => {
+      const b = document.getElementById('b') as any;
+      return [b.getTables().length, b.getSheetData(b.activeSheet).get('5:4')?.rawValue];
+    })).toEqual([1, 'Ink blue']);
+  });
+
   test('the filter menu stays with its column, and gives the focus to the grid when that is deleted', async ({ page }) => {
     await page.evaluate(() => (document.getElementById('a') as any).setFilter({ start: { row: 0, col: 0 }, end: { row: 3, col: 1 } }));
     await page.evaluate(() => (document.getElementById('a') as any).openFilterMenu(1));

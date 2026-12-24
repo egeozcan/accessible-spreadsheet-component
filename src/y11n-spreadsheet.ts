@@ -2779,6 +2779,9 @@ export class Y11nSpreadsheet extends LitElement {
     this.requestUpdate();
   }
 
+  /** While what follows a change that waited for the server is done */
+  private _late = false;
+
   /**
    * Make a change that comes from outside: a co-editor's, or (`own`) one of
    * the user's that waited for the server. It can come at any moment, so it
@@ -2807,7 +2810,12 @@ export class Y11nSpreadsheet extends LitElement {
     // What went out first, before a listener of the others changes something
     events.sort((a, b) => Number(b.type === 'operation') - Number(a.type === 'operation'));
     if (!outer) for (const event of events) this.dispatchEvent(event);
-    done?.();
+    this._late = true;
+    try {
+      done?.();
+    } finally {
+      this._late = false;
+    }
     if (served.ended) this._modeAnnouncement = served.ended;
     // The active cell moved with its content: so does the focus, if the grid had it
     if (!hadFocus || (!own && (at === now || parseInt(at) !== parseInt(now)))) return;
@@ -4865,6 +4873,8 @@ export class Y11nSpreadsheet extends LitElement {
         return !!table && !grid._pasteInProgress && grid._filterCommands.toggleTable(table, on);
       },
       select(sheet, range, active) {
+        // What was confirmed now was asked for a while ago: the user has gone on to something else
+        if (grid._late && (grid._openText() || grid._dialogs.isOpen)) return;
         const state = stateOf(sheet);
         if (!state || !grid._activateSheet(state, 'user')) return;
         grid._restoreSelection({ anchor: range.start, head: range.end, active: active ?? null }, undefined, false);
@@ -5000,6 +5010,7 @@ export class Y11nSpreadsheet extends LitElement {
       get focusedOutside() { return grid._focusedOutside(); },
       get focusOnCells() { return grid._gridHasFocus(); },
       get lostEdit() { return grid._lostEdit; },
+      get typed() { return grid._isEditing ? grid._editValue : (grid._formulaBar?.draft ?? null); },
       finishEdit() {
         grid._syncPendingData();
         if (grid._isEditing && !grid._validation.asking) grid._commitEdit();
@@ -8200,7 +8211,7 @@ export class Y11nSpreadsheet extends LitElement {
       settle() {
         if (grid._pasteInProgress) return false;
         grid._syncPendingData();
-        if (grid._isEditing) grid._commitEdit();
+        if (grid._isEditing && !grid._late) grid._commitEdit();
         return true;
       },
       revision: () => `${grid._mutationCount}:${grid._filterRevision}:${grid.data === grid._lastSyncedDataRef}`,
@@ -9712,6 +9723,8 @@ export class Y11nSpreadsheet extends LitElement {
    * user was looking at), or it could not be ended.
    */
   private _readyForCommand(): boolean {
+    // Not the user's next step, but the rest of one from before
+    if (this._late) return true;
     this._lostEdit.end();
     if (this._endEditElsewhere()) return false;
     this._syncPendingData();
