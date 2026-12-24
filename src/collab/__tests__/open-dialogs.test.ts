@@ -699,6 +699,23 @@ describe('popups over the cells', () => {
     await finish(w);
   });
 
+  it('close the values of a cell deleted together with the row above, and keep the focus', async () => {
+    const { w, a, b } = await pair();
+    await write(b, 5, 5, '={{1;2;3}}');
+    await w.settle();
+    await select(a, 5, 5);
+    a.focus();
+    await a.showCellValues('5:5');
+    b.deleteRows(4, 2);
+    await w.settle();
+    await a.updateComplete;
+    await tick();
+    expect(a.shadowRoot!.querySelector('.ls-array-card')).toBeNull();
+    expect(a.shadowRoot!.activeElement?.getAttribute('role')).toBe('gridcell');
+    expect(said(a)).toContain('Bo deleted rows 5 to 6');
+    await finish(w);
+  });
+
   it('keep the choices of a cell open and put the one chosen there', async () => {
     const { w, a } = await pair();
     a.addValidation({ type: 'list', values: ['Pen', 'Nib'], ranges: [{ start: { row: 1, col: 0 }, end: { row: 1, col: 0 } }] });

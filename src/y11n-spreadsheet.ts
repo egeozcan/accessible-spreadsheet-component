@@ -11376,7 +11376,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _dispatchSelectionChange(): void {
     this._statusNote = '';
-    if (this._valuesCard.key !== this._getActiveCellKey()) this._valuesCard.close(false);
+    this._valuesCard.selected(this._getActiveCellKey());
     const detail: SelectionChangeDetail = { range: this._selection.range };
     this.dispatchEvent(
       new CustomEvent('selection-change', { detail, bubbles: true, composed: true })
