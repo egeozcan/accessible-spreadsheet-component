@@ -683,6 +683,8 @@ export const gridStyles = css`
     right: 20px;
     z-index: 20;
     display: flex;
+    box-sizing: border-box;
+    max-width: calc(100% - 24px);
     align-items: center;
     gap: 4px;
     padding: 4px 6px;
@@ -694,6 +696,7 @@ export const gridStyles = css`
 
   .ls-find-input {
     width: 160px;
+    min-width: 40px;
     padding: 2px 4px;
     font: inherit;
     border: 1px solid var(--_border-color);

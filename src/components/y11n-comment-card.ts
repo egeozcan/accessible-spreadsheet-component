@@ -7,7 +7,7 @@ import { type CommentThread, MAX_COMMENT_LENGTH } from '../comments/comment.js';
 import { type CommentAuthor, commentTime, excerpt, isOwn } from '../comments/words.js';
 import type { MessageParams } from '../i18n/messages.js';
 import type { CommentStrings } from '../i18n/ns/comments.js';
-import { ModalDialog } from './modal.js';
+import { ModalDialog, bringIntoView } from './modal.js';
 
 /**
  * What was typed and not sent, by what it is for: a thread's id, the cell for
@@ -179,6 +179,8 @@ export class Y11nCommentCard extends ModalDialog {
 
   protected updated(changed: PropertyValues): void {
     super.updated(changed);
+    // What was sent or came in is over the field that has the focus, and pushes it down
+    if (changed.has('threads') || changed.has('status')) void this.updateComplete.then(() => bringIntoView(this.shadowRoot?.activeElement));
     const held = this._held;
     this._held = null;
     const removed = this._removed;

@@ -14,6 +14,7 @@ import { css, html, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { ref } from 'lit/directives/ref.js';
 import { repeat } from 'lit/directives/repeat.js';
+import { bringIntoView } from '../components/modal.js';
 import { inlineStyle } from '../directives/inline-style.js';
 import type { MessageParams } from '../i18n/messages.js';
 import { type CellCoord, coordToRef } from '../types.js';
@@ -461,8 +462,15 @@ export class FloatingLayer {
     this._host.requestUpdate();
   }
 
-  /** Scroll until a box, or what has the focus in it when it is larger than the view, is clear of headers and frozen panes. */
+  /** Scroll the grid until a box can be seen, then the page to what the keyboard is used on in it: the grid can be taller than the window. */
   private _reveal(floating: HTMLElement, target?: HTMLElement): void {
+    this._revealInGrid(floating, target);
+    // Once what the grid was scrolled to is drawn
+    requestAnimationFrame(() => bringIntoView(innermostFocus(floating)));
+  }
+
+  /** Scroll until a box, or what has the focus in it when it is larger than the view, is clear of headers and frozen panes. */
+  private _revealInGrid(floating: HTMLElement, target?: HTMLElement): void {
     const pane = floating.parentElement?.getBoundingClientRect();
     if (!pane || pane.width === 0) return;
     const distance = (box: DOMRect, from: 'left' | 'top', to: 'right' | 'bottom') => {
