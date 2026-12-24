@@ -66,6 +66,16 @@ export const FILES: readonly Case[] = [
     'too-large'
   ),
   one('cells: shared formulas that are not carried over', () => ({ sheets: [cells(Array.from({ length: scaled(5e6) }, (_, i) => `<c r="A1"><f t="shared" si="${i}">[1]A!A1</f></c>`).join(''))] }), 'too-large'),
+  // Found by the random files: what a text takes when its quotes are doubled, and a range as it is stored and copied
+  one('cells: texts of many quotes', () => ({ sheets: [`<sheetData>${`<row><c t="inlineStr"><is><t>${'=x"'.repeat(2100)}</t></is></c></row>`.repeat(scaled(30_000))}</sheetData>`] }), ''),
+  one(
+    'validation: a million ranges and more',
+    () => {
+      const sqref = list(scaled(56_000), (i) => `B${2 * i + 1}:C${2 * i + 1}`).join(' ');
+      return { sheets: [`${SHEET}<dataValidations>${`<dataValidation type="whole" sqref="${sqref}"><formula1>1</formula1><formula2>9</formula2></dataValidation>`.repeat(33)}</dataValidations>`] };
+    },
+    'too-large'
+  ),
   one('cells: a text in pieces', () => ({ sheets: [cells(`<c t="str"><v>${'x<!---->'.repeat(MANY * 2)}</v></c>`)] }), 'long-text'),
   one('cells: a text of entities', () => ({ sheets: [cells(`<c t="str"><v>${'&lt;'.repeat(MANY * 2)}</v></c>`)] }), 'long-text'),
   one('cells: a text of characters by number', () => ({ sheets: [cells(`<c t="str"><v>${'_x0041_'.repeat(MANY * 2)}</v></c>`)] }), 'long-text'),
@@ -230,7 +240,7 @@ const PARTS: Readonly<Record<string, (s: Sizes) => Part>> = {
   merges: (s) => ({ sheet: `<mergeCells>${repeated(s.n * s.m, (i) => `<mergeCell ref="${[`A${2 * i + 1}:B${2 * i + 1}`, `A1:B${i + 2}`, `${ref(i)}:XFD1048576`, `${ref(3 * i, 300)}:${ref(3 * i + 1, 300)}`][s.form % 4]}"/>`)}</mergeCells>` }),
   lines: (s) => ({
     sheet: `<cols>${repeated(s.n, (i) => `<col min="${1 + (s.form % 2 ? i : 0)}" max="16384" width="${i % 99}" customWidth="1" hidden="${i % 2}"/>`)}</cols>`,
-    cells: repeated(s.n * s.m, (i) => `<row r="${2 * i + 1}" ht="${1 + (i % 400)}" customHeight="1" hidden="${s.form % 2}"/>`),
+    cells: repeated(s.n * s.m, (i) => `<row r="${1 + ((2 * i) % 1_048_576)}" ht="${1 + (i % 400)}" customHeight="1" hidden="${s.form % 2}"/>`),
   }),
   filter: (s) => ({
     sheet: `<autoFilter ref="A1:${letters(s.m % 16384)}${[9, 9999, 1048576][s.form % 3]}">${repeated(s.m, (i) => `<filterColumn colId="${i}"><filters>${repeated(s.n, (k) => `<filter val="${s.form % 2 ? k : long('x', s.length % 200)}"/>`)}</filters></filterColumn>`)}</autoFilter>`,

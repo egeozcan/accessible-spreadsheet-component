@@ -65,3 +65,23 @@ describe('loops of the converter', () => {
     expect(silent('a.ts', 'function f(x: number[]) {\n  // Bound, here and below: x\n  for (const i of x) use(i);\n  for (const i of x) use(i);\n}\nfunction g(x: number[]) { for (const i of x) use(i); }')).toHaveLength(1);
   });
 });
+
+/**
+ * `text.replace(/"/g, '""')` gives a text that V8 keeps in pieces, at some
+ * thirty times its memory for as long as it is kept: a small file ran out of
+ * memory with texts that were counted. A function gives it in one piece.
+ */
+const IN_PIECES = /\.replace\(\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*g[a-z]*, *(['"])(?!(?:(?!\1).)*\$)|\.replaceAll\([^\n]*, *(['"])(?!(?:(?!\2).)*\$)/;
+
+describe('replacing in texts', () => {
+  it('is done with a function wherever all of something is replaced', () => {
+    const all = { ...import.meta.glob<string>(['../*.ts', '../read/*.ts', '../write/*.ts', '../../utils/literal.ts'], { eager: true, query: '?raw', import: 'default' }) };
+    expect(Object.keys(all).length).toBeGreaterThan(60);
+    expect(Object.entries(all).flatMap(([path, text]) => text.split('\n').filter((line) => IN_PIECES.test(line)).map((line) => `${path} ${line.trim()}`))).toEqual([]);
+  });
+
+  it('is found when it is not', () => {
+    expect([`a.replace(/"/g, '""')`, `a.replace(/[/']/gu, "x")`, `a.replaceAll('a', 'b')`].every((line) => IN_PIECES.test(line))).toBe(true);
+    expect([`a.replace(/"/g, () => '""')`, `a.replace(/a/, 'b')`, `a.replace(/(a)/g, '$1b')`].some((line) => IN_PIECES.test(line))).toBe(false);
+  });
+});

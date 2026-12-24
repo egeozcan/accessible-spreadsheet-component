@@ -31,7 +31,7 @@ export function hasDayNumber(formula: string): boolean {
     const inside = text.slice(1, -1);
     if (isDayCriterion(inside) || (alone && isDayCriterion(`=${inside}`))) return true;
   }
-  const numbers = formula.replace(/"[^"]*"|'[^']*'/g, '" ').match(/[\p{L}\p{N}_.$:!\\]+/gu) ?? [];
+  const numbers = formula.replace(/"[^"]*"|'[^']*'/g, () => '" ').match(/[\p{L}\p{N}_.$:!\\]+/gu) ?? [];
   return numbers.some((n) => /^\d+(?:\.\d+)?$/.test(n) && isLikelyDay(Number(n)));
 }
 

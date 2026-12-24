@@ -62,7 +62,7 @@ export const COST = {
   /** A small object, or an entry of a map or a set */
   item: 100,
   /** A range, and the part of it that is on the sheet */
-  range: 300,
+  range: 600,
   /** Each character of a list, taken apart */
   split: 16,
   /** A stored cell and its copy in the checked result */

@@ -58,7 +58,7 @@ export function ruleWriter({ sheet, book }: SheetWriting): (formula: string, spi
       const place = cells.referenceOf(`=${formula.slice(1 + start, 1 + tokens[i].end)}`);
       if (!place) return null;
       const range = rangeToA1(place).replace(/([A-Z]+)(\d+)/g, '$$$1$$$2');
-      plain = `${plain.slice(0, 1 + start)}'${place.sheet.replace(/'/g, "''")}'!${range}${plain.slice(1 + tokens[i].end)}`;
+      plain = `${plain.slice(0, 1 + start)}'${place.sheet.replace(/'/g, () => "''")}'!${range}${plain.slice(1 + tokens[i].end)}`;
     }
     const local = mapFormulaReferences(plain, (ref, text) => {
       if (ref.sheet === undefined) return null;

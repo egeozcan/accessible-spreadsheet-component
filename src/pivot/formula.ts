@@ -40,7 +40,7 @@ const FUNCTIONS: Record<PivotSummary, string> = {
   shareOfCount: 'LAMBDA(x,y,ROWS(x)/ROWS(y))',
 };
 
-const text = (s: string) => `"${s.replace(/"/g, '""')}"`;
+const text = (s: string) => `"${s.replace(/"/g, () => '""')}"`;
 const literal = (v: PivotItem) => (typeof v === 'string' ? text(v) : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : String(v));
 const stack = (parts: string[]) => (parts.length === 1 ? parts[0] : `HSTACK(${parts.join(',')})`);
 

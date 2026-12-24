@@ -56,7 +56,7 @@ export function textLiteral(text: string): string {
     let end = Math.min(text.length, at + MAX_LITERAL);
     // Two halves of one character stay together
     if (end < text.length && /[\ud800-\udbff]/.test(text[end - 1])) end--;
-    parts.push(`"${text.slice(at, end).replace(/"/g, '""')}"`);
+    parts.push(`"${text.slice(at, end).replace(/"/g, () => '""')}"`);
     if (end === 0) break;
     at = end;
   }

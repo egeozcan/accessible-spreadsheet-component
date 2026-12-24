@@ -38,8 +38,8 @@ function fileColumns(headers: ReadonlyArray<HeaderCell | undefined>): Map<string
         return [foldCase(name), taken.take(name.slice(0, MAX_COLUMN), (n) => name.slice(0, MAX_COLUMN - String(n + 1).length) + (n + 1))];
       }
       const raw = headers[i]?.rawValue ?? '';
-      const text = raw.startsWith('="') ? raw.slice(2, -1).replace(/""/g, '"') : raw;
-      return [foldCase(name), /[\r\n]/.test(text) && headerText(headers[i]) === name ? text.replace(/\r\n?/g, '\n') : name];
+      const text = raw.startsWith('="') ? raw.slice(2, -1).replace(/""/g, () => '"') : raw;
+      return [foldCase(name), /[\r\n]/.test(text) && headerText(headers[i]) === name ? text.replace(/\r\n?/g, () => '\n') : name];
     })
   );
 }

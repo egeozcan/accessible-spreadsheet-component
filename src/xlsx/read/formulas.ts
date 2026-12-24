@@ -72,7 +72,7 @@ function unscopeNames(body: string, names: ReadNames): { body: string; known: Se
     if (!m && c === "'") return null;
     if (m) {
       const at = i + m[0].length;
-      const sheet = m[1].replace(/''/g, "'");
+      const sheet = m[1].replace(/''/g, () => "'");
       NAME.lastIndex = at;
       const name = NAME.exec(body)?.[0];
       if (name && isValidName(name) && body[at + name.length] !== ':') {
@@ -169,8 +169,8 @@ export function readFormula(text: string, place: ReadPlace, names: ReadNames): R
     } else if (token.type === 'STRUCT') {
       const struct = { ...token.struct! };
       // A line break in a heading is a space in the column's name
-      if (struct.from !== undefined) struct.from = struct.from.replace(/\r?\n/g, ' ');
-      if (struct.to !== undefined) struct.to = struct.to.replace(/\r?\n/g, ' ');
+      if (struct.from !== undefined) struct.from = struct.from.replace(/\r?\n/g, () => ' ');
+      if (struct.to !== undefined) struct.to = struct.to.replace(/\r?\n/g, () => ' ');
       const table = tokens[i - 1]?.type === 'NAME' ? tokens[i - 1].value : null;
       const own = table !== null && place.table !== undefined && foldCase(table) === foldCase(place.table) && struct.items.length === 1 && struct.items[0] === 'row';
       if (own) out.replaced.set(i - 1, '');

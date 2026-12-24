@@ -359,7 +359,7 @@ export class Rewriter {
     let last = 0;
     this._tokens.forEach((token, i) => {
       // Between a function and its parenthesis there may be no space, and there are no no-break spaces
-      if (this._tokens[i - 1]?.type !== 'FUNC') out += this._body.slice(last, token.start).replace(/\u00a0/g, ' ');
+      if (this._tokens[i - 1]?.type !== 'FUNC') out += this._body.slice(last, token.start).replace(/\u00a0/g, () => ' ');
       out += (this.before.get(i) ?? '') + (this.replaced.get(i) ?? this.source(i)) + (this.after.get(i) ?? '');
       last = token.end;
     });

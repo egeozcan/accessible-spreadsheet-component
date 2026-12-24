@@ -56,7 +56,7 @@ function idFor({ book }: SheetReading, number: string | undefined): string {
   return id;
 }
 export const tableName = ({ attrs }: XmlNode) => decodeXString(attrs.displayName ?? attrs.name ?? '');
-const columnName = (name: string) => decodeXString(name).replace(/\r\n?|\n/g, ' ');
+const columnName = (name: string) => decodeXString(name).replace(/\r\n?|\n/g, () => ' ');
 
 async function readTable(node: XmlNode, sheet: SheetReading): Promise<void> {
   const { attrs } = node;

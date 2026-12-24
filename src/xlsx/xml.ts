@@ -4,15 +4,15 @@
 export function escapeText(text: string): string {
   if (!/[&<>\r\u0000-\u0008\u000b-\u001f\ufffe\uffff\ud800-\udfff]/.test(text)) return text;
   return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/\r/g, '&#13;')
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '');
+    .replace(/&/g, () => '&amp;')
+    .replace(/</g, () => '&lt;')
+    .replace(/>/g, () => '&gt;')
+    .replace(/\r/g, () => '&#13;')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, () => '');
 }
 
 export function escapeAttribute(text: string): string {
-  return escapeText(text).replace(/"/g, '&quot;').replace(/\n/g, '&#10;').replace(/\t/g, '&#9;');
+  return escapeText(text).replace(/"/g, () => '&quot;').replace(/\n/g, () => '&#10;').replace(/\t/g, () => '&#9;');
 }
 
 /** What an element may be given: attributes that are undefined are left out, true and false are 1 and 0. */

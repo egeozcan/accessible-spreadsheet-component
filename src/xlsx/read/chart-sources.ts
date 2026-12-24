@@ -27,7 +27,7 @@ function together({ categories, series }: ChartPlaces, scatter: boolean): Source
   return { source: `=${referenceText(range)}`, seriesIn: across ? 'rows' : 'columns', headers: across ? { row: labels, col: named } : { row: named, col: labels } };
 }
 
-const text = (value: string) => `"${value.replace(/"/g, '""')}"`;
+const text = (value: string) => `"${value.replace(/"/g, () => '""')}"`;
 
 function column(name: SheetRange | string | null, values: SheetRange | readonly unknown[]): string {
   if (!isRange(values)) {

@@ -194,7 +194,7 @@ export async function writeValidations(target: SheetWriting): Promise<void> {
 function listXml(values: readonly string[]): { xml: string; changed: boolean } | null {
   const joined = values.join(',');
   if (joined.length > MAX_FORMULA) return null;
-  const text = textElement('formula1', encodeXString(`"${joined.replace(/"/g, '""')}"`));
+  const text = textElement('formula1', encodeXString(`"${joined.replace(/"/g, () => '""')}"`));
   // Excel takes spaces around values and values without any text away
   const changed = values.some((v) => v.trim() !== v || v === '');
   if (!values.some((v) => v.includes(','))) return { xml: text, changed };

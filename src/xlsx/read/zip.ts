@@ -92,7 +92,7 @@ export class ZipReader {
       const next = at + 46 + nameLength + extraLength + view.getUint16(at + 32, true);
       if (next > bytes.length) throw damaged('its directory is not valid');
       const entry: Entry = {
-        name: decodeText(bytes.subarray(at + 46, at + 46 + nameLength)).replace(/\\/g, '/').replace(/^\/+/, ''),
+        name: decodeText(bytes.subarray(at + 46, at + 46 + nameLength)).replace(/\\/g, () => '/').replace(/^\/+/, ''),
         method: view.getUint16(at + 10, true),
         encrypted: (flags & 1) !== 0,
         crc: view.getUint32(at + 16, true),

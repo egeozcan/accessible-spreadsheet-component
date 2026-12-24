@@ -35,12 +35,12 @@ export async function headerCells(target: SheetWriting): Promise<Map<string, { n
 /** What has to be told of a header cell that says something else than the name of its column. */
 export function headerIssue(cell: RenderedCell | null, text: string): XlsxReportCode | null {
   if (!cell) return 'table-headers';
-  if (typeof cell.value === 'string' && cell.value.replace(/\r\n?/g, '\n') === text) return null;
+  if (typeof cell.value === 'string' && cell.value.replace(/\r\n?/g, () => '\n') === text) return null;
   return typeof cell.value === 'string' && cell.value.length > text.length && headerText({ rawValue: cell.raw }) !== '' ? 'long-text' : 'table-headers';
 }
 
 /** A line break in an attribute Excel reads names from. */
-export const columnAttribute = (text: string) => encodeXString(text).replace(/\n/g, '_x000a_');
+export const columnAttribute = (text: string) => encodeXString(text).replace(/\n/g, () => '_x000a_');
 
 export async function writeTables(target: SheetWriting): Promise<void> {
   const { sheet, book } = target;

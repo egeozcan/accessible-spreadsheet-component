@@ -21,7 +21,8 @@ export function literalFor(value: string, type: CellData['type']): string {
     !isNaN(Number(value)) ||
     /^(true|false)$/i.test(value) ||
     ERROR_CODE_LIST.includes(value);
-  return readsAsOther ? `="${value.replace(/"/g, '""')}"` : value;
+  // With a string for the replacement V8 keeps the result in pieces, at thirty times the memory of the text
+  return readsAsOther ? `="${value.replace(/"/g, () => '""')}"` : value;
 }
 
 /** A value as host data gives it. */

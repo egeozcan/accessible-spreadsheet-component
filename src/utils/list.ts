@@ -14,7 +14,7 @@ export type ListItem = string | number | boolean;
 function itemToFormula(item: ListItem): string {
   if (typeof item === 'number') return Number.isFinite(item) ? String(item) : '0';
   if (typeof item === 'boolean') return item ? 'TRUE' : 'FALSE';
-  return `"${item.replace(/"/g, '""')}"`;
+  return `"${item.replace(/"/g, () => '""')}"`;
 }
 
 /** One value of an array as it is written in an array constant. */
@@ -108,7 +108,7 @@ export function listToText(items: ListItem[], separator = ',', decimal = '.'): s
     .map((item) => {
       if (typeof item === 'boolean') return item ? 'TRUE' : 'FALSE';
       if (typeof item === 'number') return String(item).replace('.', decimal);
-      return needsQuotes(item, separator, decimal) ? `"${item.replace(/"/g, '""')}"` : item;
+      return needsQuotes(item, separator, decimal) ? `"${item.replace(/"/g, () => '""')}"` : item;
     })
     .join(`${separator} `);
 }

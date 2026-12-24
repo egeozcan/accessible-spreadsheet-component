@@ -83,11 +83,11 @@ export async function writeSlicers(target: SheetWriting): Promise<void> {
     }
     const { on, index, text } = place;
     // What reading takes for the column's name
-    const column = text.replace(/\n/g, ' ');
+    const column = text.replace(/\n/g, () => ' ');
     const key = `${on.number}:${index}`;
     let cache = all.caches.get(key);
     if (!cache) {
-      const wanted = `Slicer_${column.replace(/[^\p{L}\p{N}_]/gu, '_').slice(0, 200)}`;
+      const wanted = `Slicer_${column.replace(/[^\p{L}\p{N}_]/gu, () => '_').slice(0, 200)}`;
       const name = all.taken.take(wanted, (n) => `${wanted}${n}`);
       const { sort } = slicer;
       const content =

@@ -72,7 +72,7 @@ function shownText(sheet: SheetReading, key: string): string {
   if (raw === '') return '';
   const constant = /^="((?:[^"]|"")*)"$/.exec(raw);
   const number = Number(raw);
-  return constant ? constant[1].replace(/""/g, '"') : Number.isNaN(number) ? raw : format?.numberFormat ? formatNumber(number, format.numberFormat) : numberToText(number);
+  return constant ? constant[1].replace(/""/g, () => '"') : Number.isNaN(number) ? raw : format?.numberFormat ? formatNumber(number, format.numberFormat) : numberToText(number);
 }
 
 /** What the filtered columns of each filter show, in one pass over the cells: no two filters share one. */
