@@ -81,6 +81,7 @@ export interface ChartsStrings {
   delete: Message;
   /** When a sheet with charts is shown */
   onSheet: Message;
+  /** Alt+Shift+J with no chart and no slicer to go to */
   noCharts: Message;
   /** The active cell is under a chart */
   behind: Message;
@@ -263,7 +264,7 @@ export const chartsEn: ChartsStrings = {
   size: 'Resize chart',
   delete: 'Delete chart',
   onSheet: { one: '{count} chart on this sheet. Alt+Shift+J goes to it.', other: '{count} charts on this sheet. Alt+Shift+J goes to the next chart.' },
-  noCharts: 'There are no charts on this sheet',
+  noCharts: 'There are no charts or slicers on this sheet',
   behind: 'behind the chart {title}',
   created: 'Chart {title} added at {ref}',
   changed: 'Chart {title} changed',
@@ -438,7 +439,7 @@ export const chartsTr: ChartsStrings = {
   size: 'Grafiği boyutlandır',
   delete: 'Grafiği sil',
   onSheet: { one: 'Bu sayfada {count} grafik var. Alt+Shift+J grafiğe gider.', other: 'Bu sayfada {count} grafik var. Alt+Shift+J sonraki grafiğe gider.' },
-  noCharts: 'Bu sayfada grafik yok',
+  noCharts: 'Bu sayfada grafik veya dilimleyici yok',
   behind: '{title} grafiğinin arkasında',
   created: '{title} grafiği {ref} konumuna eklendi',
   changed: '{title} grafiği değiştirildi',

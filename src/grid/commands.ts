@@ -25,6 +25,8 @@ export interface CommandRun {
   batch?: CommandBatch;
   /** What was proposed last */
   sent?: Operation[];
+  /** Undo shows the sheet it was made on, though it changes another */
+  stays?: boolean;
   /** Its cells were checked with the user's own batch */
   vetted?: boolean;
   /** Called once it has been made (at once, or when the server confirms it) */

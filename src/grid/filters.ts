@@ -95,9 +95,10 @@ export function filterInfo(filter: FilterState): FilterInfo {
   };
 }
 
-export function filterDetail(filter: FilterState | null, table: string | null, source: FilterChangeDetail['source']): FilterChangeDetail {
-  if (filter) return { ...filterInfo(filter), source };
-  return { range: null, columns: [], hiddenRows: [], source, ...(table === null ? {} : { table }) };
+export function filterDetail(filter: FilterState | null, table: string | null, source: FilterChangeDetail['source'], sheet?: string): FilterChangeDetail {
+  const about = { source, ...(sheet === undefined ? {} : { sheet }) };
+  if (filter) return { ...filterInfo(filter), ...about };
+  return { range: null, columns: [], hiddenRows: [], ...about, ...(table === null ? {} : { table }) };
 }
 
 export function asSheetFilter(filter: FilterState): SheetFilter {

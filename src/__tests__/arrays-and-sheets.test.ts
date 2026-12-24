@@ -967,7 +967,7 @@ describe('third review regressions', () => {
     const el = await createSpreadsheet();
     el.addSheet('Other');
     await (bar(el) as unknown as { updateComplete: Promise<unknown> }).updateComplete;
-    const input = bar(el).shadowRoot!.querySelector<HTMLInputElement>('input.formula-input')!;
+    const input = bar(el).shadowRoot!.querySelector<HTMLInputElement>('.formula-input')!;
     input.value = '123';
     input.dispatchEvent(new Event('input'));
     el.activateSheet('Other');

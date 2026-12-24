@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/web-components-vite';
 import { example } from './support/example.js';
 import cellFormats from './examples/cell-formats.js';
+import numberFormats from './examples/number-formats.js';
+import borders from './examples/borders.js';
 import formatApi from './examples/format-api.js';
 import conditionalFormatting from './examples/conditional-formatting.js';
 
@@ -22,6 +24,18 @@ export const CellFormats: StoryObj = {
   name: 'Cell formats',
   render: cellFormats,
   parameters: example('cell-formats', { height: 300 }),
+};
+
+export const NumberFormats: StoryObj = {
+  name: 'Number formats',
+  render: numberFormats,
+  parameters: example('number-formats'),
+};
+
+export const Borders: StoryObj = {
+  name: 'Borders and fonts',
+  render: borders,
+  parameters: example('borders', { height: 360 }),
 };
 
 export const FormatApi: StoryObj = {

@@ -41,6 +41,8 @@ export interface FormatStrings {
   saidBottom: Message;
   saidIndent: Message;
   saidWrap: Message;
+  /** Text with line breaks */
+  saidLines: Message;
   /** `{line}` is a line style, or `coloredLine` */
   saidAllBorders: Message;
   saidTopBorder: Message;
@@ -170,6 +172,7 @@ export const formatEn: FormatStrings = {
   saidBottom: 'at the bottom',
   saidIndent: { one: 'indented {count} step', other: 'indented {count} steps' },
   saidWrap: 'wrapped',
+  saidLines: 'text in {count} lines',
   saidAllBorders: 'borders {line}',
   saidTopBorder: 'top border {line}',
   saidRightBorder: 'right border {line}',
@@ -253,8 +256,8 @@ export const formatEn: FormatStrings = {
   familyHint: 'Empty for the grid’s own font. A font that is not on the reader’s device is replaced.',
   familyProblem: 'Use font names of letters, digits, spaces and hyphens, with commas between them',
   size: 'Size',
-  sizeHint: 'Pixels, 1 to 200. Empty for the grid’s own size',
-  sizeProblem: 'Enter a number from 1 to 200',
+  sizeHint: 'Pixels, 1 to 545. Empty for the grid’s own size',
+  sizeProblem: 'Enter a number from 1 to 545',
   styles: 'Style',
   textColor: 'Text color',
   automatic: 'Automatic',
@@ -308,6 +311,7 @@ export const formatTr: FormatStrings = {
   saidBottom: 'alta hizalı',
   saidIndent: '{count} adım girintili',
   saidWrap: 'metin kaydırılıyor',
+  saidLines: '{count} satırlık metin',
   saidAllBorders: 'kenarlıklar {line}',
   saidTopBorder: 'üst kenarlık {line}',
   saidRightBorder: 'sağ kenarlık {line}',
@@ -391,8 +395,8 @@ export const formatTr: FormatStrings = {
   familyHint: 'Tablonun kendi yazı tipi için boş bırakın. Okurun aygıtında olmayan yazı tipinin yerine başkası gösterilir.',
   familyProblem: 'Harf, rakam, boşluk ve tireden oluşan yazı tipi adları kullanın, aralarına virgül koyun',
   size: 'Boyut',
-  sizeHint: 'Piksel, 1 ile 200 arası. Tablonun kendi boyutu için boş bırakın',
-  sizeProblem: '1 ile 200 arasında bir sayı girin',
+  sizeHint: 'Piksel, 1 ile 545 arası. Tablonun kendi boyutu için boş bırakın',
+  sizeProblem: '1 ile 545 arasında bir sayı girin',
   styles: 'Stil',
   textColor: 'Metin rengi',
   automatic: 'Otomatik',

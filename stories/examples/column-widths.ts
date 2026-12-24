@@ -7,7 +7,8 @@
  * Try it: drag the right border of a column header, or double-click it to
  * fit the column to its content. Column B is too narrow here: select a cell
  * in it and press Alt+Shift+0 (or the toolbar's button) to fit, or
- * Alt+Shift+Left / Right to resize.
+ * Alt+Shift+Left / Right to resize. The menu of a column header (right click)
+ * has Column width…, which takes a number, and Hide.
  */
 import 'y11n-spreadsheet';
 import { gridFromRows } from './grid-from-rows.js';

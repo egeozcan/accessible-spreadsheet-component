@@ -4,6 +4,7 @@
  * server). Only what a user authored is stored: no computed values, spills,
  * selection, scroll position or active sheet.
  */
+import { MAX_FONT_SIZE, MIN_FONT_SIZE, isFontSize } from '../formats/font-size.js';
 import type {
   BorderStyle,
   CellBorders,
@@ -127,10 +128,11 @@ export interface WorkbookSheet {
 /** The newest version this release reads. What is written is the oldest that can say it (`requiredVersion()`). */
 export const WORKBOOK_VERSION = 3;
 
-/** Whether a format has something that version 2 doesn't know. */
+/** Whether a format has something that version 2 doesn't know, or refuses: it reads font sizes from 6 to 96. */
 function isNewFormat(format: CellFormat): boolean {
   return (
-    format.borders !== undefined || format.fontFamily !== undefined || format.indent !== undefined || format.numberFormat?.type === 'custom'
+    format.borders !== undefined || format.fontFamily !== undefined || format.indent !== undefined || format.numberFormat?.type === 'custom' ||
+    (format.fontSize !== undefined && (format.fontSize < 6 || format.fontSize > 96))
   );
 }
 
@@ -399,8 +401,8 @@ export function workbookValidators(lim: WorkbookLimits, problem: (path: string, 
     }
     const size = own(value, 'fontSize');
     if (size !== undefined) {
-      if (typeof size === 'number' && Number.isFinite(size) && size >= 6 && size <= 96) out.fontSize = size;
-      else problem(`${path}.fontSize`, 'must be a number from 6 to 96');
+      if (isFontSize(size)) out.fontSize = size;
+      else problem(`${path}.fontSize`, `must be a number from ${MIN_FONT_SIZE} to ${MAX_FONT_SIZE}`);
     }
     const family = own(value, 'fontFamily');
     if (family !== undefined) {

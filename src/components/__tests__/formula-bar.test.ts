@@ -29,7 +29,7 @@ async function createFormulaBar(
 }
 
 function getInput(el: Y11nFormulaBar): HTMLInputElement {
-  return el.shadowRoot!.querySelector('input.formula-input')!;
+  return el.shadowRoot!.querySelector('.formula-input')!;
 }
 
 function getCellRef(el: Y11nFormulaBar): HTMLInputElement {

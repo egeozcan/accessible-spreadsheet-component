@@ -2,6 +2,7 @@
  * What was filled in in the Format cells dialog, without a DOM: what was
  * touched, over what the selected cells have. Only that is applied.
  */
+import { isFontSize } from '../../formats/font-size.js';
 import { isFontFamily } from '../../engine/workbook.js';
 import type { CellFormatChange, SelectionFormat, SelectionFormatChange } from '../../formats/merge.js';
 import type { BorderEdge, CellFormat, RangeBorderChange, RangeEdge } from '../../types.js';
@@ -38,7 +39,6 @@ export function currentEdge(edge: RangeEdge, { borders }: Draft, selection: Sele
 }
 
 export const MOST_INDENT = 15;
-export const MOST_FONT_SIZE = 200;
 
 type Read = { value: string | number | undefined } | { problem: 'decimalsProblem' | 'indentHint' | 'sizeProblem' | 'familyProblem' };
 
@@ -59,7 +59,7 @@ export function readTyped(field: Exclude<TypedField, 'code'>, text: string): Rea
     case 'size': {
       if (trimmed === '') return { value: undefined };
       const value = Number(trimmed.replace(',', '.'));
-      return value >= 1 && value <= MOST_FONT_SIZE ? { value } : { problem: 'sizeProblem' };
+      return isFontSize(value) ? { value } : { problem: 'sizeProblem' };
     }
     case 'family':
       if (trimmed === '') return { value: undefined };

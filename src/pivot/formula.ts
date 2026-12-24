@@ -109,6 +109,14 @@ export function detailsFormula(model: PivotModel, source: PivotSource, groups: R
   return `=LET(rows,VSTACK(${source.whole('header')},${rows}),IF(rows="","",rows))`;
 }
 
+/** A formula for the distinct values of a field in the rows that the filters of the other fields keep; an error when there are none. */
+export function remainingItemsFormula(model: PivotModel, source: PivotSource, field: string): string {
+  const cells = (name: string) => source.reference(columnOf(source, name), false);
+  const others = (model.filters ?? []).filter((f) => columnOf(source, f.field) !== columnOf(source, field));
+  const rows = others.length > 0 ? `FILTER(${cells(field)},${others.map((f) => condition(f, cells(f.field))).join('*')})` : cells(field);
+  return `=UNIQUE(${rows})`;
+}
+
 // ─── Reading ────────────────────────────────────────────
 
 /** One column of a source as a formula names it. */

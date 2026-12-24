@@ -131,7 +131,7 @@ describe('parseWorkbook', () => {
       ['an unknown number format', (wb) => (wb.sheets[0].cells['0:0'].format = { numberFormat: { type: 'roman' } }), 'sheets[0].cells["0:0"].format.numberFormat.type'],
       ['a long currency symbol', (wb) => (wb.sheets[0].cells['0:0'].format = { numberFormat: { type: 'currency', currencySymbol: 'x'.repeat(9) } }), 'sheets[0].cells["0:0"].format.numberFormat.currencySymbol'],
       ['a long date pattern', (wb) => (wb.sheets[0].cells['0:0'].format = { numberFormat: { type: 'date', datePattern: 'Y'.repeat(65) } }), 'sheets[0].cells["0:0"].format.numberFormat.datePattern'],
-      ['a tiny font', (wb) => (wb.sheets[0].cells['0:0'].format = { fontSize: 1 }), 'sheets[0].cells["0:0"].format.fontSize'],
+      ['a tiny font', (wb) => (wb.sheets[0].cells['0:0'].format = { fontSize: 0.5 }), 'sheets[0].cells["0:0"].format.fontSize'],
       ['an oversized raw value', (wb) => (wb.sheets[0].cells['0:0'].rawValue = 'x'.repeat(32_768)), 'sheets[0].cells["0:0"].rawValue'],
       ['an oversized formula', (wb) => (wb.sheets[0].cells['0:0'].rawValue = '=' + '1+'.repeat(4096) + '1'), 'sheets[0].cells["0:0"].rawValue'],
       ['an oversized name formula', (wb) => (wb.names = [{ name: 'k', refersTo: '=' + 'x'.repeat(9000), sheet: null }]), 'names[0].refersTo'],

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * Random histories of tables, formulas, rules, charts, rows and columns with
+ * Random histories of tables, formulas, rules, charts, slicers, merged cells, rows and columns with
  * their heights, hidden lines, borders and sorts:
  * undoing all of one gives the workbook it began with, redoing all of it the
  * one it ended with. `FC_SEED` and `FC_RUNS` as for the convergence test.
@@ -32,6 +32,10 @@ const step = fc.oneof(
   { weight: 1, arbitrary: fc.record({ t: fc.constant('convert' as const) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('rule' as const) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('chart' as const) }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('slicer' as const) }) },
+  { weight: 2, arbitrary: fc.record({ t: fc.constant('choose' as const), at: fc.integer({ min: -1, max: 2 }) }) },
+  { weight: 2, arbitrary: fc.record({ t: fc.constant('merge' as const), row, col, rows: fc.integer({ min: 0, max: 2 }), cols: fc.integer({ min: 0, max: 2 }), across: fc.boolean() }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('unmerge' as const), row, col }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('height' as const), row, height: fc.constantFrom(40, 60, null) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('hide' as const), axis, at: col, count: fc.integer({ min: 1, max: 3 }) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('unhide' as const), axis, at: col }) },
@@ -66,6 +70,8 @@ async function make(el: Y11nSpreadsheet, s: Step): Promise<void> {
       return void el.sort(range(s.row, 0, s.row + 4, 2), { col: 1, direction: s.descending ? 'descending' : 'ascending' });
     case 'rule':
       return void el.addConditionalFormat({ range: range(1, 1, 3, 1), condition: { type: 'formula', formula: '=B2>SUM(Sales[Amount])/3' }, format: { bold: true } });
+    case 'unmerge':
+      return void el.unmergeCells(range(s.row, s.col, s.row, s.col));
     case 'convert':
       return void (table && el.removeTable(table.id));
     case 'totals':
@@ -74,9 +80,12 @@ async function make(el: Y11nSpreadsheet, s: Step): Promise<void> {
   try {
     if (s.t === 'add') el.addTable(range(s.row, 0, s.row + 3, 1), { name: s.name });
     else if (s.t === 'rename') table && el.updateTable(table.id, { name: s.name });
+    else if (s.t === 'slicer') table && el.addSlicer({ table: table.id, field: table.columns[0], cell: { row: 1, col: 4 } });
+    else if (s.t === 'merge') el.mergeCells(range(s.row, s.col, s.row + s.rows, s.col + s.cols), { across: s.across, center: true });
+    else if (s.t === 'choose') el.getSlicers().slice(0, 1).forEach(({ id }) => el.setSlicerSelection(id, s.at < 0 ? null : [['North', 'South', ''][s.at]]));
     else el.addChart({ source: 'Sales[#All]' });
   } catch (error) {
-    // The name is taken, or there is no room
+    // The name is taken, there is no room, it is a single cell or a table, or no such value in the slicer
     if (!(error instanceof RangeError)) throw error;
   }
 }

@@ -1,7 +1,9 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
+import { growField, insertText, isComposing, isEnterInput, isLineBreakKey, pasteLine } from '../controllers/text-field.js';
 import { DEFAULT_LOCALIZATION, type Localization } from '../i18n/messages.js';
+import { plainBreaks } from '../utils/line-breaks.js';
 
 /** Display mode for the formula bar input. */
 export type FormulaBarMode = 'raw' | 'formatted';
@@ -31,7 +33,9 @@ interface FormulaBarModeChangeDetail {
  *
  * Has the Name Box (the active cell's reference, or the name of the
  * selection; type a reference or a name and press Enter to go there, or a new
- * name to name the selection) and an input for editing cell values.
+ * name to name the selection) and a text field for editing cell values. It is
+ * one line high, and while it has the focus as tall as its text, over what is
+ * below it. Enter commits, Alt+Enter starts a new line.
  * Supports toggling between raw (formula) and formatted (display) modes.
  * All data persistence is handled by the parent component; this component
  * communicates via custom events:
@@ -40,6 +44,7 @@ interface FormulaBarModeChangeDetail {
  * @fires formula-bar-mode-change - Fired when the user toggles between raw and formatted mode
  * @fires name-box-commit - Fired on Enter in the Name Box, with what was typed
  * @fires name-box-cancel - Fired on Escape in the Name Box
+ * @fires formula-bar-line-break - Fired when Alt+Enter started a new line
  */
 @customElement('y11n-formula-bar')
 export class Y11nFormulaBar extends LitElement {
@@ -61,7 +66,13 @@ export class Y11nFormulaBar extends LitElement {
   /** Language of the labels; the grid passes its own */
   @property({ attribute: false }) l10n: Localization = DEFAULT_LOCALIZATION;
 
+  /** How tall the field can get while it is edited, in px; the grid makes it half of its own height */
+  @property({ type: Number, attribute: 'max-field-height' }) maxFieldHeight = 200;
+  /** Whether Alt+Enter starts a new line; if not, it commits as Enter does */
+  @property({ attribute: false }) lineBreaks = true;
+
   @state() private _draft = '';
+  @state() private _focused = false;
   @state() private _nameDraft = '';
 
   static styles = css`
@@ -111,7 +122,28 @@ export class Y11nFormulaBar extends LitElement {
       font-weight: 600;
     }
 
-    input {
+    /* Above the grid, which the field can grow over */
+    :host(:focus-within) {
+      position: relative;
+      z-index: 30;
+    }
+
+    .field {
+      position: relative;
+      min-height: 32px;
+    }
+
+    .formula-input {
+      position: absolute;
+      inset: 0 0 auto;
+      height: 100%;
+      resize: none;
+      scrollbar-width: thin;
+    }
+
+    input,
+    textarea {
+      box-sizing: border-box;
       width: 100%;
       min-height: 32px;
       padding: 0 10px;
@@ -123,13 +155,15 @@ export class Y11nFormulaBar extends LitElement {
       background: var(--ls-formula-input-bg, #fff);
     }
 
-    input:focus {
+    input:focus,
+    textarea:focus {
       border-color: #1a73e8;
       box-shadow: 0 0 0 1px rgba(26, 115, 232, 0.2);
     }
 
     button:disabled,
-    input:disabled {
+    input:disabled,
+    textarea:disabled {
       opacity: 0.7;
       cursor: not-allowed;
     }
@@ -149,6 +183,17 @@ export class Y11nFormulaBar extends LitElement {
     }
   }
 
+  protected updated(): void {
+    const field = this._field;
+    if (!field) return;
+    growField(field, this._focused ? this.maxFieldHeight : 0);
+    if (!this._focused) field.scrollTop = 0;
+  }
+
+  private get _field(): HTMLTextAreaElement | null {
+    return this.renderRoot.querySelector<HTMLTextAreaElement>('.formula-input');
+  }
+
   /**
    * Discard the draft and show the cell's value again. The spreadsheet calls
    * this when it rejects a commit (read-only cell, failed validation, or a
@@ -165,7 +210,7 @@ export class Y11nFormulaBar extends LitElement {
 
   /** Go on typing in the formula field. */
   focusFormula(): void {
-    this.renderRoot.querySelector<HTMLInputElement>('input:not(.name-box)')?.focus();
+    this._field?.focus();
   }
 
   /** Focus the Name Box with its text selected, ready to type a reference or a name. */
@@ -210,7 +255,8 @@ export class Y11nFormulaBar extends LitElement {
   }
 
   private _sourceValue(): string {
-    return this.mode === 'raw' ? this.rawValue : this.displayValue;
+    // As the field has it, so that text nobody changed is not a draft
+    return plainBreaks(this.mode === 'raw' ? this.rawValue : this.displayValue);
   }
 
   private _setMode(mode: FormulaBarMode): void {
@@ -225,7 +271,7 @@ export class Y11nFormulaBar extends LitElement {
   }
 
   private _onInput(e: Event): void {
-    this._draft = (e.target as HTMLInputElement).value;
+    this._draft = (e.target as HTMLTextAreaElement).value;
   }
 
   private _commit(): void {
@@ -239,7 +285,12 @@ export class Y11nFormulaBar extends LitElement {
   }
 
   private _onKeydown(e: KeyboardEvent): void {
-    if (e.key === 'Enter') {
+    if (isComposing(e)) return;
+    if (this.lineBreaks && isLineBreakKey(e)) {
+      e.preventDefault();
+      insertText(e.target as HTMLTextAreaElement, '\n');
+      this.dispatchEvent(new CustomEvent('formula-bar-line-break', { bubbles: true, composed: true }));
+    } else if (e.key === 'Enter') {
       e.preventDefault();
       this._commit();
     } else if (e.key === 'Escape') {
@@ -251,7 +302,14 @@ export class Y11nFormulaBar extends LitElement {
     }
   }
 
+  private _onBeforeInput(e: InputEvent): void {
+    if (!isEnterInput(e)) return;
+    e.preventDefault();
+    this._commit();
+  }
+
   private _onBlur(): void {
+    this._focused = false;
     if (this._draft !== this._sourceValue()) {
       this._commit();
     }
@@ -294,17 +352,23 @@ export class Y11nFormulaBar extends LitElement {
           ${l10n.t(text.modeFormatted)}
         </button>
       </div>
-      <input
-        class="formula-input"
-        type="text"
-        .value="${live(this._draft)}"
-        ?disabled="${this.readOnly}"
-        placeholder="${this.placeholder}"
-        @input="${this._onInput}"
-        @keydown="${this._onKeydown}"
-        @blur="${this._onBlur}"
-        aria-label="${l10n.t(text.input)}"
-      />
+      <div class="field">
+        <textarea
+          class="formula-input"
+          rows="1"
+          enterkeyhint="done"
+          .value="${live(this._draft)}"
+          ?disabled="${this.readOnly}"
+          placeholder="${this.placeholder}"
+          @beforeinput="${this._onBeforeInput}"
+          @input="${this._onInput}"
+          @keydown="${this._onKeydown}"
+          @paste="${pasteLine}"
+          @focus="${() => (this._focused = true)}"
+          @blur="${this._onBlur}"
+          aria-label="${l10n.t(text.input)}"
+        ></textarea>
+      </div>
     `;
   }
 }

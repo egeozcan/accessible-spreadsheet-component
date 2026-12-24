@@ -5,16 +5,19 @@
  * `ObjectsHost`; nothing else of the grid is reachable from an extension.
  */
 import type { TemplateResult } from 'lit';
-import type { CellCoord, CellData, NumberFormatOptions, ObjectsChangeDetail, SelectionRange, SheetComment, SheetTable } from '../types.js';
+import type { CellCoord, CellData, NumberFormatOptions, ObjectsChangeDetail, SelectionRange, SheetComment, SheetSlicer, SheetTable } from '../types.js';
 import { MAX_FORMULA_LENGTH } from '../engine/parser.js';
 import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../engine/workbook.js';
 import type { ObjectKind } from '../objects/kind.js';
 import type { FormulaEngine } from '../engine/formula-engine.js';
 import type { Localization } from '../i18n/messages.js';
 import type { ChartCells } from '../charts/source.js';
+import type { MergeIndex } from '../merges/merge.js';
 import type { Command, SheetObjects, SheetView, WorkbookView } from '../objects/command.js';
 import type { Operation } from '../collab/operation-types.js';
+import type { SlicerSource } from '../slicers/source.js';
 import type { StructureChange } from '../utils/references.js';
+import type { TableFilter } from './filter-commands.js';
 import type { CellBox } from '../utils/beside.js';
 import type { ShortcutId } from './shortcuts.js';
 import type { CommandBatch } from './state-types.js';
@@ -26,6 +29,8 @@ export interface RunOptions {
   announce?: string | (() => string);
   /** The cells it writes were checked with the user's own change */
   vetted?: boolean;
+  /** It changes another sheet than the one shown, which undo shows again */
+  stays?: boolean;
   /** Called once it is done: at once, or when the server confirmed it */
   done?(): void;
 }
@@ -65,21 +70,12 @@ export interface HostViewport {
   top(row: number): number;
   colAt(x: number): number;
   rowAt(y: number): number;
+  /** Where a cell is in the view, headers included: a merged one as large as it is drawn, a hidden one without a size */
+  box(cell: CellCoord): CellBox;
   /** Whether the focus is on a cell, or one is edited */
   readonly focused: boolean;
   /** Scroll by an amount (down: once it adds up to a `scrollStep`); false when it is at its end already */
   scrollBy(x: number, y: number): boolean;
-}
-
-/** Where a cell of the sheet shown is in the view, headers included. */
-export function cellBox({ headers, frozen, scrollLeft, scrollTop, left, top }: HostViewport, { row, col }: CellCoord): CellBox {
-  const [x, y] = [left(col), top(row)];
-  return {
-    left: headers.width + x - (col < frozen.cols ? 0 : scrollLeft),
-    top: headers.height + y - (row < frozen.rows ? 0 : scrollTop),
-    width: left(col + 1) - x,
-    height: top(row + 1) - y,
-  };
 }
 
 export type DataMenuSection = 'whatIf';
@@ -140,8 +136,10 @@ export interface ObjectsHost {
   shortcut(id: ShortcutId): string | null;
   /** Whether typing next to a table makes it grow (`autoExpandTables`) */
   readonly autoExpand: boolean;
-  /** The sheet shown and what is selected on it */
+  /** The sheet shown and what is selected on it. Of merged cells, their anchor is active */
   readonly selection: { sheet: string; range: SelectionRange; active: CellCoord };
+  /** The merged cells of the sheet shown */
+  readonly merges: MergeIndex;
   /** An id no other client makes */
   newId(): string;
   /** A cell of the sheet shown as the reader sees it, in their locale */
@@ -179,6 +177,12 @@ export interface ObjectsHost {
   insertCells(axis: 'row' | 'col', index: number, count: number, done: () => void): boolean;
   /** Add a sheet after the others and show it; `done` once it is there, with its id. `name` gets a number when it is taken */
   addSheet(sheet: { name: string; rows: number; cols: number }, source: 'user' | 'programmatic', done: (id: string) => void): boolean;
+  /** Whether the user can't change a cell of a sheet, shown or not */
+  isCellLocked(sheet: string, cell: CellCoord): boolean;
+  /** The filter of a table of any sheet, also of one that has none yet; null when there is no such table */
+  tableFilter(table: string): TableFilter | null;
+  /** What a slicer filters, as the feature it is of sees it; null when it is gone */
+  slicerSource(source: SheetSlicer['source']): SlicerSource | null;
   /** Give a table of the sheet shown a filter, or take it away, as the user does */
   filterTable(table: string, on: boolean): boolean;
 
@@ -315,6 +319,8 @@ export interface GridExtension {
   holdsFocus?(): boolean;
   /** The focus came to the cells or left them, or the view got another size */
   viewChanged?(): void;
+  /** Answers for what is its own, so that a slicer can filter it */
+  slicerSource?(source: SheetSlicer['source']): SlicerSource | null;
   /** Drawn over the cells */
   layer?(): TemplateResult | null;
   key?(e: KeyboardEvent): boolean;
@@ -374,6 +380,7 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
     objectsChanged: (...change) => all.forEach((e) => e.objectsChanged?.(...change)),
     holdsFocus: () => all.some((e) => e.holdsFocus?.() === true),
     viewChanged: () => all.forEach((e) => e.viewChanged?.()),
+    slicerSource: (source) => first('slicerSource', source),
     layers: () => all.flatMap((e) => e.layer?.() ?? []),
     key: (e) => all.some((extension) => extension.key?.(e) === true),
   };

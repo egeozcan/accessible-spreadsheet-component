@@ -15,6 +15,7 @@ import type { RenderedFormat } from '../formats/render.js';
 import type { Localization } from '../i18n/messages.js';
 import type { LocaleDefinition } from '../locale/locale.js';
 import type { CellData, OverflowNumbers } from '../types.js';
+import { saidLines } from '../utils/line-breaks.js';
 
 export interface TextHost {
   readonly engine: FormulaEngine;
@@ -60,7 +61,7 @@ export class CellTexts {
 
   /** The text of a cell for those who hear it. */
   said(key: string, cell: CellData | undefined): string {
-    return this.view(key, cell, null).said;
+    return saidLines(this.view(key, cell, null).said);
   }
 
   /** @param space - The px the text has, in the cell's font; null when nothing is drawn */

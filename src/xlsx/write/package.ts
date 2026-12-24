@@ -3,6 +3,7 @@ import type { Pace } from '../pace.js';
 import { XML_HEADER, element } from '../xml.js';
 import { encodeUtf8 } from '../platform.js';
 import { relationsPath } from '../package.js';
+import type { FileBytes } from '../zip.js';
 import type { ZipWriter } from './zip.js';
 
 const RELATIONSHIPS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -55,7 +56,7 @@ export class PackageWriter {
   }
 
   /** The relationships and content types, once every part is in. */
-  async finish(): Promise<Uint8Array> {
+  async finish(): Promise<FileBytes> {
     for (const [part, list] of this._relations) {
       const xml = element('Relationships', { xmlns: 'http://schemas.openxmlformats.org/package/2006/relationships' }, list.join(''));
       await this._zip.add(relationsPath(part), encodeUtf8(XML_HEADER + xml));

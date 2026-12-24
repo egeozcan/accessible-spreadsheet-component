@@ -189,6 +189,8 @@ export function newSheetState(id: number, uid: string, name: string, data: GridD
 export interface CommandBatch {
   /** The sheet the batch changes (set when it is recorded) */
   sheetId?: number;
+  /** The sheet that was shown when a change of another one was made (a slicer there): undo shows it, not the one changed */
+  shows?: number;
   /** The transaction emitted when it was last applied (`rejectTransaction()` finds it by this) */
   txId?: string;
   deltas: CellDelta[];

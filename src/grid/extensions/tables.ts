@@ -5,6 +5,7 @@ import {
   type BeforeTableChangeDetail,
   type CellCoord,
   type SelectionRange,
+  type SheetSlicer,
   type SheetTable,
   type TableChanges,
   type TableInfo,
@@ -37,6 +38,7 @@ import {
   tableRangeProblem,
   totalsRowIsFree,
 } from '../../tables/commands.js';
+import { type SlicerSource, columnFormula, columnOfFormula, sameField } from '../../slicers/source.js';
 import { qualifyStructs } from '../../tables/rewrite.js';
 import { columnIndex } from '../../tables/structured-refs.js';
 import { DEFAULT_TABLE_STYLE, TABLES, dataRows, headerAndData, isTableName, nextTableName, rowPart } from '../../tables/table.js';
@@ -355,6 +357,34 @@ export class TablesExtension implements GridExtension {
     return null;
   }
 
+  slicerSource(source: SheetSlicer['source']): SlicerSource | null {
+    const table = 'table' in source ? this._find(source.table)?.table : undefined;
+    const filter = table && this._host.tableFilter(table.id);
+    if (!filter) return null;
+    const fields = this._host.columns(table);
+    const at = (field: string) => fields.indexOf(field);
+    return {
+      name: table.name,
+      fields,
+      get locked() { return filter.locked; },
+      formula: (field) => columnFormula(table.name, field),
+      field: (formula) => {
+        const column = columnOfFormula(formula)?.column;
+        return fields.find((f) => column !== undefined && sameField(f, column)) ?? null;
+      },
+      values: (field) => {
+        const { values, labels, present } = filter.values(at(field));
+        return values.map((value) => ({ key: value, text: labels.get(value) ?? value, hasRows: present.has(value) }));
+      },
+      selected: (field) => filter.kept(at(field)),
+      result: () => {
+        const { l10n } = this._host;
+        return l10n.t(l10n.strings.slicers.rowsShown, { count: this._host.tableFilter(table.id)?.rowsShown() ?? 0 });
+      },
+      select: (field, keep, by) => filter.keep(at(field), keep, by),
+    };
+  }
+
   /** The tables of a sheet, with their columns. */
   list(sheet: SheetView): TableInfo[] {
     return sheet.objects().tables.map((table) => ({ ...jsonClone(table), columns: [...this._host.columns(table)] }));
@@ -548,9 +578,10 @@ export class TablesExtension implements GridExtension {
     });
   }
 
-  private _problem(key: keyof TablesStrings['problems']): string {
-    const { l10n } = this._host;
-    return l10n.t(l10n.strings.tables.problems[key]);
+  private _problem(key: keyof TablesStrings['problems'], cells: SelectionRange): string {
+    const { l10n, merges } = this._host;
+    const [merge] = key === 'merged' ? merges.intersecting(cells) : [];
+    return l10n.t(l10n.strings.tables.problems[key], { ref: rangeToA1(merge?.range ?? cells) });
   }
 
   private _nameProblem(name: string, previous: string | null): string | null {
@@ -561,9 +592,9 @@ export class TablesExtension implements GridExtension {
     return conflict ? this._t('nameConflict', { conflict }) : null;
   }
 
-  private _wrong(name: string | null, range: keyof TablesStrings['problems'] | null): FormProblem | null {
+  private _wrong(name: string | null, range: keyof TablesStrings['problems'] | null, cells: SelectionRange): FormProblem | null {
     if (name) return { field: 'table-name', text: name };
-    return range && { field: 'table-range', text: this._problem(range) };
+    return range && { field: 'table-range', text: this._problem(range, cells) };
   }
 
   /** Create a table as asked for in the dialog; what is wrong with it, or null. */
@@ -572,7 +603,7 @@ export class TablesExtension implements GridExtension {
     const { name, range, style, filter, totalsRow, hasHeaders } = detail;
     // Without a header row the range is all data, and one row is inserted above it
     const problem = tableRangeProblem(this._host.view, sheet.id, hasHeaders ? range : { start: range.start, end: { row: Math.max(range.end.row, range.start.row + 1), col: range.end.col } });
-    const wrong = this._wrong(this._nameProblem(name, null), problem);
+    const wrong = this._wrong(this._nameProblem(name, null), problem, range);
     if (wrong) return wrong;
     const failed = { text: this._t('notChanged') };
     if (this._host.refuse() || !this._allowed('create', { name })) return failed;
@@ -602,7 +633,7 @@ export class TablesExtension implements GridExtension {
     if (!table) return { text: this._t('notChanged') };
     const { name, range, style, filter, totals } = detail;
     const problem = sameRange(range, table.range) ? null : resizeProblem(this._host.view, sheet.id, table, range);
-    const wrong = this._wrong(this._nameProblem(name, table.name), problem);
+    const wrong = this._wrong(this._nameProblem(name, table.name), problem, range);
     if (wrong) return wrong;
     const failed = { text: this._t('notChanged') };
     if (this._host.refuse()) return failed;

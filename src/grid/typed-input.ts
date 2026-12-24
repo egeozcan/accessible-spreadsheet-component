@@ -8,6 +8,7 @@ import { editingFormat, numberFormatKind } from '../formats/options.js';
 import type { LocaleDefinition } from '../locale/locale.js';
 import { canonicalizeFormula, localizeFormula } from '../utils/formula-locale.js';
 import { parseInput, parseLocalInput } from '../utils/input-parse.js';
+import { lineBreaks, plainBreaks } from '../utils/line-breaks.js';
 import { listItemsOf, listToFormula, listToText, looksLikeList, parseListText } from '../utils/list.js';
 import { type InputRule, choiceInput } from './validation.js';
 
@@ -49,8 +50,24 @@ const PLAIN_NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)$/;
  * (a list's items were edited, or Ctrl+J), and when comma-separated text is
  * typed right below a list (`above` gives what is stored there), as Excel
  * continues a column of lists.
+ *
+ * Text with more line breaks than the cell had gets wrapped, or they would
+ * not show. Like Excel, such text is never read as a number or a date, which
+ * would drop them. Formulas keep theirs as typed and are not wrapped.
  */
-export function readTyped(value: string, into: InputCell & { asList: boolean; above(): string }): TypedInput {
+export function readTyped(value: string, into: Typing): TypedInput {
+  const { cell } = into;
+  const stored = cell?.rawValue ?? '';
+  // Fields know no other line breaks than \n: text nobody changed stays as it was
+  if (stored.includes('\r') && value === editText(into)) return { value: stored };
+  const read = readText(value, into);
+  if (read.value.startsWith('=') || cell?.format?.wrap || lineBreaks(read.value) <= lineBreaks(stored)) return read;
+  return { ...read, format: { ...cell?.format, ...read.format, wrap: true } };
+}
+
+type Typing = InputCell & { asList: boolean; above(): string };
+
+function readText(value: string, into: Typing): TypedInput {
   const { cell, rule, locale, rawInput } = into;
   // A listed label is text even when it resembles a date, number, formula or multi-item list.
   if (rule?.type === 'list') return { value: choiceInput(rule, value) };
@@ -64,6 +81,7 @@ export function readTyped(value: string, into: InputCell & { asList: boolean; ab
     const { text, problems } = canonicalizeFormula(value, locale);
     return problems.length > 0 ? { value: text, problem: 'strayDecimalSeparator' } : { value: text };
   }
+  if (lineBreaks(value) > 0) return { value };
   if (rawInput) {
     // A locale still writes plain numbers canonically; only format inference is off
     const parsed = locale && parseLocalInput(value, locale);
@@ -85,12 +103,12 @@ export function readTyped(value: string, into: InputCell & { asList: boolean; ab
 }
 
 /** Typed text as the formula that stores a list, or null when it is not one. */
-function readList(value: string, { asList, above, locale, rawInput }: Parameters<typeof readTyped>[1]): string | null {
+function readList(value: string, { asList, above, locale, rawInput }: Typing): string | null {
   const text = value.trim();
   if (text === '' || text.startsWith('=')) return null;
   const separator = locale ? locale.listSeparator.trim() : ',';
   const decimal = locale ? locale.number.decimal : '.';
-  if (!asList && (rawInput || !looksLikeList(text, separator, decimal) || listItemsOf(above()) === null)) return null;
+  if (!asList && (rawInput || lineBreaks(value) > 0 || !looksLikeList(text, separator, decimal) || listItemsOf(above()) === null)) return null;
   const items = parseListText(text, separator, decimal);
   return items.length > 0 ? listToFormula(items) : null;
 }
@@ -104,7 +122,11 @@ function readList(value: string, { asList, above, locale, rawInput }: Parameters
  * syntax (`=SUM(A1;1,5)`), lists with its separator, and a text formula kept
  * only to stay text (`="1.5"`) as the text itself.
  */
-export function editText({ cell, rule, locale, rawInput, shownText }: InputCell): string {
+export function editText(of: InputCell): string {
+  return plainBreaks(textToEdit(of));
+}
+
+function textToEdit({ cell, rule, locale, rawInput, shownText }: InputCell): string {
   const raw = cell?.rawValue ?? '';
   // The literal that keeps one choice as text can itself name a different choice.
   const label = rule?.type === 'list' ? rule.labelsByLiteral.get(raw) : undefined;

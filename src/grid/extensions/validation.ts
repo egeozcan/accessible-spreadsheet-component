@@ -45,7 +45,6 @@ import {
   type ObjectsHost,
   type PastedCells,
   type Spoken,
-  cellBox,
   checkedObject,
 } from '../objects-host.js';
 
@@ -168,8 +167,11 @@ export class ValidationExtension implements GridExtension {
 
   /** Those of the sheet shown that aren't hidden. */
   private _reachable(): CellCoord[] | null {
-    const { top, left } = this._host.viewport;
-    return this._invalid(this._sheet)?.flatMap(({ cell }) => (top(cell.row + 1) > top(cell.row) && left(cell.col + 1) > left(cell.col) ? [cell] : [])) ?? null;
+    const { viewport } = this._host;
+    return this._invalid(this._sheet)?.flatMap(({ cell }) => {
+      const { width, height } = viewport.box(cell);
+      return width > 0 && height > 0 ? [cell] : [];
+    }) ?? null;
   }
 
   invalidCells(sheet: SheetView): InvalidCell[] {
@@ -243,7 +245,7 @@ export class ValidationExtension implements GridExtension {
     const { active, note, prompt } = message;
     if (viewport.height && !this._host.isRowInView(active.row)) return null;
     const part = (title: string | undefined, text: string) => html`${title ? html`<strong>${title}</strong>` : ''}<span>${text}</span>`;
-    return html`<div class="ls-input-message" style=${inlineStyle(beside(cellBox(viewport, active), NOTE.width, NOTE.height, viewport))}>
+    return html`<div class="ls-input-message" style=${inlineStyle(beside(viewport.box(active), NOTE.width, NOTE.height, viewport))}>
       ${note
         ? html`<div class="ls-input-note">${part(note.problem.title, this._t('titled', { title: coordToRef(parseKey(note.key)), text: note.problem.message }))}</div>`
         : ''}

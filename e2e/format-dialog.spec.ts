@@ -61,6 +61,8 @@ test.describe('Format cells dialog', () => {
   });
 
   test('keeps the focus inside, closes with Escape, and has no accessibility violations on any tab', async ({ spreadsheet, page }) => {
+    // axe goes over the page once for each of the six tabs
+    test.slow();
     await fill(spreadsheet);
     await page.keyboard.press('Control+1');
     const dialog = page.getByRole('dialog');

@@ -1,6 +1,9 @@
 /** What reading and writing zip archives share: the marks of their records, CRC-32, and streams that pack and unpack. */
 import type { BytesTransform } from './platform.js';
 
+/** Bytes that `new Blob([bytes])` takes in every version of TypeScript: not in shared memory. */
+export type FileBytes = Uint8Array & { readonly buffer: ArrayBuffer };
+
 let crcTable: Uint32Array | null = null;
 
 /** The CRC-32 of some bytes; pass the last result to go on. */

@@ -5,8 +5,8 @@
  * meters and icons, sheet tabs, toolbar color indicators, the rule manager,
  * co-editors' outlines and name tags, validation dropdowns, input
  * messages and marks of invalid cells, comments, tables, pivot
- * tables, charts and sparklines, the dialogs of the what-if analysis,
- * number formats, borders, fonts and indents).
+ * tables, charts, sparklines and slicers, the dialogs of the what-if analysis,
+ * number formats, borders, fonts, indents and merged cells).
  */
 import './page.css';
 import '../../src/index.js';
@@ -47,6 +47,7 @@ sheet.insertPivotTable({ source: 'Sales', rows: [{ field: 'Quarter' }], values: 
 for (const [i, type] of (['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter', 'combo'] as const).entries()) {
   sheet.addChart({ sheet: 'Objects', type, source: 'Sales', cell: { row: 1 + Math.floor(i / 3) * 6, col: 4 + (i % 3) * 2 }, width: 200, height: 150 });
 }
+sheet.addSlicer({ sheet: 'Objects', table: 'Sales', field: 'Quarter', cell: { row: 7, col: 1 }, columns: 2 });
 sheet.addScenario({ sheet: 'Objects', name: 'Best', comment: 'More of each', cells: [{ cell: { row: 1, col: 1 }, value: '20' }] });
 sheet.activateSheet('Sheet1');
 // Co-editors: one in the frozen corner, two on the same scrolled cell
@@ -56,6 +57,10 @@ sheet.validationRules = [{ sheet: first, range: range(3), type: 'list', values: 
 sheet.addValidation({ ranges: [{ start: { row: 5, col: 4 }, end: { row: 5, col: 4 } }], type: 'list', values: ['Pen', 'Ink'], prompt: { title: 'Things', text: 'Pick one' } });
 sheet.addValidation({ ranges: [{ start: { row: 1, col: 2 }, end: { row: 1, col: 2 } }], type: 'whole', operator: 'greaterThan', formula1: '=50' });
 sheet.addComment({ row: 6, col: 4 }, 'A comment');
+// Merged cells, one over the edge of the frozen column, with a value under it
+sheet.mergeCells({ start: { row: 8, col: 3 }, end: { row: 9, col: 4 } }, { center: true });
+sheet.mergeCells({ start: { row: 14, col: 0 }, end: { row: 15, col: 1 } });
+sheet.fromCSV('under', { start: { row: 15, col: 1 } });
 sheet.collaborators = [
   { id: 'ana', name: 'Ana', color: '#0b57d0', sheet: first, activeCell: '0:0' },
   { id: 'bo', name: 'Bo', sheet: first, activeCell: '2:1', editing: true },

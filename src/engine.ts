@@ -157,6 +157,8 @@ export type {
   SheetScenario,
   ScenarioCell,
   SheetMerge,
+  BeforeMergeChangeDetail,
+  MergedRange,
   SheetValidation,
   SheetValidationOperator,
   SheetValidationType,
@@ -168,6 +170,9 @@ export type {
   ChartChanges,
   AddSparklinesOptions,
   BeforeChartChangeDetail,
+  AddSlicerOptions,
+  SlicerChanges,
+  BeforeSlicerChangeDetail,
   BeforeScenarioChangeDetail,
   SharedObjectKind,
 } from './types.js';

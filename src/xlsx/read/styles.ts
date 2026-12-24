@@ -6,6 +6,7 @@ import type { BorderEdge, BorderSide, BorderStyle, CellFormat } from '../../type
 import { MAX_INDENT, isFontFamily } from '../../engine/workbook.js';
 import { hasOwn } from '../../utils/json.js';
 import { BORDER_STYLES } from '../../formats/borders.js';
+import { MAX_FONT_SIZE, MIN_FONT_SIZE } from '../../formats/font-size.js';
 import { type Issue, FONT_KINDS } from '../styles.js';
 import { type FormatMemo, type ShowsDay, codeOfId, daysOf, readCode } from '../number-formats.js';
 import { pointsToPixels } from '../units.js';
@@ -29,9 +30,6 @@ export interface CellStyle {
   days: ShowsDay | null;
   issues: Issue[];
 }
-
-const MIN_FONT = 6;
-const MAX_FONT = 96;
 
 function readNumberFormat(code: string, stored?: unknown, known = true): Read & Pick<CellStyle, 'days'> {
   const { options, exact } = readCode(code, stored);
@@ -69,7 +67,7 @@ function readFont(font: XmlNode | undefined, normal: XmlNode | undefined, palett
   const size = numberAttr(child(font, 'sz')?.attrs.val);
   if (size !== undefined && size !== numberAttr(child(normal, 'sz')?.attrs.val)) {
     const px = pointsToPixels(size);
-    format.fontSize = Math.min(MAX_FONT, Math.max(MIN_FONT, px));
+    format.fontSize = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, px));
     if (format.fontSize !== px) issues.push({ code: 'font-size' });
   }
   const name = child(font, 'name')?.attrs.val ?? child(font, 'rFont')?.attrs.val;

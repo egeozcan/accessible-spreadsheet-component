@@ -24,6 +24,8 @@ export const SHORTCUTS = {
   unhideRows: { keys: 'Ctrl+Shift+9', code: 'Digit9', ctrl: true, shift: true },
   /** Opens the comments of the active cell */
   comments: { keys: 'Shift+F2', code: 'F2', shift: true },
+  /** While editing: starts a new line. Switched off, it commits as Enter does */
+  lineBreak: { keys: 'Alt+Enter', code: 'Enter', alt: true },
 } as const satisfies Record<string, Shortcut>;
 
 /** The shortcuts that can be switched off, by id. */

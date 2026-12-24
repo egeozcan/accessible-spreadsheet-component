@@ -9,15 +9,12 @@ import type { LocaleDefinition } from '../../locale/locale.js';
 import { type CellCoord, type CellData, type SortDirection, colToLetter } from '../../types.js';
 import { type SortValue, type TextOrder, compareSortValues } from '../../utils/sort.js';
 import { arrayItemText } from '../array-text.js';
+import type { DistinctValues } from '../filter-commands.js';
 import type { FilterState } from '../state-types.js';
 import { type PartHost, Popup } from './host.js';
 
-/** The values the menu lists for a column, and what each shows the reader where that differs from the value (a locale's numbers). */
-export interface ColumnValues {
-  /** Distinct displayed values, in ascending sort order; `''` is (Blanks) */
-  values: string[];
-  labels: ReadonlyMap<string, string>;
-}
+/** The values the menu lists for a column. */
+export type ColumnValues = DistinctValues;
 
 export interface FilterMenuHost extends PartHost {
   readonly readOnly: boolean;
@@ -55,7 +52,7 @@ export function distinctValues(
   read: {
     locale: LocaleDefinition | null;
     /** What a cell is sorted by */
-    sortValue(key: string): SortValue;
+    sortValue(key: string, cell: CellData): SortValue;
     shownText(key: string, cell: CellData): string;
     order: TextOrder | undefined;
   }
@@ -80,7 +77,7 @@ export function distinctValues(
     }
     const value = cell?.displayValue ?? '';
     if (found.has(value)) continue;
-    found.set(value, value === '' ? { kind: 'blank' } : read.sortValue(key));
+    found.set(value, value === '' ? { kind: 'blank' } : read.sortValue(key, cell!));
     if (locale && cell && value !== '') labels.set(value, read.shownText(key, cell));
   }
   const values = [...found]

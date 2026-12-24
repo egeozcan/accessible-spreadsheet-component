@@ -562,6 +562,18 @@ const OBJECT_CASES: Case[] = [
     },
   },
   {
+    name: 'add, change, move and remove slicers, and choose in one of a pivot table',
+    act: (el) => {
+      const first = el.addSlicer({ table: 'Towns', field: 'City' });
+      el.updateSlicer(first, { title: 'Where', columns: 2, cell: { row: 6, col: 1 } });
+      const { cell } = el.insertPivotTable({ source: 'Towns', rows: [{ field: 'City' }], values: [{ field: 'Sold', summary: 'sum' }] }, { sheet: 'Towns', cell: { row: 5, col: 3 }, name: 'Totals' });
+      const second = el.addSlicer({ pivot: 'Totals', field: 'City', cell });
+      el.setSlicerSelection(second, ['Bursa']);
+      el.insertColumns(0, 1);
+      el.removeSlicer(first);
+    },
+  },
+  {
     name: 'add, change, show and remove scenarios, which follow rows and names',
     act: (el) => {
       const id = el.addScenario({ name: 'Best', cells: [{ cell: { row: 7, col: 1 }, value: '9' }, { cell: { row: 8, col: 1 }, value: '=Towns!B3*2' }] });
@@ -615,6 +627,32 @@ const OBJECT_CASES: Case[] = [
       _selection.moveTo(9, 3);
       await el.paste();
       el.removeComment(reply);
+    },
+  },
+  {
+    name: 'merge, fill, cut and take merged cells apart, which follow rows and columns',
+    act: async (el) => {
+      await enter(el, 7, 0, '');
+      await enter(el, 7, 1, 'Title');
+      await enter(el, 8, 0, 'x');
+      el.mergeCells(at(7, 0, 8, 1), { center: true });
+      el.mergeCells(at(10, 0, 11, 1), { across: true });
+      el.insertRows(8, 1);
+      el.insertColumns(1, 1);
+      setClipboard('');
+      let text = '';
+      Object.assign(navigator.clipboard, { writeText: async (t: string) => void (text = t), readText: async () => text });
+      const { _selection } = internals(el);
+      _selection.moveTo(7, 0);
+      await el.copy();
+      _selection.moveTo(13, 0);
+      await el.paste();
+      _selection.moveTo(13, 0);
+      await el.cut();
+      _selection.moveTo(14, 0);
+      await el.paste();
+      el.deleteRows(9, 1);
+      el.unmergeCells(at(7, 0, 7, 0));
     },
   },
   {

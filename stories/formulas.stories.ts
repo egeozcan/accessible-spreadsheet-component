@@ -9,6 +9,7 @@ import customFunctions from './examples/custom-functions.js';
 import dynamicArrays from './examples/dynamic-arrays.js';
 import listsInCells from './examples/lists-in-cells.js';
 import sheetsAndNames from './examples/sheets-and-names.js';
+import whatIf from './examples/what-if.js';
 
 const meta: Meta = {
   title: 'Examples/Formulas',
@@ -76,4 +77,10 @@ export const SheetsAndNames: StoryObj = {
   name: 'Sheets and names',
   render: sheetsAndNames,
   parameters: example('sheets-and-names', { height: 360 }),
+};
+
+export const WhatIf: StoryObj = {
+  name: 'What-if analysis',
+  render: whatIf,
+  parameters: example('what-if'),
 };

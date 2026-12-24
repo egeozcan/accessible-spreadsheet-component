@@ -1,10 +1,11 @@
 /**
  * `setSheetProtection()` protects a sheet: every cell is locked except the
  * ones `setCellsUnlocked()` marks, here the quantities and the discount.
- * Users can type there and nowhere else; inserting rows, sorting locked
- * cells and changing conditional formats are refused, and the toolbar
- * disables what the selection does not allow. Filtering stays allowed
- * unless `{ allowFilter: false }`. The Rates sheet is protected with no
+ * Users can type there and nowhere else; inserting and hiding rows, sorting
+ * locked cells and changing conditional formats are refused, and the toolbar
+ * and the menu disable what the selection does not allow. Filtering stays
+ * allowed unless `{ allowFilter: false }`; commenting is allowed with
+ * `{ allowComments: true }`. The Rates sheet is protected with no
  * unlocked cells, so the whole grid is read-only there, and
  * `structureProtected` keeps sheets from being added, renamed or deleted.
  * A lock on a tab marks a protected sheet.

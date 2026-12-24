@@ -7,6 +7,7 @@ import {
   type NumberFormatOptions,
   type PivotTarget,
   type SheetPivot,
+  type SheetSlicer,
   coordToRef,
   formatNumber,
   parseKey,
@@ -18,16 +19,17 @@ import type { PivotStrings } from '../../i18n/ns/pivot.js';
 import { numberFormatKind } from '../../formats/options.js';
 import { type ArrayLayout, type LayoutGroup, type SpillFormats, layoutFormat } from '../../engine/arrays.js';
 import { localArrayItemText } from '../../engine/display.js';
-import { parseFormula, sheetPrefix } from '../../engine/parser.js';
+import { MAX_FORMULA_LENGTH, parseFormula, sheetPrefix } from '../../engine/parser.js';
 import { type RangeValue, foldCase } from '../../engine/values.js';
-import { inRange } from '../../objects/collection.js';
+import { findObject, inRange } from '../../objects/collection.js';
 import type { SheetView } from '../../objects/command.js';
 import { filledBlock, roomProblem } from '../../objects/region.js';
 import { putPivot, removePivot, writeCells } from '../../pivot/commands.js';
-import { detailsFormula, isPivotFormula, readPivot, writePivot } from '../../pivot/formula.js';
-import { type PivotItem, type PivotModel, type PivotProblem, type PivotSource, type PivotSummary, columnOf, isShare, pivotProblem } from '../../pivot/model.js';
+import { detailsFormula, isPivotFormula, readPivot, remainingItemsFormula, writePivot } from '../../pivot/formula.js';
+import { type PivotFilter, type PivotItem, type PivotModel, type PivotProblem, type PivotSource, type PivotSummary, columnOf, isShare, pivotProblem } from '../../pivot/model.js';
 import { PIVOTS } from '../../pivot/pivot.js';
 import { type SourceLookup, rangeSource, sourceFinder, tableSource } from '../../pivot/source.js';
+import { type SlicerSource, columnFormula, columnOfFormula, sameField } from '../../slicers/source.js';
 import { headerAndData } from '../../tables/table.js';
 import { jsonEqual } from '../../utils/json.js';
 import { type CellDecoration, type GridExtension, type MenuEntry, type ObjectsHost, type Spoken, type Step, type UserEdit, checkedObject } from '../objects-host.js';
@@ -441,7 +443,7 @@ export class PivotsExtension implements GridExtension {
   }
 
   private _sizeOf(formula: string): { rows: number; cols: number } {
-    const result = this._host.computed.evaluateArray(formula, this._sheet.name);
+    const result = this._host.computed.evaluateArray(formula, this._sheet.name, { blanks: true });
     return typeof result === 'string' ? { rows: 1, cols: 1 } : { rows: result.rows, cols: result.cols };
   }
 
@@ -496,6 +498,111 @@ export class PivotsExtension implements GridExtension {
     if (this._host.refuse() || !this._allowed('remove', sheet.name, name)) return false;
     const command = pivot ? removePivot(sheet.id, pivot.id, true) : writeCells(sheet.id, [{ key: `${anchor.row}:${anchor.col}`, value: '' }]);
     return this._host.run(command, { announce: this._t('removed', { name }) });
+  }
+
+  // ─── Slicers ──────────────────────────────────────────
+
+  slicerSource(from: SheetSlicer['source']): SlicerSource | null {
+    if (!('pivot' in from)) return null;
+    const sheet = this._host.view.sheet(from.sheet);
+    const pivot = sheet && findObject(sheet.objects().pivots, from.pivot);
+    if (!pivot) return null;
+    const read = this._read(sheet.cell(`${pivot.cell.row}:${pivot.cell.col}`)?.rawValue ?? '');
+    const host = this._host;
+    const isLocked = () => host.readOnly || host.isCellLocked(sheet.id, pivot.cell);
+    if (!read) {
+      const none = { locked: true, fields: [], handmade: true, formula: () => '', field: () => null, values: () => [], selected: () => null, result: () => '', select: () => false };
+      return { name: pivot.name, ...none };
+    }
+    const { model, source } = read;
+    const at = (field: string) => columnOf(source, field);
+    const filterOn = (field: string) => model.filters?.find((f) => at(f.field) === at(field));
+    const header = (column: number) => {
+      const node = parseFormula(source.reference(column, true));
+      return node.t === 'ref' ? node.ref : null;
+    };
+    return {
+      name: pivot.name,
+      get locked() { return isLocked(); },
+      fields: source.columns,
+      formula: (field) => {
+        const cell = header(at(field))?.start;
+        if (!cell) return columnFormula(source.name, field);
+        return `=${sheetPrefix(header(at(field))!.sheet ?? '')}${coordToRef(cell).replace(/^([A-Z]+)(\d+)$/, '$$$1$$$2')}`;
+      },
+      field: (formula) => this._fieldOf(formula, source, header),
+      values: (field) => {
+        const present = new Set(this._distinct(remainingItemsFormula(model, source, field)).map(itemKey));
+        return this._items(source, at(field)).map(({ value, text }) => ({ key: itemKey(value), text, hasRows: present.has(itemKey(value)) }));
+      },
+      selected: (field) => {
+        const filter = filterOn(field);
+        if (!filter) return null;
+        const named = new Set([...filter.items.map(itemKey), ...(filter.blanks ? [itemKey(null)] : [])]);
+        return filter.exclude ? new Set(this._items(source, at(field)).map(({ value }) => itemKey(value)).filter((key) => !named.has(key))) : named;
+      },
+      result: () => this._slicedResult(sheet, pivot),
+      select: (field, keep, by) => this._slice(sheet, pivot, { model, source }, field, keep, by),
+    };
+  }
+
+  /** The column a slicer's formula means: `=Sales[Region]`, or the cell of its header. */
+  private _fieldOf(formula: string, source: PivotSource, header: (column: number) => { sheet?: string; start: CellCoord } | null): string | null {
+    const named = columnOfFormula(formula);
+    if (named) return foldCase(named.table) === foldCase(source.name) ? (source.columns.find((c) => sameField(c, named.column)) ?? null) : null;
+    const node = parseFormula(formula.slice(1));
+    if (node.t !== 'ref') return null;
+    const { sheet, start } = node.ref;
+    return (
+      source.columns.find((_, i) => {
+        const cell = header(i);
+        return cell !== null && cell.start.row === start.row && cell.start.col === start.col && foldCase(cell.sheet ?? '') === foldCase(sheet ?? '');
+      }) ?? null
+    );
+  }
+
+  /** What a pivot table shows after a slicer changed it, also when it has no room or nothing is left. */
+  private _slicedResult(sheet: SheetView, { name, cell }: SheetPivot): string {
+    const key = `${cell.row}:${cell.col}`;
+    const needs = this._host.computed.blockedSpill(key, sheet.name);
+    const room = needs && roomProblem(this._host.view, sheet, cell, needs, (c) => c.row === cell.row && c.col === cell.col);
+    if (room && 'cell' in room) return this._t('blocked', { name, ref: coordToRef(room.cell) });
+    if (this._host.view.shown(sheet.id, cell)?.text === '#CALC!') return this._problem({ problem: 'nothingLeft' });
+    const { l10n } = this._host;
+    return l10n.t(l10n.strings.slicers.pivotChanged, { name });
+  }
+
+  /** Keep some values of a field: its filter in the formula, naming those left out when they are fewer. */
+  private _slice(sheet: SheetView, pivot: SheetPivot, { model, source }: { model: PivotModel; source: PivotSource }, field: string, keep: ReadonlySet<string> | null, by: 'user' | 'programmatic'): boolean {
+    const { l10n } = this._host;
+    if (by === 'user') {
+      if (this._host.readOnly) return this._host.refuse() && false;
+      if (this._host.isCellLocked(sheet.id, pivot.cell)) {
+        this._host.announce(l10n.t(l10n.strings.slicers.sheetProtected, { sheet: sheet.name, name: pivot.name }));
+        return false;
+      }
+    }
+    const column = columnOf(source, field);
+    const filters = (model.filters ?? []).filter((f) => columnOf(source, f.field) !== column);
+    if (keep) {
+      const all = this._items(source, column).map(({ value }) => value);
+      const exclude = keep.size > all.length / 2;
+      const named = all.filter((value) => keep.has(itemKey(value)) !== exclude);
+      const filter: PivotFilter = { field, items: named.filter((value) => value !== null) };
+      if (named.includes(null)) filter.blanks = true;
+      if (exclude) filter.exclude = true;
+      if (named.length > 0) filters.push(filter);
+    }
+    const next = { ...model, filters };
+    const formula = pivotProblem(next, source) ? '' : writePivot(next, source);
+    const now = sheet.cell(`${pivot.cell.row}:${pivot.cell.col}`)?.rawValue;
+    if (formula === now) return false;
+    if (formula === '' || formula.length > MAX_FORMULA_LENGTH) {
+      this._host.announce(this._t('notChanged'));
+      return false;
+    }
+    if (by === 'user' && !this._allowed('change', sheet.name, pivot.name)) return false;
+    return this._host.run(putPivot(this._host.view, sheet.id, pivot, formula), { source: by, stays: true });
   }
 
   // ─── The rows behind a number ─────────────────────────
@@ -563,7 +670,7 @@ export class PivotsExtension implements GridExtension {
     if (wrong) return { problem: this._problem(wrong), field: CORRECT_AT[wrong.problem] };
     const model = this._withCaptions(draft.model);
     const formula = writePivot(model, source);
-    const result = this._host.computed.evaluateArray(formula, this._sheet.name);
+    const result = this._host.computed.evaluateArray(formula, this._sheet.name, { blanks: true });
     if (typeof result === 'string') {
       const empty = result === '#CALC!' && model.filters !== undefined && model.filters.length > 0;
       return { formula, problem: empty ? this._problem({ problem: 'nothingLeft' }) : this._problem({ problem: 'failed' }, { error: result }), field: empty ? 'area-filters' : undefined };
@@ -610,6 +717,21 @@ export class PivotsExtension implements GridExtension {
     return { rows, headerRows: layout.headerRows, labelCols: layout.labelCols, size: { rows: result.rows, cols: result.cols } };
   }
 
+  /** The distinct values of a source's column, ascending. */
+  private _items(source: PivotSource, column: number): Array<{ value: PivotItem | null; text: string }> {
+    const { format } = this._columnFormat(source, column);
+    return this._distinct(`=SORT(UNIQUE(${source.reference(column, false)}))`).map((value) => ({ value, text: value === null ? '' : this._value(value, format) }));
+  }
+
+  private _distinct(formula: string): Array<PivotItem | null> {
+    const values = this._host.computed.evaluateArray(formula, this._sheet.name, { blanks: true });
+    if (typeof values === 'string') return [];
+    return values.values
+      .slice(0, MAX_ITEMS)
+      .filter((value) => typeof value !== 'object')
+      .map((value) => (value === undefined || value === '' ? null : (value as PivotItem)));
+  }
+
   private _tools(existing: CellCoord | null): PivotTools {
     return {
       source: (text) => {
@@ -621,13 +743,7 @@ export class PivotsExtension implements GridExtension {
         const source = this._source(text);
         const column = typeof source === 'string' ? -1 : columnOf(source, field);
         if (typeof source === 'string' || column < 0) return [];
-        const { format } = this._columnFormat(source, column);
-        const values = this._host.computed.evaluateArray(`=SORT(UNIQUE(${source.reference(column, false)}))`, this._sheet.name);
-        if (typeof values === 'string') return [];
-        return values.values
-          .slice(0, MAX_ITEMS)
-          .filter((value) => typeof value !== 'object')
-          .map((value) => (value === undefined || value === '' ? { value: null, text: '' } : { value: value as PivotItem, text: this._value(value, format) }));
+        return this._items(source, column);
       },
       caption: (summary, field) => this._caption(summary, field),
       check: (draft) => this._check(draft, existing),
@@ -754,6 +870,9 @@ export class PivotsExtension implements GridExtension {
     return this._host.run(putPivot(this._host.view, sheet.id, pivot, formula), { announce }) ? null : this._t('notChanged');
   }
 }
+
+/** What a slicer knows a value by. Texts are the same whatever their case, as in the formula. */
+const itemKey = (value: PivotItem | null): string => (value === null ? '' : `${typeof value}:${foldCase(String(value))}`);
 
 const join = (parts: string[]): string | undefined => parts.filter(Boolean).join(', ') || undefined;
 
