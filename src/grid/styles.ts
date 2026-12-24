@@ -56,6 +56,10 @@ export const gridStyles = css`
     overflow: hidden;
   }
 
+  .ls-status-note {
+    margin-right: auto;
+  }
+
   .ls-validation-hint {
     margin-right: auto;
     overflow: hidden;
@@ -113,9 +117,17 @@ export const gridStyles = css`
     overflow: auto;
     position: relative;
     width: 100%;
-    height: round(down, 100%, var(--_cell-height));
+    height: calc(round(down, 100% - var(--_header-height), var(--_cell-height)) + var(--_header-height));
     scroll-snap-type: y mandatory;
+    /* The grid itself keeps what is in view in place when rows above it change */
+    overflow-anchor: none;
     outline: none;
+  }
+
+  /* With rows of different heights no stop suits all: one can be taller than the view */
+  .ls-grid.free-scroll {
+    height: 100%;
+    scroll-snap-type: none;
   }
 
   .ls-header-row {
@@ -173,6 +185,72 @@ export const gridStyles = css`
 
   .ls-col-resizer:hover {
     background: linear-gradient(to right, transparent 2px, var(--ls-resizer-color, #1a73e8) 2px, var(--ls-resizer-color, #1a73e8) 4px, transparent 4px);
+  }
+
+  /* On a row header's lower edge */
+  .ls-row-resizer {
+    position: absolute;
+    left: 0;
+    bottom: -1px;
+    width: 100%;
+    height: 7px;
+    cursor: row-resize;
+    touch-action: none;
+    z-index: 1;
+  }
+
+  .ls-row-resizer:hover {
+    background: linear-gradient(to bottom, transparent 2px, var(--ls-resizer-color, #1a73e8) 2px, var(--ls-resizer-color, #1a73e8) 4px, transparent 4px);
+  }
+
+  /* Large enough for a finger, and half of the header left to select the row with */
+  @media (pointer: coarse) {
+    .ls-row-resizer {
+      left: 50%;
+      width: 50%;
+      height: 24px;
+      max-height: 100%;
+    }
+
+    .ls-row-resizer:hover {
+      background: none;
+    }
+  }
+
+  /* Rows or columns are hidden beside this one: a double line, which forced colors keep */
+  .ls-row-header.gap-before::before,
+  .ls-row-header.gap-after::after,
+  .ls-col-header.gap-before::before,
+  .ls-col-header.gap-after::after {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    border: 0 double var(--ls-hidden-line-color, #5f6368);
+  }
+
+  .ls-row-header.gap-before::before { inset: 0 0 auto; border-top-width: 3px; }
+  .ls-row-header.gap-after::after { inset: auto 0 0; border-bottom-width: 3px; }
+  .ls-col-header.gap-before::before { inset: 0 auto 0 0; border-left-width: 3px; }
+  .ls-col-header.gap-after::after { inset: 0 0 0 auto; border-right-width: 3px; }
+
+  /* Shows them again. In one header, so that it leaves the edge of the other to resize it */
+  .ls-gap {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    cursor: pointer;
+    z-index: 2;
+  }
+
+  .ls-gap.before { top: 0; left: 0; }
+  .ls-gap.after { bottom: 0; right: 0; }
+  .ls-row-header .ls-gap.after { right: auto; left: 0; }
+
+  .ls-gap:hover {
+    background: var(--ls-header-selected-bg, #dbe7fb);
+    border: 1px solid var(--ls-hidden-line-color, #5f6368);
+    border-radius: 3px;
+    opacity: 0.6;
   }
 
   .ls-col-header.in-selection,
@@ -499,6 +577,102 @@ export const gridStyles = css`
     font-size: 12px;
     white-space: normal;
     pointer-events: none;
+  }
+
+  /* The input message of a cell and what is wrong with a value that was kept */
+  .ls-input-message {
+    position: absolute;
+    z-index: 11;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    overflow: auto;
+    background: var(--ls-input-message-bg, #fffbe6);
+    color: var(--ls-input-message-color, #333);
+    border: 1px solid var(--ls-input-message-border, #8a6d00);
+    box-shadow: var(--_editor-shadow);
+    font-size: 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    /* The cells under it can be clicked */
+    pointer-events: none;
+  }
+
+  .ls-input-message > div {
+    display: flex;
+    flex-direction: column;
+    padding: 4px 8px;
+  }
+
+  .ls-input-message span {
+    white-space: pre-line;
+  }
+
+  .ls-input-note {
+    background: var(--ls-validation-bg, #fdecea);
+    color: var(--ls-validation-color, #8a1c12);
+    border-left: 3px solid var(--ls-validation-border, #d93025);
+  }
+
+  /* An invalid cell: a cross in the corner, a shape no other mark has */
+  .ls-invalid-mark {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    width: 7px;
+    height: 7px;
+    pointer-events: none;
+    background: var(--ls-validation-border, #d93025);
+    clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%);
+  }
+
+  /* Comments: a corner that is filled for an open thread, only an outline for a resolved one */
+  .ls-comment-mark {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 1;
+    width: 13px;
+    height: 13px;
+    cursor: pointer;
+  }
+
+  .ls-comment-mark svg {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 9px;
+    height: 9px;
+    fill: var(--ls-comment-mark, #b3480f);
+    stroke: var(--ls-comment-mark, #b3480f);
+    stroke-width: 1.25;
+  }
+
+  .ls-comment-mark.resolved svg {
+    fill: none;
+  }
+
+  .ls-comment-preview {
+    position: absolute;
+    z-index: 12;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-sizing: border-box;
+    overflow: auto;
+    padding: 8px 10px;
+    background: var(--ls-filter-menu-bg, #fff);
+    color: var(--ls-text-color, #333);
+    border: 1px solid var(--ls-comment-mark, #b3480f);
+    border-radius: 4px;
+    box-shadow: var(--_editor-shadow);
+    font-size: 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ls-comment-text {
+    white-space: pre-wrap;
   }
 
   .ls-find {
@@ -855,6 +1029,21 @@ export const gridStyles = css`
   }
 
   @media (forced-colors: active) {
+    .ls-comment-mark svg {
+      fill: CanvasText;
+      stroke: CanvasText;
+    }
+
+    .ls-comment-mark.resolved svg {
+      fill: none;
+    }
+
+    /* Backgrounds are taken away there */
+    .ls-invalid-mark {
+      forced-color-adjust: none;
+      background: CanvasText;
+    }
+
     .ls-presence {
       border-style: dashed;
       border-color: CanvasText;

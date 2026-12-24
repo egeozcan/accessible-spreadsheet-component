@@ -10,6 +10,9 @@ import { type LineRange, addLines, removeLines, sameLines } from '../utils/line-
 
 export type Axis = 'row' | 'col';
 
+/** What the user does with rows and columns, as `isCommandAllowed()` is asked about it */
+export type LineCommand = 'rowHeight' | 'columnWidth' | 'hideRows' | 'unhideRows' | 'hideColumns' | 'unhideColumns';
+
 /** The least and most a row can be high, in px */
 export const MIN_ROW_HEIGHT = 12;
 export const MAX_ROW_HEIGHT = 2000;
@@ -49,6 +52,13 @@ export function changeHidden(sheet: string, axis: Axis, change: 'hide' | 'unhide
     const next = change === 'hide' ? addLines(now, ranges) : removeLines(now, ranges);
     return sameLines(now, next) ? [] : [{ type: 'setHidden', sheet, axis, ranges: next }];
   });
+}
+
+/** Show everything that is hidden by hand on these axes, in one step. */
+export function showAll(sheet: string, axes: readonly Axis[]): Command {
+  return planned(sheet, (view) =>
+    axes.filter((axis) => view.hidden(axis).length > 0).map((axis): Operation => ({ type: 'setHidden', sheet, axis, ranges: [] }))
+  );
 }
 
 /** Sizes of the rows and columns without one of their own; null for the grid's. A size left out stays. */

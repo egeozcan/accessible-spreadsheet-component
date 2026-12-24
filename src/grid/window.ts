@@ -57,6 +57,11 @@ export function linesInView({ axis, scroll }: Pane, size: number): { first: numb
   return { first, last: Math.max(first, end) };
 }
 
+/** Px of the view in which lines scroll: without the header and the frozen lines. */
+function scrollingRoom(pane: Pane): number {
+  return Math.max(0, (pane.view || pane.initial) - pane.header - frozenSize(pane));
+}
+
 /** The scroll position that shows a line: the present one when it is in view, else the nearest that puts it there. */
 export function scrollToShow(pane: Pane, line: number): number {
   const { axis, scroll, frozen, header } = pane;
@@ -65,10 +70,41 @@ export function scrollToShow(pane: Pane, line: number): number {
   const start = axis.start(line);
   const size = axis.size(line);
   const covered = frozenSize(pane);
+  const free = scrollingRoom(pane);
+  if (size > free) {
+    // It can't be shown as a whole: left alone while it takes up most of the
+    // view, else from its start. Aligning an end would alternate between the two.
+    const shown = Math.min(start + size, scroll + covered + free) - Math.max(start, scroll + covered);
+    return free > 0 && shown * 2 >= free ? scroll : Math.max(0, start - covered);
+  }
   if (start - covered < scroll) return Math.max(0, start - covered);
-  // Without the header, which would hide the line, and never less than the line
-  const room = Math.max(size, (pane.view || pane.initial) - header);
+  // Without the header, which would hide the line
+  const room = (pane.view || pane.initial) - header;
   return start + size > scroll + room ? start + size - room : scroll;
+}
+
+/**
+ * The scroll position that keeps what is at the start of the scrolling area
+ * in place after lines got other sizes (`axis`). At the very start it stays there.
+ */
+export function scrollAfterResize(before: Pane, axis: AxisLayout): number {
+  const { scroll, frozen } = before;
+  if (scroll <= 0) return scroll;
+  const top = scroll + frozenSize(before);
+  const line = before.axis.at(top);
+  return Math.max(0, axis.start(line) - axis.start(frozen) + Math.min(top - before.axis.start(line), axis.size(line)));
+}
+
+/**
+ * Whether frozen lines leave room to scroll: for the two visible lines after
+ * them, or half of the view when those are taller than that.
+ */
+export function canFreeze({ axis, view, header }: Pane, lines: number): boolean {
+  const next = axis.nearest(lines);
+  const after = axis.next(next, 1);
+  const wanted = axis.size(next) + (after < 0 ? axis.defaultSize : axis.size(after));
+  const room = view - header;
+  return room - axis.start(lines) >= Math.min(wanted, Math.max(2 * axis.defaultSize, room / 2));
 }
 
 /** Whether any part of a line is in view. Frozen ones always are. */
@@ -87,6 +123,23 @@ export function pageStep(pane: Pane, from: number, dir: 1 | -1): number {
   const index = axis.visibleIndex(from);
   const lines = dir === 1 ? axis.visibleIndex(axis.at(start + room)) - index : index - axis.countBefore(start - room);
   return Math.max(1, lines);
+}
+
+/**
+ * The scroll position Page Down (1) or Page Up (-1) goes to inside a line
+ * that is larger than the view, or null when it moves on to another line:
+ * what is in the middle of such a line can't be reached otherwise.
+ */
+export function pageWithin(pane: Pane, line: number, dir: 1 | -1): number | null {
+  const { axis, scroll, frozen } = pane;
+  const room = scrollingRoom(pane);
+  if (line < frozen || room <= 0 || axis.size(line) <= room) return null;
+  const top = scroll + frozenSize(pane);
+  const start = axis.start(line);
+  const end = start + axis.size(line);
+  if (start >= top + room || end <= top) return null;
+  const left = dir === 1 ? end - top - room : top - start;
+  return left < 1 ? null : scroll + dir * Math.min(left, room);
 }
 
 /**

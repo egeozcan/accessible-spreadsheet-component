@@ -4,7 +4,7 @@ import type { Localization, Message } from '../i18n/messages.js';
 import type { MenuStrings } from '../i18n/ns/menu.js';
 import type { SelectionManager } from '../controllers/selection-manager.js';
 import { type CellCoord, coordToRef } from '../types.js';
-import { MENU_GROUPS, type MenuEntry, type MenuPart, type MenuTarget } from './objects-host.js';
+import { MENU_GROUPS, type MenuEntry, type MenuGroup, type MenuPart, type MenuTarget } from './objects-host.js';
 
 export interface CellMenuState extends MenuTarget {
   cell: CellCoord;
@@ -97,8 +97,11 @@ function lockedReason({ readOnly, protectedSheet }: CellMenuState, l10n: Localiz
 export function buildCellMenu(state: CellMenuState, own: CellMenuCommands | null, added: MenuPart[], l10n: Localization): CellMenu {
   const reason = lockedReason(state, l10n) ?? undefined;
   const objects = own ? added : added.filter(({ group = 'object' }) => group === 'object');
-  const parts = [...(own ? ownParts(state, own, l10n) : []), ...objects].filter((part) => part.entries.length > 0);
-  return MENU_GROUPS.flatMap((group) => {
+  // For whole rows and columns what can be done with them comes first, their size before inserting more
+  const first = (group: MenuGroup) => state.whole !== null && group === 'lines';
+  const ownOnes = own ? ownParts(state, own, l10n) : [];
+  const parts = [...(state.whole ? [...objects, ...ownOnes] : [...ownOnes, ...objects])].filter((part) => part.entries.length > 0);
+  return [...MENU_GROUPS.filter(first), ...MENU_GROUPS.filter((group) => !first(group))].flatMap((group) => {
     const found = parts.filter((part) => (part.group ?? 'object') === group);
     const unnamed = found.filter((part) => part.label === undefined);
     // Named things have a heading each; the rest of a group is one section

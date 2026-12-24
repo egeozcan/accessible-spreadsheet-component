@@ -80,7 +80,7 @@ describe('the Data menu', () => {
   it('opens with Alt+Shift+D and starts what is chosen', async () => {
     expect(await press(el, 'D', { code: 'KeyD', altKey: true, shiftKey: true })).toBe(true);
     const menu = await openDialog(el, 'y11n-menu');
-    expect([...menu.shadowRoot!.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent!.trim())).toEqual(['Goal seek…', 'Data table…', 'Scenarios…']);
+    expect([...menu.shadowRoot!.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent!.trim())).toEqual(['Data validation…', 'Goal seek…', 'Data table…', 'Scenarios…']);
     menu.dispatchEvent(new CustomEvent('menu-select', { detail: { id: 'goal-seek' } }));
     expect(await openDialog(el, 'y11n-goal-seek-dialog')).toBeTruthy();
   });
@@ -112,7 +112,7 @@ describe('the Data menu', () => {
     el.readOnly = true;
     el.openDataMenu();
     const menu = await openDialog(el, 'y11n-menu');
-    expect([...menu.shadowRoot!.querySelectorAll('[aria-disabled="true"]')].map((i) => i.textContent!.trim())).toEqual(['Data table…']);
+    expect([...menu.shadowRoot!.querySelectorAll('[aria-disabled="true"]')].map((i) => i.textContent!.trim())).toEqual(['Data validation…', 'Data table…']);
   });
 });
 

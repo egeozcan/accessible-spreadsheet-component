@@ -3,14 +3,17 @@ import fc from 'fast-check';
 import { AxisLayout, type AxisLines } from '../axis-layout.js';
 import {
   type Pane,
+  canFreeze,
   frozenSize,
   gridTemplateColumns,
   isLineInView,
   layoutWithGaps,
   pageStep,
+  pageWithin,
   placeOf,
   popupStyle,
   renderedLines,
+  scrollAfterResize,
   scrollToShow,
   stickyLeft,
   stickyTop,
@@ -81,11 +84,64 @@ describe('grid window', () => {
           expect(covered).toBe(0);
           expect(start + size).toBeLessThanOrEqual(p.view);
           expect(isLineInView(after, line)).toBe(true);
-          // Shown already: it stays where it is
-          expect(scrollToShow(after, line)).toBe(scroll);
         }
+        // Shown already: it stays where it is, also when it is larger than the view
+        expect(scrollToShow(after, line)).toBe(scroll);
       })
     );
+  });
+
+  it('leaves a line larger than the view alone while it takes up most of it', () => {
+    // 252 px to scroll in; the row goes from 140 to 740
+    const rows = { sizes: new Map([[5, 600]]) };
+    const show = (scroll: number) => scrollToShow(pane(rows, { scroll }), 5);
+    expect(show(0)).toBe(140);
+    expect(show(140)).toBe(140);
+    expect(show(400)).toBe(400);
+    expect(show(600)).toBe(600);
+    expect(show(700)).toBe(140);
+    expect(show(900)).toBe(140);
+  });
+
+  it('pages through a line larger than the view, and then on', () => {
+    const page = (scroll: number, dir: 1 | -1, line = 5) => pageWithin(pane({ sizes: new Map([[5, 600]]) }, { scroll }), line, dir);
+    expect(page(140, 1)).toBe(392);
+    expect(page(392, 1)).toBe(488);
+    expect(page(488, 1)).toBeNull();
+    expect(page(488, -1)).toBe(236);
+    expect(page(236, -1)).toBe(140);
+    expect(page(140, -1)).toBeNull();
+    // Out of view, or a line that fits
+    expect(page(900, -1)).toBeNull();
+    expect(page(0, 1, 2)).toBeNull();
+  });
+
+  it('keeps what is at the start of the view there when lines get other sizes', () => {
+    const after = (sizes: Array<[number, number]>, rest: Partial<Pane>) => {
+      const lines = { count: 100, size: 28, sizes: new Map(sizes) };
+      return scrollAfterResize(pane({}, rest), new AxisLayout(lines));
+    };
+    expect(after([[2, 100]], { scroll: 280 })).toBe(280 + 72);
+    expect(after([[2, 100]], { scroll: 290 })).toBe(290 + 72);
+    // At or after the first line in view, or at the very start: nothing moves
+    expect(after([[10, 100]], { scroll: 280 })).toBe(280);
+    expect(after([[0, 100]], { scroll: 0 })).toBe(0);
+    // A frozen line that grows covers more
+    expect(after([[0, 100]], { scroll: 280, frozen: 1 })).toBe(280);
+  });
+
+  it('freezes lines only when two more, or half of the view, can be scrolled', () => {
+    expect(canFreeze(pane(), 7)).toBe(true);
+    expect(canFreeze(pane(), 8)).toBe(false);
+    expect(canFreeze(pane({ sizes: new Map([[0, 200]]) }), 1)).toBe(false);
+    // Two rows of 60 after them
+    const tall = { sizes: new Map([[5, 60], [6, 60]]) };
+    expect(canFreeze(pane(tall), 5)).toBe(false);
+    expect(canFreeze(pane(tall), 4)).toBe(true);
+    // Rows larger than the view never fit: half of it is enough
+    expect(canFreeze(pane({ sizes: new Map([[1, 900]]) }), 1)).toBe(true);
+    // Hidden rows take no room
+    expect(canFreeze(pane({ hidden: [[[0, 9]]] }), 12)).toBe(true);
   });
 
   it('pages by what fits, whatever the heights', () => {
