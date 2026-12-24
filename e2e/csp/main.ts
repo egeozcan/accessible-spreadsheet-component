@@ -4,7 +4,7 @@
  * widths, frozen panes, virtual-scroll spacers, conditional-format bars,
  * meters and icons, sheet tabs, toolbar color indicators, the rule manager,
  * co-editors' outlines and name tags, validation dropdowns, tables, pivot
- * tables, charts and sparklines).
+ * tables, charts and sparklines, number formats, borders, fonts and indents).
  */
 import './page.css';
 import '../../src/index.js';
@@ -19,6 +19,11 @@ for (let r = 0; r < 12; r++) {
   data.set(`${r}:2`, { rawValue: value, displayValue: value, type: 'number' });
 }
 data.set('0:3', { rawValue: 'Colored', displayValue: 'Colored', type: 'text', format: { textColor: '#c00000', backgroundColor: '#ffff00' } });
+
+// Borders, fonts, indents, a format that fills its cell and one that is too wide for it
+data.set('2:3', { rawValue: '-7.5', displayValue: '-7.5', type: 'number', format: { numberFormat: { type: 'custom', code: '_-$* #,##0.00_-;[Red]-$* #,##0.00_-' }, borders: { top: { style: 'thick', color: '#c00000' }, bottom: { style: 'double' } } } });
+data.set('3:3', { rawValue: 'Font', displayValue: 'Font', type: 'text', format: { fontFamily: 'Georgia', indent: 2 } });
+data.set('4:3', { rawValue: '45000', displayValue: '45000', type: 'number', format: { numberFormat: { type: 'custom', code: 'dddd, d mmmm yyyy' } } });
 
 const range = (col: number) => ({ start: { row: 0, col }, end: { row: 11, col } });
 sheet.setColumnWidth(1, 140);

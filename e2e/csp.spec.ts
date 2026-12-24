@@ -56,6 +56,16 @@ test.describe('Strict Content-Security-Policy', () => {
     await expect(page.locator('y11n-spreadsheet').locator('[role="tab"]')).toHaveCount(3);
     await expect(page.locator('y11n-toolbar').locator('.indicator').first()).toBeAttached();
 
+    // Borders (a line between two cells is drawn by the upper one), fonts, indents and number formats
+    const cell = (row: number, col: number) => page.locator('y11n-spreadsheet').locator(`[data-row="${row}"][data-col="${col}"]`);
+    const look = (row: number, col: number, property: string) => cell(row, col).evaluate((el, name) => getComputedStyle(el).getPropertyValue(name), property);
+    expect(await look(1, 3, 'border-bottom-color')).toBe('rgb(192, 0, 0)');
+    expect(await look(1, 3, 'border-bottom-width')).toBe('3px');
+    expect(await look(3, 3, 'font-family')).toMatch(/^Georgia/);
+    expect(parseFloat(await look(3, 3, 'padding-left'))).toBeGreaterThan(15);
+    await expect(cell(2, 3).locator('.cell-filler')).toBeAttached();
+    await expect(cell(4, 3).locator('.cell-text')).toContainText('###');
+
     // Co-editors' outlines in their colour (set through a custom property) with their name tags
     const presence = page.locator('y11n-spreadsheet').locator('[data-row="0"][data-col="0"] .ls-presence');
     await expect(presence.locator('.ls-presence-tag')).toHaveText('Ana');
@@ -66,6 +76,17 @@ test.describe('Strict Content-Security-Policy', () => {
     await grid.locator('[data-key="0:3"]').press('Alt+ArrowDown');
     await expect(page.getByRole('listbox', { name: /D1/ })).toBeVisible();
     await page.keyboard.press('Escape');
+
+    // The menu of a cell, and the Format cells dialog on each of its tabs
+    const sheet = page.locator('y11n-spreadsheet');
+    await cell(2, 1).click({ button: 'right' });
+    await expect(sheet.locator('y11n-menu [role="menu"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Control+1');
+    await expect(sheet.locator('y11n-format-dialog [role="dialog"]')).toBeVisible();
+    for (const tab of await sheet.locator('y11n-format-dialog [role="tab"]').all()) await tab.click();
+    await page.keyboard.press('Escape');
+    await expect(sheet.locator('y11n-format-dialog')).toHaveCount(0);
 
     // The rule manager lists the rules with their swatches
     await page.locator('y11n-spreadsheet').evaluate((el) =>

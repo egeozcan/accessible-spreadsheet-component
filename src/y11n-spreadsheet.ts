@@ -4494,7 +4494,7 @@ export class Y11nSpreadsheet extends LitElement {
       const { label, sections } = this._cellMenuAt(cell);
       const shell = this._grid?.parentElement?.getBoundingClientRect();
       // Without a place in it: from the keyboard
-      const place = shell && e.button === 2 ? { left: `${e.clientX - shell.left}px`, top: `${e.clientY - shell.top}px` } : undefined;
+      const place = shell && (e.clientX || e.clientY) ? { left: `${e.clientX - shell.left}px`, top: `${e.clientY - shell.top}px` } : undefined;
       if (this._openMenu(label, sections, place)) e.preventDefault();
     };
     window.addEventListener('contextmenu', decide);

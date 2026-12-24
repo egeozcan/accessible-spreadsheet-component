@@ -12,6 +12,9 @@ import { literalFor } from '../utils/literal.js';
 import { randomUuid } from '../utils/ids.js';
 import { classRules, formatToStyle, sanitizeFormat, styleToFormat } from './clipboard-format.js';
 
+/** Chrome's option of `read()`; other browsers ignore it. */
+type UnsanitizedClipboard = { read(options: { unsanitized: string[] }): Promise<ClipboardItems> };
+
 /** Maps the index of a pasted row to the grid row it goes to (-1 drops it). */
 export type RowMapper = (index: number) => number;
 
@@ -288,7 +291,8 @@ export class ClipboardManager {
 
     // Try reading HTML from clipboard first
     try {
-      const items = await navigator.clipboard.read();
+      // As it was written, where the browser can: with Excel's style sheet and number formats. It is only parsed, never shown
+      const items = await (navigator.clipboard as UnsanitizedClipboard).read({ unsanitized: ['text/html'] });
       for (const item of items) {
         if (item.types.includes('text/html')) {
           const blob = await item.getType('text/html');
@@ -404,6 +408,8 @@ export class ClipboardManager {
     const trElements = Array.from(table.rows);
     const grid: ParsedCell[][] = trElements.map(() => []);
     let cellCount = 0;
+    // Formats whose font is in a style of their own cell
+    const ownFonts: CellFormat[] = [];
 
     for (let r = 0; r < trElements.length; r++) {
       const row = grid[r];
@@ -444,6 +450,7 @@ export class ClipboardManager {
           const own = el.getAttribute('style') ?? '';
           const style = [...Array.from(el.classList, (name) => rules.get(name) ?? ''), own].join(';');
           format = this._parseStyleToFormat(style);
+          if (format?.fontFamily !== undefined && /font-family/i.test(own)) ownFonts.push(format);
         }
 
         // The DOM clamps colSpan to 1..1000 and rowSpan to 0..65534;
@@ -461,6 +468,10 @@ export class ClipboardManager {
     }
 
     if (cellCount === 0) return null;
+    // The same font in every cell is the default of the program it is from, which some browsers write into each
+    if (cellCount > 1 && ownFonts.length === cellCount && ownFonts.every(({ fontFamily }) => fontFamily === ownFonts[0].fontFamily)) {
+      for (const format of ownFonts) delete format.fontFamily;
+    }
     // Fill holes left by ragged rows next to a rowspan, so every slot is a cell
     return grid.map((row) => Array.from(row, (cell) => cell ?? { value: '' }));
   }

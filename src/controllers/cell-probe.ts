@@ -29,6 +29,8 @@ export class CellProbe {
   private _observer: ResizeObserver | null = null;
   private _observed: HTMLElement | null = null;
   private _size = 0;
+  /** Something was asked before there was an element to measure in */
+  private _unmet = false;
 
   /**
    * @param _root - An empty, hidden element inside the grid that has its font and colors
@@ -45,6 +47,7 @@ export class CellProbe {
     if (!root || this._observed === root) return;
     this.disconnect();
     this._observed = root;
+    if (this._unmet) this._reset();
     document.fonts?.addEventListener?.('loadingdone', this._fontsLoaded);
     if (typeof ResizeObserver === 'undefined') return;
     const sample = document.createElement('span');
@@ -74,6 +77,7 @@ export class CellProbe {
   readonly themeChanged = (): void => this._reset();
 
   private _reset(): void {
+    this._unmet = false;
     this._fonts.clear();
     this._colors.clear();
     this._changed();
@@ -108,7 +112,10 @@ export class CellProbe {
       known = { widths: new Map(), widest: 0 };
       this._measure(known, font, [...COMMON]);
       known.widest = Math.max(...known.widths.values());
-      if (!(known.widest > 0)) return null;
+      if (!(known.widest > 0)) {
+        this._unmet = true;
+        return null;
+      }
       this._fonts.set(key, known);
     }
     return known;
@@ -144,7 +151,10 @@ export class CellProbe {
     let color = this._colors.get(key);
     if (color === undefined) {
       const root = this._root();
-      if (!root) return fill ?? '#ffffff';
+      if (!root) {
+        this._unmet = true;
+        return fill ?? '#ffffff';
+      }
       const cell = document.createElement('div');
       cell.className = `ls-cell ${classes}`;
       if (fill) cell.style.backgroundColor = fill;

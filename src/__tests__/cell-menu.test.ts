@@ -52,6 +52,7 @@ async function menuOf(el: Y11nSpreadsheet): Promise<Y11nMenu> {
 }
 
 const items = (menu: Y11nMenu) => [...menu.shadowRoot!.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
+const reasonOf = (menu: Y11nMenu, el: HTMLElement) => menu.shadowRoot!.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent;
 const names = (menu: Y11nMenu) => items(menu).map((i) => i.querySelector('.label')!.textContent!.trim());
 const item = (menu: Y11nMenu, id: string) => menu.shadowRoot!.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
 
@@ -98,7 +99,7 @@ describe('the menu of a cell', () => {
     await el.updateComplete;
     await key(el, F10);
     const menu = await menuOf(el);
-    const reason = (id: string) => menu.shadowRoot!.getElementById(item(menu, id).getAttribute('aria-describedby') ?? '')?.textContent;
+    const reason = (id: string) => reasonOf(menu, item(menu, id));
     expect(item(menu, 'cut').getAttribute('aria-disabled')).toBe('true');
     expect(reason('cut')).toBe('The selected cells are locked');
     expect(reason('insert-rows-above')).toBe('Sheet1 is protected');
@@ -115,12 +116,13 @@ describe('the menu of a cell', () => {
     await key(el, F10);
     const menu = await menuOf(el);
     const disabled = items(menu).filter((i) => i.getAttribute('aria-disabled') === 'true');
-    expect(disabled.map((i) => i.querySelector('.description')?.textContent)).toEqual(disabled.map(() => 'The spreadsheet is read-only'));
+    expect(disabled.map((i) => reasonOf(menu, i))).toEqual(disabled.map(() => 'The spreadsheet is read-only'));
     expect(items(menu).filter((i) => !disabled.includes(i)).map((i) => i.dataset.id)).toEqual(['copy', 'describe']);
 
     const small = await mount({}, { rows: 1 });
     await key(small, F10);
-    expect(item(await menuOf(small), 'delete-rows').querySelector('.description')!.textContent).toBe('A sheet needs at least one row');
+    const last = await menuOf(small);
+    expect(reasonOf(last, item(last, 'delete-rows'))).toBe('A sheet needs at least one row');
   });
 
   it('selects the cell of a right click outside the selection, and keeps the selection for one inside', async () => {

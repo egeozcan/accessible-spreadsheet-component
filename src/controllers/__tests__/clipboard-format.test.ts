@@ -42,6 +42,16 @@ describe('formats on the clipboard', () => {
     ]);
   });
 
+  it('leaves out a font that every cell has in its own style, as browsers write the default of the page', () => {
+    const table = (...fonts: string[]) =>
+      new ClipboardManager()
+        .parseHTMLTableWithFormat(`<table><tr>${fonts.map((font) => `<td style="font-family: ${font}">x</td>`).join('')}</tr></table>`)![0]
+        .map((cell) => cell.format?.fontFamily);
+    expect(table('Aptos', 'Aptos', 'Aptos')).toEqual([undefined, undefined, undefined]);
+    expect(table('Aptos', 'Georgia')).toEqual(['Aptos', 'Georgia']);
+    expect(table('Georgia')).toEqual(['Georgia']);
+  });
+
   it('writes fonts, indents, lines and number formats for other programs', () => {
     expect(formatToStyle({ fontFamily: 'Georgia', indent: 2 })).toBe('font-family: Georgia; padding-left: 18px; mso-char-indent-count: 2');
     expect(formatToStyle({ borders: { top: { style: 'thin' }, left: { style: 'double', color: '#ff0000' } } })).toBe(

@@ -83,9 +83,11 @@ export class Y11nMenu extends LitElement {
       overflow-wrap: anywhere;
     }
 
+    /* Beside the item, not in it: the item's name is all of its text */
     .description {
-      display: block;
+      padding: 0 14px 4px 28px;
       font-size: 12px;
+      overflow-wrap: anywhere;
     }
 
     .heading {
@@ -221,9 +223,8 @@ export class Y11nMenu extends LitElement {
       @pointermove="${() => {
         if (this._current !== i) this._go(i);
       }}"
-    ><span class="mark" aria-hidden="true">${item.checked ? '✓' : ''}</span
-      ><span><span class="label" id="item-${i}">${item.label}</span
-      >${item.description ? html`<span class="description" id="description-${i}">${item.description}</span>` : nothing}</span></div>`;
+    ><span class="mark" aria-hidden="true">${item.checked ? '✓' : ''}</span><span class="label" id="item-${i}">${item.label}</span></div>
+      ${item.description ? html`<div class="description" id="description-${i}" aria-hidden="true">${item.description}</div>` : nothing}`;
   }
 }
 

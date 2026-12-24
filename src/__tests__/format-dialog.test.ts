@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Y11nFormatDialog } from '../components/y11n-format-dialog.js';
+import { pseudoStrings } from '../i18n/pseudo.js';
 import type { CellData, FormatChangeDetail } from '../types.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
 import '../y11n-spreadsheet.js';
@@ -169,6 +170,34 @@ describe('Format cells', () => {
     await locked.updateComplete;
     expect(said(locked)).toMatch(/protected/i);
     expect(locked.shadowRoot!.querySelector('y11n-format-dialog')).toBeNull();
+  });
+
+  it('leaves no text or name outside the string tables', async () => {
+    const el = await mount({ '0:0': cell('1234.5', { type: 'number' }), '1:1': cell('a', { format: { bold: true } }) }, { strings: pseudoStrings() });
+    const { dialog, fill, click } = await open(el, 'A1:B2');
+    // Data: samples of the formats, codes, fonts and what is typed
+    const DATA = 'output, option, datalist, .sample, code, #format-negatives, #format-type';
+    const plain = new Set<string>();
+    const sweep = () => {
+      const walker = document.createTreeWalker(dialog.shadowRoot!, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = node.textContent!.replace(/^[\s,]+|\s+$/g, '');
+        if (text && !/^⟦[^]*⟧$/.test(text) && !node.parentElement?.closest(`style, ${DATA}`)) plain.add(text);
+      }
+      for (const named of dialog.shadowRoot!.querySelectorAll('[aria-label], [title]')) {
+        for (const text of [named.getAttribute('aria-label'), named.getAttribute('title')]) if (text && !/^⟦[^]*⟧$/.test(text)) plain.add(text);
+      }
+    };
+    for (const tab of ['number', 'alignment', 'font', 'border', 'fill', 'protection']) {
+      await click(`format-tab-${tab}`);
+      sweep();
+      if (tab !== 'number') continue;
+      for (const category of ['number', 'currency', 'accounting', 'date', 'fraction', 'text', 'custom']) {
+        await fill('format-category', category);
+        sweep();
+      }
+    }
+    expect([...plain]).toEqual([]);
   });
 
   it('gives the focus back when it is closed', async () => {
