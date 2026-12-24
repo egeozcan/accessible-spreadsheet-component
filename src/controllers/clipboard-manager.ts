@@ -14,6 +14,7 @@ import type { CopiedMerge } from '../merges/writes.js';
 import { arrayToFormula } from '../utils/list.js';
 import { RangeIndex } from '../objects/range-index.js';
 import { literalFor } from '../utils/literal.js';
+import { lineBreaks, plainBreaks } from '../utils/line-breaks.js';
 import { randomUuid } from '../utils/ids.js';
 import { classRules, formatToStyle, sanitizeFormat, styleToFormat } from './clipboard-format.js';
 
@@ -96,6 +97,15 @@ function asShown(data: GridData, merges: readonly CopiedMerge[]): GridData {
 function blank(cells: GridData, key: string, except: CellCoord): void {
   const cell = cells.get(key);
   if (cell && cell.displayValue !== '' && key !== cellKey(except.row, except.col)) cells.set(key, { rawValue: '', displayValue: '', type: 'text', format: cell.format });
+}
+
+/** The text of a table cell with its line breaks: `<br>`, not those the source is wrapped with. */
+function shownText(cell: Element): string {
+  const text = (node: Node): string => {
+    if (node instanceof Element) return node.tagName === 'BR' ? '\n' : Array.from(node.childNodes, text).join('');
+    return node.nodeType === Node.TEXT_NODE ? (node.nodeValue ?? '').replace(/[ \t]*[\r\n]\s*/g, ' ') : '';
+  };
+  return text(cell).replace(/ ?\n ?/g, '\n');
 }
 
 /** Swap the rows and columns of a ragged 2-D array, padding short rows with `empty`. */
@@ -504,7 +514,7 @@ export class ClipboardManager {
 
         // data-raw holds the cell's formula; pasting values takes the shown text instead
         const raw = el.getAttribute('data-raw');
-        const label = el.textContent ?? '';
+        const label = shownText(el);
         const exact = readLabel?.(r, col, label);
         const text = exact ?? label.trim();
         // data-spilled marks a value its (also copied) formula spills again; only a values paste writes it
@@ -697,14 +707,14 @@ export class ClipboardManager {
         if (span && span.rows > 1) attrs.push(`rowspan="${span.rows}"`);
 
         // Also when the shown text would read back as something else in the reader's locale
-        if (rawValue && (rawValue !== value || (this.readExternal && this.readExternal(value) !== rawValue))) {
+        if (rawValue && (rawValue !== value || lineBreaks(value) > 0 || (this.readExternal && this.readExternal(value) !== rawValue))) {
           attrs.push(`data-raw="${this._escapeHTML(rawValue)}"`);
         }
         // What a formula computed, or what was spilled into the cell, without its
         // number format: what a paste of values (or of a spilled value alone) writes
         if (cell && valueOf && (rawValue.startsWith('=') || (rawValue === '' && cell.spilledFrom !== undefined))) {
           const plain = computedLiteral(key, cell, valueOf);
-          if (plain !== value) attrs.push(`data-value="${this._escapeHTML(plain)}"`);
+          if (plain !== value || lineBreaks(value) > 0) attrs.push(`data-value="${this._escapeHTML(plain)}"`);
         }
         // A value spilled by a formula that is copied too: a paste into another
         // spreadsheet leaves the cell to that formula
@@ -724,7 +734,7 @@ export class ClipboardManager {
         }
 
         const attrStr = attrs.length > 0 ? ' ' + attrs.join(' ') : '';
-        cells.push(`<td${attrStr}>${this._escapeHTML(value)}</td>`);
+        cells.push(`<td${attrStr}>${plainBreaks(this._escapeHTML(value)).replace(/\n/g, '<br>')}</td>`);
       }
       rows.push(`<tr>${cells.join('')}</tr>`);
     }

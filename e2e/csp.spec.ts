@@ -102,8 +102,18 @@ test.describe('Strict Content-Security-Policy', () => {
     await expect(page.getByRole('dialog', { name: 'Comments on E7' })).toBeVisible();
     await page.keyboard.press('Escape');
 
-    // The menu of a cell, and the Format cells dialog on each of its tabs
+    // The editor grows with the lines typed
     const sheet = page.locator('y11n-spreadsheet');
+    await cell(8, 1).click();
+    await page.keyboard.type('a');
+    for (const line of ['b', 'c']) {
+      await page.keyboard.press('Alt+Enter');
+      await page.keyboard.type(line);
+    }
+    expect((await sheet.locator('#editor').boundingBox())!.height).toBeGreaterThan(40);
+    await page.keyboard.press('Escape');
+
+    // The menu of a cell, and the Format cells dialog on each of its tabs
     await cell(2, 1).click({ button: 'right' });
     await expect(sheet.locator('y11n-menu [role="menu"]')).toBeVisible();
     await page.keyboard.press('Escape');

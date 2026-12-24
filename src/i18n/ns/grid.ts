@@ -320,6 +320,8 @@ export interface GridStrings {
 
   // ─── Editing ───
   editing: Message;
+  /** Alt+Enter, after the line break */
+  newLine: Message;
   editCommitted: Message;
   editCancelled: Message;
   /** Arrow keys started picking a reference into a formula */
@@ -636,6 +638,7 @@ export const gridEn: GridStrings = {
   columnsFitted: 'Columns {first} to {last} resized to fit their content',
 
   editing: 'Editing {ref}',
+  newLine: 'New line',
   editCommitted: 'Edit committed',
   editCancelled: 'Edit cancelled',
   refMode: 'Reference selection mode. Selecting {ref}',
@@ -924,6 +927,7 @@ export const gridTr: GridStrings = {
   columnsFitted: '{first} ile {last} arasındaki sütunlar içeriklerine sığacak şekilde boyutlandırıldı',
 
   editing: '{ref} düzenleniyor',
+  newLine: 'Yeni satır',
   editCommitted: 'Düzenleme kaydedildi',
   editCancelled: 'Düzenleme iptal edildi',
   refMode: 'Başvuru seçme modu. {ref} seçiliyor',
