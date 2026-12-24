@@ -113,9 +113,17 @@ export const gridStyles = css`
     overflow: auto;
     position: relative;
     width: 100%;
-    height: round(down, 100%, var(--_cell-height));
+    height: calc(round(down, 100% - var(--_header-height), var(--_cell-height)) + var(--_header-height));
     scroll-snap-type: y mandatory;
+    /* The grid itself keeps what is in view in place when rows above it change */
+    overflow-anchor: none;
     outline: none;
+  }
+
+  /* With rows of different heights no stop suits all: one can be taller than the view */
+  .ls-grid.free-scroll {
+    height: 100%;
+    scroll-snap-type: none;
   }
 
   .ls-header-row {

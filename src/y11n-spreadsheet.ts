@@ -186,15 +186,18 @@ import { gridStyles } from './grid/styles.js';
 import { AxisLayout, type AxisLines, AxisMemo } from './grid/axis-layout.js';
 import {
   type Pane,
+  canFreeze,
   frozenSize,
   gridTemplateColumns,
   isLineInView,
   layoutWithGaps,
   linesInView,
   pageStep,
+  pageWithin,
   placeOf,
   popupStyle,
   renderedLines,
+  scrollAfterResize,
   scrollToShow,
   stickyLeft,
   stickyTop,
@@ -210,6 +213,7 @@ import { FormatCommands, type FormatHost, customCodes } from './grid/format-comm
 import { type CellFormatHost, FormatExtension } from './grid/extensions/format.js';
 import { shortcutOf, shortcutsAttribute } from './grid/shortcuts.js';
 import { CellProbe } from './controllers/cell-probe.js';
+import { type FitSheet, RowFitter } from './controllers/row-fitter.js';
 import { type BorderGrid, borderGrid, edgesOf } from './grid/cell-borders.js';
 import { CellTexts, type TextHost, drawnText, saidApart, textClasses } from './grid/cell-text.js';
 import { fitWidths } from './grid/fit-widths.js';
@@ -691,6 +695,14 @@ export class Y11nSpreadsheet extends LitElement {
    */
   @property({ attribute: false }) autoExpandTables = true;
 
+  /**
+   * Whether rows without a height of their own are as tall as the wrapped
+   * and large text in them needs. Each reader's own (their fonts and text
+   * spacing count), so nothing about it is stored or sent. With
+   * `auto-fit-rows="false"` every row has the default height.
+   */
+  @property({ attribute: 'auto-fit-rows', converter: { fromAttribute: (value) => value !== 'false' } }) autoFitRows = true;
+
   // ─── Internal State ─────────────────────────────────
 
   @state() private _isEditing = false;
@@ -865,6 +877,8 @@ export class Y11nSpreadsheet extends LitElement {
   private _colWidths = new Map<number, number>();
   /** Live widths while a header border is dragged, before the resize is committed */
   private _resizePreview: AxisLines['preview'] = null;
+  /** Px the grid has to be scrolled by with the next render, so that what is in view stays where it is */
+  private _scrollShift = { top: 0, left: 0 };
   /** Bumped whenever a column width changes (`_colWidths` is changed in place), for `_colAxis` */
   private _colWidthsRevision = 0;
   private readonly _rowMemo = new AxisMemo();
@@ -873,8 +887,13 @@ export class Y11nSpreadsheet extends LitElement {
   private readonly _dataColMemo = new AxisMemo();
   private readonly _probe = new CellProbe(
     () => this.renderRoot?.querySelector<HTMLElement>('.ls-cell-probe') ?? null,
-    () => this.requestUpdate()
+    () => {
+      this._fitter.reset();
+      this.requestUpdate();
+    }
   );
+  /** Heights of the rows with wrapped or large text, as they are on this screen */
+  private readonly _fitter = new RowFitter(() => this.renderRoot?.querySelector<HTMLElement>('.ls-cell-probe') ?? null);
   private readonly _texts: CellTexts = new CellTexts(this._createTextHost());
 
   /** Bumped whenever a filter of the sheet shown changes, so stale async work can tell */
@@ -996,6 +1015,7 @@ export class Y11nSpreadsheet extends LitElement {
     // update from firstUpdated trips Lit's change-in-update warning.
     this._measureCellSize();
     this._probe.connect();
+    if (this._fitter.unmet) this.updateComplete.then(() => this.requestUpdate());
     if (!this._observeCellSize() && this._cellSize !== this._renderedCellSize) this.requestUpdate();
   }
 
@@ -1042,6 +1062,10 @@ export class Y11nSpreadsheet extends LitElement {
         this._recalcAll();
       }
     }
+    // Conditional formats evaluate formulas for the cells about to be drawn: within the budget
+    const budget = this._budgetMs;
+    this._cfDeadline = budget === null ? null : Date.now() + budget;
+    this._fitRows();
   }
 
   // ─── Public API Methods ─────────────────────────────
@@ -3143,11 +3167,12 @@ export class Y11nSpreadsheet extends LitElement {
   /** After a remote row/column change: scroll so the content that was at the top left stays there. */
   private _followScroll(anchor: { row: number; col: number; dy: number; dx: number }, change: StructureChange): void {
     const move = (p: number, size: number) => Math.max(0, Math.min(shiftIndex(p, change) ?? change.index, size - 1));
-    const top = change.axis === 'row' ? this._rowAxis.start(move(anchor.row, this.rows)) + anchor.dy : null;
-    const left = change.axis === 'col' ? this._colAxis.start(move(anchor.col, this.cols)) + anchor.dx : null;
     this.updateComplete.then(() => {
       const grid = this._grid;
       if (!grid) return;
+      // Once the rows that moved are fitted again
+      const top = change.axis === 'row' ? this._rowAxis.start(move(anchor.row, this.rows)) + anchor.dy : null;
+      const left = change.axis === 'col' ? this._colAxis.start(move(anchor.col, this.cols)) + anchor.dx : null;
       if (top !== null && Math.abs(grid.scrollTop - top) >= 1) grid.scrollTop = top;
       if (left !== null && Math.abs(grid.scrollLeft - left) >= 1) grid.scrollLeft = left;
     });
@@ -3800,8 +3825,9 @@ export class Y11nSpreadsheet extends LitElement {
       if (this._activeSheetId !== state.id) return;
       const grid = this._grid;
       if (grid) {
-        grid.scrollTop = state.scrollTop;
-        grid.scrollLeft = state.scrollLeft;
+        // Where it was left, moved by the rows that were fitted since
+        grid.scrollTop = this._scrollTop;
+        grid.scrollLeft = this._scrollLeft;
       }
       if (hadFocus && !this._isEditing) this._focusActiveCell();
     });
@@ -4567,7 +4593,13 @@ export class Y11nSpreadsheet extends LitElement {
         return { width: frozenSize(grid._colPane), height: frozenSize(grid._rowPane), rows: grid._frozenRowCount, cols: grid._frozenColCount };
       },
       get rowHeight() {
-        return grid._cellSize.height;
+        return grid._lineSize.height;
+      },
+      get colWidth() {
+        return grid._lineSize.width;
+      },
+      get scrollStep() {
+        return grid._rowsSnap ? grid._lineSize.height : 1;
       },
       left: (col) => grid._colAxis.start(col),
       top: (row) => grid._rowAxis.start(row),
@@ -4580,13 +4612,13 @@ export class Y11nSpreadsheet extends LitElement {
         const el = grid._grid;
         if (!el) return false;
         const { scrollTop, scrollLeft } = el;
-        const { height } = grid._cellSize;
+        const step = this.scrollStep;
         rest = Math.sign(y) === -Math.sign(rest) ? y : rest + y;
-        const rows = Math.trunc(rest / height);
-        rest -= rows * height;
+        const steps = Math.trunc(rest / step);
+        rest -= steps * step;
         const end = scrollTop + el.clientHeight >= el.scrollHeight - 1;
         if (x) el.scrollLeft += x;
-        if (rows) el.scrollTop += rows * height;
+        if (steps) el.scrollTop += steps * step;
         return el.scrollTop !== scrollTop || el.scrollLeft !== scrollLeft || (y > 0 && !end) || (y < 0 && scrollTop > 0);
       },
     };
@@ -4756,7 +4788,10 @@ export class Y11nSpreadsheet extends LitElement {
     const shown = this._isShown(state);
     const { row, col } = this._selection.activeCell;
     const activeInView = shown && this._isCellInView(row, col);
+    const panes = [this._rowPane, this._colPane];
     Object.assign(state, next);
+    // Above or left of what the user looks at a co-editor changes nothing for them
+    if (shown && source === 'remote') this._scrollWith(scrollAfterResize(panes[0], this._rowAxis), scrollAfterResize(panes[1], this._colAxis));
     let changes: Map<string, Set<string>> | undefined;
     if (next.hiddenRows) {
       // `SUBTOTAL` leaves them out, also in rules and names
@@ -4772,7 +4807,12 @@ export class Y11nSpreadsheet extends LitElement {
     if (changes) this._emitRecalculate(changes);
     this.requestUpdate();
     if (!shown) return;
-    if (this._leaveHidden()) this._dispatchSelectionChange();
+    const focused = this._gridHasFocus();
+    if (this._leaveHidden()) {
+      this._dispatchSelectionChange();
+      // The focused cell is about to go
+      if (focused && !this._isEditing) this.updateComplete.then(() => this._focusActiveCell());
+    }
     this._summaryCache = null;
     this.updateComplete.then(() => {
       // As after a column resize: the active cell stays in view, and the scroll range may have shrunk
@@ -8213,6 +8253,7 @@ export class Y11nSpreadsheet extends LitElement {
   /** What cells show changed: those given, or any. Charts and conditional formats are worked out again. */
   private _contentChanged(keys?: Iterable<string>): void {
     this._cf.invalidate(keys);
+    this._fitter.invalidate(keys ? this._fitSheet : null, keys);
     this._contentRevision++;
   }
 
@@ -8246,7 +8287,69 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _rowLines(filters: FilterList): AxisLines {
     const { rowHeights, hiddenRows } = this._activeState;
-    return { count: this.rows, size: this._lineSize.height, sizes: rowHeights, hidden: [hiddenByFilters(filters), hiddenRows] };
+    const sizes = this.autoFitRows ? this._fitter.sizes(this._activeState, rowHeights) : rowHeights;
+    return { count: this.rows, size: this._lineSize.height, sizes, hidden: [hiddenByFilters(filters), hiddenRows] };
+  }
+
+  /**
+   * Whether the grid stops at rows as it scrolls: only on a sheet where all
+   * have the default height, since no stop suits a row taller than the view.
+   * Decided from the cells, so it never changes while scrolling.
+   */
+  private get _rowsSnap(): boolean {
+    return this._activeState.rowHeights.size === 0 && !(this.autoFitRows && this._fitter.hasTall(this._fitSheet));
+  }
+
+  /** The sheet shown, as its rows are fitted. */
+  private get _fitSheet(): FitSheet {
+    return {
+      id: this._activeState,
+      data: this._internalData,
+      height: this._lineSize.height,
+      cell: (row, col, stored) => {
+        if (this._colAxis.isHidden(col)) return null;
+        const { cf, filter, choice, added, look, text } = this._inCell(row, col, cellKey(row, col), stored);
+        if (cf && conditionalHidesValue(cf)) return null;
+        return {
+          text: text.shown,
+          width: this._colWidth(col),
+          classes: `${filter ? 'filter-header' : ''} ${choice ? 'choice-cell' : ''} ${added?.classes ?? ''}`,
+          styles: { ...added?.style, ...cellStyles(stored.format, cf?.format, look) },
+          beside: (cf?.icon ? 20 : 0) + (stored.array ? 20 : 0),
+        };
+      },
+    };
+  }
+
+  /** Make the rows to be drawn as tall as the wrapped and large text in them needs. What is in view stays where it is. */
+  private _fitRows(): void {
+    if (!this.autoFitRows || !this._fitter.hasWork(this._fitSheet)) return;
+    const { row, col } = this._selection.activeCell;
+    const shown = scrollToShow(this._rowPane, row) === this._scrollTop && scrollToShow(this._colPane, col) === this._scrollLeft;
+    let changed = false;
+    // Others come into view when some turn out lower: a few rounds settle it
+    for (let round = 0; round < 3; round++) {
+      const before = this._rowPane;
+      this._borders = borderGrid(this._internalData, before.axis, this._colAxis);
+      if (!this._fitter.fit(this._fitSheet, this._getVisibleRange().rows)) break;
+      changed = true;
+      this._scrollWith(scrollAfterResize(before, this._rowAxis), this._scrollLeft);
+    }
+    // Rows above the active cell that grew would push it out of view
+    if (changed && shown) {
+      this.updateComplete.then(() => {
+        const active = this._selection.activeCell;
+        this._ensureCellVisible(active.row, active.col);
+      });
+    }
+  }
+
+  /** Go to a scroll position with the next render, when the grid has the size for it. */
+  private _scrollWith(top: number, left: number): void {
+    this._scrollShift.top += top - this._scrollTop;
+    this._scrollShift.left += left - this._scrollLeft;
+    this._scrollTop = top;
+    this._scrollLeft = left;
   }
 
   /**
@@ -8392,11 +8495,10 @@ export class Y11nSpreadsheet extends LitElement {
       return true;
     }
     const gridEl = this._grid;
-    const h = this._cellSize.height;
     // Leave at least two rows (one column) of scrolling area, when the grid has a size
     if (
       gridEl?.clientHeight &&
-      (this._rowAxis.start(row) > gridEl.clientHeight - 3 * h ||
+      (!canFreeze(this._rowPane, row) ||
         this._colAxis.start(col) > gridEl.clientWidth - Y11nSpreadsheet.ROW_HEADER_WIDTH - this._colWidth(col))
     ) {
       this._modeAnnouncement = this._t('freezeNoRoom');
@@ -9650,6 +9752,12 @@ export class Y11nSpreadsheet extends LitElement {
       case 'PageUp': {
         e.preventDefault();
         const dir = key === 'PageDown' ? 1 : -1;
+        const within = shift ? null : pageWithin(this._rowPane, this._selection.activeCell.row, dir);
+        if (within !== null) {
+          // At once, for a key that is held down: the scroll event comes later
+          if (this._grid) this._grid.scrollTop = this._scrollTop = within;
+          break;
+        }
         const from = shift ? this._selection.head : this._selection.activeCell;
         this._selection.move(dir * pageStep(this._rowPane, from.row, dir), 0, shift);
         this._dispatchSelectionChange();
@@ -11107,9 +11215,6 @@ export class Y11nSpreadsheet extends LitElement {
   private _borders: BorderGrid | null = null;
 
   protected render() {
-    // Conditional formats evaluate formulas for the cells about to be drawn: within the budget
-    const budget = this._budgetMs;
-    this._cfDeadline = budget === null ? null : Date.now() + budget;
     this._renderedCellSize = this._cellSize;
     const { rows, cols } = this._getVisibleRange();
     this._borders = borderGrid(this._internalData, this._rowAxis, this._colAxis);
@@ -11172,7 +11277,7 @@ export class Y11nSpreadsheet extends LitElement {
           ${this._objectDialog?.render() ?? nothing}
 
           <div
-            class="ls-grid"
+            class="ls-grid ${this._rowsSnap ? '' : 'free-scroll'}"
             role="grid"
             aria-label="${this.gridLabel === 'Spreadsheet' ? this._t('gridLabel') : this.gridLabel}"
             aria-rowcount="${this.rows + 1}"
@@ -11321,6 +11426,20 @@ export class Y11nSpreadsheet extends LitElement {
     return height === axis.defaultSize ? {} : { height: `${height}px` };
   }
 
+  /** What is in a cell beside its text, and so the text that fits: for drawing it and for fitting its row. */
+  private _inCell(row: number, col: number, key: string, stored: CellData | undefined) {
+    const cf = this._cf.resultFor(row, col);
+    const filter = filterHeaderAt(this._activeState.filters, row, col);
+    const rule = this.readOnly || this._isCellLocked(key) ? undefined : this._ruleAt(row, col);
+    const choice = rule?.type === 'list';
+    const added = this._extensions.cell({ row, col }, stored);
+    const format = stored?.format;
+    const room = cellRoom(format, filter || choice ? (filter && choice ? 48 : 26) : 0);
+    const width = this._colWidth(col) - room.left - room.right - (cf?.icon ? 20 : 2);
+    const text = this._texts.view(key, stored, { width, font: (cf?.format ? { ...format, ...cf.format } : format) ?? {} });
+    return { cf, filter, rule, choice, added, look: { room, edges: edgesOf(row, col, this._borders!) }, text };
+  }
+
   private _renderCell(row: number, c: number) {
     const isSelected = this._selection.isCellSelected(row, c);
     const isActive = this._selection.isCellActive(row, c);
@@ -11341,23 +11460,16 @@ export class Y11nSpreadsheet extends LitElement {
       c >= preview.start.col &&
       c <= preview.end.col;
 
-    const cf = this._cf.resultFor(row, c);
-    const filter = filterHeaderAt(this._activeState.filters, row, c);
+    const { cf, filter, rule, choice, added, look, text } = this._inCell(row, c, key, stored);
     const filterHeader = filter !== undefined;
-    const rule = locked || this.readOnly ? undefined : this._ruleAt(row, c);
-    const choice = rule?.type === 'list';
-    const added = this._extensions.cell({ row, col: c }, stored);
     const format = stored?.format;
-    const room = cellRoom(format, filterHeader || choice ? (filterHeader && choice ? 48 : 26) : 0);
-    const textWidth = this._colWidth(c) - room.left - room.right - (cf?.icon ? 20 : 2);
-    const text = this._texts.view(key, stored, { width: textWidth, font: (cf?.format ? { ...format, ...cf.format } : format) ?? {} });
     const apart = saidApart(text);
     const color = text.color && this._texts.colorOn(
       text.color,
       `${added?.classes ?? ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''}`,
       cf?.format.backgroundColor ?? format?.backgroundColor ?? added?.style?.['background-color']
     );
-    const styles = cellStyles(format, cf?.format, { color, room, edges: edgesOf(row, c, this._borders!) });
+    const styles = cellStyles(format, cf?.format, { ...look, color });
     Object.assign(styles, this._rowHeightStyle(row));
     if (row < this._frozenRowCount) styles.top = this._stickyTop(row);
     if (c < this._frozenColCount) styles.left = stickyLeft(this._colAxis, c);
@@ -11518,6 +11630,12 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   protected updated(): void {
+    const { top, left } = this._scrollShift;
+    if ((top || left) && this._grid) {
+      this._scrollShift = { top: 0, left: 0 };
+      if (top) this._grid.scrollTop += top;
+      if (left) this._grid.scrollLeft += left;
+    }
     // The render's budget is over: a query from code later (getConditionalFormatResult) has none
     this._cfDeadline = null;
     if (this._cfTimedOut) {

@@ -53,7 +53,11 @@ export interface HostViewport {
   readonly headers: { width: number; height: number };
   /** The frozen area, in px and in cells */
   readonly frozen: { width: number; height: number; rows: number; cols: number };
+  /** Default sizes of the sheet; `top(row + 1) - top(row)` is what a row takes, 0 when it is hidden */
   readonly rowHeight: number;
+  readonly colWidth: number;
+  /** What it scrolls down by, in px: a row where rows snap, else 1 */
+  readonly scrollStep: number;
   /** Where a column or row starts; the one after the last where the sheet ends */
   left(col: number): number;
   top(row: number): number;
@@ -61,7 +65,7 @@ export interface HostViewport {
   rowAt(y: number): number;
   /** Whether the focus is on a cell, or one is edited */
   readonly focused: boolean;
-  /** Scroll by an amount (down: once it adds up to a row, since rows snap); false when it is at its end already */
+  /** Scroll by an amount (down: once it adds up to a `scrollStep`); false when it is at its end already */
   scrollBy(x: number, y: number): boolean;
 }
 
