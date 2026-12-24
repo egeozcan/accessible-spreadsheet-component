@@ -84,8 +84,8 @@ const settled = (g: Y11nSpreadsheet) => g.updateComplete.then(() => new Promise(
 const LARGE = Array.from({ length: 25 }, (_, r) => Array.from({ length: 25 }, (_, c) => `p${r}.${c}`).join('\t')).join('\n');
 
 /** Start pasting; `done` waits for its end (in an object, so that awaiting the start doesn't). */
-async function startPaste(g: Y11nSpreadsheet, row: number, col: number): Promise<{ done: Promise<void> }> {
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: () => Promise.resolve(LARGE) } });
+async function startPaste(g: Y11nSpreadsheet, row: number, col: number, text = LARGE): Promise<{ done: Promise<void> }> {
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: () => Promise.resolve(text) } });
   await select(g, row, col);
   const done = inner(g)._handlePaste();
   for (let i = 0; i < 50 && !inner(g)._pasteInProgress; i++) await Promise.resolve();
@@ -300,6 +300,20 @@ describe('a paste applied over several frames', () => {
 });
 
 describe('someone who goes on during a paste', () => {
+  it('keeps the formats and names that code gives meanwhile', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const { grid } = w.clients[0];
+    // With a formula in it, a paste shows its cells only when all of them are there
+    const { done } = await startPaste(grid, 10, 0, LARGE.replace('p0.0', '=Other!A1'));
+    grid.setCellFormat('10:1', { bold: true });
+    grid.renameSheet('Other', 'Ref');
+    await done;
+    await w.settle();
+    expect(grid.getSheetData('Main').get('10:1')).toMatchObject({ rawValue: 'p0.1', format: { bold: true } });
+    expect(raw(w, 0, '10:0')).toBe('=Ref!A1');
+    converged(w, INITIAL);
+  });
+
   it('keeps the selection and what is typed in the formula bar when it ends', async () => {
     const w = await world(INITIAL, ['Ana', 'Bo']);
     const { grid } = w.clients[0];

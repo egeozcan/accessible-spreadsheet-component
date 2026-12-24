@@ -1916,6 +1916,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   setCellsUnlocked(range: SelectionRange, unlocked: boolean, sheet?: string): void {
     const state = sheet === undefined ? this._activeState : this._requireSheet(sheet, 'setCellsUnlocked');
+    this.flush();
     const active = state.id === this._activeSheetId;
     if (active) this._syncPendingData();
     const { start, end } = active
@@ -4307,6 +4308,7 @@ export class Y11nSpreadsheet extends LitElement {
   private _renameSheet(state: SheetState, newName: string, source: 'user' | 'programmatic' | 'remote'): void {
     const oldName = state.name;
     if (oldName === newName) return;
+    this.flush();
     this._syncPendingData();
     // One that comes from outside leaves an open edit alone (its text is not rewritten)
     if (this._isEditing && !this._served) {
@@ -6407,6 +6409,7 @@ export class Y11nSpreadsheet extends LitElement {
       get cols() { return grid._dataCols; },
       get merges() { return grid._merges; },
       isLocked: (key) => grid._isCellLocked(key),
+      finish: () => grid.flush(),
       commit(deltas, source) {
         const selection = grid._snapshotSelection();
         const batch: CommandBatch = { deltas, selectionBefore: selection, selectionAfter: selection, operation: 'format' };

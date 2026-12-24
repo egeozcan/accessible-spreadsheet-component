@@ -127,7 +127,10 @@ function put(on: HTMLTextAreaElement, text: string): void {
 
 /** Every grid is on a page of its own really: one gets the focus without taking it from the field another is typed into. */
 let acting: Y11nSpreadsheet | null = null;
-const notFromOthers = (e: Event) => void (acting && !e.composedPath().includes(acting) && e.stopImmediatePropagation());
+const notFromOthers = (e: Event) => {
+  const to = (e as FocusEvent).relatedTarget;
+  if (acting && (!e.composedPath().includes(acting) || (to && to !== acting))) e.stopImmediatePropagation();
+};
 function turnTo(g: Y11nSpreadsheet): void {
   acting = g;
   if (typing(g) !== null) (inner(g)._isEditing ? editor(g) : field(g)).focus();
