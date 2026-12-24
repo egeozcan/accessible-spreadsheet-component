@@ -219,6 +219,11 @@ export class Y11nFormulaBar extends LitElement {
     this._draft = this._sourceValue();
   }
 
+  /** Whether the focus is in the formula field. */
+  get editing(): boolean {
+    return this._focused;
+  }
+
   /** What was typed and not committed yet, or null. */
   get draft(): string | null {
     return this._draft === this._sourceValue() ? null : this._draft;

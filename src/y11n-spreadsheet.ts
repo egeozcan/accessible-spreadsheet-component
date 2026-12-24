@@ -254,6 +254,7 @@ import { ValuesCard, type ValuesCardHost } from './grid/parts/values-card.js';
 import { type SelectionSummary, summarizeSelection } from './grid/selection-summary.js';
 import { type InputCell, editText, readTyped } from './grid/typed-input.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
+import { LostEdit } from './grid/lost-edit.js';
 import { type OpenText, moveOpenText } from './grid/open-text.js';
 import { cellOps, nameOps } from './grid/ops.js';
 import { sendsFirst } from './grid/sends-first.js';
@@ -2127,15 +2128,8 @@ export class Y11nSpreadsheet extends LitElement {
     const typing = this._openText();
     const typedOn = options.preserveView && options.preserveEdit && typing && wb.sheets.find((s) => s.id === typing.sheet);
     const typed = typedOn && parseKey(typing.key).row < typedOn.rows && parseKey(typing.key).col < typedOn.cols ? typing : null;
-    if (typing && !typed && options.preserveEdit !== undefined) this._modeAnnouncement = this._tc('changesDropped', { count: 1 });
-    if (this._isEditing && !typed) {
-      // Discarded without moving the focus: the load may come from a control outside the grid
-      this._refMode = false;
-      this._isEditing = false;
-      this._editingCellKey = null;
-      this._editListMode = false;
-      this._validationMessage = '';
-    }
+    let lost = '';
+    if (typing && !typed) this._loseEdit((lost = this._cancelled(typing.key, this._tc('workbookReloaded'))));
     this._closeDialogs({ objects: 'held' });
     this._fillPreview = null;
     this._stashSheet(this._activeState);
@@ -2196,8 +2190,13 @@ export class Y11nSpreadsheet extends LitElement {
       const intent = this._proposal?.intent ?? this._intents[0];
       this._proposal = null;
       this._intents = [];
-      this._modeAnnouncement = this._tc('proposalDiscarded', { action: this._tc(intentAction(intent)) });
+      const discarded = this._tc('proposalDiscarded', { action: this._tc(intentAction(intent)) });
+      lost = lost ? `${lost}. ${discarded}` : discarded;
+      this._modeAnnouncement = this._lostEdit.said(lost);
     }
+    // What else a session says is lost with it is said with it
+    this._lostOnLoad = lost;
+    void this.updateComplete.then(() => (this._lostOnLoad = ''));
     this._loadSheet(active);
     this._lastSyncedDataRef = this.data;
     this._bumpGeneration();
@@ -2220,7 +2219,7 @@ export class Y11nSpreadsheet extends LitElement {
     });
 
     const bar = this._formulaBar;
-    if (typed && !this._isEditing) bar?.keepDraft(typed.text, this.updateComplete);
+    if (typed && !typed.untouched && !this._isEditing) bar?.keepDraft(typed.text, this.updateComplete);
     else bar?.resetDraft();
     bar?.resetNameBox();
     this.dispatchEvent(
@@ -2606,7 +2605,9 @@ export class Y11nSpreadsheet extends LitElement {
    * reloaded from the server.
    */
   announceCollaboration(notice: 'dropped', count: number): void {
-    if (notice === 'dropped' && count > 0) this._modeAnnouncement = this._tc('changesDropped', { count });
+    if (notice !== 'dropped' || count <= 0) return;
+    const dropped = this._tc('changesDropped', { count });
+    this._modeAnnouncement = this._lostEdit.said(this._lostOnLoad ? `${dropped}. ${this._lostOnLoad}` : dropped);
   }
 
   /** Propose a sequenced user action, or queue it behind the proposal waiting. */
@@ -2834,8 +2835,11 @@ export class Y11nSpreadsheet extends LitElement {
   /** What the user is typing for a cell, in the editor or in the formula bar. */
   private _openText(): OpenText | null {
     if (!this._isEditing || !this._editingCellKey) {
-      const text = this._formulaBar?.draft ?? null;
-      return text === null ? null : { sheet: this._activeState.uid, key: this._getActiveCellKey(), text, marks: [] };
+      const bar = this._formulaBar;
+      const text = bar?.draft ?? null;
+      // With the caret in the formula of a cell, its row is as much what the user is at as with a text
+      if (text === null && !bar?.editing) return null;
+      return { sheet: this._activeState.uid, key: this._getActiveCellKey(), text: text ?? '', marks: [], untouched: text === null };
     }
     const { selectionStart, selectionEnd } = this._editor;
     const sheet = (this._sheets.find((s) => s.id === this._editSheetId) ?? this._activeState).uid;
@@ -2853,7 +2857,7 @@ export class Y11nSpreadsheet extends LitElement {
       const reason = served.own
         ? structureText(over, (id, params) => this._t(id, params))
         : remoteStructureText(over, 0, this._who(served.author), (id, params) => this._tc(id, params));
-      served.ended = this._tc('editCancelled', { ref: coordToRef(parseKey(key)), reason });
+      this._loseEdit(this._cancelled(key, reason));
     } else if (over.sheet === this._activeState.uid) {
       // A reference being picked: so does the cell picked last
       const move = (p: number) => shiftIndex(p, over) ?? over.index;
@@ -2863,20 +2867,16 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** After a change from outside: what was being typed goes on where its cell is now, or ends with it. */
-  private _putOpenText(was: OpenText, { typing, ended }: Served): void {
-    if (typing?.key === was.key && typing.text === was.text) {
+  private _putOpenText(was: OpenText, { typing }: Served): void {
+    if (!typing || was.untouched) return;
+    if (typing.key === was.key && typing.text === was.text) {
       if (!this._isEditing) this._formulaBar?.keepDraft(was.text, this.updateComplete);
       return;
     }
     this._endRefPick?.();
     const asked = this._validation.asking;
     this._validation.stopAsking();
-    if (asked && !this._isEditing) void this.updateComplete.then(() => (typing ? this._formulaBar?.focusFormula() : this._focusActiveCell()));
-    if (!typing) {
-      if (this._isEditing) this._cancelEditByRemote(ended);
-      else this._formulaBar?.resetDraft();
-      return;
-    }
+    if (asked && !this._isEditing) void this.updateComplete.then(() => this._formulaBar?.focusFormula());
     if (this._isEditing) {
       const [start, end, from, to] = typing.marks;
       this._editingCellKey = typing.key;
@@ -3145,24 +3145,42 @@ export class Y11nSpreadsheet extends LitElement {
     this._formulaEngine.setNames(names);
   }
 
-  /** End an edit whose cell a co-editor deleted, without committing it, and say so (assertively). */
-  private _cancelEditByRemote(message: string): void {
+  /** Why an edit ended that the user didn't end. */
+  private _cancelled(key: string, reason: string): string {
+    return this._tc('editCancelled', { ref: coordToRef(parseKey(key)), reason });
+  }
+
+  /**
+   * End an edit, in the editor or the formula bar, for a reason that is not
+   * the user's, and say so. The focus goes to the active cell, where what is
+   * still typed for the text goes nowhere (`LostEdit`).
+   */
+  private _loseEdit(message: string): void {
+    this._endRefPick?.();
+    const { asking } = this._validation;
+    this._validation.stopAsking();
+    const bar = this._formulaBar;
     // The editor is beside the grid, not in it
-    const hadFocus = this._gridHasFocus() || this.shadowRoot?.activeElement?.id === 'editor';
+    if (this._gridHasFocus() || bar?.editing || this.shadowRoot?.activeElement?.id === 'editor' || asking) {
+      this._lostEdit.begin();
+      void this.updateComplete.then(() => this._focusedOutside() || this._focusActiveCell());
+    }
     this._refMode = false;
     this._isEditing = false;
     this._editingCellKey = null;
     this._editListMode = false;
     this._validationMessage = '';
-    this._modeAnnouncement = message;
-    if (this._served) Object.assign(this._served, { typing: null, ended: message });
-    this._formulaBar?.resetDraft();
-    if (hadFocus) {
-      this.updateComplete.then(() => {
-        if (!this._focusedOutside()) this._focusActiveCell();
-      });
-    }
+    bar?.resetDraft();
+    this._modeAnnouncement = this._lostEdit.said(message);
+    if (this._served) Object.assign(this._served, { typing: null, ended: this._modeAnnouncement });
   }
+
+  /** What is typed after an edit was lost. */
+  private readonly _lostEdit = new LostEdit(
+    (message) => this._tc('keysIgnored', { message }),
+    () => this._sayAgain(this._modeAnnouncement)
+  );
+  private _lostOnLoad = '';
 
   /** Who a remote change is attributed to in announcements. */
   private _who(author: string | undefined): string {
@@ -4250,8 +4268,9 @@ export class Y11nSpreadsheet extends LitElement {
     if (this._sheets.length === 1) return false;
     if (this._served) {
       // An edit elsewhere stays open; one on this sheet has nowhere to go
-      if (this._isEditing && this._editSheetId === state.id) {
-        this._cancelEditByRemote(this._served.own ? this._t('sheetDeleted', { name: state.name }) : this._tc('sheetDeleted', { who: this._who(author), sheet: state.name }));
+      const { typing, own } = this._served;
+      if (typing?.sheet === state.uid) {
+        this._loseEdit(this._cancelled(typing.key, own ? this._t('sheetDeleted', { name: state.name }) : this._tc('sheetDeleted', { who: this._who(author), sheet: state.name })));
       }
     } else {
       if (this._pasteInProgress) return false;
@@ -9737,6 +9756,7 @@ export class Y11nSpreadsheet extends LitElement {
    * user was looking at), or it could not be ended.
    */
   private _readyForCommand(): boolean {
+    this._lostEdit.end();
     if (this._endEditElsewhere()) return false;
     this._syncPendingData();
     if (this._isEditing) {
@@ -9803,6 +9823,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._handleEditorKeydown(e);
       return;
     }
+    if (this._lostEdit.takes(e)) return;
 
     const shift = e.shiftKey;
     const ctrl = e.ctrlKey || e.metaKey;
@@ -11572,7 +11593,7 @@ export class Y11nSpreadsheet extends LitElement {
     const spilledFrom = this._formulaBarMode === 'raw' ? this._getCell(activeCell.row, activeCell.col)?.spilledFrom : undefined;
 
     return html`
-      <div class="ls-wrapper" lang="${this._loc ? this._loc.tag : nothing}">
+      <div class="ls-wrapper" @pointerdown="${this._lostEdit.end}" @focusout="${this._lostEdit.left}" lang="${this._loc ? this._loc.tag : nothing}">
         <y11n-formula-bar
           .l10n=${this._l10n}
           cell-ref="${this._getActiveCellRef()}"

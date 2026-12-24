@@ -145,7 +145,7 @@ describe('an edit open while an own change is confirmed', () => {
     await startTyping(a.grid, 13, 1, 'gone');
     await w.settle();
     expect(inner(a.grid)._isEditing).toBe(false);
-    expect(said(w, 0)).toBe('Edit of B14 cancelled: Deleted row 14');
+    expect(said(w, 0)).toBe('Edit of B14 cancelled: Deleted row 14. What you type is ignored until you press an arrow key, Enter, F2 or Escape');
     expect(w.sequencer.log).toHaveLength(1);
     converged(w, INITIAL);
   });
@@ -365,7 +365,7 @@ describe('a reload while a change is on its way', () => {
     a.session.receive({ type: 'resync' });
     a.session.resync(w.sequencer.snapshot());
     expect(inner(a.grid)._isEditing).toBe(false);
-    expect(said(w, 0)).toBe('The workbook was reloaded; your change to 1 cell could not be kept');
+    expect(said(w, 0)).toBe('Edit of B7 cancelled: the workbook was reloaded. What you type is ignored until you press an arrow key, Enter, F2 or Escape');
     await w.settle();
     converged(w, INITIAL);
   });

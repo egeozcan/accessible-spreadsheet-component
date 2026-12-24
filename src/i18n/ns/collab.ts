@@ -34,6 +34,10 @@ export interface CollabStrings {
   shownSheetDeleted: Message;
   /** Said assertively: `{reason}` is one of the sentences above */
   editCancelled: Message;
+  /** What becomes of the keys typed after that; `{message}` is what ended the edit */
+  keysIgnored: Message;
+  /** Why an edit ended (`editCancelled`): the whole workbook was replaced */
+  workbookReloaded: Message;
 
   // ─── Undo and redo while others edit ───
   /** Undo found every cell of the change changed since by `{who}` */
@@ -97,6 +101,8 @@ export const collabEn: CollabStrings = {
   sheetDeleted: '{who} deleted the sheet {sheet}',
   shownSheetDeleted: '{who} deleted the sheet {sheet}. {next} is shown',
   editCancelled: 'Edit of {ref} cancelled: {reason}',
+  keysIgnored: '{message}. What you type is ignored until you press an arrow key, Enter, F2 or Escape',
+  workbookReloaded: 'the workbook was reloaded',
 
   nothingUndoneBy: 'Nothing undone: {who} changed those cells since',
   nothingUndone: 'Nothing undone: those cells changed since',
@@ -174,6 +180,8 @@ export const collabTr: CollabStrings = {
   sheetDeleted: '{who}, {sheet} sayfasını sildi',
   shownSheetDeleted: '{who}, {sheet} sayfasını sildi. Şimdi {next} sayfası gösteriliyor',
   editCancelled: '{ref} hücresindeki düzenleme iptal edildi: {reason}',
+  keysIgnored: '{message}. Bir ok tuşuna, Enter, F2 veya Escape tuşuna basana kadar yazdıklarınız yok sayılır',
+  workbookReloaded: 'çalışma kitabı yeniden yüklendi',
 
   nothingUndoneBy: 'Hiçbir şey geri alınmadı: {who} bu hücreleri sonradan değiştirdi',
   nothingUndone: 'Hiçbir şey geri alınmadı: bu hücreler sonradan değişti',

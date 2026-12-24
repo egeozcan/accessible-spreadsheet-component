@@ -1,0 +1,164 @@
+import { test, expect, type Page } from '@playwright/test';
+
+/**
+ * What becomes of keys, focus and what is open when a co-editor changes the
+ * rows, columns or sheets under it: real keys in two grids co-editing
+ * through a sequencer (e2e/collab-session/index.html).
+ */
+
+type Collab = { settle(): Promise<void>; sequencer: any; clients: Record<'a' | 'b', { grid: any; session: any; connection: any }> };
+
+const cell = (page: Page, row: number, col: number, grid: 'a' | 'b' = 'a') => page.locator(`#${grid}`).locator(`[data-row="${row}"][data-col="${col}"]`);
+const settle = (page: Page) => page.evaluate(() => (window as any).collab.settle());
+const said = (page: Page) => page.locator('#a').locator('[role="log"]').first();
+const field = (page: Page) => page.locator('#a').locator('y11n-formula-bar .formula-input');
+
+/** Bo does something, and everyone hears of it. */
+async function bo(page: Page, work: (grid: any) => void): Promise<void> {
+  await page.evaluate(`(${work.toString()})(document.getElementById('b'))`);
+  await settle(page);
+}
+
+/** What the grids and the server store: one text when they agree. */
+async function stored(page: Page): Promise<Record<string, string>> {
+  const all = await page.evaluate(() => {
+    const { clients, sequencer } = (window as any).collab as Collab;
+    return [clients.a.grid.getWorkbook(), clients.b.grid.getWorkbook(), sequencer.workbook()].map((w) =>
+      JSON.stringify(w.sheets.map((s: any) => Object.fromEntries(Object.entries<any>(s.cells).map(([k, c]) => [k, c.rawValue]).sort())))
+    );
+  });
+  expect(new Set(all).size).toBe(1);
+  return JSON.parse(all[0])[0];
+}
+
+/** Where the focus of grid A is: a cell's key, a class or tag, or `body`. */
+const focus = (page: Page) =>
+  page.evaluate(() => {
+    let active = document.activeElement as HTMLElement | null;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement as HTMLElement;
+    return active?.dataset.row !== undefined ? `${active.dataset.row}:${active.dataset.col}` : active?.className || active?.localName || 'body';
+  });
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/e2e/collab-session/index.html');
+  await page.waitForFunction(() => (window as any).collabReady === true);
+});
+
+const NOTHING = { '0:0': 'Item', '0:1': 'Qty', '1:0': 'Pen', '1:1': '12', '2:0': 'Cap', '2:1': '7', '4:1': '=SUM(B2:B3)' };
+
+test.describe('keys after an edit ended with its cell', () => {
+  test('go nowhere, until something is done on purpose', async ({ page }) => {
+    await cell(page, 2, 0).click();
+    await page.keyboard.type('Ink');
+    await bo(page, (g) => g.deleteRows(2, 1));
+    await page.keyboard.type(' blue Pen', { delay: 5 });
+    for (const key of ['Backspace', 'Delete', 'Space', 'Shift+Space']) await page.keyboard.press(key);
+    await settle(page);
+    expect(await stored(page)).toEqual(NOTHING);
+    expect(await focus(page)).toBe('2:0');
+    await expect(said(page)).toContainText('Edit of A3 cancelled');
+    await expect(said(page)).toContainText('ignored until');
+    // The Enter that was to end the text ends this, and opens nothing
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#a').locator('#editor')).not.toBeFocused();
+    await page.keyboard.type('Net');
+    await page.keyboard.press('Enter');
+    await settle(page);
+    expect((await stored(page))['2:0']).toBe('Net');
+  });
+
+  for (const [name, release, at] of [
+    ['an arrow key', (page: Page) => page.keyboard.press('ArrowRight'), '2:1'],
+    ['Escape', (page: Page) => page.keyboard.press('Escape'), '2:0'],
+    ['a click', (page: Page) => cell(page, 2, 0).click(), '2:0'],
+    ['F2', (page: Page) => page.keyboard.press('F2'), null],
+    ['leaving the grid', async (page: Page) => {
+      await cell(page, 1, 1, 'b').click();
+      await page.evaluate(() => (document.getElementById('a') as any).focus());
+    }, '2:0'],
+  ] as const) {
+    test(`${name} ends that`, async ({ page }) => {
+      await cell(page, 2, 0).click();
+      await page.keyboard.type('Ink');
+      await bo(page, (g) => g.deleteRows(2, 1));
+      await page.keyboard.type(' blue');
+      await release(page);
+      await page.keyboard.type('x');
+      await page.keyboard.press('Enter');
+      await settle(page);
+      expect((await stored(page))[at ?? '2:0']).toBe(at ? 'x' : 'Capx');
+    });
+  }
+
+  test('go nowhere from the formula bar either', async ({ page }) => {
+    for (const typed of ['Ink', '']) {
+      await page.reload();
+      await page.waitForFunction(() => (window as any).collabReady === true);
+      await cell(page, 2, 0).click();
+      await field(page).click();
+      await page.keyboard.press('End');
+      await page.keyboard.type(typed);
+      await bo(page, (g) => g.deleteRows(2, 1));
+      expect(await focus(page)).toBe('2:0');
+      await page.keyboard.type(' blue');
+      await page.keyboard.press('Enter');
+      await settle(page);
+      expect(await stored(page)).toEqual(NOTHING);
+      await expect(said(page)).toContainText('Edit of A3 cancelled');
+    }
+  });
+
+  test('go nowhere when the sheet went, whose text is said to be lost', async ({ page }) => {
+    for (const where of ['cell', 'bar']) {
+      await page.reload();
+      await page.waitForFunction(() => (window as any).collabReady === true);
+      await bo(page, (g) => g.addSheet('Notes'));
+      await page.evaluate(() => (document.getElementById('a') as any).activateSheet('Notes'));
+      await cell(page, 1, 1).click();
+      if (where === 'bar') await field(page).click();
+      await page.keyboard.type('some');
+      await bo(page, (g) => g.removeSheet('Notes'));
+      await page.keyboard.type(' text');
+      await settle(page);
+      expect((await stored(page))['1:1']).toBe('12');
+      expect(await focus(page)).toMatch(/^\d+:\d+$/);
+      await expect(said(page)).toContainText('Edit of B2 cancelled: Bo deleted the sheet Notes');
+    }
+  });
+
+  test('with an input method', async ({ page, context }) => {
+    const cdp = await context.newCDPSession(page);
+    await cell(page, 2, 0).click();
+    await page.keyboard.press('F2');
+    await cdp.send('Input.imeSetComposition', { text: 'かん', selectionStart: 2, selectionEnd: 2 });
+    await bo(page, (g) => g.deleteRows(2, 1));
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Process', windowsVirtualKeyCode: 229 });
+    await cdp.send('Input.insertText', { text: '漢字' });
+    await page.keyboard.type('kanji');
+    await settle(page);
+    expect(await stored(page)).toEqual(NOTHING);
+  });
+
+  test('when a reload drops it, which says so beside the change that was not made', async ({ page }) => {
+    await cell(page, 1, 0).click();
+    await page.evaluate(() => (document.getElementById('a') as any).insertRowsAtSelection('above'));
+    await cell(page, 2, 0).click();
+    await page.keyboard.type('Ink');
+    // Rows moved that A never heard of
+    await page.evaluate(() => {
+      const { clients, sequencer } = (window as any).collab as Collab;
+      sequencer.rejectNext('DENIED', clients.a.connection.connectionId);
+      sequencer.process();
+      clients.b.grid.insertRows(0, 1);
+      sequencer.process();
+      clients.a.session.receive({ type: 'resync' });
+    });
+    await settle(page);
+    expect(await focus(page)).toBe('2:0');
+    await page.keyboard.type(' blue');
+    await settle(page);
+    expect((await stored(page))['2:0']).toBe('Pen');
+    await expect(said(page)).toContainText('Edit of A3 cancelled: the workbook was reloaded');
+    await expect(said(page)).toContainText('Inserting or deleting rows or columns: not done');
+  });
+});

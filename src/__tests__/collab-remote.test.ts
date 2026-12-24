@@ -1013,7 +1013,7 @@ describe('applyRemote()', () => {
     for (const tx of remove) b.applyRemote(tx, { author: 'Ana' });
     await b.updateComplete;
     expect(internals(b)._isEditing).toBe(false);
-    expect(internals(b)._modeAnnouncement).toBe('Edit of B14 cancelled: Ana deleted row 14');
+    expect(internals(b)._modeAnnouncement).toBe('Edit of B14 cancelled: Ana deleted row 14. What you type is ignored until you press an arrow key, Enter, F2 or Escape');
     expect(raw(b, 'Main', '13:1')).toBe('');
   });
 
@@ -1025,7 +1025,7 @@ describe('applyRemote()', () => {
     for (const tx of txs) b.applyRemote(tx, { author: 'Ana' });
     await b.updateComplete;
     expect(internals(b)._isEditing).toBe(false);
-    expect(internals(b)._modeAnnouncement).toBe('Ana deleted the sheet Other sheet');
+    expect(internals(b)._modeAnnouncement).toBe('Edit of B1 cancelled: Ana deleted the sheet Other sheet. What you type is ignored until you press an arrow key, Enter, F2 or Escape');
     expect(b.sheets).toEqual(['Main', 'Data']);
     expect(b.activeSheet).toBe('Data');
   });
