@@ -10,6 +10,7 @@ import { MAX_FORMULA_LENGTH } from '../engine/parser.js';
 import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../engine/workbook.js';
 import type { ObjectKind } from '../objects/kind.js';
 import type { FormulaEngine } from '../engine/formula-engine.js';
+import type { FormProblem } from '../components/modal.js';
 import type { Localization } from '../i18n/messages.js';
 import type { ChartCells } from '../charts/source.js';
 import type { MergeIndex } from '../merges/merge.js';
@@ -416,6 +417,12 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
     layers: () => all.flatMap((e) => e.layer?.() ?? []),
     key: (e) => all.some((extension) => extension.key?.(e) === true),
   };
+}
+
+/** The first text of a dialog with more characters than can be stored, by the id of its field, as a problem to show there. */
+export function tooLongText(l10n: Localization, ...texts: ReadonlyArray<readonly [field: string, text: string | undefined, max: number]>): FormProblem | null {
+  const found = texts.find(([, text, max]) => text !== undefined && text.length > max);
+  return found ? { field: found[0], text: l10n.t(l10n.strings.grid.fieldTooLong, { max: found[2], count: found[1]!.length }) } : null;
 }
 
 /** An object given through the API as it would be stored. Throws a `RangeError` that says what is wrong with it. */

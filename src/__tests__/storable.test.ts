@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 /** Nothing the grid accepts is refused when the workbook is loaded or a transaction is read: what is too long, too large or not a format is refused at once. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LitElement } from 'lit';
 import '../y11n-spreadsheet.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
 import { parseOperations } from '../collab/operations.js';
@@ -286,6 +287,84 @@ describe('a change that would make a formula too long', () => {
     await el.updateComplete;
     el.shadowRoot!.querySelector('y11n-name-manager')!.dispatchEvent(new CustomEvent('name-save', { detail: { name: 'longer', refersTo: '=1', previous: 'n' } }));
     expect(el.getNames().map((n) => n.name)).toEqual(['n']);
+    storable();
+  });
+});
+
+describe('texts of dialogs that are too long', () => {
+  type Case = [name: string, dialog: string, open: () => unknown, field: string, max: number, prepare?: (root: ShadowRoot) => Promise<void>];
+  const settle = async (root: ShadowRoot) => {
+    await (root.host as LitElement).updateComplete;
+    await el.updateComplete;
+  };
+  const enter = async (root: ShadowRoot, id: string, value: string) => {
+    const field = root.querySelector<HTMLInputElement>(`#${id}`)!;
+    field.value = value;
+    for (const type of ['input', 'change']) field.dispatchEvent(new Event(type, { bubbles: true }));
+    await settle(root);
+  };
+  const click = async (root: ShadowRoot, id: string) => {
+    root.querySelector<HTMLElement>(`#${id}`)!.click();
+    await settle(root);
+  };
+
+  it.each<Case>([
+    ['a table', 'y11n-table-dialog', () => el.openTableDialog(), 'table-name', 0],
+    ['a pivot table', 'y11n-pivot-dialog', () => el.openPivotDialog(), 'pivot-name', 255, async (root) => {
+      await enter(root, 'use-0', 'rows');
+      await enter(root, 'use-1', 'values');
+    }],
+    ['a chart', 'y11n-chart-dialog', () => el.openChartDialog(), 'chart-title', 255],
+    ['the description of a chart', 'y11n-chart-dialog', () => el.openChartDialog(), 'chart-alt', 2000],
+    ['an axis', 'y11n-chart-dialog', () => el.openChartDialog(), 'chart-value-title', 255, (root) => click(root, 'chart-axes')],
+    ['a series', 'y11n-chart-dialog', () => el.openChartDialog(), 'chart-series-0-name', 255, (root) => click(root, 'chart-series')],
+    ['a slicer', 'y11n-slicer-dialog', () => el.openSlicerDialog((el.addTable(range(0, 0, 2, 1), { name: 'T' }), el.addSlicer({ table: 'T', field: 'a' }))), 'slicer-title', 255],
+    ['an input message', 'y11n-validation-dialog', () => el.openValidationDialog(), 'validation-prompt-title', 255, (root) => click(root, 'validation-tab-prompt')],
+    ['an error message', 'y11n-validation-dialog', () => el.openValidationDialog(), 'validation-error-text', 2000, (root) => click(root, 'validation-tab-error')],
+    ['the comment of a scenario', 'y11n-scenario-dialog', () => el.openScenarioManager(), 'scenario-comment', 2000, async (root) => {
+      await click(root, 'scenario-add');
+      await enter(root, 'scenario-name', 'Best');
+    }],
+    ['a comment', 'y11n-comment-card', () => el.openComments(), 'comment-text', 32_767],
+  ])('%s: said at the field, and nothing is stored', async (_name, dialog, open, field, max, prepare) => {
+    el.setData(gridData({ '0:0': 'a', '0:1': 'b', '1:0': 'x', '1:1': '1', '2:0': 'y', '2:1': '2' }));
+    await go(el, 0, 0, 2, 1);
+    void open();
+    await vi.waitFor(() => expect(el.shadowRoot!.querySelector(dialog)?.shadowRoot?.querySelector('input, textarea, button')).toBeTruthy());
+    const root = el.shadowRoot!.querySelector(dialog)!.shadowRoot!;
+    await settle(root);
+    await prepare?.(root);
+    await enter(root, field, 'x'.repeat(Math.max(max, 255) + 1));
+    const before = el.getWorkbook();
+    (root.querySelector<HTMLElement>('button[type=submit]') ?? root.querySelector<HTMLElement>('button.primary'))!.click();
+    await settle(root);
+    const input = root.querySelector(`#${field}`)!;
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(root.activeElement).toBe(input);
+    if (max > 0) expect(root.textContent!.replace(/,/g, '')).toContain(`at most ${max} characters`);
+    expect(el.getWorkbook()).toEqual(before);
+  });
+});
+
+describe('a command that writes an object a workbook can’t have', () => {
+  const chart = (title: string) => ({ id: 'c', type: 'column', source: '=A1:B2', seriesIn: 'auto', headers: 'auto', legend: 'auto', dataLabels: false, title, anchor: { row: 0, col: 0, dx: 0, dy: 0, width: 200, height: 200 } });
+  const run = (op: object, source: string) => (el as unknown as { _runCommand(run: object): boolean })._runCommand({ command: { sheet: el.getSheetId('Sheet1'), plan: () => [{ sheet: el.getSheetId('Sheet1'), ...op }] }, source });
+
+  it.each([
+    [{ type: 'setObject', list: 'charts', object: chart('x'.repeat(256)) }, 'charts.title must be at most 255 characters'],
+    [{ type: 'setObject', list: 'comments', object: { id: 'c', cell: { row: 5000, col: 0 }, author: { name: 'A' }, text: 'Hm', at: '2026-01-05T14:30:00Z' } }, 'comments.cell must be a cell of the sheet'],
+    [{ type: 'setTable', table: { id: 't', name: 'A1', range: range(0, 0, 2, 1), totalsRow: false } }, 'tables.name is not a valid name'],
+  ])('is not made, whatever its feature forgot (%#)', async (op, wrong) => {
+    const before = el.getWorkbook();
+    expect(run(op, 'user')).toBe(false);
+    await el.updateComplete;
+    expect(said(el)).toBe('Nothing changed, as it couldn’t be saved with the workbook');
+    expect(() => run(op, 'programmatic')).toThrow(wrong);
+    expect(el.getWorkbook()).toEqual(before);
+  });
+
+  it('is made when it can', () => {
+    expect(run({ type: 'setObject', list: 'charts', object: chart('Sales') }, 'user')).toBe(true);
     storable();
   });
 });

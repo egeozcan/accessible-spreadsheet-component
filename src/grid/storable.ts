@@ -6,6 +6,10 @@
  */
 import { DEFAULT_WORKBOOK_LIMITS as LIMITS, isCellKey, isIndex, isSheetId, workbookValidators } from '../engine/workbook.js';
 import type { CellFormatChange } from '../formats/merge.js';
+import type { Operation } from '../collab/operation-types.js';
+import { findObject } from '../objects/collection.js';
+import type { WorkbookView } from '../objects/command.js';
+import { type ObjectKey, type SheetObject, objectKind } from '../sheet-objects.js';
 import { type AddSheetOptions, type BorderEdge, type CellFormat, type ConditionalFormatRule, type GridData, type SelectionRange, coordToRef, parseKey } from '../types.js';
 
 export const MAX_NAME_LENGTH = 255;
@@ -173,4 +177,35 @@ export function checkNames(names: ReadonlyArray<{ name: string; refersTo: string
 /** The values a filter keeps, as given. */
 export function checkFilterValues(values: ReadonlySet<string> | undefined, method: string): void {
   for (const value of values ?? []) if (value.length > LIMITS.rawValueLength) refuse(`${method}: a value has more than ${LIMITS.rawValueLength} characters`);
+}
+
+/**
+ * What a workbook could not store of the objects some operations write, or
+ * null: the last check before a command is made, for whatever its feature
+ * has not looked at.
+ */
+export function objectProblem(ops: readonly Operation[], view: WorkbookView): string | null {
+  const problems: string[] = [];
+  const problem = (path: string, message: string) => void problems.push(`${path} ${message}`);
+  const check = workbookValidators(LIMITS, problem);
+  const added = new Map<string, Set<string>>();
+  for (const op of ops) {
+    if (op.type !== 'setObject' && op.type !== 'setTable' && op.type !== 'renameTable') continue;
+    const sheet = view.sheet(op.sheet);
+    if (!sheet) continue;
+    const list: ObjectKey = op.type === 'setObject' ? op.list : 'tables';
+    const object: SheetObject | undefined =
+      op.type === 'setObject' ? op.object : op.type === 'setTable' ? op.table : { ...findObject(sheet.objects().tables, op.table)!, name: op.to };
+    const kind = objectKind(list);
+    const { rows, cols } = sheet;
+    if (!kind.normalize(object, { path: list, rows, cols, formulaLength: LIMITS.formulaLength, problem, check }) && problems.length === 0) problem(list, 'is not valid');
+    if (problems.length > 0) return problems[0];
+    if (op.type === 'renameTable' || findObject<SheetObject>(sheet.objects()[list], object.id)) continue;
+    const key = `${sheet.id} ${list}`;
+    const ids = added.get(key) ?? new Set();
+    added.set(key, ids.add(object.id));
+    const most = Math.min(LIMITS.objectsPerSheet, kind.limit * 4);
+    if (sheet.objects()[list].length + ids.size > most) return `${list} must be at most ${most}`;
+  }
+  return null;
 }

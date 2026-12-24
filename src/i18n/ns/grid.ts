@@ -134,6 +134,10 @@ export interface GridStrings {
   formulaTooLong: Message;
   /** A change that would rewrite a formula so that it is too long */
   formulaWouldBeTooLong: Message;
+  /** Something of an object is not as a workbook can have it; a dialog says what where it can */
+  notStorable: Message;
+  /** At the field of a dialog */
+  fieldTooLong: Message;
 
   // ─── Sheets ───
   sheetAdded: Message;
@@ -511,6 +515,8 @@ export const gridEn: GridStrings = {
   textTooLong: 'A cell holds at most {max} characters',
   formulaTooLong: 'A formula has at most {max} characters',
   formulaWouldBeTooLong: 'Nothing changed: a formula would get longer than {max} characters',
+  notStorable: 'Nothing changed, as it couldn’t be saved with the workbook',
+  fieldTooLong: 'This can have at most {max} characters; it has {count}',
 
   sheetAdded: 'Added {name}',
   tooManySheets: 'A workbook holds at most {max} sheets. Delete one to add another.',
@@ -811,6 +817,8 @@ export const gridTr: GridStrings = {
   textTooLong: 'Bir hücrede en çok {max} karakter olabilir',
   formulaTooLong: 'Bir formülde en çok {max} karakter olabilir',
   formulaWouldBeTooLong: 'Hiçbir şey değişmedi: bir formül {max} karakterden uzun olurdu',
+  notStorable: 'Hiçbir şey değişmedi, çünkü çalışma kitabıyla kaydedilemezdi',
+  fieldTooLong: 'Burada en çok {max} karakter olabilir; şimdi {count} karakter var',
 
   sheetAdded: '{name} eklendi',
   tooManySheets: 'Bir çalışma kitabında en çok {max} sayfa olabilir. Yeni bir sayfa eklemek için birini silin.',

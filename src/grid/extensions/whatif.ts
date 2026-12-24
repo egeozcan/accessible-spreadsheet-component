@@ -34,6 +34,7 @@ import { type DataTableInputs, type DataTableProblem, dataTable, isDataTable, re
 import { GOAL_SEEK_STEPS, type GoalSeekResult, goalSeek, goalSeekAsync } from '../../whatif/goal-seek.js';
 import {
   MAX_SCENARIO_CELLS,
+  MAX_SCENARIO_COMMENT,
   MAX_SCENARIO_NAME,
   SCENARIOS,
   cellList,
@@ -42,7 +43,7 @@ import {
   scenarioSummary,
 } from '../../whatif/scenarios.js';
 import { summaryCells, writeSummary } from '../../whatif/summary-sheet.js';
-import { type GridExtension, type MenuEntry, type ObjectsHost, type Spoken, checkedObject } from '../objects-host.js';
+import { type GridExtension, type MenuEntry, type ObjectsHost, type Spoken, checkedObject, tooLongText } from '../objects-host.js';
 
 /** A cell, on the sheet shown unless `sheet` names another. */
 export type SheetCell = CellCoord & { sheet?: string };
@@ -616,6 +617,8 @@ export class WhatIfExtension implements GridExtension {
       const key = ({ empty: 'scenarioNameEmpty', 'too-long': 'scenarioNameTooLong', taken: 'scenarioNameTaken' } as const)[wrong];
       return { field: 'scenario-name', text: this._t(key, { name, max: MAX_SCENARIO_NAME }) };
     }
+    const tooLong = tooLongText(this._host.l10n, ['scenario-comment', comment, MAX_SCENARIO_COMMENT]);
+    if (tooLong) return tooLong;
     const cells = this._cellsIn(draft.cells, MAX_SCENARIO_CELLS, 'scenarioTooManyCells');
     if (typeof cells === 'string') return { field: 'scenario-cells', text: cells };
     for (const entry of cells) {

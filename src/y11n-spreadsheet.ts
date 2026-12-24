@@ -258,7 +258,7 @@ import { type InputCell, editText, readTyped } from './grid/typed-input.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
 import { InputCheck, choiceInput, lengthProblem, problemText } from './grid/validation.js';
 import { growsTooLong } from './grid/formula-growth.js';
-import { checkCells, checkedRange, checkedWidths, checkEdge, checkFilterValues, checkFormat, checkKey, checkMeta, checkNames, checkRule, checkRuleCount, checkSheet, checkText, checkWrites, isStorableData, isTooLong, sheetSize, tooManyRules } from './grid/storable.js';
+import { checkCells, checkedRange, checkedWidths, checkEdge, checkFilterValues, checkFormat, checkKey, checkMeta, checkNames, checkRule, checkRuleCount, checkSheet, checkText, checkWrites, isStorableData, isTooLong, objectProblem, sheetSize, tooManyRules } from './grid/storable.js';
 import {
   type PresenceCache,
   buildPresenceCache,
@@ -1856,7 +1856,7 @@ export class Y11nSpreadsheet extends LitElement {
     const state = this._requireSheet(name, 'renameSheet');
     const problem = validateSheetName(newName, this.sheets.filter((n) => n !== state.name));
     if (problem) throw new RangeError(`renameSheet: ${problem}`);
-    this._refuseGrowth({ type: 'renameSheet', sheet: state.uid, name: newName }, 'programmatic', 'renameSheet');
+    this._refuseUnstorable({ type: 'renameSheet', sheet: state.uid, name: newName }, 'programmatic', 'renameSheet');
     this._renameSheet(state, newName, 'programmatic');
   }
 
@@ -3893,7 +3893,7 @@ export class Y11nSpreadsheet extends LitElement {
       return false;
     }
     if (this._refuseStructureChange('cannotChangeNames')) return false;
-    if (rename && this._refuseGrowth({ type: 'renameName', name: rename.from, newName: rename.to }, 'user', '')) return false;
+    if (rename && this._refuseUnstorable({ type: 'renameName', name: rename.from, newName: rename.to }, 'user', '')) return false;
     const event = new CustomEvent<NamesChangeDetail>('before-names-change', {
       detail: { names: next, source: 'user' },
       bubbles: true,
@@ -4460,14 +4460,15 @@ export class Y11nSpreadsheet extends LitElement {
     this.requestUpdate();
   }
 
-  /** Refuse a change that would make a formula too long to be stored: said to the user, thrown for code. */
-  private _refuseGrowth(op: Operation | readonly Operation[], source: CommandSource, method: string): boolean {
+  /** Refuse a change after which an object or a formula could not be stored: said to the user, thrown for code. */
+  private _refuseUnstorable(op: Operation | readonly Operation[], source: CommandSource, method: string): boolean {
     const read = () => this._workbookSnapshot({ omitCells: this._sheets.map((s) => s.uid) });
     const cells = this._sheets.map((s) => this._sheetCells(s));
-    if (!growsTooLong([op].flat() as Operation[], read, cells, this._formulaEngine.functionNames())) return false;
+    const problem = objectProblem([op].flat() as Operation[], this._view);
+    if (!problem && !growsTooLong([op].flat() as Operation[], read, cells, this._formulaEngine.functionNames())) return false;
     const max = DEFAULT_WORKBOOK_LIMITS.formulaLength;
-    if (source === 'programmatic') throw new RangeError(`${method}: a formula would get longer than ${max} characters`);
-    this._modeAnnouncement = this._t('formulaWouldBeTooLong', { max: max.toLocaleString(this._l10n.locale.tag) });
+    if (source === 'programmatic') throw new RangeError(`${method}: ${problem ?? `a formula would get longer than ${max} characters`}`);
+    this._modeAnnouncement = this._t(problem ? 'notStorable' : 'formulaWouldBeTooLong', { max: max.toLocaleString(this._l10n.locale.tag) });
     return true;
   }
 
@@ -5353,7 +5354,7 @@ export class Y11nSpreadsheet extends LitElement {
     const sheet = this._view.sheet(run.command.sheet);
     if (!ops || !sheet) return ops;
     if (run.source === 'programmatic') checkWrites(writtenCells(ops, sheet), 'y11n-spreadsheet');
-    if ((run.source === 'user' || run.source === 'programmatic') && this._refuseGrowth(ops, run.source, 'y11n-spreadsheet')) return null;
+    if ((run.source === 'user' || run.source === 'programmatic') && this._refuseUnstorable(ops, run.source, 'y11n-spreadsheet')) return null;
     if (run.source !== 'user') return ops;
     const deltas = run.vetted ? [] : writtenCells(ops, sheet);
     if (deltas.length === 0) return ops;
@@ -5531,7 +5532,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._modeAnnouncement = problem;
       return;
     }
-    if (this._refuseGrowth({ type: 'renameSheet', sheet: state.uid, name: newName }, 'user', '')) return;
+    if (this._refuseUnstorable({ type: 'renameSheet', sheet: state.uid, name: newName }, 'user', '')) return;
     const oldName = state.name;
     const sheets = this.sheets.map((n) => (n === oldName ? newName : n));
     if (!this._confirmSheetsChange({ sheets, kind: 'rename', sheet: newName, previous: oldName, source: 'user' })) return;
@@ -7618,7 +7619,7 @@ export class Y11nSpreadsheet extends LitElement {
     // Import a pending data assignment first, so the edit commits into it
     this._syncPendingData();
     if (this._isEditing) this._commitEdit();
-    if (this._refuseGrowth({ type: 'structure', sheet: this._activeState.uid, axis, kind, index, count }, source, `${kind} ${noun}s`)) return false;
+    if (this._refuseUnstorable({ type: 'structure', sheet: this._activeState.uid, axis, kind, index, count }, source, `${kind} ${noun}s`)) return false;
 
     if (source === 'user') {
       if (this.readOnly) return false;
@@ -7931,7 +7932,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (source === 'user') this._modeAnnouncement = this._t('alreadySorted');
       return false;
     }
-    if (this._refuseGrowth({ type: 'sort', sheet: this._activeState.uid, range, keys: spec.keys, hasHeader, targets, order }, source, 'sort')) return false;
+    if (this._refuseUnstorable({ type: 'sort', sheet: this._activeState.uid, range, keys: spec.keys, hasHeader, targets, order }, source, 'sort')) return false;
 
     if (source === 'user') {
       const locked = moved.some((row) => {

@@ -5,6 +5,7 @@ import { fieldReader } from '../objects/fields.js';
 import type { NormalizeContext, ObjectKind } from '../objects/kind.js';
 import { type StructureChange, shiftIndex } from '../utils/references.js';
 
+export const MAX_PIVOT_NAME = 255;
 /** Fields a pivot table may have a number format for. */
 const MAX_FIELDS = 256;
 
@@ -12,7 +13,7 @@ function normalize(input: unknown, ctx: NormalizeContext): SheetPivot | null {
   if (!isRecord(input)) return ctx.problem(ctx.path, 'must be an object'), null;
   const read = fieldReader(input, ctx);
   const id = read.id();
-  const name = read.text('name', 255) ?? '';
+  const name = read.text('name', MAX_PIVOT_NAME) ?? '';
   const style = read.oneOf('style', ['pivot', 'none'], 'pivot');
   const cell = field(input, 'cell');
   const at = isRecord(cell) ? { row: field(cell, 'row'), col: field(cell, 'col') } : {};
