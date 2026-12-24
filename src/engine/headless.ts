@@ -21,6 +21,7 @@ import {
   type SheetSizeOptions,
   type SheetValidation,
   type TableInfo,
+  cellKey,
   coordToRef,
   parseKey,
   refToCoord,
@@ -35,7 +36,7 @@ import { engineValidationFormulas } from './validation-cells.js';
 import { MergeIndex, effectiveMerges } from '../merges/merge.js';
 import { sheetSizeFor } from '../utils/cells.js';
 import { parseA1Range } from '../utils/conditional-format.js';
-import { applyDisplay, displayText, hasTextFormat, numberFormatOf, prepareCells, setPivotFormats } from './display.js';
+import { displayText, formatSteps, isFormatted, numberFormatOf, plainCells, setPivotFormats } from './display.js';
 import { filteredRows } from './filter.js';
 import { type EngineCell, FormulaEngine } from './formula-engine.js';
 import { cellGoal } from './goal-cells.js';
@@ -46,7 +47,7 @@ import { type LineRange, effectiveLines, fitLines, hasLine, lineSet, linesOf, no
 import { mayNeedHeight } from '../utils/row-fit.js';
 import { isAllowed } from '../validation/check.js';
 import { ruleAt } from '../validation/rule.js';
-import { type WorkbookCell, type WorkbookLimits, cellEntries, parseWorkbook } from './workbook.js';
+import { type Workbook, type WorkbookCell, type WorkbookLimits, cellEntries, parseWorkbook } from './workbook.js';
 
 /** A sheet's cells as given to `load({ sheetCells })` or `setSheetCells()`: a `GridData` map or the JSON form. */
 export type SheetCellsInput = GridData | Record<string, WorkbookCell>;
@@ -69,9 +70,10 @@ export interface HeadlessLoadOptions {
   limits?: Partial<WorkbookLimits>;
   /**
    * Optional Unix epoch timestamp (ms, e.g. `Date.now() + 5000`) after which
-   * formula evaluation aborts with `EvalTimeoutError`.
+   * formula evaluation aborts with `EvalTimeoutError`. A function is asked for
+   * it again each time (`FormulaEngineOptions.deadline`).
    */
-  deadline?: number;
+  deadline?: number | (() => number);
   /**
    * About how many bytes the formulas may take, with their results. Past it
    * loading aborts with `EvalLimitError` (an `EvalTimeoutError`): a few legal
@@ -248,7 +250,15 @@ export class HeadlessWorkbook {
    * @throws {RangeError} If a `sheetCells` id is not a sheet of the workbook
    */
   static load(json: unknown, options: HeadlessLoadOptions = {}): HeadlessWorkbook {
-    const workbook = parseWorkbook(json, options.limits);
+    return HeadlessWorkbook.compute(parseWorkbook(json, options.limits), options);
+  }
+
+  /**
+   * `load()` for a workbook that `parseWorkbook()` gave: it isn't checked again.
+   *
+   * @internal
+   */
+  static compute(workbook: Workbook, options: HeadlessLoadOptions = {}): HeadlessWorkbook {
     const hidden = new Map<string, Set<number>>();
     const byHand = new Map<string, readonly LineRange[]>();
     const engine = new FormulaEngine({
@@ -268,7 +278,7 @@ export class HeadlessWorkbook {
       if (!workbook.sheets.some((s) => s.id === id)) throw new RangeError(`load: there is no sheet with the id "${id}"`);
     }
     const sheets = workbook.sheets.map((s) => {
-      const data = prepareCells(engine, cellEntries(sheetCells[s.id] ?? s.cells));
+      const data = plainCells(engine, cellEntries(sheetCells[s.id] ?? s.cells));
       const size = sheetSizeFor(data, s);
       const hiddenRows = effectiveLines(s.hiddenRows ?? [], size.rows);
       if (hiddenRows.length > 0) byHand.set(s.name, hiddenRows);
@@ -301,18 +311,18 @@ export class HeadlessWorkbook {
       })),
       hidden
     );
-    book._recalculate();
+    engine.recalculate();
     // Like a grid load, apply the saved criteria once, after formulas and formats are ready.
     workbook.sheets.forEach((stored, i) => {
       const { name, data, rows } = sheets[i];
       const excluded = new Set<number>();
       for (const { range, columns } of sheetFilters(stored)) {
         const criteria = new Map(columns.map((c) => [c.col, new Set(c.values)]));
-        for (const row of filteredRows(data, rows, range, criteria)) excluded.add(row);
+        for (const row of filteredRows(data, rows, range, criteria, (key, cell) => book._text(name, key, cell))) excluded.add(row);
       }
       if (excluded.size) hidden.set(name, excluded);
     });
-    if (hidden.size && engine.recalculateFilters([...hidden.keys()])) book._applyChangedDisplay();
+    if (hidden.size) engine.recalculateFilters([...hidden.keys()]);
     return book;
   }
 
@@ -331,7 +341,7 @@ export class HeadlessWorkbook {
    */
   setSheetCells(sheetId: string, cells: SheetCellsInput, size: SheetSizeOptions = {}): void {
     const sheet = this._require(sheetId, 'setSheetCells');
-    const data = prepareCells(this._engine, cellEntries(cells));
+    const data = plainCells(this._engine, cellEntries(cells));
     const next = sheetSizeFor(data, sheet, size);
     sheet.rows = next.rows;
     sheet.cols = next.cols;
@@ -346,7 +356,6 @@ export class HeadlessWorkbook {
     this._engine.setMerges(sheet.objects.merges, sheet.name);
     setPivotFormats(this._engine, sheet.objects.pivots, sheet.name, []);
     this._engine.replaceSheet(data, sheet.name);
-    this._applyChangedDisplay();
   }
 
   /**
@@ -544,13 +553,33 @@ export class HeadlessWorkbook {
   }
 
   /**
+   * `cell()` as it is without its number format: `display` is the text of its
+   * value, as a program that shows it itself needs it.
+   *
+   * @throws {RangeError} If there is no sheet with that id
+   * @internal
+   */
+  plainCell(sheetId: string, key: string): RenderedCell | null {
+    const sheet = this._require(sheetId, 'plainCell');
+    const data = this._engine.getSheetData(sheet.name).get(key);
+    return data ? this._render(sheet, key, data, true) : null;
+  }
+
+  /**
    * What `sourceChart()` reads the sources of a sheet's charts with, filtered rows included.
    *
    * @throws {RangeError} If there is no sheet with that id
    * @internal
    */
   chartCells(sheetId: string): ChartCells {
-    return engineChartCells(this._engine, this._require(sheetId, 'chartCells').name, () => undefined);
+    return {
+      ...engineChartCells(this._engine, this._require(sheetId, 'chartCells').name, () => undefined),
+      text: (name, row, col) => {
+        const key = cellKey(row, col);
+        const cell = this._engine.getSheetData(name).get(key);
+        return cell ? this._text(name, key, cell) : '';
+      },
+    };
   }
 
   /**
@@ -566,31 +595,26 @@ export class HeadlessWorkbook {
     return sheet;
   }
 
-  private _recalculate(): void {
-    this._engine.recalculate();
-    for (const sheet of this._sheets) {
-      for (const [key, cell] of this._engine.getSheetData(sheet.name)) applyDisplay(this._engine, key, cell, sheet.name);
-    }
+  /**
+   * What a cell shows. The engine's cells hold what they would without number
+   * formats: a text for each number, as long as its format's code, can take
+   * more than all of the workbook, and most of them nobody asks for.
+   */
+  private _text(sheet: string, key: string, cell: CellData): string {
+    this._engine.count(1);
+    if (!isFormatted(this._engine, key, cell, sheet)) return cell.displayValue;
+    this._engine.count(formatSteps(numberFormatOf(this._engine, key, cell, sheet)));
+    return displayText(this._engine, key, cell, sheet);
   }
 
-  private _applyChangedDisplay(): void {
-    for (const [name, keys] of this._engine.changes) {
-      const data = this._engine.getSheetData(name);
-      for (const key of keys) {
-        const cell = data.get(key);
-        if (cell) applyDisplay(this._engine, key, cell, name);
-      }
-    }
-  }
-
-  private _render(sheet: HeadlessSheet, key: string, cell: CellData): RenderedCell {
+  private _render(sheet: HeadlessSheet, key: string, cell: CellData, plain = false): RenderedCell {
     const rendered: RenderedCell = {
       key,
       ref: coordToRef(parseKey(key)),
       raw: cell.rawValue,
       value: this._engine.cellValue(key, sheet.name),
       type: cell.type,
-      display: hasTextFormat(cell) ? displayText(this._engine, key, cell, sheet.name) : cell.displayValue,
+      display: plain ? cell.displayValue : this._text(sheet.name, key, cell),
     };
     if (cell.type === 'error') rendered.error = cell.displayValue;
     if (cell.spilledFrom !== undefined) rendered.spilledFrom = cell.spilledFrom;

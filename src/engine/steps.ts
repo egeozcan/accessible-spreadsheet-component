@@ -1,25 +1,22 @@
-/** What a call of a built-in function costs, for `maxSteps`: about the time it takes for each part of a formula. */
+/** What a call of a built-in function costs by what it is given, for `maxSteps`; what it does beyond that it says with `tick()`. */
 import { RangeValue } from './values.js';
+import { CHARS_PER_STEP } from './watch.js';
 
-/** Functions that find a value in cells without looking at each of them */
-const FINDS = new Set(['HLOOKUP', 'INDEX', 'LOOKUP', 'MATCH', 'VLOOKUP', 'XLOOKUP', 'XMATCH']);
-/** Those that take a row times a column for each value of their result, or go through a matrix once for each column */
-const MATRIX = new Set(['MDETERM', 'MINVERSE', 'MMULT']);
-/** Characters of a text that take as long as one value */
-const TEXT = 64;
+/**
+ * Functions that go over the ranges they are given in their own way, and
+ * count that: up to what they find, with an index, or once for many calls.
+ */
+const COUNTED = new Set(
+  `AVERAGEIF AVERAGEIFS COUNTIF COUNTIFS HLOOKUP LARGE LOOKUP MATCH MAXIFS MINIFS PERCENTILE PERCENTILE.EXC PERCENTILE.INC PERCENTRANK PERCENTRANK.EXC PERCENTRANK.INC
+  QUARTILE QUARTILE.EXC QUARTILE.INC RANK RANK.AVG RANK.EQ SMALL SUMIF SUMIFS VLOOKUP XLOOKUP XMATCH`.split(/\s+/)
+);
 
 export function callSteps(name: string, args: readonly unknown[]): number {
-  if (MATRIX.has(name)) {
-    const [a, b] = args;
-    // Multiplying two numbers is far less than reading them
-    return a instanceof RangeValue ? (a.values.length * (b instanceof RangeValue ? b.cols : a.cols)) >> 4 : 1;
-  }
   let steps = 1;
-  // `*` and `?` stand for any characters: then each value is compared
-  const finds = FINDS.has(name) && !args.some((arg) => typeof arg === 'string' && /[*?~]/.test(arg));
+  const counted = COUNTED.has(name);
   for (const arg of args) {
-    if (arg instanceof RangeValue) steps += finds ? arg.values.length >> 6 : arg.values.length;
-    else if (typeof arg === 'string') steps += Math.floor(arg.length / TEXT);
+    if (arg instanceof RangeValue) steps += counted ? 0 : arg.values.length;
+    else if (typeof arg === 'string') steps += Math.floor(arg.length / CHARS_PER_STEP);
   }
   return steps;
 }

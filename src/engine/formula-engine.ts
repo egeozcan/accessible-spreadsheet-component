@@ -59,6 +59,7 @@ import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, checkArraySize
 import { type ArrayLayout, RangeReader, SKIP, type SpillFormats, layoutFormat } from './arrays.js';
 import { type FormulaShape, type ShapeSources, formulaShape } from './array-shape.js';
 import { callSteps } from './steps.js';
+import { CHARS_PER_STEP, swapWatch, tick } from './watch.js';
 import { cellId, idCol, idRow, idSheet } from './cell-id.js';
 import { Overlay, type RangeTemplate, type Reach, type Replacement, type Size, type SpillReach, sameSize, spilledIds } from './overlay.js';
 import { type AggregateFunction, type GroupRequest, computeGroups, numberList, pivotCell } from './group.js';
@@ -129,8 +130,12 @@ const MAX_SPILL_CELLS = 250_000;
 const AST_CACHE_LIMIT = 20_000;
 /** And characters they have: long ones take hundreds of kB each */
 const AST_CACHE_CHARS = 4_000_000;
+/** Rows from which a range is worth starting from one read before */
+const MIN_HEAD = 32;
 /** Values of ranges kept while a pass lasts: past it all of them are read again */
 const MAX_RANGE_VALUES = MAX_ARRAY_CELLS;
+/** Steps between two looks at the clock: a fraction of a millisecond, though what is counted may take a hundred times as long */
+const STEPS_UNSEEN = 1000;
 /** Bytes a spilled value takes, with its cell and what the engine notes of it, about */
 const SPILLED_VALUE = 220;
 /** And a formula with its result, each cell or range it reads, and each cell that is read */
@@ -158,11 +163,6 @@ class EvalDepthError extends Error {
   }
 }
 
-/**
- * Thrown when evaluation passes the `deadline` given to `new FormulaEngine({ deadline })`
- * or `HeadlessWorkbook.load(wb, { deadline })`. Never caught by formula error handlers
- * (`IFERROR`, `IFNA`, etc.).
- */
 /** A range read larger than any array may be (`#NUM!` to formulas). */
 class RangeTooLargeError extends Error {
   constructor() {
@@ -170,6 +170,11 @@ class RangeTooLargeError extends Error {
   }
 }
 
+/**
+ * Thrown when evaluation passes the `deadline` given to `new FormulaEngine({ deadline })`
+ * or `HeadlessWorkbook.load(wb, { deadline })`. Never caught by formula error handlers
+ * (`IFERROR`, `IFNA`, etc.).
+ */
 export class EvalTimeoutError extends Error {
   constructor(message = 'Formula evaluation exceeded its deadline') {
     super(message);
@@ -191,7 +196,11 @@ export class EvalLimitError extends EvalTimeoutError {
 /** Bytes a result takes: spilled values, arrays in a cell, long texts. */
 function resultBytes({ value, full }: CellResult): number {
   const bytesOf = (v: unknown, each: number): number => {
-    if (typeof v === 'string') return each + v.length;
+    if (typeof v === 'string') {
+      // A text put together from many pieces takes 30 bytes for each of them, until it is read
+      if (v.length > 1000) v.charCodeAt(0);
+      return each + v.length;
+    }
     return v instanceof RangeValue ? v.values.reduce<number>((sum, item) => sum + bytesOf(item, 40), each) : each;
   };
   return full ? full.values.reduce<number>((sum, v) => sum + bytesOf(v, SPILLED_VALUE), 0) : bytesOf(value, 0);
@@ -452,6 +461,7 @@ class RangeNodeIndex {
 }
 
 interface CachedRange {
+  key: string;
   top: number;
   left: number;
   bottom: number;
@@ -489,6 +499,8 @@ interface Pass {
   memo: Map<number, CellResult>;
   /** Values of ranges read in this pass, grouped by sheet id for targeted spill invalidation */
   ranges: Map<number, Map<string, CachedRange>>;
+  /** The longest range read from each top, by sheet, top, left and right: `=SUM(A$1:A2)` filled down is each time the last one and a row more */
+  heads: Map<string, CachedRange>;
   /** How many values they have */
   rangeValues: number;
   /** commit: cells that must be recomputed rather than read from the cache */
@@ -530,6 +542,7 @@ function newPass(mode: Pass['mode'], committed: boolean, overlay: Overlay<Pass> 
     committed,
     memo: new Map(),
     ranges: new Map(),
+    heads: new Map(),
     rangeValues: 0,
     stale: null,
     touched: new Set(),
@@ -593,9 +606,10 @@ export interface FormulaEngineOptions {
   calcLocale?: string;
   /**
    * Optional Unix epoch timestamp (ms, e.g. `Date.now() + 5000`) after which
-   * evaluation aborts with `EvalTimeoutError`.
+   * evaluation aborts with `EvalTimeoutError`. A function is asked for it
+   * again each time, for a moment that moves (time others take not counted).
    */
-  deadline?: number;
+  deadline?: number | (() => number);
   /**
    * About how many bytes the formulas may take together, with their results
    * (spilled values, arrays in a cell, texts) and the notes of which cells
@@ -605,7 +619,7 @@ export interface FormulaEngineOptions {
   maxBytes?: number;
   /**
    * How much the engine may compute in all, in steps: a part of a formula, a
-   * cell that is read for a range, a value a function is given (`callSteps()`).
+   * cell that is read for a range, a value a function is given (`callSteps()`), what it does with them (`tick()`).
    * Past it evaluation aborts with `EvalLimitError`. Where a deadline depends
    * on the machine, this is the same everywhere: a step is something like
    * 0.1 µs. What custom functions do is not counted.
@@ -712,13 +726,16 @@ export class FormulaEngine {
   private _spillFormats = new Map<number, ReadonlyMap<string, SpillFormats>>();
   /** The calculation locale's conventions, current while this engine evaluates */
   private _conventions: CalcConventions;
-  private _deadline: number | null;
-  private _deadlineSteps = 0;
+  private _deadline: number | (() => number) | null;
+  /** Steps until the next look at the clock */
+  private _untilLook = 0;
   private _onTimeout: 'throw' | 'busy' = 'throw';
   private _timedOut = false;
   private readonly _maxBytes: number;
   private readonly _maxSteps: number;
   private _steps = 0;
+  /** Told by the built-in functions what they do (`tick()`) */
+  private readonly _watch = (steps: number): void => this._count(steps);
   /** Bytes each formula takes, counted when there is a limit, and their sum */
   private _bytes = new Map<number, number>();
   private _bytesTotal = 0;
@@ -760,7 +777,7 @@ export class FormulaEngine {
    *   `#BUSY!` and is volatile, so the next recalculation tries it again.
    *   `timedOut` says whether that happened.
    */
-  setDeadline(deadline: number | null, onTimeout: 'throw' | 'busy' = 'throw'): void {
+  setDeadline(deadline: number | (() => number) | null, onTimeout: 'throw' | 'busy' = 'throw'): void {
     this._deadline = deadline;
     this._onTimeout = onTimeout;
     this._timedOut = false;
@@ -769,7 +786,7 @@ export class FormulaEngine {
   /** Compute something by a deadline of its own, or by the one that is set when that is earlier (`EvalTimeoutError`). */
   before<T>(deadline: number, work: () => T): T {
     const outer = this._deadline;
-    this._deadline = Math.min(deadline, outer ?? Infinity);
+    this._deadline = Math.min(deadline, this._ends);
     try {
       return work();
     } finally {
@@ -788,20 +805,44 @@ export class FormulaEngine {
     return this._busyCells.size > 0;
   }
 
+  /** When the deadline is, now */
+  private get _ends(): number {
+    const deadline = this._deadline;
+    return typeof deadline === 'function' ? deadline() : (deadline ?? Infinity);
+  }
+
+  /** Whether what formulas do is counted at all */
+  private get _counts(): boolean {
+    return this._deadline !== null || this._maxSteps < Infinity;
+  }
+
+  /** Count one step; `force`: look at the clock whatever was counted since the last time. */
   private _checkDeadline(force = false): void {
+    if (force) this._untilLook = 0;
     this._count(1);
+  }
+
+  /**
+   * Everything the engine and its built-in functions do goes through here:
+   * it ends with the steps there may be, and every so many of them it looks
+   * at the clock. So no loop may go on for long without a word to it.
+   */
+  private _count(steps: number): void {
+    if ((this._steps += steps) > this._maxSteps) throw new EvalLimitError('steps', this._maxSteps);
     if (this._deadline === null) return;
     // Once passed, every check fails at once: with 'busy' the cells left are not evaluated at all
     if (this._timedOut) throw new EvalTimeoutError();
-    if (!force && (++this._deadlineSteps & 0xff) !== 0) return;
-    if (Date.now() > this._deadline) {
+    if ((this._untilLook -= steps) > 0) return;
+    this._untilLook = STEPS_UNSEEN;
+    if (Date.now() > this._ends) {
       this._timedOut = true;
       throw new EvalTimeoutError();
     }
   }
 
-  private _count(steps: number): void {
-    if ((this._steps += steps) > this._maxSteps) throw new EvalLimitError('steps', this._maxSteps);
+  /** Something else that is done with the cells of this engine (formatting, filters), counted like its own work. */
+  count(steps: number): void {
+    this._count(steps);
   }
 
   /** Whether a passed deadline turns the cells left into `#BUSY!` rather than aborting. */
@@ -1765,9 +1806,11 @@ export class FormulaEngine {
     // Coercions read the conventions of the engine evaluating now; put back the caller's
     // (another engine's, when a custom function of it called this one) when done
     const outer = swapCalcConventions(this._conventions);
+    const outerWatch = swapWatch(this._counts ? this._watch : null);
     try {
       return this._inOwnPass(mode, fn, committed);
     } finally {
+      swapWatch(outerWatch);
       swapCalcConventions(outer);
     }
   }
@@ -1830,15 +1873,14 @@ export class FormulaEngine {
   private _runCommit(pass: Pass, stale: Set<number>): void {
     for (let round = 0; round < MAX_SPILL_ROUNDS && stale.size > 0; round++) {
       pass.stale = stale;
-      pass.ranges.clear();
-      pass.rangeValues = 0;
+      this._dropRanges(pass);
       for (const id of stale) pass.memo.delete(id);
       pass.shapeChanges = [];
 
       for (const id of stale) {
         if (this._onTimeout === 'busy') {
           // Checked before every cell, as one cell can take long; past it, the cells left become #BUSY!
-          if (!this._timedOut && this._deadline !== null && Date.now() > this._deadline) this._timedOut = true;
+          if (!this._timedOut && Date.now() > this._ends) this._timedOut = true;
         } else {
           this._checkDeadline();
         }
@@ -2278,10 +2320,17 @@ export class FormulaEngine {
     this._invalidateRanges(pass, sheet.id, row, col, row + maxRows - 1, col + maxCols - 1);
   }
 
+  private _dropRanges(pass: Pass): void {
+    pass.ranges.clear();
+    pass.heads.clear();
+    pass.rangeValues = 0;
+  }
+
   /** Drop cached ranges on `sheetId` that overlap `[top..bottom, left..right]`. */
   private _invalidateRanges(pass: Pass, sheetId: number, top: number, left: number, bottom: number, right: number): void {
     const map = pass.ranges.get(sheetId);
     if (!map || map.size === 0) return;
+    this._count(map.size);
     for (const [key, entry] of map) {
       if (entry.top <= bottom && entry.bottom >= top && entry.left <= right && entry.right >= left) {
         map.delete(key);
@@ -2685,7 +2734,10 @@ export class FormulaEngine {
         const length = n instanceof RangeValue ? 0 : Math.trunc(toNumber(n));
         if (length < 1) throw new Error('#VALUE!');
         if (length > room) throw new Error('#REF!');
-        for (let i = 0; i < length; i++) values.push(at(i));
+        for (let i = 0; i < length; i++) {
+          this._checkDeadline();
+          values.push(at(i));
+        }
         return values;
       }
       for (let i = 0; i < room; i++) {
@@ -3170,19 +3222,24 @@ export class FormulaEngine {
     // The values are read densely: a range larger than any array may be is refused before
     // anything is allocated (the deadline is checked only once reading starts)
     if (!(numRows * numCols <= MAX_ARRAY_CELLS)) throw new RangeTooLargeError();
-    this._count(numRows * numCols);
     const overlay = pass.overlay?.known ? pass.overlay : null;
     const templates = overlay ? this._reachOf(overlay).ranges : null;
     const template = templates?.get(`${sheet.id}!${cacheKey}`);
     if (template) return this._fillTemplate(template, sheet, top, left);
+    // What an equally wide range read before has of it from the top
+    const headKey = `${sheet.id}!${skip}:${top}:${left}:${right}`;
+    const known = overlay || numRows < MIN_HEAD ? undefined : pass.heads.get(headKey);
+    const head = known && known.bottom < bottom && sheetCache?.get(known.key) === known ? known : null;
+    const from = head ? head.bottom + 1 : top;
+    this._count((bottom - from + 1) * numCols + (from - top) / 10);
     // Filled, not sparse: array methods skip holes, and a blank cell is a value (undefined)
-    const values: unknown[] = new Array(numRows * numCols).fill(undefined);
+    const values: unknown[] = head ? head.value.values.concat(new Array((bottom - from + 1) * numCols).fill(undefined)) : new Array(numRows * numCols).fill(undefined);
     // A cell that is being evaluated reads as #CIRC! here, which is only true for this reader
     let cacheable = true;
     const filtered = skip & SKIP.filtered ? this._filteredRows?.(sheet.name) : undefined;
     const hidden = skip & SKIP.hidden ? this._hiddenRows?.(sheet.name) : undefined;
-    let i = 0;
-    for (let r = top; r <= bottom; r++) {
+    let i = (from - top) * numCols;
+    for (let r = from; r <= bottom; r++) {
       this._checkDeadline();
       if (filtered?.has(r) || hidden?.has(r)) {
         // Outside a commit, a hidden formula can be the only way to discover
@@ -3233,13 +3290,14 @@ export class FormulaEngine {
     if (cacheable) {
       // Many large ranges, each a row further down, would take memory without an end
       if (pass.rangeValues + values.length > MAX_RANGE_VALUES) {
-        pass.ranges.clear();
-        pass.rangeValues = 0;
+        this._dropRanges(pass);
       }
       pass.rangeValues += values.length;
       let map = pass.ranges.get(sheet.id);
       if (!map) pass.ranges.set(sheet.id, (map = new Map()));
-      map.set(cacheKey, { top, left, bottom, right, value: range });
+      const entry = { key: cacheKey, top, left, bottom, right, value: range };
+      map.set(cacheKey, entry);
+      if (!overlay && numRows >= MIN_HEAD) pass.heads.set(headKey, entry);
       // Nor is one with subtotals left out kept: which cells those are can be another matter
       if (overlay && template === undefined && skip === 0) this._keepTemplate(overlay, `${sheet.id}!${cacheKey}`, sheet, top, left, range);
     }
@@ -3394,14 +3452,25 @@ export class FormulaEngine {
     }
   }
 
+  /** What a LET or a parameter of a LAMBDA gave a name, the innermost of them. */
+  private _bound(key: string, scope: Scope | null): Scope | null {
+    let from = scope;
+    let hops = 0;
+    while (from && from.name !== key) {
+      from = from.parent;
+      hops++;
+    }
+    this._count(hops);
+    return from;
+  }
+
   private _lookupName(name: string, ctx: EvalCtx): unknown {
     const key = foldCase(name);
-    for (let scope = ctx.scope; scope; scope = scope.parent) {
-      if (scope.name === key) {
-        // An error bound to the name surfaces where the name is used, so IFERROR(x, ...) can handle it
-        if (scope.value instanceof BoundError) throw new Error(scope.value.code);
-        return scope.value;
-      }
+    const bound = this._bound(key, ctx.scope);
+    if (bound) {
+      // An error bound to the name surfaces where the name is used, so IFERROR(x, ...) can handle it
+      if (bound.value instanceof BoundError) throw new Error(bound.value.code);
+      return bound.value;
     }
     const def = this._names.get(key);
     if (!def) {
@@ -3542,10 +3611,13 @@ export class FormulaEngine {
       }
       case '^':
         return power(toNumber(left), toNumber(right));
-      case '&':
+      case '&': {
         if (isErrorCode(left)) throw new Error(left);
         if (isErrorCode(right)) throw new Error(right);
-        return toText(left) + toText(right);
+        const text = toText(left) + toText(right);
+        this._count(text.length / CHARS_PER_STEP);
+        return text;
+      }
       default:
         if (COMPARISONS.has(op)) return this._compareValues(left, right, op);
         throw new Error('#ERROR!');
@@ -3616,9 +3688,8 @@ export class FormulaEngine {
     // A LAMBDA bound by LET or passed as a parameter
     if (ctx.scope) {
       const key = foldCase(name);
-      for (let scope: Scope | null = ctx.scope; scope; scope = scope.parent) {
-        if (scope.name === key) return this._invoke(scope.value, argNodes, ctx);
-      }
+      const found = this._bound(key, ctx.scope);
+      if (found) return this._invoke(found.value, argNodes, ctx);
     }
 
     const entry = this._functions.get(name);
@@ -3692,7 +3763,7 @@ export class FormulaEngine {
     const fn = entry.fn!;
     const fctx = this._functionContext(ctx);
     if (!lift) {
-      if (this._maxSteps < Infinity) this._count(callSteps(name, args));
+      if (this._counts) this._count(callSteps(name, args));
       // An empty cell returned by e.g. VLOOKUP reads as 0, matching how it displays
       return fromJsArray(fn(fctx, ...args) ?? 0);
     }
@@ -3707,7 +3778,7 @@ export class FormulaEngine {
         const callArgs = values.map((v, i) =>
           v === undefined && single(i) ? (kinds[i] === 'n' ? 0 : kinds[i] === 't' ? '' : undefined) : v
         );
-        if (this._maxSteps < Infinity) this._count(callSteps(name, callArgs));
+        if (this._counts) this._count(callSteps(name, callArgs));
         const result = fromJsArray(fn(fctx, ...callArgs) ?? 0);
         return result instanceof RefValue ? this._deref(result) : result;
       }
@@ -3798,6 +3869,7 @@ export class FormulaEngine {
     }
     // A computed array (an array constant, A1:A5>2) goes element by element
     if (v instanceof RangeValue) {
+      this._count(v.values.length);
       return new RangeValue(
         v.values.map((x) => {
           try {
@@ -3827,6 +3899,7 @@ export class FormulaEngine {
         return new ArgumentError(toErrorCode(e));
       }
     });
+    if (this._counts) this._count(callSteps(name, values));
     return fromJsArray(entry.fn!(this._functionContext(ctx), ...values) ?? 0);
   }
 
@@ -3877,6 +3950,7 @@ export class FormulaEngine {
       const v = this._eval(args[0], ctx);
       const blank = (x: unknown) => x === undefined || x === '';
       if (!(v instanceof RefValue)) {
+        if (v instanceof RangeValue) this._count(v.values.length);
         return v instanceof RangeValue ? v.values.filter(blank).length : blank(v) ? 1 : 0;
       }
       let values: unknown;
@@ -4165,7 +4239,10 @@ export class FormulaEngine {
       const lambda = this._lambdaArg(args[2], ctx);
       let acc = args[0] ? this._value(args[0], ctx) : undefined;
       const array = args[1] ? this._value(args[1], ctx) : undefined;
-      for (const v of asArray(array).values) acc = this._deref(lambda.call([acc, v]));
+      for (const v of asArray(array).values) {
+        this._checkDeadline();
+        acc = this._deref(lambda.call([acc, v]));
+      }
       return acc;
     },
 
@@ -4383,6 +4460,7 @@ export class FormulaEngine {
     }
     if (value instanceof RefValue) value = this._deref(value);
     if (isErrorCode(value)) return handles(value) ? fallback() : value;
+    if (value instanceof RangeValue) this._count(value.values.length);
     if (value instanceof RangeValue && value.values.some((v) => isErrorCode(v) && handles(v))) {
       // A fallback that fails only fails the elements that needed it
       let replacement: unknown;
@@ -4403,6 +4481,7 @@ export class FormulaEngine {
     const ref = this._eval(args[0], ctx);
     if (!(ref instanceof RefValue)) throw new Error('#VALUE!');
     if (ref.isCell) return (row ? ref.top : ref.left) + 1;
+    this._count(row ? ref.rows : ref.cols);
     if (row) return RangeValue.column(Array.from({ length: ref.rows }, (_, i) => ref.top + i + 1));
     return RangeValue.row(Array.from({ length: ref.cols }, (_, i) => ref.left + i + 1));
   }
@@ -4567,6 +4646,7 @@ function broadcast(args: unknown[], fn: (elements: unknown[]) => unknown, propag
   let nestedCells = 0;
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
+      tick(1 + sources.length);
       let error: string | undefined;
       for (let i = 0; i < sources.length; i++) {
         const { value, tolerant } = sources[i];
@@ -4590,6 +4670,8 @@ function broadcast(args: unknown[], fn: (elements: unknown[]) => unknown, propag
         if (result instanceof RangeValue) nestedCells += result.rows * result.cols;
       } catch (e) {
         if (isControlError(e)) throw e;
+        // An error takes many times longer than a value
+        tick(30);
         values[r * cols + c] = toErrorCode(e);
       }
       if (nestedCells > MAX_ARRAY_CELLS) throw new Error('#NUM!');

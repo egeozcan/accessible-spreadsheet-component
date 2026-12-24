@@ -48,10 +48,10 @@ describe('the steps formulas may take', () => {
   it.each([
     ['ranges', ['=SUM(A2:GR1000)'], 300_000],
     ['ranges read over and over', Array.from({ length: 300 }, () => '=SUM(B1:GR1000)'), 40_000_000],
-    ['calls', ['=SUM(MAP(SEQUENCE(1000),LAMBDA(x,x*x)))'], 3000],
-    ['elements', ['=SUM(SEQUENCE(300,300)*2)'], 160_000],
-    ['a long text', ['=REPT("a",32000)', ...Array.from({ length: 200 }, () => '=LEN(SUBSTITUTE(A1,"a","b"))')], 120_000],
-    ['matrices', ['=SUM(MMULT(SEQUENCE(400,400),SEQUENCE(400,400)))'], 3_000_000],
+    ['calls', ['=SUM(MAP(SEQUENCE(1000),LAMBDA(x,x*x)))'], 6000],
+    ['elements', ['=SUM(SEQUENCE(300,300)*2)'], 400_000],
+    ['a long text', ['=REPT("a",32000)', ...Array.from({ length: 200 }, () => '=LEN(SUBSTITUTE(A1,"a","b"))')], 180_000],
+    ['matrices', ['=SUM(MMULT(SEQUENCE(400,400),SEQUENCE(400,400)))'], 1_200_000],
     ['searches with wildcards', ['=MATCH("*x*",B1:B999,0)', ...Array.from({ length: 200 }, () => '=IFNA(MATCH("*x*",B1:B999,0),1)')], 150_000],
   ])('are limited for %s, the same each time', (_, formulas, most) => {
     let error: unknown;

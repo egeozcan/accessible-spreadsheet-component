@@ -7,6 +7,7 @@
  * A scalar error is thrown as an `Error` whose message is the code; inside an
  * array it is stored as the code string.
  */
+import { CHARS_PER_STEP, tick } from './watch.js';
 import type { CellArray, CellArrayItem } from '../types.js';
 import { EN_US, type LocaleDefinition } from '../locale/locale.js';
 import { ERROR_CODE_LIST, type Node } from './parser.js';
@@ -373,6 +374,7 @@ export function foldCase(s: string): string {
 
 /** A value's text folded for comparison in the calculation's locale (see `CalcConventions.fold`). */
 export function foldText(s: string): string {
+  tick(s.length / CHARS_PER_STEP);
   return current.fold(s);
 }
 

@@ -1,6 +1,8 @@
 /** Statistics built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
+import { ascending } from './arrays.js';
 import { type Registrar, asArray, matchAllCriteria, numericArgs } from './functions.js';
 import { RangeValue, flattenDeep, isErrorCode, toNumber } from './values.js';
+import { tick } from './watch.js';
 
 /** Numbers in range or array arguments: text, booleans and blanks are skipped, an error is thrown. */
 function rangeNumbers(...args: unknown[]): number[] {
@@ -21,10 +23,6 @@ function aValue(v: unknown): number {
   return 0;
 }
 
-function ascending(xs: number[]): number[] {
-  return [...xs].sort((a, b) => a - b);
-}
-
 /**
  * The numbers of a reference or array in ascending order. A range value is immutable and shared
  * within one evaluation, so queries lifted over an array (LARGE(r, SEQUENCE(n))) sort it once.
@@ -34,6 +32,7 @@ function sortedNumbers(arg: unknown): number[] {
   if (arg instanceof RangeValue) {
     const cached = sortedCache.get(arg);
     if (cached) return cached;
+    tick(arg.values.length);
     const sorted = ascending(rangeNumbers(arg));
     sortedCache.set(arg, sorted);
     return sorted;
@@ -187,7 +186,10 @@ function percentRank(sorted: number[], x: number, significance: number, exclusiv
 /** Values that occur most often (numbers only), in order of first appearance; #N/A if none repeats. */
 function modesOf(xs: number[]): number[] {
   const counts = new Map<number, number>();
-  for (const x of xs) counts.set(x, (counts.get(x) ?? 0) + 1);
+  for (const x of xs) {
+    tick();
+    counts.set(x, (counts.get(x) ?? 0) + 1);
+  }
   let best = 0;
   for (const c of counts.values()) best = Math.max(best, c);
   if (best < 2) throw new Error('#N/A');
@@ -304,6 +306,7 @@ export function registerStatsBuiltins(reg: Registrar): void {
   def('FREQUENCY', 'aa', (_ctx, data, bins) => {
     const values = rangeNumbers(data);
     const edges = ascending(rangeNumbers(bins));
+    tick(values.length);
     const counts = new Array<number>(edges.length + 1).fill(0);
     for (const x of values) {
       // First bin whose edge is >= x (binary search; the edges are sorted)

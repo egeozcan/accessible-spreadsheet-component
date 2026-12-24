@@ -1,6 +1,7 @@
 /** Logical, information and lookup built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
 import { type Registrar, ArgumentError, asArray, checkArraySize } from './functions.js';
 import { RangeValue, flattenDeep, foldText, isErrorCode, textNumber, toBoolean, toNumber } from './values.js';
+import { tick } from './watch.js';
 
 /** A captured argument error: thrown only by the function that uses the argument. */
 function used(value: unknown): unknown {
@@ -270,7 +271,9 @@ export function registerLogicalInfoBuiltins(reg: Registrar): void {
       if (results.length !== keys.length) throw new Error('#N/A');
     }
     let found = -1;
+    tick(keys.length / 4);
     for (let i = 0; i < keys.length; i++) {
+      tick();
       if (isErrorCode(keys[i])) continue; // errors in the lookup vector are skipped
       const cmp = orderOf(keys[i], lookupValue);
       if (Number.isNaN(cmp)) continue;

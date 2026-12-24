@@ -73,6 +73,12 @@ class Builder {
   text = '';
   fill: { char: string; at: number } | undefined;
 
+  /** The text in one piece: put together from many it takes 30 bytes for each of them until it is read. */
+  whole(): string {
+    if (this.text.length > 50) this.text.charCodeAt(0);
+    return this.text;
+  }
+
   /** Adds what a token shows whatever the value is; false for one that shows part of it. */
   literal(token: FormatToken): boolean {
     switch (token.t) {
@@ -108,9 +114,11 @@ type DigitToken = Extract<FormatToken, { t: 'digit' }>;
 const digitsOf = (section: FormatSection, part: DigitToken['part']): DigitToken[] =>
   section.tokens.filter((t): t is DigitToken => t.t === 'digit' && t.part === part);
 
+/** What the placeholders of a section show. */
+type Placed = Map<FormatToken, string>;
+
 /** Whole-number digits over their placeholders, from the right; the first one takes all that are left. */
-function placeWhole(digits: string, places: readonly DigitToken[], group = ''): Map<FormatToken, string> {
-  const out = new Map<FormatToken, string>();
+function placeWhole(out: Placed, digits: string, places: readonly DigitToken[], group = ''): Placed {
   places.forEach((token, i) => {
     const place = places.length - 1 - i;
     let text = '';
@@ -126,14 +134,12 @@ function placeWhole(digits: string, places: readonly DigitToken[], group = ''): 
 }
 
 /** Decimal digits over their placeholders; zeros at the end only where a `0` asks for them. */
-function placeFraction(digits: string, places: readonly DigitToken[]): Map<FormatToken, string> {
-  const out = new Map<FormatToken, string>();
+function placeFraction(out: Placed, digits: string, places: readonly DigitToken[]): void {
   let trailing = true;
   for (let i = places.length - 1; i >= 0; i--) {
     if (digits[i] !== '0' || places[i].char === '0') trailing = false;
     out.set(places[i], trailing ? BLANKS[places[i].char] : digits[i]);
   }
-  return out;
 }
 
 function renderNumberSection(value: number, section: FormatSection, locale: LocaleDefinition, out: Builder): void {
@@ -155,11 +161,9 @@ function renderNumberSection(value: number, section: FormatSection, locale: Loca
     number = shifted(number, -exponent);
   }
   const rounded = roundDecimal(number, decimals.length);
-  const texts = new Map([
-    ...placeWhole(rounded.whole, whole, section.group ? locale.number.group : ''),
-    ...placeFraction(rounded.fraction, decimals),
-    ...placeWhole(exponent === 0 ? '' : String(Math.abs(exponent)), digitsOf(section, 'exp')),
-  ]);
+  const texts = placeWhole(new Map(), rounded.whole, whole, section.group ? locale.number.group : '');
+  placeFraction(texts, rounded.fraction, decimals);
+  if (section.kind === 'scientific') placeWhole(texts, exponent === 0 ? '' : String(Math.abs(exponent)), digitsOf(section, 'exp'));
   for (const token of section.tokens) {
     if (token.t === 'point') {
       // Without a placeholder before it (.00), the whole part still shows
@@ -201,9 +205,9 @@ function renderFraction(value: number, section: FormatSection, locale: LocaleDef
   const wholeText = (n: number) => (n === 0 ? '' : roundDecimal(decimalOf(n), 0).whole);
   // 5 with "# ?/?" is "5" and blanks where the fraction would be
   const blank = whole.length > 0 && numerator === 0 && !over.some((t) => t.char === '0');
-  const texts = placeWhole(wholeText(units), whole, section.group ? locale.number.group : '');
+  const texts = placeWhole(new Map(), wholeText(units), whole, section.group ? locale.number.group : '');
   if (blank && [...texts.values()].every((text) => text.trim() === '')) texts.set(whole[whole.length - 1], '0');
-  for (const [token, text] of placeWhole(numerator === 0 && !blank ? '0' : wholeText(numerator), over)) texts.set(token, text);
+  placeWhole(texts, numerator === 0 && !blank ? '0' : wholeText(numerator), over);
   // The denominator starts at the slash
   const bottom = String(denominator);
   const zeros = under.some((t) => t.char === '0') ? under.length : 0;
@@ -333,7 +337,7 @@ export function renderNumber(value: number, parsed: ParsedFormat, locale: Locale
       else out.literal(token);
     }
   }
-  const result: RenderedFormat = { text: out.text };
+  const result: RenderedFormat = { text: out.whole() };
   if (out.fill) result.fill = out.fill;
   if (value < 0 && out.text !== '' && !showsMinus(out.text)) result.negative = true;
   return withColor(section, result);
@@ -358,5 +362,5 @@ export function renderText(text: string, parsed: ParsedFormat): RenderedFormat {
     if (token.t === 'at') out.text += text;
     else out.literal(token);
   }
-  return withColor(section, { text: out.text, ...(out.fill ? { fill: out.fill } : {}) });
+  return withColor(section, { text: out.whole(), ...(out.fill ? { fill: out.fill } : {}) });
 }
