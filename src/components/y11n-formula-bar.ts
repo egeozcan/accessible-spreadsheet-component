@@ -77,6 +77,8 @@ export class Y11nFormulaBar extends LitElement {
   @state() private _draft = '';
   /** The draft the next update leaves alone (`keepDraft()`) */
   private _kept: string | null = null;
+  /** The draft was committed: the field shows what became of it */
+  private _committed = false;
   @state() private _focused = false;
   @state() private _nameDraft = '';
 
@@ -185,7 +187,9 @@ export class Y11nFormulaBar extends LitElement {
       changedProps.has('rawValue') ||
       changedProps.has('displayValue')
     ) {
-      this._draft = this._kept ?? this._sourceValue();
+      // What is being typed stays when only what is in the cell changes under it
+      const typing = this._focused && !this._committed && !changedProps.has('cellRef') && !changedProps.has('mode') && this._draft !== this._sourceBefore(changedProps);
+      if (!typing) this._draft = this._kept ?? this._sourceValue();
     }
     if (changedProps.has('cellRef') || changedProps.has('selectionLabel')) {
       this._nameDraft = this._nameSource();
@@ -304,6 +308,12 @@ export class Y11nFormulaBar extends LitElement {
     return plainBreaks(this.mode === 'raw' ? this.rawValue : this.displayValue);
   }
 
+  /** The same before an update. */
+  private _sourceBefore(changed: Map<string, unknown>): string {
+    const name = this.mode === 'raw' ? 'rawValue' : 'displayValue';
+    return plainBreaks(changed.has(name) ? ((changed.get(name) as string | undefined) ?? '') : this[name]);
+  }
+
   private _setMode(mode: FormulaBarMode): void {
     if (this.mode === mode) return;
     this.dispatchEvent(
@@ -316,10 +326,12 @@ export class Y11nFormulaBar extends LitElement {
   }
 
   private _onInput(e: Event): void {
+    this._committed = false;
     this._draft = (e.target as HTMLTextAreaElement).value;
   }
 
   private _commit(): void {
+    this._committed = true;
     this.dispatchEvent(
       new CustomEvent<FormulaBarCommitDetail>('formula-bar-commit', {
         detail: { value: this._draft, cellRef: this.cellRef },

@@ -224,6 +224,39 @@ describe('Y11nSheetTabs', () => {
     });
   });
 
+  describe('sheets changed by someone else', () => {
+    const renamed = [THREE[0], { id: 2, name: 'Plan' }, THREE[2]];
+
+    it('leaves a name being typed alone when that sheet is renamed', async () => {
+      const rename = listen('sheet-rename');
+      const input = await startRename(2, 'Cos');
+      await setSheets(renamed);
+      expect([renameInput(), renameInput()!.value]).toEqual([input, 'Cos']);
+      key(input, 'Enter');
+      expect(details(rename)).toEqual([{ id: 2, name: 'Cos' }]);
+    });
+
+    it('shows the new name in a field nothing is typed in, and gives back no old one', async () => {
+      const rename = listen('sheet-rename');
+      const input = await startRename(2);
+      await setSheets(renamed);
+      expect(input.value).toBe('Plan');
+      key(input, 'Enter');
+      expect(rename).not.toHaveBeenCalled();
+    });
+
+    it('goes back to the tabs when the sheet is deleted, from its name or the question about it', async () => {
+      for (const open of [() => startRename(2, 'Cos'), async () => void (key(tab(2), 'Delete'), await settle())]) {
+        await setSheets(THREE, 2);
+        tab(2)?.focus();
+        await open();
+        expect(root().activeElement).not.toBeNull();
+        await setSheets([THREE[0], THREE[2]], 3);
+        expect(root().activeElement).toBe(tab(3));
+      }
+    });
+  });
+
   describe('renaming', () => {
     it('replaces the tab with a filled-in, selected name field on double-click', async () => {
       tab(2).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));

@@ -331,6 +331,28 @@ describe('someone who goes on during a paste', () => {
     await w.settle();
     converged(w, INITIAL);
   });
+
+  it('keeps what is typed in the formula bar for a cell the paste writes', async () => {
+    for (const text of [LARGE, LARGE.replace('p0.0', '=Other!A1')]) {
+      const w = await world(INITIAL, ['Ana', 'Bo']);
+      const { grid } = w.clients[0];
+      const { done } = await startPaste(grid, 10, 0, text);
+      await select(grid, 34, 1);
+      const field = grid.shadowRoot!.querySelector('y11n-formula-bar')!.shadowRoot!.querySelector<HTMLTextAreaElement>('.formula-input')!;
+      field.focus();
+      field.value = '15%';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await done;
+      await settled(grid);
+      expect([field.value, raw(w, 0, '34:1')]).toEqual(['15%', 'p24.1']);
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+      await settled(grid);
+      expect([field.value, raw(w, 0, '34:1')]).toEqual(['15%', '0.15']);
+      await w.settle();
+      converged(w, INITIAL);
+      document.body.innerHTML = '';
+    }
+  });
 });
 
 describe('a reload while a change is on its way', () => {
