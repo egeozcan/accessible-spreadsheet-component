@@ -16,7 +16,7 @@ import { RangeIndex } from '../objects/range-index.js';
 import { literalFor } from '../utils/literal.js';
 import { lineBreaks, plainBreaks } from '../utils/line-breaks.js';
 import { randomUuid } from '../utils/ids.js';
-import { formatToStyle, sanitizeFormat, styleReader } from './clipboard-format.js';
+import { formatToStyle, sanitizeFormat, styleReader, takeStyles } from './clipboard-format.js';
 
 /** Chrome's option of `read()`; other browsers ignore it. */
 type UnsanitizedClipboard = { read(options: { unsanitized: string[] }): Promise<ClipboardItems> };
@@ -304,6 +304,12 @@ export class ClipboardManager {
     this._cutMarker = null;
   }
 
+  /** What the `paste` event brought. It comes after the key press, which a refused read can be faster than; from a button or a menu there is none. */
+  private async _givenByEvent(): Promise<{ html: string; text: string } | null> {
+    if (!this.given) await new Promise((resolve) => setTimeout(resolve));
+    return this.given;
+  }
+
   private async _matchesClipboard(): Promise<boolean> {
     const marker = this._cutMarker;
     if (marker && navigator.clipboard?.read) {
@@ -316,15 +322,19 @@ export class ClipboardManager {
         // Some browsers allow only text reads.
       }
     }
+    let currentText: string;
     try {
-      const currentText = await navigator.clipboard.readText();
-      // Some platforms rewrite \n as \r\n
-      const normalize = (t: string | null) => t?.replace(/\r\n?/g, '\n');
-      return normalize(currentText) === normalize(this._lastWrittenText);
+      currentText = await navigator.clipboard.readText();
     } catch {
-      // Clipboard read denied — assume internal data is still valid
-      return true;
+      const given = await this._givenByEvent();
+      // Nothing says what is on the clipboard: assume internal data is still valid
+      if (!given) return true;
+      if (marker) return given.html.includes(marker);
+      currentText = given.text;
     }
+    // Some platforms rewrite \n as \r\n
+    const normalize = (t: string | null) => t?.replace(/\r\n?/g, '\n');
+    return normalize(currentText) === normalize(this._lastWrittenText);
   }
 
   /**
@@ -404,15 +414,14 @@ export class ClipboardManager {
     try {
       text = await navigator.clipboard.readText();
     } catch {
-      // The `paste` event comes after the key press, which a refusal can be faster than
-      if (!this.given) await new Promise((resolve) => setTimeout(resolve));
-      if (!this.given) {
+      const given = await this._givenByEvent();
+      if (!given) {
         this.unreadable = true;
         return null;
       }
-      const pasted = this.given.html && fromHtml(this.given.html);
+      const pasted = given.html && fromHtml(given.html);
       if (pasted) return pasted;
-      text = this.given.text;
+      text = given.text;
     }
 
     return this.parseTSV(text, targetRow, targetCol, maxRows, maxCols, toRow, options.transpose);
@@ -515,11 +524,12 @@ export class ClipboardManager {
     room = { rows: Infinity, cols: Infinity }
   ): Array<Array<{ value: string; format?: CellFormat }>> | null {
     const parser = new DOMParser();
-    const doc = parser.parseFromString(html, 'text/html');
+    const { rest, css } = takeStyles(html);
+    const doc = parser.parseFromString(rest, 'text/html');
     const table = doc.querySelector('table');
     if (!table) return null;
 
-    const formatOf = styleReader(Array.from(doc.querySelectorAll('style'), (el) => el.textContent ?? '').join('\n'));
+    const formatOf = styleReader(css);
     type ParsedCell = { value: string; format?: CellFormat };
     // `table.rows` / `tr.cells` skip rows and cells of nested tables
     const trElements = Array.from(table.rows).slice(0, room.rows);

@@ -25,8 +25,8 @@ export const VALIDATION_OPERATORS: readonly SheetValidationOperator[] = [
 export const MAX_VALIDATION_RANGES = 8192;
 export const MAX_LIST_VALUES = 1000;
 export const MAX_LIST_VALUE = 1024;
-const MAX_TITLE = 255;
-const MAX_MESSAGE = 2000;
+export const MAX_MESSAGE_TITLE = 255;
+export const MAX_MESSAGE = 2000;
 
 /** Whether an operator needs two limits. */
 export function takesTwo(operator: SheetValidationOperator = 'between'): boolean {
@@ -44,7 +44,7 @@ function message(input: Record<string, unknown>, key: 'prompt' | 'error', ctx: N
   const path = `${ctx.path}.${key}`;
   if (!isRecord(value)) return ctx.problem(path, 'must be an object'), undefined;
   const read = fieldReader(value, ctx, path);
-  const title = read.text('title', MAX_TITLE);
+  const title = read.text('title', MAX_MESSAGE_TITLE);
   const text = read.text('text', MAX_MESSAGE);
   return { read, ...(title ? { title } : {}), ...(text ? { text } : {}) };
 }

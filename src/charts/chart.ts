@@ -13,15 +13,16 @@ export const MIN_CHART_SIZE = 120;
 export const MAX_CHART_SIZE = MAX_OBJECT_SIZE;
 export const DEFAULT_CHART_SIZE = { width: 480, height: 288 };
 export const MAX_CHART_SERIES = 64;
-const MAX_TITLE = 255;
-const MAX_ALT = 2000;
+/** Longest title of a chart or an axis and name of a series */
+export const MAX_CHART_TITLE = 255;
+export const MAX_CHART_ALT = 2000;
 
 function axis(value: unknown, path: string, ctx: NormalizeContext): ChartAxis | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) return ctx.problem(path, 'must be an object'), undefined;
   const read = fieldReader(value, ctx, path);
   const out: ChartAxis = {};
-  const title = read.text('title', MAX_TITLE);
+  const title = read.text('title', MAX_CHART_TITLE);
   if (title) out.title = title;
   const min = read.number('min', -1e300, 1e300, true);
   const max = read.number('max', -1e300, 1e300, true);
@@ -36,7 +37,7 @@ function series(value: unknown, path: string, ctx: NormalizeContext): ChartSerie
   if (!isRecord(value)) return ctx.problem(path, 'must be an object or null'), null;
   const read = fieldReader(value, ctx, path);
   const out: ChartSeriesOptions = {};
-  const name = read.text('name', MAX_TITLE);
+  const name = read.text('name', MAX_CHART_TITLE);
   if (name) out.name = name;
   if (field(value, 'type') !== undefined) out.type = read.oneOf('type', ['column', 'line', 'area']);
   if (field(value, 'axis') !== undefined) out.axis = read.oneOf('axis', ['primary', 'secondary']);
@@ -69,9 +70,9 @@ function normalize(input: unknown, ctx: NormalizeContext): SheetChart | null {
     const stacking = read.oneOf('stacking', ['stacked', 'percent'] as const);
     if (stacking) out.stacking = stacking;
   }
-  const title = read.text('title', MAX_TITLE);
+  const title = read.text('title', MAX_CHART_TITLE);
   if (title) out.title = title;
-  const alt = read.text('alt', MAX_ALT);
+  const alt = read.text('alt', MAX_CHART_ALT);
   if (alt) out.alt = alt;
   const axes = field(input, 'axes');
   if (axes !== undefined) {

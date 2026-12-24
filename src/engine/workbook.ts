@@ -32,7 +32,7 @@ import { isStorableColor } from '../formats/color.js';
 
 // Moved to types.ts; kept here so existing imports keep working
 export type { WorkbookCell };
-import { MAX_COLS, MAX_FORMULA_LENGTH, MAX_ROWS, isValidName } from './parser.js';
+import { MAX_COLS, MAX_ROWS, MAX_STORED_FORMULA_LENGTH, isValidName } from './parser.js';
 import { foldCase } from './values.js';
 import { validateSheetName } from '../utils/sheet-names.js';
 import { normalizeConditionalRule } from '../utils/conditional-format.js';
@@ -195,7 +195,7 @@ export interface WorkbookLimits {
   cells: number;
   /** Characters in a cell's raw value */
   rawValueLength: number;
-  /** Characters in a formula (a cell's, a name's, a conditional format's) */
+  /** Characters in a formula (a cell's, a name's, a conditional format's). Users can enter 8,192; inserting rows makes some longer */
   formulaLength: number;
   names: number;
   conditionalFormatsPerSheet: number;
@@ -212,7 +212,7 @@ export const DEFAULT_WORKBOOK_LIMITS: Readonly<WorkbookLimits> = Object.freeze({
   cellsPerSheet: 250_000,
   cells: 1_000_000,
   rawValueLength: 32_767,
-  formulaLength: MAX_FORMULA_LENGTH,
+  formulaLength: MAX_STORED_FORMULA_LENGTH,
   names: 10_000,
   conditionalFormatsPerSheet: 1_000,
   objectsPerSheet: 40_000,

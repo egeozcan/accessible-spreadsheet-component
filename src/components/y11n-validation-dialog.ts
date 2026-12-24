@@ -127,8 +127,9 @@ export class Y11nValidationDialog extends ModalDialog {
 
   protected willUpdate(changed: PropertyValues): void {
     if (changed.has('start')) this._draft = this.start;
-    // The fields a rule can be wrong in are all on the first tab
-    if (changed.has('problem') && this.problem?.field) this._tab = 'settings';
+    // The tab the field to correct is on
+    const field = changed.has('problem') && this.problem?.field;
+    if (field) this._tab = TABS.find((tab) => field.startsWith(`validation-${tab}-`)) ?? 'settings';
   }
 
   private _set(change: Partial<ValidationDraft>): void {

@@ -18,7 +18,7 @@ import type { ChartAction, ChartPointDetail } from '../../components/y11n-chart.
 import type { FormProblem } from '../../components/modal.js';
 import type { ChartDraft, ChartDraftCheck } from '../../components/y11n-chart-dialog.js';
 import type { SparklineDraft } from '../../components/y11n-sparkline-dialog.js';
-import { CHARTS, DEFAULT_CHART_SIZE, MAX_CHART_SIZE, MIN_CHART_SIZE } from '../../charts/chart.js';
+import { CHARTS, DEFAULT_CHART_SIZE, MAX_CHART_ALT, MAX_CHART_SIZE, MAX_CHART_TITLE, MIN_CHART_SIZE } from '../../charts/chart.js';
 import { addChart, changeChart, putSparklines, removeChart, removeSparklines } from '../../charts/commands.js';
 import { chartTitle, describeSparkline } from '../../charts/describe.js';
 import { valueText } from '../../charts/format.js';
@@ -37,7 +37,7 @@ import { parseA1Range, rangeToA1 } from '../../utils/conditional-format.js';
 import { canonicalizeFormula, localizeFormula } from '../../utils/formula-locale.js';
 import { jsonClone, jsonEqual } from '../../utils/json.js';
 import { shiftFormulaReferences } from '../../utils/references.js';
-import { type CellDecoration, type GridExtension, type MenuEntry, type ObjectsHost, checkedObject } from '../objects-host.js';
+import { type CellDecoration, type GridExtension, type MenuEntry, type ObjectsHost, checkedObject, tooLongText } from '../objects-host.js';
 
 type Text = Exclude<keyof ChartsStrings, 'types' | 'typesShort' | 'stackedTypes' | 'legends'>;
 type Action = BeforeChartChangeDetail['action'];
@@ -405,8 +405,7 @@ export class ChartsExtension implements GridExtension {
         .readOnly=${this._host.locked}
         .problem=${problem}
         @chart-save=${(e: CustomEvent<ChartDraft>) => {
-          const text = this._save(existing?.id ?? null, e.detail);
-          problem = text === null ? null : { text };
+          problem = this._save(existing?.id ?? null, e.detail);
           if (problem) this._host.requestUpdate();
         }}
         @chart-remove=${() => {
@@ -422,31 +421,43 @@ export class ChartsExtension implements GridExtension {
   }
 
   /** Save what the dialog holds; what is wrong with it, or null. */
-  private _save(id: string | null, draft: ChartDraft): string | null {
+  private _save(id: string | null, draft: ChartDraft): FormProblem | null {
+    const notChanged = { text: this._t('notChanged') };
     const sheet = this._sheet;
     const { problem } = this._check(draft);
-    if (problem) return problem;
+    if (problem) return { text: problem };
+    // Those the dialog shows: a pie has no axes and one series
+    const round = draft.type === 'pie' || draft.type === 'doughnut';
+    const series = (draft.series ?? []).slice(0, draft.type === 'pie' ? 1 : undefined);
+    const tooLong = tooLongText(
+      this._host.l10n,
+      ['chart-title', draft.title, MAX_CHART_TITLE],
+      ['chart-alt', draft.alt, MAX_CHART_ALT],
+      ...(round ? [] : (['category', 'value', 'secondary'] as const)).map((key) => [`chart-${key}-title`, draft.axes?.[key]?.title, MAX_CHART_TITLE] as const),
+      ...series.map((one, i) => [`chart-series-${i}-name`, one?.name, MAX_CHART_TITLE] as const)
+    );
+    if (tooLong) return tooLong;
     const { cell, width, height, source, ...rest } = draft;
     const { row, col } = parseA1Range(cell.trim())!.start;
     const was = id === null ? null : findObject(sheet.objects().charts, id);
-    if (id !== null && !was) return this._t('notChanged');
+    if (id !== null && !was) return notChanged;
     const kept = was && was.anchor.row === row && was.anchor.col === col ? { dx: was.anchor.dx, dy: was.anchor.dy } : { dx: 0, dy: 0 };
     let chart: SheetChart;
     try {
       chart = checkedObject(CHARTS, { ...rest, id: id ?? this._host.newId(), source: this._sourceFrom(source), anchor: { row, col, ...kept, width, height } }, sheet, 'chart');
     } catch {
-      return this._t('notChanged');
+      return notChanged;
     }
     if (was && jsonEqual(was, chart)) {
       this._host.closeDialog(false);
       this.focusChart(chart.id);
       return null;
     }
-    if (this._host.refuse() || !this._allowed(was ? 'change' : 'create', 'charts', chart.id)) return this._t('notChanged');
+    if (this._host.refuse() || !this._allowed(was ? 'change' : 'create', 'charts', chart.id)) return notChanged;
     const title = this._title(chart);
     const command = was ? changeChart(sheet.id, chart.id, () => chart) : addChart(this._host.view, sheet.id, chart);
     const announce = was ? this._t('changed', { title }) : this._t('created', { title, ref: coordToRef(chart.anchor) });
-    if (!this._host.run(command, { announce })) return this._t('notChanged');
+    if (!this._host.run(command, { announce })) return notChanged;
     this._host.closeDialog(false);
     this.focusChart(chart.id);
     return null;

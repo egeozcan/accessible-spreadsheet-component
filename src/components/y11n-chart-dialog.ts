@@ -219,6 +219,9 @@ export class Y11nChartDialog extends ModalDialog {
       };
     }
     const known = changed as Map<PropertyKey, unknown>;
+    // The section the field to correct is in
+    const section = known.has('problem') && /^chart-(?:(series)|category|value|secondary)-/.exec(this.problem?.field ?? '');
+    if (section) this._open = new Set([...this._open, section[1] ? 'series' : 'axes']);
     if (this._draft && this.check && (known.has('_draft') || known.has('_typed'))) {
       this._result = this.check(this._filled());
       clearTimeout(this._timer);

@@ -203,6 +203,45 @@ describe.each(WAYS)('locked cells (%s)', (way) => {
   });
 });
 
+describe.each(WAYS)('after something was copied elsewhere (%s)', (way) => {
+  beforeEach(() => void (readable = way === WAYS[0]));
+
+  it.each(['copy', 'cut'] as const)('a %s of the grid is not pasted', async (how) => {
+    await grid({ '0:0': 'mine' });
+    await copy([0, 0], how);
+    text = 'other';
+    html = '<table><tr><td>other<td>too</table>';
+    await paste(2, 0);
+    expect([raw(el, '0:0'), raw(el, '2:0'), raw(el, '2:1')]).toEqual([how === 'cut' ? '' : 'mine', 'other', 'too']);
+  });
+
+  it('text with the same words is not the cell that was cut', async () => {
+    await grid({ '0:0': '=1+1' });
+    await copy([0, 0], 'cut');
+    html = null;
+    await paste(2, 0);
+    // Without HTML there is no telling where the clipboard can be read but not its HTML
+    expect(raw(el, '2:0')).toBe(way === WAYS[0] ? '=1+1' : '2');
+  });
+
+  it('a copy of the grid is pasted as often as it is on the clipboard', async () => {
+    await grid({ '0:0': '1', '0:1': '=A1+1' });
+    await copy([0, 1]);
+    await paste(2, 1);
+    await paste(3, 1);
+    expect([raw(el, '2:1'), raw(el, '3:1')]).toEqual(['=A3+1', '=A4+1']);
+  });
+});
+
+it('pasting from a menu, where nothing tells what is on the clipboard, gives what was copied in the grid', async () => {
+  readable = false;
+  await grid({ '0:0': '1', '0:1': '=A1+1' });
+  await copy([0, 1]);
+  await go(el, 2, 1);
+  await el.paste();
+  expect(raw(el, '2:1')).toBe('=A3+1');
+});
+
 describe.each(WAYS)('a cut (%s)', (way) => {
   beforeEach(() => void (readable = way === WAYS[0]));
 

@@ -22,10 +22,10 @@ import { findObject, inRange } from '../../objects/collection.js';
 import type { SheetView } from '../../objects/command.js';
 import type { Operation } from '../../collab/operation-types.js';
 import { addSlicers, changeSlicer, removeSlicer } from '../../slicers/commands.js';
-import { DEFAULT_SLICER_SIZE, MAX_SLICER_COLUMNS, MIN_SLICER_SIZE, SLICERS } from '../../slicers/slicer.js';
+import { DEFAULT_SLICER_SIZE, MAX_SLICER_COLUMNS, MAX_SLICER_TITLE, MIN_SLICER_SIZE, SLICERS } from '../../slicers/slicer.js';
 import { type SlicerItem, type SlicerSource, chooseValue, columnOfFormula, sameField, slicerOrder } from '../../slicers/source.js';
 import { jsonClone, jsonEqual } from '../../utils/json.js';
-import { type GridExtension, type MenuEntry, type MenuPart, type ObjectsHost, checkedObject } from '../objects-host.js';
+import { type GridExtension, type MenuEntry, type MenuPart, type ObjectsHost, checkedObject, tooLongText } from '../objects-host.js';
 
 /** What a slicer shows, kept until something it may be made of changes. */
 interface Read {
@@ -433,9 +433,11 @@ export class SlicersExtension implements GridExtension {
     for (const [field, size] of [['slicer-width', width], ['slicer-height', height]]) {
       if (!whole(size, MIN_SLICER_SIZE, MAX_OBJECT_SIZE)) return { field, text: this._t('sizeProblem', { min: MIN_SLICER_SIZE, max: MAX_OBJECT_SIZE }) };
     }
+    const tooLong = tooLongText(this._host.l10n, ['slicer-title', title.trim(), MAX_SLICER_TITLE]);
+    if (tooLong) return tooLong;
     const change = ({ title: _title, ...s }: SheetSlicer): SheetSlicer => ({
       ...s,
-      ...(title.trim() ? { title: title.trim().slice(0, 255) } : {}),
+      ...(title.trim() ? { title: title.trim() } : {}),
       columns: Number(columns),
       sort,
       anchor: { ...s.anchor, width: Number(width), height: Number(height) },

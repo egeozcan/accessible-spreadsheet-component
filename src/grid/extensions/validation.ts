@@ -31,7 +31,7 @@ import { literalFor } from '../../utils/literal.js';
 import { shiftFormulaReferences } from '../../utils/references.js';
 import { type ValidationFormulas, isAllowed, listItems } from '../../validation/check.js';
 import { type PastedRule, asRanges, changeValidation, pasteValidations, removeRule, removeValidation, setValidation } from '../../validation/commands.js';
-import { MAX_LIST_VALUE, MAX_LIST_VALUES, VALIDATIONS, formulaAt, hasLimits, ruleAt, takesTwo } from '../../validation/rule.js';
+import { MAX_LIST_VALUE, MAX_LIST_VALUES, MAX_MESSAGE, MAX_MESSAGE_TITLE, VALIDATIONS, formulaAt, hasLimits, ruleAt, takesTwo } from '../../validation/rule.js';
 import { choiceLiteral, choiceText, errorText, limitText, readChoice, readLimit, readerLocale, ruleText } from '../../validation/words.js';
 import {
   type CellDecoration,
@@ -47,6 +47,7 @@ import {
   type PastedPart,
   type Spoken,
   checkedObject,
+  tooLongText,
 } from '../objects-host.js';
 
 /** A rule as `addValidation()` takes it. */
@@ -561,6 +562,14 @@ export class ValidationExtension implements GridExtension {
       ...(prompt ? { prompt } : {}),
       ...(error || draft.error.style !== 'stop' ? { error: { style: draft.error.style, ...error } } : {}),
     };
+    const tooLong = tooLongText(
+      this._host.l10n,
+      ...(['prompt', 'error'] as const).flatMap((part) => [
+        [`validation-${part}-title`, draft[part].title.trim(), MAX_MESSAGE_TITLE] as const,
+        [`validation-${part}-text`, draft[part].text.trim(), MAX_MESSAGE] as const,
+      ])
+    );
+    if (tooLong) return { problem: tooLong };
     const example = `A1:A${Math.min(9, this._sheet.rows)}`;
 
     if (type === 'list') {
