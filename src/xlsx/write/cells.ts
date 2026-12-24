@@ -171,7 +171,7 @@ export async function* writeCells(cells: CellsToWrite, target: SheetWriting): As
       const cell = cells.rendered(key);
       const s = styleOf(key, cell, row, col);
       const { attrs, xml } = content(key, cell, row, col);
-      if (pace.step(WORK.cell + WORK.formula * (cell?.raw.length ?? 0) + (xml.length >> 4))) await pace.pause();
+      if (pace.step(WORK.cell + WORK.formula * (cell?.raw.length ?? 0) + (xml.length >> 4))) await pace.progress((i + nextExtra) / (places.length + extra.length));
       if (s === 0 && xml === '') continue;
       const start = `<c${attributes({ r: `${colToLetter(col)}${row + 1}`, s: s || undefined, ...attrs })}`;
       yield `${empty ? `${open}>` : ''}${xml === '' ? `${start}/>` : `${start}>${xml}</c>`}`;

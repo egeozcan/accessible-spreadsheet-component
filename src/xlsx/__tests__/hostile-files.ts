@@ -162,15 +162,29 @@ const ref = (i: number, cols = 100) => `${letters(i % cols)}${1 + Math.floor(i /
 /** A text of about a length, cut only between two of what it is made of */
 const long = (text: string, length: number) => text.repeat(Math.ceil(length / text.length));
 /** Formulas of a length and depth, some of which ask for much when they are computed */
-const formula = ({ length, depth, form }: Sizes, i: number): string => {
-  const nested = `${'('.repeat(depth)}A1${')'.repeat(depth)}`;
-  const all = [
-    `A${i + 1}*2+$B$1`, `${long('A1+', length)}1`, `${long(`LEN("${'x'.repeat(200)}")+`, length)}1`.replace(/[^+]*\+1$/, '1'), nested, `${'IF(A1,'.repeat(depth % 60)}1${')'.repeat(depth % 60)}`,
-    `SUM(${ref(i % 5000)}:Z9999)`, 'SEQUENCE(400,500)', `REPT("x",${32000 - (i % 9)})`, `COUNTIF($A$1:$Z$9999,"*${i}*")`, 'SUM(A:A)', `OFFSET(A1,0,0,${1 + (i % 500)},20)`, `MMULT(SEQUENCE(400,400),SEQUENCE(400,400)+${i})`,
-    `REDUCE(0,SEQUENCE(9999),LAMBDA(a,b,a+b*${i}))`, `[1]Other!A${i}`, `"${long('ab ', Math.min(length, 250))}"&A1`, `VLOOKUP("*${i}*",$A$1:$Z$9999,2,FALSE)`, `T1[[#This Row],[c0]]*${i}`, `A${i + 2}`, `INDIRECT("A"&${i + 2})`, 'a b c(',
-  ];
-  return all[form % all.length].replace(/&/g, '&amp;').replace(/"/g, '&quot;');
-};
+const FORMULAS: ReadonlyArray<(s: Sizes, i: number) => string> = [
+  (_, i) => `A${i + 1}*2+$B$1`,
+  ({ length }) => `${long('A1+', length)}1`,
+  ({ length }) => `${long(`LEN("${'x'.repeat(200)}")+`, length)}1`,
+  ({ depth }) => `${'('.repeat(depth)}A1${')'.repeat(depth)}`,
+  ({ depth }) => `${'IF(A1,'.repeat(depth % 60)}1${')'.repeat(depth % 60)}`,
+  (_, i) => `SUM(${ref(i % 5000)}:Z9999)`,
+  () => 'SEQUENCE(400,500)',
+  (_, i) => `REPT("x",${32000 - (i % 9)})`,
+  (_, i) => `COUNTIF($A$1:$Z$9999,"*${i}*")`,
+  () => 'SUM(A:A)',
+  (_, i) => `OFFSET(A1,0,0,${1 + (i % 500)},20)`,
+  (_, i) => `MMULT(SEQUENCE(400,400),SEQUENCE(400,400)+${i})`,
+  (_, i) => `REDUCE(0,SEQUENCE(9999),LAMBDA(a,b,a+b*${i}))`,
+  (_, i) => `[1]Other!A${i}`,
+  ({ length }) => `"${long('ab ', Math.min(length, 250))}"&A1`,
+  (_, i) => `VLOOKUP("*${i}*",$A$1:$Z$9999,2,FALSE)`,
+  (_, i) => `T1[[#This Row],[c0]]*${i}`,
+  (_, i) => `A${i + 2}`,
+  (_, i) => `INDIRECT("A"&${i + 2})`,
+  () => 'a b c(',
+];
+const formula = (s: Sizes, i: number): string => FORMULAS[s.form % FORMULAS.length](s, i).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 /** Many ranges, or few large ones, some over each other */
 const ranges = ({ m, form }: Sizes, i = 0): string => repeated(m, (k) => (form % 3 === 0 ? `${ref(2 * k + i)} ` : form % 3 === 1 ? `A${1 + k}:XFD${9999 - (k % 5000)} ` : `B${1 + k * 2}:C${1 + k * 2} `), LONGEST / 10).trim();
 const TABLE_STYLE = '<tableStyleInfo name="TableStyleMedium2"/>';

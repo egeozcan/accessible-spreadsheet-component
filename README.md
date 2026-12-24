@@ -1176,9 +1176,10 @@ const file = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedoc
 
 **What is carried** both ways: values and formulas, custom number formats, fonts, fills, borders, alignment, merged cells, column widths and row heights, hidden rows and columns, frozen panes, tables with their styles and totals, filters, conditional formats, data validation, comments, charts, sparklines, slicers on tables, defined names, protection, data tables and scenarios.
 
-**What is not** is listed in `report`, for the person who chose the file. Each entry is `{ code, severity, sheet?, cells?, count, message }`: `severity` is `lost`, `changed` or `info`, `cells` the first hundred, and `message` a sentence in the language of `locale`. Among what a file loses here:
+**What is not** is listed in `report`, for the person who chose the file. Each entry is `{ code, severity, sheet?, cells?, count, characters?, message }`: `severity` is `lost`, `changed` or `info`, `cells` the first hundred, `characters` how many are missing from texts that were too long, and `message` a sentence in the language of `locale`. Among what a file loses here:
 
 - images, shapes, text boxes, form controls, macros, data connections and the data model; print setup, headers and footers; zoom and other view options; the title and other properties of the document
+- the end of a text of more than 8,189 characters that a cell would read as something else (`=…`, `"…`, `0012…`), since it is stored as a formula
 - links (their text stays), text with parts in different formats (it becomes plain), superscript, rotated and justified text, shrinking to fit, diagonal borders, gradients
 - formulas that read other files or ask other programs (`CUBEVALUE`, `RTD`, `WEBSERVICE`), and `GETPIVOTDATA` on a pivot table of the file, which become their last values, and array formulas over a fixed range, which spill
 - pivot tables, which become their values, with their slicers; timelines; the grouping of rows and columns; sheets without cells, such as chart sheets
@@ -1190,16 +1191,17 @@ In the other direction:
 - cells with several values become text, and formulas with functions Excel doesn't have (`HAS`, `FLATTEN`, your own) become their values
 - a pivot table is written as its `GROUPBY` or `PIVOTBY` formula, which needs a version of Excel that has these functions; its name, some of its number formats and slicers on it are lost
 - a chart, sparklines or a rule that goes by a table, a name or a formula refers to cells in the file, so it no longer grows with the table; labels of conditional formats are lost
-- defined names and tables whose names Excel refuses get another one: `R` becomes `_R`
+- sheets, defined names and tables whose names Excel refuses or keeps for itself get another one: `R` becomes `_R`, `Print_Area` `_Print_Area`, and a sheet `History` becomes `History_`
+- a formula with more or fewer arguments than Excel's function takes becomes its value, as Excel would drop it
 - `readOnly` cells are only locked where the sheet is protected, and `meta` and the cells of local sheets are not written
 
 Not reported: what a chart leaves to `'auto'` comes back as the choice that was made for it, and the author in a file's properties is not read.
 
 **Dates and widths.** Files that count days from 1904 are converted, but only numbers whose format shows a day are known to be dates. A number in a formula, or in a criterion such as `">43831"`, that may be one is left as it is and reported (`date-formulas`). Dates before 1 March 1900 show one day earlier than in Excel (`dates-1900`), which counts a 29 February 1900. In a file that gives no default column width, columns are 64 px wide, as in Excel.
 
-**What the file keeps for `readXlsx()`.** A file written here has a part of its own that Excel doesn't show, with what the format has no place for: ids, sheet sizes, kinds of things such as a pivot table's style, hidden rows, how comments are threaded and when they were edited, and `calcLocale`. Nothing a person wrote is in it, nor anything made from it such as a hash, which could give a deleted value away. Reading finds each thing again by what the file says of it: comments by their ids there, the others by where they are (their cells) and in which order. What is not found, because a row was inserted above it in Excel, for example, gets a new id. A sheet is `local` again only while it has no cells.
+**What the file keeps for `readXlsx()`.** A file written here has a part of its own that Excel doesn't show, with the ids of sheets and of what is on them, and `calcLocale`. Nothing a person wrote is in it, nor anything made from it such as a hash, which could give a deleted value away. Reading finds each thing again by where it is and in which order (comments by their ids in the file); what was moved or added in Excel can get a new id or another one's. Everything else the format has no place for is lost and in the report, or is as Excel has it: a sheet is as large as what is on it needs, a `local` sheet comes back as an ordinary one, rows hidden by hand that a filter hides too count as the filter's, and a pivot table takes its number formats from its cells.
 
-`keepDetails: true` also stores the objects of each sheet as they were (charts, sparklines, conditional formats, merged cells, validation rules, slicers, scenarios) and the names and formats of pivot tables, so that `readXlsx()` gives them back exactly. The report still says what Excel won't have. Two things to know before you use it:
+`keepDetails: true` also stores all that, and the objects of each sheet as they were (charts, sparklines, conditional formats, merged cells, validation rules, slicers, scenarios, comments, pivot tables), so that `readXlsx()` gives them back exactly. The report still says what Excel won't have. Two things to know before you use it:
 
 - **The texts in it stay in the file after someone deletes them in Excel**: titles, lists of allowed values, labels, scenarios. Anyone who looks inside the file can read them. Don't set it for files you pass on.
 - The objects come back only on a sheet whose parts are still byte for byte as they were written, which a hash of them tells; it is only there with this option. A program that saves the file writes them anew, so this is for storing and moving files, not for a round trip through Excel. It has no effect when a name had to be changed (`renamed`); the report then has `details-not-kept`.
@@ -1220,7 +1222,7 @@ Not reported: what a chart leaves to `'auto'` comes back as the choice that was 
 |--------|-----|---|
 | `locale` | both | The language of the report and of errors |
 | `signal`, `onProgress` | both | An `AbortSignal` to stop it, and a function that gets how much is done, 0 to 1 |
-| `limits` | both | Bounds, as for `parseWorkbook()`; reading adds `entries` (10,000 files in the archive), `unpackedBytes` (256 MB) and `ratio` (500) |
+| `limits` | both | Bounds, as for `parseWorkbook()`, with `memory` and `work` (see below); reading adds `entries` (10,000 files in the archive), `unpackedBytes` (256 MB) and `ratio` (500) |
 | `functions` | both | Reading: the names of functions you register, which are not reported as unknown then. Writing: the functions, to compute their values |
 | `unknownFunctions` | reading | `keep` (default) keeps formulas with functions this engine doesn't have, their own or those of a name they use, showing `#NAME?`; `values` takes the file's values for them |
 | `hiddenSheets` | reading | `include` (default) or `skip` |
@@ -1228,7 +1230,44 @@ Not reported: what a chart leaves to `'auto'` comes back as the choice that was 
 | `keepDetails` | writing | `true` stores objects a second time, for reading the file back (see above). Default: `false` |
 | `sheetCells`, `now`, `deadline` | writing | As for `HeadlessWorkbook.load()`: the workbook is computed first, so that programs that don't calculate show its values |
 
-An `XlsxError` has a `code`: `not-a-zip`, `not-xlsx`, `xls`, `xlsb`, `encrypted`, `damaged`, `too-large` or `invalid-workbook`. With `too-large`, `limit` says which of the `limits` it is and how large (`{ name: 'cells', most: 1000000 }`), when it is one of them, and so does the message. A file may also have more in it than can be held in memory, about 400 MB once taken apart. The converter works in slices of 20 ms so that a page stays usable; unpacking one part of the file, checking the workbook and computing it are each one step. It needs no DOM: for files of many thousand cells use a worker, and on a server a worker with a timeout.
+An `XlsxError` has a `code`: `not-a-zip`, `not-xlsx`, `xls`, `xlsb`, `encrypted`, `damaged`, `too-large` or `invalid-workbook`. With `too-large`, `limit` says which of the `limits` it is and how large (`{ name: 'cells', most: 1000000 }`), when it is one of them, and so does the message.
+
+The converter works in slices of about 20 ms, so that a page stays usable, and stops between them when `signal` is aborted. Computing the workbook before it is written is one step; `deadline` and `limits.work` bound it. It needs no DOM: for files of many thousand cells use a worker.
+
+**Files from strangers.** A file of a few kB can say that it has a million rules on a million cells. Besides the bounds on what a workbook can have, `limits` therefore has two on what reading or writing may cost, counted alike on every machine: `memory`, in bytes (700 million), for which a program with 1 GB is enough, and `work`, in steps (400 million: a minute or two at most, usually seconds). A file over them is `too-large`. For smaller machines give less. Writing takes about 1 kB for each formula, so a workbook with more than some 300,000 formulas needs more `memory` than the default, and a program that has it.
+
+These counts are estimates, and running out of memory can't be caught. So a server, or a page that can't afford to hang, reads files from strangers in a worker it can end. That is the last line of defence, and nothing in the converter replaces it:
+
+```js
+// read-worker.js
+import { parentPort, workerData } from 'node:worker_threads';
+import { readXlsx } from 'y11n-spreadsheet/xlsx';
+
+const { workbook, report } = await readXlsx(workerData, { limits: { memory: 300e6 } });
+parentPort.postMessage({ workbook, report });
+```
+
+```js
+import { Worker } from 'node:worker_threads';
+
+function readFromStranger(bytes, ms = 60_000) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./read-worker.js', import.meta.url), {
+      workerData: bytes,
+      resourceLimits: { maxOldGenerationSizeMb: 500 },
+    });
+    const timer = setTimeout(() => {
+      worker.terminate();
+      reject(new Error('This file takes too long'));
+    }, ms);
+    worker.once('message', resolve);
+    worker.once('error', reject);      // an XlsxError, or out of memory
+    worker.once('exit', () => { clearTimeout(timer); reject(new Error('This file could not be read')); });
+  });
+}
+```
+
+In a browser it is a `new Worker(url, { type: 'module' })` and the same `terminate()`.
 
 Files were checked with openpyxl and LibreOffice, not with Excel itself (see [Known limits](#known-limits)).
 
@@ -1904,6 +1943,8 @@ book.numberFormat(sheetId, 'B4');  // the number format of a cell
 book.functionNames();              // every function its formulas can call
 ```
 
+`deadline` is a moment in time, so what it lets through depends on the machine. `maxBytes` and `maxSteps` are counted instead: about how much memory the values of all formulas may take, and how many steps (parts of a formula, cells read, values a function is given; something like 0.1 µs each). `EvalLimitError`, an `EvalTimeoutError` with `limit` (`'bytes'` or `'steps'`) and `most`, ends the evaluation then. For workbooks from strangers use them together with a worker that can be ended.
+
 `evaluateWith()` takes a list of targets too and then returns a list; an override is a `value`, or a `rawValue` to be read as if typed into the workbook's JSON. `validate(sheetId, { deadline })` checks one sheet (`undefined`: all), and gives up with `EvalTimeoutError` at the deadline: run it where workbooks are saved, since the grid checks only what users enter.
 
 Checking a workbook does not bound the work of computing it: `=SEQUENCE(1000000, 10)` is a valid formula. Compute workbooks you don't trust in a `worker_threads` Worker with a timeout and `resourceLimits`, and terminate it when it runs out. The entry resolves with `import.meta.resolve('y11n-spreadsheet/engine')`, for a Worker started from source.
@@ -2119,9 +2160,10 @@ import type {
   CellValue,             // number | string | boolean | null | CellArray | { error }: FormulaEngine.cellValue()
   RenderedCell,          // { key, ref, raw, value, type, display, error?, spilledFrom?, spill?, borders?, rowSpan?, colSpan? }
   RenderedSheet,         // { id, name, rows, cols, cells: RenderedCell[], rowHeights?, colWidths?, hiddenRows?, hiddenCols?, merges?, ... }
-  HeadlessLoadOptions,   // { functions?, now?, sheetCells?, limits?, deadline? }
-  FormulaEngineOptions,  // { now?, calcLocale?, deadline?, filteredRows?, hiddenRows? }
+  HeadlessLoadOptions,   // { functions?, now?, sheetCells?, limits?, deadline?, maxBytes?, maxSteps? }
+  FormulaEngineOptions,  // { now?, calcLocale?, deadline?, maxBytes?, maxSteps?, filteredRows?, hiddenRows? }
   EvalTimeoutError,      // thrown when evaluation passes `deadline`
+  EvalLimitError,        // an EvalTimeoutError: formulas take more than `maxBytes` or `maxSteps`
   LiteralValue,          // string | number | boolean | Date | null | undefined
   SheetChangeDetail,     // { sheet, previous, source }
   SheetsChangeDetail,    // { sheets, kind: 'add' | 'remove' | 'rename' | 'move', sheet, previous?, source }

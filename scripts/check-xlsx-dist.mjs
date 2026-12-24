@@ -17,8 +17,10 @@ import { gzipSync } from 'node:zlib';
  * minifies, so its users load less). Files that `engine.js` loads too are not
  * counted: who has the grid has them already. What both halves need is counted
  * in each, so the two numbers don't add up to the size of the converter.
+ * Messages in another language than English are loaded beside it, 3 kB. The
+ * writer has a table of what every function of Excel takes, 3 kB too.
  */
-const BUDGETS_KB = { read: 58, write: 46 };
+const BUDGETS_KB = { read: 58, write: 50 };
 
 const fail = (message) => {
   console.error(`check-xlsx-dist: ${message}`);
@@ -90,7 +92,7 @@ const sizes = Object.entries(BUDGETS_KB).map(([half, budget]) => {
 const { readXlsx, writeXlsx, XlsxError } = await import('y11n-spreadsheet/xlsx');
 if (typeof globalThis.document !== 'undefined') fail('a DOM was present');
 const workbook = { format: 'y11n-workbook', version: 1, sheets: [{ id: 'a', name: 'Sheet1', rows: 5, cols: 2, cells: { '0:0': { rawValue: '2' }, '1:0': { rawValue: '=A1*2' } } }] };
-const { bytes } = await writeXlsx(workbook);
+const { bytes } = await writeXlsx(workbook, { keepDetails: true });
 const read = await readXlsx(bytes);
 if (JSON.stringify(read.workbook) !== JSON.stringify(workbook)) fail(`a workbook came back as ${JSON.stringify(read.workbook)}`);
 const refused = await readXlsx(bytes.slice(0, 100)).catch((e) => e);

@@ -1,7 +1,7 @@
 /** Reads charts, `xl/charts/chart1.xml`: types there are none of become the nearest. */
 import type { ChartAxis, ChartSeriesOptions, ChartType, SheetChart } from '../../types.js';
 import { MAX_CHART_SERIES } from '../../charts/chart.js';
-import { isRound } from '../../charts/geometry.js';
+import { isRound } from '../../charts/series.js';
 import { SERIES_COLORS } from '../../charts/palette.js';
 import type { ChartPlaces, SeriesPlaces, SeriesValues } from '../chart-sources.js';
 import { type XmlNode, boolAttr, child, children, decodeXString, descend, indexAttr, numberAttr } from './xml.js';

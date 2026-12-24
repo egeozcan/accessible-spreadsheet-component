@@ -47,12 +47,12 @@ describe('what a file may cost', () => {
     const steps = async (rules: number) => {
       const pace = new Pace(undefined, undefined, new Budget());
       const { readBook } = await import('../read/book.js');
-      const { Report } = await import('../report.js');
+      const { Report, localization } = await import('../report.js');
       const sheet = `<sheetData>${`<row>${'<c s="1"/>'.repeat(50)}</row>`.repeat(200)}</sheetData><conditionalFormatting sqref="A1:A9">${many(rules, (i) => `<cfRule type="containsText" priority="${i}" operator="containsText" text=""/>`)}</conditionalFormatting>`;
       const file = await smallFile({ sheets: [sheet], styles: '<fonts><font/><font><b/></font></fonts><cellXfs><xf/><xf fontId="1"/></cellXfs>' });
       const report = new Report();
       await readBook(file, { limits: { ratio: 1e9 }, unknownFunctions: 'keep', functions: [], hiddenSheets: 'include', noAuthor: '' }, report, pace);
-      expect(report.entries()).toMatchObject([{ code: 'conditional-formats', count: rules }]);
+      expect(report.entries(await localization())).toMatchObject([{ code: 'conditional-formats', count: rules }]);
       return pace.budget.limits.work - pace.budget.stepsLeft;
     };
     const [few, more] = [await steps(10), await steps(400)];

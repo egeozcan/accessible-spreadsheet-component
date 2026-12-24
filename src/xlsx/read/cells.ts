@@ -93,7 +93,7 @@ class CellReader {
     const cell: CellElement = { attrs: reader.attrs, formula: null, value: null, inline: null };
     let into: CellText | null = null;
     for (;;) {
-      if (reader.step()) await pace.pause();
+      if (reader.step()) await pace.progress(reader.at / reader.source.length);
       const event = reader.next();
       if (event === 'open') {
         into = null;

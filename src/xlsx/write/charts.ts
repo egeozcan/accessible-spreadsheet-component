@@ -1,7 +1,8 @@
 /** Writes charts, `xl/charts/chart1.xml`. */
 import type { ChartAxis, NumberFormatOptions, SheetChart } from '../../types.js';
 import { type ChartCells, type SourcedChart, sourceChart } from '../../charts/source.js';
-import { type ChartOptions, isRound, seriesKind } from '../../charts/geometry.js';
+import type { ChartOptions } from '../../charts/geometry.js';
+import { isRound, seriesKind } from '../../charts/series.js';
 import { SERIES_COLORS } from '../../charts/palette.js';
 import { type AttributeValues, attributes, element, escapeText } from '../xml.js';
 import { writeCode } from '../number-formats.js';

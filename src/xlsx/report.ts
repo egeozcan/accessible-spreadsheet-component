@@ -1,10 +1,18 @@
 /** What was lost or changed between a file and a workbook, one entry for each kind of thing on each sheet. */
-import { type XlsxReportStrings, xlsxEn, xlsxTr } from '../i18n/ns/xlsx.js';
-import { localizer } from '../i18n/localize.js';
+import { type XlsxReportStrings, type XlsxStrings, xlsxEn } from '../i18n/ns/xlsx.js';
+import { Localization } from '../i18n/localize.js';
+import { resolveLocale } from '../locale/locale.js';
 import { colToLetter } from '../types.js';
 
 /** The converter's messages in a language. */
-export const xlsxLocalizer = localizer(xlsxEn, xlsxTr);
+export type XlsxLocalization = Localization<XlsxStrings>;
+
+/** What the converter words things with; its Turkish is a file of its own, for who asks for it. */
+export async function localization(locale?: string): Promise<XlsxLocalization> {
+  const known = resolveLocale(locale || undefined);
+  const strings = /^tr\b/i.test(known.tag) ? (await import('../i18n/ns/xlsx-tr.js')).xlsxTr : xlsxEn;
+  return new Localization(known, strings, !!locale);
+}
 
 export type XlsxReportCode = keyof XlsxReportStrings;
 
@@ -148,9 +156,8 @@ export class Report {
     for (const code of codes) this._entries.delete(`${code} ${sheet}`);
   }
 
-  /** The entries, what is lost first, worded for a locale. */
-  entries(locale?: string): XlsxReportEntry[] {
-    const l10n = xlsxLocalizer.resolve(locale);
+  /** The entries, what is lost first. */
+  entries(l10n: XlsxLocalization): XlsxReportEntry[] {
     const strings = l10n.strings.report;
     const order: XlsxSeverity[] = ['lost', 'changed', 'info'];
     return [...this._entries.values()]

@@ -11,7 +11,7 @@ import { XlsxError } from './xlsx/errors.js';
 import { Pace } from './xlsx/pace.js';
 import type { AbortSignalLike, BlobLike } from './xlsx/platform.js';
 import type { FileBytes } from './xlsx/zip.js';
-import { Report, type XlsxReportEntry, xlsxLocalizer } from './xlsx/report.js';
+import { Report, type XlsxLocalization, type XlsxReportEntry, localization } from './xlsx/report.js';
 
 export { XlsxError, type XlsxErrorCode, type XlsxLimitReached } from './xlsx/errors.js';
 export type { XlsxReportCode, XlsxReportEntry, XlsxSeverity } from './xlsx/report.js';
@@ -104,15 +104,15 @@ export interface WriteXlsxResult {
 }
 
 /** Errors in the language of the person who chose the file. */
-async function worded<T>(options: XlsxOptions, work: () => Promise<T>, unexpected?: (error: unknown) => XlsxError): Promise<T> {
+async function worded<T>(options: XlsxOptions, work: (l10n: XlsxLocalization) => Promise<T>, unexpected?: (error: unknown) => XlsxError): Promise<T> {
+  const l10n = await localization(options.locale);
   try {
-    return await work();
+    return await work(l10n);
   } catch (error) {
     // Whatever it was in the middle of when it was told to stop
     if (options.signal?.aborted) throw options.signal.reason ?? new Error('Aborted');
     const known = error instanceof XlsxError ? error : unexpected?.(error);
     if (!known) throw error;
-    const l10n = xlsxLocalizer.resolve(options.locale);
     const { code, detail, cause, limit } = known;
     const most = limit?.name === 'unpackedBytes' ? limit.most / 2 ** 20 : limit?.name === 'memory' ? limit.most / 1e6 : limit?.most;
     const text = limit ? l10n.t(l10n.strings.limit[limit.name], { count: most!.toLocaleString(l10n.tag, { maximumFractionDigits: 1 }) }) : l10n.t(l10n.strings.error[code]);
@@ -134,19 +134,18 @@ const unreadable = (error: unknown) => new XlsxError('damaged', 'The file cannot
  * @throws {XlsxError} If it can't be read
  */
 export async function readXlsx(input: ArrayBuffer | Uint8Array | BlobLike, options: ReadXlsxOptions = {}): Promise<ReadXlsxResult> {
-  const { limits = {}, unknownFunctions = 'keep', functions = [], hiddenSheets = 'include', signal, onProgress, locale } = options;
-  return worded(options, async () => {
+  const { limits = {}, unknownFunctions = 'keep', functions = [], hiddenSheets = 'include', signal, onProgress } = options;
+  return worded(options, async (l10n) => {
     const pace = new Pace(signal, onProgress, new Budget(limits));
     pace.check();
     const data = 'arrayBuffer' in input ? await input.arrayBuffer() : input;
     pace.check();
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     const report = new Report();
-    const l10n = xlsxLocalizer.resolve(locale);
     const noAuthor = l10n.t(l10n.strings.noAuthor);
     const { readBook } = await import('./xlsx/read/book.js');
     const { workbook, activeSheet } = await readBook(bytes, { limits, unknownFunctions, functions, hiddenSheets, noAuthor }, report, pace);
-    return { workbook, activeSheet, report: report.entries(locale) };
+    return { workbook, activeSheet, report: report.entries(l10n) };
   }, unreadable);
 }
 
@@ -163,13 +162,13 @@ export async function readXlsx(input: ArrayBuffer | Uint8Array | BlobLike, optio
  * @throws {XlsxError} With the code `invalid-workbook` if it isn't one
  */
 export async function writeXlsx(workbook: Workbook, options: WriteXlsxOptions = {}): Promise<WriteXlsxResult> {
-  const { limits = {}, activeSheet, keepDetails, functions, sheetCells, now, deadline, signal, onProgress, locale } = options;
-  return worded(options, async () => {
+  const { limits = {}, activeSheet, keepDetails, functions, sheetCells, now, deadline, signal, onProgress } = options;
+  return worded(options, async (l10n) => {
     const pace = new Pace(signal, onProgress, new Budget(limits));
     pace.check();
     const report = new Report();
     const { writeBook } = await import('./xlsx/write/book.js');
     const bytes = await writeBook(workbook, { limits, activeSheet, keepDetails, functions, sheetCells, now, deadline }, report, pace);
-    return { bytes, report: report.entries(locale) };
+    return { bytes, report: report.entries(l10n) };
   });
 }
