@@ -9,6 +9,7 @@ import { sheetTabsEn } from './ns/sheetTabs.js';
 import { formulaBarEn } from './ns/formulaBar.js';
 import { sheetNamesEn } from './ns/sheetNames.js';
 import { collabEn } from './ns/collab.js';
+import { mergesEn } from './ns/merges.js';
 import { slicersEn } from './ns/slicers.js';
 import { tablesEn } from './ns/tables.js';
 import { pivotEn } from './ns/pivot.js';
@@ -32,6 +33,7 @@ export const enStrings: SpreadsheetStrings = {
   tables: tablesEn,
   pivot: pivotEn,
   charts: chartsEn,
+  merges: mergesEn,
   slicers: slicersEn,
   whatif: whatifEn,
   format: formatEn,

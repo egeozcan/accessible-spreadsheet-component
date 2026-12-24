@@ -57,26 +57,42 @@ export function linesInView({ axis, scroll }: Pane, size: number): { first: numb
   return { first, last: Math.max(first, end) };
 }
 
-/** The scroll position that shows a line: the present one when it is in view, else the nearest that puts it there. */
-export function scrollToShow(pane: Pane, line: number): number {
+/**
+ * How much of the lines from `first` to `last` is drawn, in px: all of them,
+ * but of merged cells that start in the frozen lines and go on after them
+ * only what is still scrolled into view, or they would lie over other cells.
+ */
+export function spanSize({ axis, scroll, frozen }: Pane, first: number, last: number): number {
+  const start = axis.start(first);
+  const end = axis.start(last + 1);
+  return (first < frozen && last >= frozen ? Math.max(axis.start(frozen), end - scroll) : end) - start;
+}
+
+/**
+ * The scroll position that shows a line, or those up to `last` (merged
+ * cells): the present one when they are in view or fill it, else the nearest
+ * that puts them there.
+ */
+export function scrollToShow(pane: Pane, line: number, last = line): number {
   const { axis, scroll, frozen, header } = pane;
   // Frozen lines never need scrolling; the others must clear the frozen area, which covers the start of the view
   if (line < frozen) return scroll;
   const start = axis.start(line);
-  const size = axis.size(line);
+  const size = spanSize(pane, line, last);
   const covered = frozenSize(pane);
+  const view = (pane.view || pane.initial) - header;
+  if (last > line && size > view - covered && start - covered <= scroll && start + size >= scroll + view) return scroll;
   if (start - covered < scroll) return Math.max(0, start - covered);
   // Without the header, which would hide the line, and never less than the line
-  const room = Math.max(size, (pane.view || pane.initial) - header);
+  const room = Math.max(size, view);
   return start + size > scroll + room ? start + size - room : scroll;
 }
 
-/** Whether any part of a line is in view. Frozen ones always are. */
-export function isLineInView(pane: Pane, line: number): boolean {
+/** Whether any part of a line, or of those up to `last`, is in view. Frozen ones always are. */
+export function isLineInView(pane: Pane, line: number, last = line): boolean {
   const { axis, scroll, frozen, header, view } = pane;
   if (line < frozen) return true;
-  const start = axis.start(line);
-  return start + axis.size(line) > scroll + frozenSize(pane) && start < scroll + view - header;
+  return axis.start(last + 1) > scroll + frozenSize(pane) && axis.start(line) < scroll + view - header;
 }
 
 /** How many visible lines Page Down (1) or Page Up (-1) moves from a line: what fits in the scrolling area, at least one. */
@@ -90,26 +106,28 @@ export function pageStep(pane: Pane, from: number, dir: 1 | -1): number {
 }
 
 /**
- * Where a line is in the view, in px from its edge, header included, and how
- * much of its start the header and the frozen lines cover. For what is drawn
- * over the cells and does not scroll with them.
+ * Where a line, or those up to `last`, is in the view, in px from its edge,
+ * header included, and how much of its start the header and the frozen lines
+ * cover. For what is drawn over the cells and does not scroll with them.
  */
-export function placeOf(pane: Pane, line: number): { start: number; size: number; covered: number } {
+export function placeOf(pane: Pane, line: number, last = line): { start: number; size: number; covered: number } {
   const { axis, scroll, frozen, header } = pane;
   const fixed = line < frozen;
   const start = header + axis.start(line) - (fixed ? 0 : scroll);
-  return { start, size: axis.size(line), covered: fixed ? 0 : Math.max(0, header + frozenSize(pane) - start) };
+  return { start, size: spanSize(pane, line, last), covered: fixed ? 0 : Math.max(0, header + frozenSize(pane) - start) };
 }
 
 /**
  * Place a menu or popup under a cell, inside the grid area. In a grid smaller
  * than the popup it takes the whole area and its content scrolls, so every
  * control stays reachable.
+ *
+ * @param last - The last row of the cell, when it is a merged one
  */
-export function popupStyle(rows: Pane, cols: Pane, row: number, col: number): Record<string, string> {
+export function popupStyle(rows: Pane, cols: Pane, row: number, col: number, last = row): Record<string, string> {
   const margin = 4;
   const width = cols.view ? Math.max(0, Math.min(260, cols.view - 2 * margin)) : 260;
-  const cell = placeOf(rows, row);
+  const cell = placeOf(rows, row, last);
   let top = cell.start + cell.size;
   let left = placeOf(cols, col).start;
   if (cols.view) left = Math.max(margin, Math.min(left, cols.view - width - margin));

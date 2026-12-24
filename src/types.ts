@@ -674,6 +674,28 @@ export interface BeforeCommentChangeDetail {
   text?: string;
 }
 
+/** Detail for the cancelable `before-merge-change`: the user is about to merge cells or to take merged ones apart. */
+export interface BeforeMergeChangeDetail {
+  action: 'merge' | 'unmerge';
+  /** Name of the sheet */
+  sheet: string;
+  range: SelectionRange;
+  /** How many values merging clears; the user was asked when there are any */
+  cleared: number;
+}
+
+/** Merged cells around a cell, from `mergeAt()`. */
+export interface MergedRange {
+  range: SelectionRange;
+  /** The top left cell, which has the value */
+  anchor: CellCoord;
+  /** The first visible cell, which is shown in place of them all; null when they are all hidden */
+  display: CellCoord | null;
+  /** How many visible rows and columns they cover */
+  rows: number;
+  cols: number;
+}
+
 /**
  * Detail for `table-change`, `pivot-change`, `chart-change` (charts and
  * sparklines), `validation-change`, `comment-change` and `scenario-change`: fired when a sheet's list of them

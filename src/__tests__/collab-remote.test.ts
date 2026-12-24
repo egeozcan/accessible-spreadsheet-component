@@ -630,6 +630,32 @@ const OBJECT_CASES: Case[] = [
     },
   },
   {
+    name: 'merge, fill, cut and take merged cells apart, which follow rows and columns',
+    act: async (el) => {
+      await enter(el, 7, 0, '');
+      await enter(el, 7, 1, 'Title');
+      await enter(el, 8, 0, 'x');
+      el.mergeCells(at(7, 0, 8, 1), { center: true });
+      el.mergeCells(at(10, 0, 11, 1), { across: true });
+      el.insertRows(8, 1);
+      el.insertColumns(1, 1);
+      setClipboard('');
+      let text = '';
+      Object.assign(navigator.clipboard, { writeText: async (t: string) => void (text = t), readText: async () => text });
+      const { _selection } = internals(el);
+      _selection.moveTo(7, 0);
+      await el.copy();
+      _selection.moveTo(13, 0);
+      await el.paste();
+      _selection.moveTo(13, 0);
+      await el.cut();
+      _selection.moveTo(14, 0);
+      await el.paste();
+      el.deleteRows(9, 1);
+      el.unmergeCells(at(7, 0, 7, 0));
+    },
+  },
+  {
     name: 'sort rows with comments, which go with them',
     act: async (el) => {
       await enter(el, 9, 0, '1');

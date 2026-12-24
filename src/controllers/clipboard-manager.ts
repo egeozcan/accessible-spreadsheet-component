@@ -4,11 +4,15 @@ import {
   type CellFormat,
   type GridData,
   type SelectionRange,
+  type SheetMerge,
   cellKey,
+  parseKey,
 } from '../types.js';
 import { parseDelimited, quoteDelimitedField } from '../utils/delimited.js';
 import { shiftFormulaReferences } from '../utils/references.js';
+import type { CopiedMerge } from '../merges/writes.js';
 import { arrayToFormula } from '../utils/list.js';
+import { RangeIndex } from '../objects/range-index.js';
 import { literalFor } from '../utils/literal.js';
 import { randomUuid } from '../utils/ids.js';
 import { classRules, formatToStyle, sanitizeFormat, styleToFormat } from './clipboard-format.js';
@@ -50,6 +54,48 @@ export interface PasteOptions {
   movedFormulas?: () => ReadonlySet<string> | undefined;
   /** Told for each cell of a copy made here where it goes */
   placed?: (from: CellCoord, to: CellCoord) => void;
+  /** Told for each merged cell that is pasted which cells it is to be, and which one it is a copy of when it was copied here */
+  merged?: (range: SelectionRange, from?: SheetMerge) => void;
+}
+
+/** A merged cell among the rows and columns that are copied, counted from the first ones. */
+interface TableSpan {
+  row: number;
+  col: number;
+  rows: number;
+  cols: number;
+  merge?: SheetMerge;
+}
+
+/** The cells as merged ones are shown: the first copied cell of a merge has its content, those it covers have none. */
+function asShown(data: GridData, merges: readonly CopiedMerge[]): GridData {
+  if (merges.length === 0) return data;
+  const shown: GridData = new Map(data);
+  for (const { at, rows, cols, merge } of merges) {
+    const { start, end } = merge.range;
+    const content = data.get(cellKey(start.row, start.col));
+    if (at.row !== start.row && content) {
+      const { rawValue } = content;
+      shown.set(cellKey(at.row, at.col), {
+        ...content,
+        rawValue: rawValue.startsWith('=') ? shiftFormulaReferences(rawValue, at.row - start.row, 0) : rawValue,
+      });
+    }
+    if (rows * cols > data.size) {
+      for (const key of data.keys()) {
+        const { row, col } = parseKey(key);
+        if (row >= start.row && row <= end.row && col >= start.col && col <= end.col) blank(shown, key, at);
+      }
+    } else {
+      for (let row = start.row; row <= end.row; row++) for (let col = start.col; col <= end.col; col++) blank(shown, cellKey(row, col), at);
+    }
+  }
+  return shown;
+}
+
+function blank(cells: GridData, key: string, except: CellCoord): void {
+  const cell = cells.get(key);
+  if (cell && cell.displayValue !== '' && key !== cellKey(except.row, except.col)) cells.set(key, { rawValue: '', displayValue: '', type: 'text', format: cell.format });
 }
 
 /** Swap the rows and columns of a ragged 2-D array, padding short rows with `empty`. */
@@ -81,6 +127,7 @@ export class ClipboardManager {
   /** The rows of `_copySourceRange` that were copied; null for all of them */
   private _copySourceRows: number[] | null = null;
   private _copySourceData: GridData | null = null;
+  private _copySourceMerges: TableSpan[] = [];
   /** Computed values of the copied formula cells, for pasting values */
   private _copySourceValues: Map<string, string> | null = null;
   /** The TSV text we last wrote to the clipboard, used to detect external overwrites */
@@ -101,6 +148,8 @@ export class ClipboardManager {
   readExternal: ((text: string) => string) | null = null;
   /** Convert external choice labels to stored text. Undefined means ordinary clipboard input. */
   readLabel: ((key: string, text: string) => string | undefined) | null = null;
+  /** The merged cells of the sheet among some rows of a range, which a copy has too. */
+  mergesOf: ((range: SelectionRange, rows: readonly number[]) => CopiedMerge[]) | null = null;
 
   /**
    * Copy the selected range to the system clipboard.
@@ -125,7 +174,7 @@ export class ClipboardManager {
   }
 
   private async _write(
-    data: GridData,
+    cells: GridData,
     range: SelectionRange,
     rows: number[] | undefined,
     valueOf: ((key: string, cell: CellData) => string) | undefined,
@@ -134,6 +183,10 @@ export class ClipboardManager {
     this._copySourceRange = range;
     const copied = rows ?? rangeRows(range);
     this._copySourceRows = rows ?? null;
+    const merges = this.mergesOf?.(range, copied) ?? [];
+    const data = asShown(cells, merges);
+    const spans = merges.map(({ at, rows, cols, merge }) => ({ row: copied.indexOf(at.row), col: at.col - range.start.col, rows, cols, merge }));
+    this._copySourceMerges = spans;
     // Snapshot only the cells in the range so later mutations (e.g. cut) don't invalidate the data
     const snapshot: GridData = new Map();
     const values = new Map<string, string>();
@@ -168,7 +221,7 @@ export class ClipboardManager {
     const tsv = this.serializeRange(data, range, copied);
     this._lastWrittenText = tsv;
     this._cutMarker = cut ? randomUuid() : null;
-    const htmlStr = this._serializeRangeAsHTML(data, range, copied, valueOf);
+    const htmlStr = this._serializeRangeAsHTML(data, range, copied, valueOf, spans);
 
     try {
       // Try writing both HTML and plain text using ClipboardItem
@@ -229,6 +282,7 @@ export class ClipboardManager {
     this._copySourceRange = null;
     this._copySourceRows = null;
     this._copySourceData = null;
+    this._copySourceMerges = [];
     this._copySourceValues = null;
     this._lastWrittenText = null;
     this._cutMarker = null;
@@ -303,14 +357,17 @@ export class ClipboardManager {
           const readLabel = this.readLabel;
           // HTML parsing sees source coordinates. Text handling depends on
           // the destination after transposition and skipping filtered rows.
+          const spans: TableSpan[] = [];
           const parsed = this.parseHTMLTableWithFormat(
             htmlText,
             options.values,
             readLabel
               ? (r, c, text) => readLabel(cellKey(toRow(options.transpose ? c : r), targetCol + (options.transpose ? r : c)), text)
-              : undefined
+              : undefined,
+            spans
           );
           if (parsed) {
+            this._placeMerges(spans, toRow, targetCol, maxRows, maxCols, options);
             const rows = options.transpose ? transposeRows(parsed, () => ({ value: '' })) : parsed;
             return this._applyParsedRowsWithFormat(rows, targetCol, maxRows, maxCols, toRow);
           }
@@ -384,8 +441,29 @@ export class ClipboardManager {
         updates.push(update);
       }
     });
+    this._placeMerges(this._copySourceMerges, rowFor, targetCol, maxRows, maxCols, options);
 
     return updates;
+  }
+
+  /** Tell where pasted merged cells go, as far as the sheet has room for them. */
+  private _placeMerges(
+    spans: readonly TableSpan[],
+    rowFor: RowMapper,
+    targetCol: number,
+    maxRows: number,
+    maxCols: number,
+    { merged, transpose }: PasteOptions
+  ): void {
+    if (!merged) return;
+    for (const span of spans) {
+      const { row, col, rows, cols } = transpose ? { row: span.col, col: span.row, rows: span.cols, cols: span.rows } : span;
+      const targets = Array.from({ length: rows }, (_, i) => rowFor(row + i)).filter((r) => r >= 0 && r < maxRows);
+      const start = { row: targets[0], col: targetCol + col };
+      const end = { row: targets[targets.length - 1], col: Math.min(targetCol + col + cols, maxCols) - 1 };
+      if (targets.length === 0 || end.col < start.col || (start.row === end.row && start.col === end.col)) continue;
+      merged({ start, end }, span.merge);
+    }
   }
 
   /**
@@ -395,11 +473,13 @@ export class ClipboardManager {
    * `colspan`/`rowspan` are honoured the way Excel and Google Sheets write
    * merged ranges: the value lands in the merge's top-left slot and the other
    * slots it covers become empty cells, so later values keep their columns.
+   * Which these are goes into `spans`.
    */
   parseHTMLTableWithFormat(
     html: string,
     values = false,
-    readLabel?: (row: number, col: number, text: string) => string | undefined
+    readLabel?: (row: number, col: number, text: string) => string | undefined,
+    spans: TableSpan[] = []
   ): Array<Array<{ value: string; format?: CellFormat }>> | null {
     const parser = new DOMParser();
     const doc = parser.parseFromString(html, 'text/html');
@@ -461,6 +541,7 @@ export class ClipboardManager {
         // rowspan="0" means "to the end of the table".
         const colSpan = Math.max(1, el.colSpan);
         const rowSpan = el.rowSpan === 0 ? trElements.length - r : Math.min(el.rowSpan, trElements.length - r);
+        if (colSpan > 1 || rowSpan > 1) spans.push({ row: r, col, rows: Math.max(1, rowSpan), cols: colSpan });
         for (let dr = 0; dr < Math.max(1, rowSpan); dr++) {
           for (let dc = 0; dc < colSpan; dc++) {
             grid[r + dr][col + dc] = dr === 0 && dc === 0 ? { value, format } : { value: '' };
@@ -594,18 +675,26 @@ export class ClipboardManager {
     data: GridData,
     range: SelectionRange,
     rowList = rangeRows(range),
-    valueOf?: (key: string, cell: CellData) => string
+    valueOf?: (key: string, cell: CellData) => string,
+    spans: readonly TableSpan[] = []
   ): string {
     const rows: string[] = [];
+    // A merge is one cell as large as it is, and those it covers are none
+    const merged = new Map(spans.map((span) => [`${span.row}:${span.col}`, span]));
+    const covered = new RangeIndex(spans.map(({ row, col, rows: h, cols: w }) => ({ start: { row, col }, end: { row: row + h - 1, col: col + w - 1 } })));
 
-    for (const r of rowList) {
+    for (const [i, r] of rowList.entries()) {
       const cells: string[] = [];
       for (let c = range.start.col; c <= range.end.col; c++) {
+        const span = merged.get(`${i}:${c - range.start.col}`);
+        if (!span && covered.at(i, c - range.start.col) >= 0) continue;
         const key = cellKey(r, c);
         const cell = data.get(key);
         const value = cell ? (this.textOf ? this.textOf(key, cell) : cell.displayValue) : '';
         const rawValue = cell?.rawValue ?? '';
         const attrs: string[] = [];
+        if (span && span.cols > 1) attrs.push(`colspan="${span.cols}"`);
+        if (span && span.rows > 1) attrs.push(`rowspan="${span.rows}"`);
 
         // Also when the shown text would read back as something else in the reader's locale
         if (rawValue && (rawValue !== value || (this.readExternal && this.readExternal(value) !== rawValue))) {

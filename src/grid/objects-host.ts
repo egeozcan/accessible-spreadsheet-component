@@ -12,6 +12,7 @@ import type { ObjectKind } from '../objects/kind.js';
 import type { FormulaEngine } from '../engine/formula-engine.js';
 import type { Localization } from '../i18n/messages.js';
 import type { ChartCells } from '../charts/source.js';
+import type { MergeIndex } from '../merges/merge.js';
 import type { Command, SheetObjects, SheetView, WorkbookView } from '../objects/command.js';
 import type { Operation } from '../collab/operation-types.js';
 import type { SlicerSource } from '../slicers/source.js';
@@ -65,21 +66,12 @@ export interface HostViewport {
   top(row: number): number;
   colAt(x: number): number;
   rowAt(y: number): number;
+  /** Where a cell is in the view, headers included: a merged one as large as it is drawn, a hidden one without a size */
+  box(cell: CellCoord): CellBox;
   /** Whether the focus is on a cell, or one is edited */
   readonly focused: boolean;
   /** Scroll by an amount (down: once it adds up to a row, since rows snap); false when it is at its end already */
   scrollBy(x: number, y: number): boolean;
-}
-
-/** Where a cell of the sheet shown is in the view, headers included. */
-export function cellBox({ headers, frozen, scrollLeft, scrollTop, left, top }: HostViewport, { row, col }: CellCoord): CellBox {
-  const [x, y] = [left(col), top(row)];
-  return {
-    left: headers.width + x - (col < frozen.cols ? 0 : scrollLeft),
-    top: headers.height + y - (row < frozen.rows ? 0 : scrollTop),
-    width: left(col + 1) - x,
-    height: top(row + 1) - y,
-  };
 }
 
 export type DataMenuSection = 'whatIf';
@@ -140,8 +132,10 @@ export interface ObjectsHost {
   shortcut(id: ShortcutId): string | null;
   /** Whether typing next to a table makes it grow (`autoExpandTables`) */
   readonly autoExpand: boolean;
-  /** The sheet shown and what is selected on it */
+  /** The sheet shown and what is selected on it. Of merged cells, their anchor is active */
   readonly selection: { sheet: string; range: SelectionRange; active: CellCoord };
+  /** The merged cells of the sheet shown */
+  readonly merges: MergeIndex;
   /** An id no other client makes */
   newId(): string;
   /** A cell of the sheet shown as the reader sees it, in their locale */

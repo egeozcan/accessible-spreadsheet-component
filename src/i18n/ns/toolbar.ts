@@ -37,6 +37,11 @@ export interface ToolbarStrings {
   sparklines: Message;
   /** Inserts buttons that filter a table */
   slicer: Message;
+  merge: Message;
+  mergeCenter: Message;
+  mergeCells: Message;
+  mergeAcross: Message;
+  unmerge: Message;
   comments: Message;
   /** Opens the menu with goal seek, data tables and scenarios */
   whatIf: Message;
@@ -171,6 +176,11 @@ export const toolbarEn: ToolbarStrings = {
   chart: 'Chart',
   sparklines: 'Sparklines',
   slicer: 'Slicer',
+  merge: 'Merge cells',
+  mergeCenter: 'Merge & center',
+  mergeCells: 'Merge cells',
+  mergeAcross: 'Merge across',
+  unmerge: 'Unmerge cells',
   comments: 'Comments',
   whatIf: 'What-if analysis',
   validation: 'Data validation',
@@ -281,6 +291,11 @@ export const toolbarTr: ToolbarStrings = {
   chart: 'Grafik',
   sparklines: 'Mini grafikler',
   slicer: 'Dilimleyici',
+  merge: 'Hücreleri birleştir',
+  mergeCenter: 'Birleştir ve ortala',
+  mergeCells: 'Hücreleri birleştir',
+  mergeAcross: 'Satır satır birleştir',
+  unmerge: 'Hücreleri ayır',
   comments: 'Yorumlar',
   whatIf: 'Durum çözümlemesi',
   validation: 'Veri doğrulama',

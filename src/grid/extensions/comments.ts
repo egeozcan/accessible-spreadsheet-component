@@ -34,7 +34,6 @@ import {
   type ObjectsHost,
   type PastedCells,
   type Spoken,
-  cellBox,
   checkedObject,
 } from '../objects-host.js';
 
@@ -94,9 +93,9 @@ export class CommentsExtension implements GridExtension {
     return commentThreads(this._sheet.objects().comments).filter(({ cell }) => this._isVisible(cell));
   }
 
-  private _isVisible({ row, col }: CellCoord): boolean {
-    const { top, left } = this._host.viewport;
-    return top(row + 1) > top(row) && left(col + 1) > left(col);
+  private _isVisible(cell: CellCoord): boolean {
+    const { width, height } = this._host.viewport.box(cell);
+    return width > 0 && height > 0;
   }
 
   // ─── Cells ────────────────────────────────────────────
@@ -188,7 +187,7 @@ export class CommentsExtension implements GridExtension {
     return html`<div
       class="ls-comment-preview"
       aria-hidden="true"
-      style=${inlineStyle(beside(cellBox(viewport, preview.cell), PREVIEW.width, PREVIEW.height, viewport))}
+      style=${inlineStyle(beside(viewport.box(preview.cell), PREVIEW.width, PREVIEW.height, viewport))}
       @pointerenter=${() => clearTimeout(this._hover)}
       @pointerleave=${() => this._hoverOut()}
     >
@@ -229,7 +228,7 @@ export class CommentsExtension implements GridExtension {
   private _renderCard(card: NonNullable<CommentsExtension['_card']>): TemplateResult {
     const { viewport, selection, l10n } = this._host;
     return html`<y11n-comment-card
-      style=${inlineStyle(beside(cellBox(viewport, selection.active), CARD.width, CARD.height, viewport))}
+      style=${inlineStyle(beside(viewport.box(selection.active), CARD.width, CARD.height, viewport))}
       .l10n=${l10n}
       .ref=${coordToRef(selection.active)}
       .threads=${this._threads(selection.active)}

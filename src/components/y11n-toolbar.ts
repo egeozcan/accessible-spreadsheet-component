@@ -65,6 +65,10 @@ export type ToolbarAction =
   | 'formatCells'
   | 'decreaseDecimals'
   | 'increaseDecimals'
+  | 'mergeCenter'
+  | 'mergeCells'
+  | 'mergeAcross'
+  | 'unmerge'
   | 'insertRowAbove'
   | 'insertRowBelow'
   | 'insertColumnLeft'
@@ -120,6 +124,7 @@ export type ToolbarItem =
   | 'textAlign'
   | 'verticalAlign'
   | 'wrap'
+  | 'merge'
   | 'numberFormat'
   | 'decreaseDecimals'
   | 'increaseDecimals'
@@ -164,7 +169,7 @@ export const TOOLBAR_GROUPS: Readonly<Record<ToolbarGroup, readonly ToolbarItem[
   history: ['undo', 'redo'],
   clipboard: ['cut', 'copy', 'paste', 'pasteSpecial'],
   font: ['bold', 'italic', 'underline', 'strikethrough', 'fontFamily', 'fontSize', 'textColor', 'backgroundColor', 'borders'],
-  alignment: ['textAlign', 'verticalAlign', 'wrap'],
+  alignment: ['textAlign', 'verticalAlign', 'wrap', 'merge'],
   number: ['numberFormat', 'decreaseDecimals', 'increaseDecimals'],
   styles: ['conditionalFormat', 'clearFormat'],
   cells: ['insert', 'delete', 'autoFit'],
@@ -220,6 +225,14 @@ const INSERT_MENU: Array<MenuEntry<ToolbarAction>> = [
   { action: 'insertColumnRight', label: 'insertColumnRight' },
 ];
 
+const MERGE_MENU: Array<MenuEntry<ToolbarAction>> = [
+  { action: 'mergeCenter', label: 'mergeCenter' },
+  { action: 'mergeCells', label: 'mergeCells' },
+  { action: 'mergeAcross', label: 'mergeAcross' },
+  null,
+  { action: 'unmerge', label: 'unmerge' },
+];
+
 const DELETE_MENU: Array<MenuEntry<ToolbarAction>> = [
   { action: 'deleteRow', label: 'deleteRow' },
   { action: 'deleteColumn', label: 'deleteColumn' },
@@ -271,6 +284,7 @@ const SYNC_EVENTS = [
   'pivot-change',
   'chart-change',
   'slicer-change',
+  'merge-change',
   'workbook-load',
   'locale-change',
 ];
@@ -301,6 +315,7 @@ const ICONS = {
   increaseDecimals: svg`<path d="M2 7.25h.01" stroke-width="2"/><ellipse cx="6" cy="4.5" rx="1.75" ry="2.75" stroke-width="1.25"/><ellipse cx="11.25" cy="4.5" rx="1.75" ry="2.75" stroke-width="1.25"/><path d="M3 12.5h7.5M8 10l2.5 2.5L8 15"/>`,
   conditionalFormat: svg`<path d="M2 3h12v2.5H2zM2 6.75h8v2.5H2zM2 10.5h4.5V13H2z" fill="currentColor" stroke="none"/>`,
   clearFormat: svg`<path d="M3 3h8M7 3v9.5M10.5 10.5l3.5 3.5M14 10.5L10.5 14"/>`,
+  merge: svg`<rect x="2" y="3" width="12" height="10" rx="1"/><path d="M4 8h2.75M5.25 6.25L7 8 5.25 9.75M12 8H9.25M10.75 6.25L9 8l1.75 1.75" stroke-width="1.25"/>`,
   insert: svg`<rect x="2" y="2" width="12" height="5" rx="1"/><path d="M8 9.5v5M5.5 12h5"/>`,
   delete: svg`<rect x="2" y="2" width="12" height="5" rx="1"/><path d="M5.75 9.75l4.5 4.5M10.25 9.75l-4.5 4.5"/>`,
   autoFit: svg`<path d="M2 2v12M14 2v12M4.5 8h7M6.5 6l-2 2 2 2M9.5 6l2 2-2 2"/>`,
@@ -1026,6 +1041,18 @@ export class Y11nToolbar extends LitElement {
       case 'increaseDecimals':
         grid.changeDecimals(1);
         break;
+      case 'mergeCenter':
+        void grid.mergeSelection('center');
+        break;
+      case 'mergeCells':
+        void grid.mergeSelection('cells');
+        break;
+      case 'mergeAcross':
+        void grid.mergeSelection('across');
+        break;
+      case 'unmerge':
+        grid.unmergeSelection();
+        break;
       case 'insertRowAbove':
         grid.insertRowsAtSelection('above');
         break;
@@ -1644,6 +1671,8 @@ export class Y11nToolbar extends LitElement {
           disabled: d,
         });
 
+      case 'merge':
+        return this._renderMenu(item, 'merge', 'merge', MERGE_MENU, (action) => this._act(action), d);
       case 'insert':
         return this._renderMenu(item, 'insertMenu', 'insert', INSERT_MENU, (action) => this._act(action), d);
       case 'delete':

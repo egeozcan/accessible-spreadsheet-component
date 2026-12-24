@@ -36,6 +36,7 @@ import {
   type FilterInfo,
   type FilterTarget,
   type SheetTable,
+  type MergedRange,
   type FilterChangeDetail,
   type NumberFormatOptions,
   type ConditionalFormatChangeDetail,
@@ -199,7 +200,6 @@ import {
   pageStep,
   placeOf,
   popupStyle,
-  renderedLines,
   scrollToShow,
   stickyLeft,
   stickyTop,
@@ -217,6 +217,12 @@ import { type CellFormatHost, FormatExtension } from './grid/extensions/format.j
 import { SHORTCUTS, shortcutOf, shortcutsAttribute } from './grid/shortcuts.js';
 import { CellProbe } from './controllers/cell-probe.js';
 import { type BorderGrid, borderGrid, edgesOf } from './grid/cell-borders.js';
+import { MergeMemo, linesToRender, mergedEdges, mergedStyles } from './grid/merged-layout.js';
+import { type MergeIndex, sortBlocker } from './merges/merge.js';
+import { type CopiedMerge, copiedMerges } from './merges/writes.js';
+import type { MergeOptions } from './merges/commands.js';
+import { type MergeKind, MergesExtension, mergeStyles } from './grid/extensions/merges.js';
+import { rangeBetween } from './merges/navigate.js';
 import { CellTexts, type TextHost, drawnText, saidApart, textClasses } from './grid/cell-text.js';
 import { fitWidths } from './grid/fit-widths.js';
 import { cellRoom, cellStyles, conditionalClasses, conditionalGraphics, conditionalHidesValue } from './grid/cell-look.js';
@@ -224,6 +230,7 @@ import {
   type FillSheet,
   fillDownTarget,
   fillTargetFor,
+  filledMerges,
   planAutoFill,
   planAutoSum,
   planFill,
@@ -753,7 +760,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Controllers / Managers ─────────────────────────
 
-  private _selection = new SelectionManager(this, this.rows, this.cols, (row) => this._isRowHidden(row), (col) => this._colAxis.isHidden(col));
+  private _selection = new SelectionManager(this, this.rows, this.cols, (row) => this._isRowHidden(row), (col) => this._colAxis.isHidden(col), () => this._merges);
   private _formulaEngine = new FormulaEngine({
     filteredRows: (name) => this._filteredRowsOf(name),
     hiddenRows: (name) => {
@@ -1299,7 +1306,7 @@ export class Y11nSpreadsheet extends LitElement {
 
     const active = this._selection.activeCell;
     const selected = this._selection.range;
-    const single = selected.start.row === selected.end.row && selected.start.col === selected.end.col;
+    const single = this._isOneCell(selected);
     const region = single ? this._extensions.dataRegion(active) : null;
     if (region) return this._sortRange({ range: region, keys: [{ col: active.col, direction }], hasHeader: true }, 'user');
     const filter = single ? filterAt(this._activeState.filters, active.row, active.col) : undefined;
@@ -3402,6 +3409,61 @@ export class Y11nSpreadsheet extends LitElement {
     return this._slicers.select(id, values);
   }
 
+  /**
+   * Merge the cells of a range into one, as `Merge cells` does: the first
+   * value goes into the top left cell and the others are cleared, without a
+   * question. Merged cells the range cuts become part of it. One undo step.
+   *
+   * @param options - `center` the text; `across`: the cells of each row instead of all
+   * @throws {RangeError} If the range is a single cell or not on the sheet, or a table is in it
+   */
+  mergeCells(range: SelectionRange, options: MergeOptions & { sheet?: string } = {}): void {
+    this._syncPendingData();
+    const { sheet, ...how } = options;
+    const view = this._viewOf(sheet, 'mergeCells');
+    this._mergeCells.merge(view, this._normalizeRange(range, 'mergeCells', view.rows, view.cols), how);
+  }
+
+  /**
+   * Take the merged cells apart that have cells in a range. One undo step.
+   *
+   * @returns Whether there were some
+   */
+  unmergeCells(range: SelectionRange, sheet?: string): boolean {
+    this._syncPendingData();
+    const view = this._viewOf(sheet, 'unmergeCells');
+    return this._mergeCells.unmerge(view, this._normalizeRange(range, 'unmergeCells', view.rows, view.cols));
+  }
+
+  /** The merged ranges of a sheet (default: the one shown), row by row. */
+  getMergedRanges(sheet?: string): SelectionRange[] {
+    this._syncPendingData();
+    return this._mergeCells.list(this._viewOf(sheet, 'getMergedRanges'));
+  }
+
+  /** The merged cells a cell is one of, or null. */
+  mergeAt(cell: CellCoord, sheet?: string): MergedRange | null {
+    this._syncPendingData();
+    return this._mergeCells.at(this._viewOf(sheet, 'mergeAt'), cell);
+  }
+
+  /**
+   * Merge the selected cells as the user does: refused in read-only mode and
+   * on a protected sheet, with a question when values would be cleared, and
+   * the cancelable `before-merge-change`.
+   *
+   * @param kind - `'center'` centers the text too, `'across'` merges the cells of each row
+   * @returns Whether they were merged, or the question is asked
+   */
+  async mergeSelection(kind: MergeKind = 'cells'): Promise<boolean> {
+    return this._readyForCommand() && this._mergeCells.mergeSelection(kind);
+  }
+
+  /** Take the merged cells of the selection apart, as the user does. */
+  unmergeSelection(): boolean {
+    return this._readyForCommand() && this._mergeCells.unmergeSelection();
+  }
+
   /** Open the settings of a slicer of the sheet shown, or the dialog that inserts slicers. */
   async openSlicerDialog(id?: string): Promise<boolean> {
     return this._readyForCommand() && this._slicers.openDialog(id ?? null);
@@ -4508,7 +4570,7 @@ export class Y11nSpreadsheet extends LitElement {
         return grid.readOnly;
       },
       get selection() {
-        return { range: grid._selection.range, rows: grid.rows, cols: grid.cols };
+        return { range: grid._selectedCells, rows: grid.rows, cols: grid.cols };
       },
 
       // Find bar. Cells in rows hidden by the filter can't be selected, so they don't count
@@ -4595,13 +4657,14 @@ export class Y11nSpreadsheet extends LitElement {
   private readonly _pivots = new PivotsExtension(this._createHost());
   private readonly _charts = new ChartsExtension(this._createHost(), this._floating);
   private readonly _slicers = new SlicersExtension(this._createHost(), this._floating);
+  private readonly _mergeCells = new MergesExtension(this._createHost());
   private readonly _comments = new CommentsExtension(this._createHost());
   private readonly _validation = new ValidationExtension(this._createHost());
   private readonly _whatIf = new WhatIfExtension(this._createHost());
   private readonly _formatHost: CellFormatHost = this._createCellFormatHost();
   private readonly _format = new FormatExtension(this._createHost(), this._formatHost);
   private readonly _lines = new LinesExtension(this._createHost(), { axis: (axis: Axis) => (axis === 'row' ? this._rowAxis : this._colAxis) });
-  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts, this._slicers, this._comments, this._validation, this._whatIf, this._floating, this._format]);
+  private readonly _extensions = combineExtensions([this._mergeCells, this._tables, this._pivots, this._charts, this._slicers, this._comments, this._validation, this._whatIf, this._floating, this._format]);
 
   /** What is asked of every value the user enters */
   private readonly _input = this._createInputCheck();
@@ -4677,7 +4740,10 @@ export class Y11nSpreadsheet extends LitElement {
         return grid._formulaEngine;
       },
       get selection() {
-        return { sheet: grid._activeState.uid, range: grid._selection.range, active: grid._selection.activeCell };
+        return { sheet: grid._activeState.uid, range: grid._selectedCells, active: grid._activeAnchor };
+      },
+      get merges() {
+        return grid._merges;
       },
       newId: randomUuid,
       // Renaming a table leaves the undo history as it is
@@ -4807,6 +4873,10 @@ export class Y11nSpreadsheet extends LitElement {
       top: (row) => grid._rowAxis.start(row),
       colAt: (x) => grid._colAxis.at(x),
       rowAt: (y) => grid._rowAxis.at(y),
+      box(cell) {
+        const { x, y } = grid._placeOfCell(cell);
+        return { left: x.start, top: y.start, width: x.size, height: y.size };
+      },
       get focused() {
         return grid._isEditing || grid._gridHasFocus();
       },
@@ -4925,15 +4995,16 @@ export class Y11nSpreadsheet extends LitElement {
       deleteColumns: () => this.deleteSelectedColumns(),
       describe: (at) => this.describeCell(at),
     };
-    const added = this._extensions.menu(cell, { range, whole });
-    return { label: cellMenuLabel(state, this._l10n), sections: buildCellMenu(state, this.cellMenu === 'objects' ? null : commands, added, this._l10n) };
+    const anchor = this._merges.anchorOf(cell);
+    const added = this._extensions.menu(anchor, { range: this._selectedCells, whole });
+    return { label: cellMenuLabel({ cell: anchor, range: this._selectedCells }, this._l10n), sections: buildCellMenu(state, this.cellMenu === 'objects' ? null : commands, added, this._l10n) };
   }
 
   /** Shift+F10 and the Menu key: as a right click on the active cell, so that a page's listeners see one too. */
   private _requestCellMenu(e: KeyboardEvent): boolean {
     const { activeCell } = this._selection;
     if (this._cellMenuAt(activeCell).sections.length === 0) return false;
-    const target = this._grid?.querySelector(`[data-key="${cellKey(activeCell.row, activeCell.col)}"]`) ?? (e.target as Element);
+    const target = this._grid?.querySelector(`[data-row="${activeCell.row}"][data-col="${activeCell.col}"]`) ?? (e.target as Element);
     target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, composed: true, cancelable: true }));
     return true;
   }
@@ -5063,7 +5134,11 @@ export class Y11nSpreadsheet extends LitElement {
       return run.forEach((op) => ctx.skip(op, why));
     }
     const next = objectsAfterRun(state.objects, run, this._sheetSize(state), ctx.skip);
-    if (next !== state.objects) this._setSheetObjects(state, next, ctx.source);
+    if (next === state.objects) return;
+    const { merges } = state.objects;
+    this._setSheetObjects(state, next, ctx.source);
+    // What may spill where
+    if (next.merges !== merges) this._recalcAffectedOn(state, []);
   }
 
   private _applyTable(state: SheetState, op: TableOperation, ctx: RemoteContext): void {
@@ -5688,7 +5763,7 @@ export class Y11nSpreadsheet extends LitElement {
     const { start, end } = this._selection.range;
     return {
       range: { start: { ...start }, end: { ...end } },
-      activeCell: { ...this._selection.activeCell },
+      activeCell: { ...this._activeAnchor },
     };
   }
 
@@ -5819,7 +5894,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Announce the active cell with its configured headings, even when they are offscreen. */
   announceCellContext(): void {
-    this._sayAgain(this._contextText(this._selection.activeCell));
+    this._sayAgain(this._contextText(this._activeAnchor));
   }
 
   /**
@@ -5827,10 +5902,11 @@ export class Y11nSpreadsheet extends LitElement {
    * known about it (whether it is locked, its input rule, its conditional
    * formats): what Alt+Shift+H pressed twice and the cell menu do.
    *
-   * @param cell - Default: the active cell
+   * @param at - Default: the active cell
    * @returns What is said
    */
-  describeCell(cell: CellCoord = this._selection.activeCell): string {
+  describeCell(at: CellCoord = this._selection.activeCell): string {
+    const cell = this._merges.anchorOf(at);
     const key = cellKey(cell.row, cell.col);
     const locked = this._isCellLocked(key);
     const text = [
@@ -5929,6 +6005,11 @@ export class Y11nSpreadsheet extends LitElement {
       case 'chart':
       case 'sparklines':
       case 'slicer':
+      case 'merge':
+      case 'mergeCenter':
+      case 'mergeCells':
+      case 'mergeAcross':
+      case 'unmerge':
       case 'conditionalFormat':
       case 'insert':
       case 'delete':
@@ -6179,9 +6260,10 @@ export class Y11nSpreadsheet extends LitElement {
     return {
       get cells() { return grid._internalData; },
       get range() { return grid._selection.range; },
-      get active() { return grid._selection.activeCell; },
+      get active() { return grid._activeAnchor; },
       get rows() { return grid._dataRows; },
       get cols() { return grid._dataCols; },
+      get merges() { return grid._merges; },
       isLocked: (key) => grid._isCellLocked(key),
       commit(deltas, source) {
         const selection = grid._snapshotSelection();
@@ -6553,19 +6635,48 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Cell Access ────────────────────────────────────
 
+  private readonly _mergeMemo = new MergeMemo();
+
+  /** The merged cells of the sheet shown. The active cell is the first visible one of a merge; what is read and written is its anchor's. */
+  private get _merges(): MergeIndex {
+    return this._mergeMemo.get(this._activeState.objects.merges, () => this._rowAxis, () => this._colAxis);
+  }
+
+  /** The cell that has the content of the active one. */
+  private get _activeAnchor(): CellCoord {
+    return this._merges.anchorOf(this._selection.activeCell);
+  }
+
+  /** Whether a range is one cell to the user. */
+  private _isOneCell({ start, end }: SelectionRange): boolean {
+    return (start.row === end.row && start.col === end.col) || this._merges.isOneMerge({ start, end });
+  }
+
+  /** The selection to what works on cells: merged ones alone are their anchor. */
+  private get _selectedCells(): SelectionRange {
+    const { range } = this._selection;
+    return this._merges.isOneMerge(range) ? { start: { ...range.start }, end: { ...range.start } } : range;
+  }
+
+  /** The key of the cell that has the content of a cell. */
+  private _contentKey(row: number, col: number): string {
+    const cell = this._merges.anchorOf({ row, col });
+    return cellKey(cell.row, cell.col);
+  }
+
   private _getCell(row: number, col: number): CellData | undefined {
-    return this._internalData.get(cellKey(row, col));
+    return this._internalData.get(this._contentKey(row, col));
   }
 
   /** The text a cell shows the reader (localised; `displayValue` stays canonical). */
   private _getCellDisplay(row: number, col: number): string {
-    const key = cellKey(row, col);
+    const key = this._contentKey(row, col);
     return this._shownText(key, this._internalData.get(key));
   }
 
   /** `_getCellDisplay()` for those who hear it: with the minus that a color or brackets stand for. */
   private _saidText({ row, col }: CellCoord): string {
-    const key = cellKey(row, col);
+    const key = this._contentKey(row, col);
     return this._texts.said(key, this._internalData.get(key));
   }
 
@@ -6671,12 +6782,12 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _getActiveCellKey(): string {
-    const { row, col } = this._selection.activeCell;
+    const { row, col } = this._activeAnchor;
     return cellKey(row, col);
   }
 
   private _getActiveCellRef(): string {
-    return coordToRef(this._selection.activeCell);
+    return coordToRef(this._activeAnchor);
   }
 
   private _applyRawValueByString(
@@ -7222,6 +7333,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _selectionHasUnlockedCell(): boolean {
     const { start, end } = this._selection.range;
+    if (this._merges.isOneMerge({ start, end })) return !this._isCellLocked(this._getActiveCellKey());
     const area = (end.row - start.row + 1) * (end.col - start.col + 1);
     if (area > this._internalData.size) {
       if (this._activeState.protection === null) return true;
@@ -7799,6 +7911,11 @@ export class Y11nSpreadsheet extends LitElement {
     const first = range.start.row + (hasHeader ? 1 : 0);
     // Hidden rows stay where they are, by a filter or by hand: only the visible rows are sorted
     const targets = this._rowAxis.visibleBetween(first, range.end.row);
+    const blocker = sortBlocker(this._merges, { start: { row: first, col: range.start.col }, end: range.end });
+    if (blocker) {
+      if (source === 'user') this._modeAnnouncement = this._mergeCells.says('sortBlocked', blocker);
+      return false;
+    }
     const skipped = range.end.row - first + 1 - targets.length;
     const order = this._computeSortOrder(targets, spec.keys);
     const moved = order.filter((src, i) => src !== targets[i]);
@@ -8126,7 +8243,7 @@ export class Y11nSpreadsheet extends LitElement {
       get cells() { return grid._sheetCells(on()); },
       get rows() { return grid._sheetRows(on()); },
       get active() { return grid._selection.activeCell; },
-      get range() { return grid._selection.range; },
+      get range() { return grid._selectedCells; },
       get busy() { return grid._formulaEngine.hasBusyCells; },
       isFilled: (row, col) => grid._isCellFilled(row, col),
       distinct: (cells) => grid._distinctValues(cells, on()),
@@ -8300,7 +8417,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._startEditing('');
       if (this._isEditing) {
         this._editListMode = true;
-        this._modeAnnouncement = this._t('editingList', { ref: coordToRef(this._selection.activeCell) });
+        this._modeAnnouncement = this._t('editingList', { ref: this._getActiveCellRef() });
       }
       return;
     }
@@ -8362,7 +8479,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _activeValidationHint(): string {
-    const cell = this._selection.activeCell;
+    const cell = this._activeAnchor;
     return this.readOnly || this._isCellLocked(cellKey(cell.row, cell.col)) ? '' : this._validationHint(cell);
   }
 
@@ -8776,7 +8893,8 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Whether any part of a cell is inside the scrolled data viewport. */
   private _isCellInView(row: number, col: number): boolean {
-    return !!this._grid && isLineInView(this._colPane, col) && isLineInView(this._rowPane, row);
+    const { start, end } = this._merges.spanOf({ row, col });
+    return !!this._grid && isLineInView(this._colPane, start.col, end.col) && isLineInView(this._rowPane, start.row, end.row);
   }
 
   /** The columns a resize of `col` applies to: all selected whole columns, if `col` is one of them. */
@@ -8825,7 +8943,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _fitWidths(cols: number[]): Array<{ col: number; width: number | null }> {
     if (!cols.length) return [];
-    const widest = fitWidths(this._internalData, cols, this.rows, (key, cell) => this._shownText(key, cell), this._probe, this);
+    const widest = fitWidths(this._internalData, cols, this.rows, (key, cell) => this._shownText(key, cell), this._probe, this, this._merges);
     return Array.from(widest, ([col, width]) => ({ col, width: width === 0 ? null : this._clampWidth(width) }));
   }
 
@@ -9312,7 +9430,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._validationMessage = '';
     this._isEditing = true;
     this._editorNeedsCursorReset = true;
-    this._modeAnnouncement = this._t('editing', { ref: coordToRef(this._selection.activeCell) });
+    this._modeAnnouncement = this._t('editing', { ref: this._getActiveCellRef() });
   }
 
   /**
@@ -9473,42 +9591,26 @@ export class Y11nSpreadsheet extends LitElement {
     const dRow = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0;
     const dCol = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0;
 
-    if (!this._refMode) {
-      // Enter reference mode - start from the editing cell and move
-      const { row, col } = this._selection.activeCell;
-      const clamped = this._selection.clamp({ row: this._selection.stepRows(row, dRow), col: this._selection.stepCols(col, dCol) });
-      this._refCursorRow = clamped.row;
-      this._refCursorCol = clamped.col;
+    const first = !this._refMode;
+    // Reference mode starts from the edited cell and goes on from the last one picked
+    const from = first ? this._selection.point : { row: this._refCursorRow, col: this._refCursorCol };
+    const next = this._selection.stepFrom(from, dRow, dCol);
+    this._refCursorRow = next.row;
+    this._refCursorCol = next.col;
+    const ref = this._refText(next);
+    this._modeAnnouncement = first ? this._t('refMode', { ref: coordToRef(this._merges.anchorOf(next)) }) : this._t('selecting', { ref });
+    if (first) {
       this._refMode = true;
-      this._modeAnnouncement = this._t('refMode', { ref: coordToRef({ row: this._refCursorRow, col: this._refCursorCol }) });
-
-      const cursorPos = this._editor?.selectionStart ?? this._editValue.length;
-      this._refInsertStart = cursorPos;
-      const ref = this._refText({ row: this._refCursorRow, col: this._refCursorCol });
-      this._editValue =
-        this._editValue.substring(0, cursorPos) +
-        ref +
-        this._editValue.substring(cursorPos);
-      this._refInsertEnd = cursorPos + ref.length;
-    } else {
-      // Already in reference mode - move the reference cursor
-      const moved = this._selection.clamp({
-        row: this._selection.stepRows(this._refCursorRow, dRow),
-        col: this._selection.stepCols(this._refCursorCol, dCol),
-      });
-      this._refCursorRow = moved.row;
-      this._refCursorCol = moved.col;
-
-      const ref = this._refText({ row: this._refCursorRow, col: this._refCursorCol });
-      this._modeAnnouncement = this._t('selecting', { ref });
-      this._editValue =
-        this._editValue.substring(0, this._refInsertStart) +
-        ref +
-        this._editValue.substring(this._refInsertEnd);
-      this._refInsertEnd = this._refInsertStart + ref.length;
+      this._refInsertStart = this._refInsertEnd = this._editor?.selectionStart ?? this._editValue.length;
     }
+    this._editValue = this._editValue.substring(0, this._refInsertStart) + ref + this._editValue.substring(this._refInsertEnd);
+    this._refInsertEnd = this._refInsertStart + ref.length;
+    this._ensureCellVisible(next.row, next.col);
+  }
 
-    this._ensureCellVisible(this._refCursorRow, this._refCursorCol);
+  /** The cell the reference cursor is on, as it is shown. */
+  private get _refCell(): CellCoord {
+    return this._merges.displayOf({ row: this._refCursorRow, col: this._refCursorCol });
   }
 
   /** Whether the cell being edited is on another sheet than the one shown (a reference is being picked there). */
@@ -9528,8 +9630,9 @@ export class Y11nSpreadsheet extends LitElement {
    * and with the sheet's name when it is picked on another sheet.
    */
   private _refText(a: CellCoord, b: CellCoord = a): string {
-    const start = { row: Math.min(a.row, b.row), col: Math.min(a.col, b.col) };
-    const end = { row: Math.max(a.row, b.row), col: Math.max(a.col, b.col) };
+    const picked = this._merges.growRange(rangeBetween(a, b));
+    // Merged cells are one, whose value their anchor has
+    const { start, end } = this._merges.isOneMerge(picked) ? { start: picked.start, end: picked.start } : picked;
     const from = this._editingElsewhere || !this._editingCellKey ? null : parseKey(this._editingCellKey);
     const named = this._extensions.reference({ start, end }, from);
     if (named) return named;
@@ -9782,7 +9885,7 @@ export class Y11nSpreadsheet extends LitElement {
         void this.showCellValues();
         return;
       }
-      if (this._input.choicesAt({ row, col })) {
+      if (this._input.choicesAt(this._activeAnchor)) {
         e.preventDefault();
         e.stopPropagation();
         this._openChoicePicker();
@@ -9844,9 +9947,11 @@ export class Y11nSpreadsheet extends LitElement {
         if (ctrl) {
           // Jump to the edge of the data region (Ctrl/Cmd+Arrow); with Shift,
           // extend the selection from its head to that edge.
-          const from = shift ? this._selection.head : this._selection.activeCell;
+          const from = shift ? this._selection.head : this._selection.point;
+          const { start, end } = this._merges.mergeAt(from)?.range ?? { start: from, end: from };
+          const edge = { row: dRow > 0 ? end.row : dRow < 0 ? start.row : from.row, col: dCol > 0 ? end.col : dCol < 0 ? start.col : from.col };
           const target = findDataEdge(
-            from,
+            edge,
             dRow,
             dCol,
             this.rows,
@@ -9899,7 +10004,7 @@ export class Y11nSpreadsheet extends LitElement {
           // With frozen panes, the top-left of the scrolling area (as in Excel)
           this._selection.moveTo(this._rowAxis.toward(this._frozenRowCount, 1), this._colAxis.toward(this._frozenColCount, 1), shift);
         } else {
-          this._selection.moveTo(this._selection.activeCell.row, this._colAxis.toward(0, 1), shift);
+          this._selection.moveTo(this._selection.point.row, this._colAxis.toward(0, 1), shift);
         }
         this._dispatchSelectionChange();
         this.updateComplete.then(() => this._focusActiveCell());
@@ -9910,7 +10015,7 @@ export class Y11nSpreadsheet extends LitElement {
         if (ctrl) {
           this._selection.moveTo(this._rowAxis.toward(this.rows - 1, -1), this._colAxis.toward(this.cols - 1, -1), shift);
         } else {
-          this._selection.moveTo(this._selection.activeCell.row, this._colAxis.toward(this.cols - 1, -1), shift);
+          this._selection.moveTo(this._selection.point.row, this._colAxis.toward(this.cols - 1, -1), shift);
         }
         this._dispatchSelectionChange();
         this.updateComplete.then(() => this._focusActiveCell());
@@ -9920,7 +10025,7 @@ export class Y11nSpreadsheet extends LitElement {
       case 'PageUp': {
         e.preventDefault();
         const dir = key === 'PageDown' ? 1 : -1;
-        const from = shift ? this._selection.head : this._selection.activeCell;
+        const from = shift ? this._selection.head : this._selection.point;
         this._selection.move(dir * pageStep(this._rowPane, from.row, dir), 0, shift);
         this._dispatchSelectionChange();
         this.updateComplete.then(() => this._focusActiveCell());
@@ -10164,7 +10269,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _editFromCellAbove(what: 'formula' | 'value'): void {
     if (this.readOnly) return;
-    const { row, col } = this._selection.activeCell;
+    const { row, col } = this._activeAnchor;
     let above = row - 1;
     while (above >= 0 && this._isRowHidden(above)) above--;
     if (above < 0) return;
@@ -10183,7 +10288,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _autoSum(): void {
     if (this.readOnly || this._pasteInProgress) return;
-    const plan = planAutoSum({ ...this._fillSheet(), rows: this._rowAxis }, this._selection.range, (r, c) => this._getCell(r, c)?.type === 'number');
+    const plan = planAutoSum({ ...this._fillSheet(), rows: this._rowAxis }, this._selectedCells, (r, c) => this._getCell(r, c)?.type === 'number');
     if ('edit' in plan) this._startEditing(this.toLocalFormula(plan.edit));
     else if ('problem' in plan) this._modeAnnouncement = this._t(plan.problem);
     else {
@@ -10210,7 +10315,7 @@ export class Y11nSpreadsheet extends LitElement {
         show: (n, format) =>
           format ? formatNumber(n, format, this._loc ?? undefined) : this._localNumber(formatSeriesNumber(n)),
       },
-      this._selection.range
+      this._selectedCells
     );
     this._summaryCache = { key: cacheKey, value };
     return value;
@@ -10237,7 +10342,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** The co-editors on a cell of the sheet shown, those editing first. */
   private _presenceAt(key: string): Collaborator[] | undefined {
-    this._presenceCache = buildPresenceCache(this._presenceCache, this.collaborators, this._activeState.uid);
+    this._presenceCache = buildPresenceCache(this._presenceCache, this.collaborators, this._activeState.uid, this._merges);
     return this._presenceCache.at.get(key);
   }
 
@@ -10256,7 +10361,7 @@ export class Y11nSpreadsheet extends LitElement {
     const editing = this._isEditing;
     const editSheet = editing ? this._sheets.find((s) => s.id === this._editSheetId) : undefined;
     const sheet = (editSheet ?? this._activeState).uid;
-    const active = editing && this._editingCellKey ? this._editingCellKey : cellKey(this._selection.activeCell.row, this._selection.activeCell.col);
+    const active = editing && this._editingCellKey ? this._editingCellKey : this._getActiveCellKey();
     const { start, end } = this._selection.range;
     const range = { start: { row: start.row, col: start.col }, end: { row: end.row, col: end.col } };
     const detail: PresenceChangeDetail = { sheet, activeCell: active, range, editing };
@@ -10427,8 +10532,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _isCellFilled(row: number, col: number): boolean {
-    const cell = this._internalData.get(cellKey(row, col));
-    return hasContent(cell);
+    return hasContent(this._getCell(row, col));
   }
 
   /**
@@ -10439,12 +10543,13 @@ export class Y11nSpreadsheet extends LitElement {
   private _selectWholeRowsOrColumns(columns: boolean, rows: boolean): void {
     const sel = this._selection;
     const active = sel.activeCell;
+    const { start, end } = sel.range;
     if (columns && rows) {
       sel.selectAll();
     } else if (columns) {
-      sel.selectColumns(sel.anchor.col, sel.head.col, active);
+      sel.selectColumns(...((sel.anchor.col <= sel.head.col ? [start.col, end.col] : [end.col, start.col]) as [number, number]), active);
     } else {
-      sel.selectRows(sel.anchor.row, sel.head.row, active);
+      sel.selectRows(...((sel.anchor.row <= sel.head.row ? [start.row, end.row] : [end.row, start.row]) as [number, number]), active);
     }
     this._dispatchSelectionChange();
     this.updateComplete.then(() => this._focusActiveCell());
@@ -10615,6 +10720,7 @@ export class Y11nSpreadsheet extends LitElement {
     const locale = this._loc;
     this._clipboardManager.textOf = locale ? (key, cell) => this._shownText(key, cell) : null;
     this._clipboardManager.readExternal = locale ? (text) => canonicalLiteral(text, locale) : null;
+    this._clipboardManager.mergesOf = (range, rows) => copiedMerges(this._merges, range, rows);
   }
 
   /** What the cells copied last had on their sheet, and whether they were cut and not pasted yet */
@@ -10671,10 +10777,10 @@ export class Y11nSpreadsheet extends LitElement {
 
     const updates: Array<{ id: string; value: string }> = [];
     const selection = this._snapshotSelection();
-    for (const key of keysToDelete) {
-      if (this._internalData.has(key)) {
-        updates.push({ id: key, value: '' });
-      }
+    for (const copied of keysToDelete) {
+      const cell = this._merges.contentAt(parseKey(copied));
+      const key = cell && cellKey(cell.row, cell.col);
+      if (key && this._internalData.has(key)) updates.push({ id: key, value: '' });
     }
 
     const batch = this._buildCommandBatch(updates, 'cut', selection, selection);
@@ -10738,8 +10844,14 @@ export class Y11nSpreadsheet extends LitElement {
     }
     const copied = this._copied;
     const placed: Array<PastedCells['cells'][number]> = [];
-    const updates = await this._clipboardManager.paste(row, col, this.rows, this.cols, rowFor, {
+    const merged: SelectionRange[] = [];
+    const copiedFrom: Array<CopiedMerge['merge']> = [];
+    const pasted = await this._clipboardManager.paste(row, col, this.rows, this.cols, rowFor, {
       placed: (from, to) => void placed.push({ from, to }),
+      merged(range, from) {
+        merged.push(range);
+        if (from) copiedFrom.push(from);
+      },
       values: options.mode === 'values',
       transpose: options.transpose,
       movedFormulas: () => {
@@ -10752,7 +10864,7 @@ export class Y11nSpreadsheet extends LitElement {
     });
     if (cut) cut.claimed = false;
 
-    if (!updates || updates.length === 0) return;
+    if (!pasted || pasted.length === 0) return;
     if (
       revision !== this._structureRevision ||
       generation !== this._generationOf(sheetId) ||
@@ -10768,10 +10880,16 @@ export class Y11nSpreadsheet extends LitElement {
     }
 
     const { mode } = options;
+    // Merges come with whole cells; others are written into the merged cells there are
+    const moved = mode === 'all' && placed.length > 0 && copied?.moved ? { sheet: copied.sheet, merges: copiedFrom } : null;
+    const onto = this._mergeCells.place(pasted, mode === 'all' ? merged : undefined, moved);
+    if (!onto) return;
+    const { updates } = onto;
     const along =
       copied && placed.length > 0 && mode !== 'values' && mode !== 'formats'
         ? this._extensions.pasted({ ...copied, moved: copied.moved && mode === 'all', mode, cells: placed })
         : [];
+    along.push(...onto.along);
     if (mode === 'validation' || mode === 'comments') {
       const [done, none] = mode === 'validation' ? (['pastedValidation', 'noValidationToPaste'] as const) : (['pastedComments', 'noCommentsToPaste'] as const);
       if (!this._runWithCells(null, along, this._t(done))) this._modeAnnouncement = this._t(none);
@@ -10889,17 +11007,21 @@ export class Y11nSpreadsheet extends LitElement {
       const selected: CellCoord[] = [];
       for (const [key, cell] of this._internalData) {
         if (cell.rawValue === '') continue;
-        const { row, col } = parseKey(key);
+        const at = parseKey(key);
+        // Merged cells are where they are shown, and what they cover is kept
+        const { row, col } = this._merges.displayOf(at);
+        if (this._contentKey(at.row, at.col) !== key) continue;
         if (row < start.row || row > end.row || col < start.col || col > end.col || this._dataRows.isHidden(row)) continue;
-        selected.push({ row, col });
+        selected.push(at);
       }
       selected.sort((a, b) => a.row - b.row || a.col - b.col);
       for (const { row, col } of selected) updates.push({ id: cellKey(row, col), value: '' });
     } else {
       for (const r of this._unfilteredRows(start.row, end.row)) {
         for (let c = start.col; c <= end.col; c++) {
-          const key = cellKey(r, c);
-          if (this._internalData.has(key)) updates.push({ id: key, value: '' });
+          const cell = this._merges.contentAt({ row: r, col: c });
+          const key = cell && cellKey(cell.row, cell.col);
+          if (key && this._internalData.has(key)) updates.push({ id: key, value: '' });
         }
       }
     }
@@ -10921,8 +11043,12 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _fillSelection(direction: 'down' | 'right'): void {
     if (this.readOnly || this._pasteInProgress) return;
-    const updates = planFill(this._fillSheet(), this._selection.range, direction);
-    if (updates) this._writeCells(updates, 'fill');
+    const sheet = this._fillSheet();
+    const { range, activeCell } = this._selection;
+    // Merged cells alone are filled as one
+    const cells = this._merges.isOneMerge(range) ? { start: activeCell, end: activeCell } : range;
+    const updates = planFill(sheet, cells, direction);
+    if (updates) this._writeCells(updates, 'fill', undefined, filledMerges(sheet, cells, direction));
   }
 
   /** The sheet as `grid/fill.ts` reads it to plan what to write. */
@@ -10934,16 +11060,24 @@ export class Y11nSpreadsheet extends LitElement {
       isFilled: (row, col) => this._isCellFilled(row, col),
       source: (key, inSource) => this._fillSource(key, inSource),
       literalNumber: (cell) => this._literalNumber(cell),
+      merges: this._merges,
     };
   }
 
-  /** Write cells as the user does (locked cells and invalid values are left out). Gives what is written, if anything. */
-  private _writeCells(updates: CellUpdate[], operation: DataChangeOperation, selectionAfter?: SelectionSnapshot): CommandBatch | null {
-    const batch = this._buildCellBatch(updates, operation, this._snapshotSelection());
-    const vetted = batch && this._vetUserBatch(batch);
+  /**
+   * Write cells as the user does (locked cells and invalid values are left out). Gives what is written, if anything.
+   *
+   * @param merges - The ranges to merge where they are written, in place of what is merged there; without them, that stays
+   */
+  private _writeCells(updates: CellUpdate[], operation: DataChangeOperation, selectionAfter?: SelectionSnapshot, merges?: SelectionRange[]): CommandBatch | null {
+    const placed = this._mergeCells.place(updates, merges);
+    if (!placed) return null;
+    const batch = this._buildCellBatch(placed.updates, operation, this._snapshotSelection());
+    const vetted = batch && this._vetUserBatch(batch, { along: placed.along });
     if (!vetted) return null;
     if (selectionAfter) vetted.selectionAfter = selectionAfter;
-    void this._runUserBatch(vetted);
+    if (placed.along.length > 0) this._executeUserBatch(vetted, placed.along);
+    else void this._runUserBatch(vetted);
     return vetted;
   }
 
@@ -11053,14 +11187,17 @@ export class Y11nSpreadsheet extends LitElement {
   /** Fill `target`, which contains `source`, from `source` (see `planAutoFill()`), and select it. */
   private _autoFill(source: SelectionRange, target: SelectionRange): void {
     if (this.readOnly || this._pasteInProgress) return;
-    const updates = planAutoFill(this._fillSheet(), source, target);
+    const sheet = this._fillSheet();
+    const updates = planAutoFill(sheet, source, target);
+    const down = target.start.row < source.start.row || target.end.row > source.end.row;
+    const merges = filledMerges(sheet, source, down ? 'down' : 'right', target);
     const selectionAfter: SelectionSnapshot = {
       anchor: { ...target.start },
       head: { ...target.end },
       active: { ...this._selection.activeCell },
     };
     this._modeAnnouncement = this._t('filled', { count: updates.length });
-    if (!this._writeCells(updates, 'fill', selectionAfter)) this._restoreSelection(selectionAfter);
+    if (!this._writeCells(updates, 'fill', selectionAfter, merges)) this._restoreSelection(selectionAfter);
   }
 
   /** The number a cell holds as a literal (not a formula), or null. */
@@ -11085,7 +11222,7 @@ export class Y11nSpreadsheet extends LitElement {
     const typed = this._editValue;
     const { start, end } = this._selection.range;
 
-    if (start.row === end.row && start.col === end.col) {
+    if (this._isOneCell({ start, end })) {
       this._commitEdit('keep');
       return;
     }
@@ -11108,14 +11245,16 @@ export class Y11nSpreadsheet extends LitElement {
     const updates: CellUpdate[] = [];
     for (const r of this._unfilteredRows(start.row, end.row)) {
       for (let c = start.col; c <= end.col; c++) {
-        const id = cellKey(r, c);
+        const at = this._merges.contentAt({ row: r, col: c });
+        if (!at) continue;
+        const id = cellKey(at.row, at.col);
         // A percent cell turns 13 into 13%. A choice keeps the exact label,
         // even when it looks like a reference that would otherwise move.
         const own = id === originKey ? edited : this._interpretInput(id, typed, asList);
-        const shift = typed.startsWith('=') && this._input.ruleAt({ row: r, col: c })?.type !== 'list';
+        const shift = typed.startsWith('=') && this._input.ruleAt(at)?.type !== 'list';
         const update: CellUpdate = {
           id,
-          value: shift ? shiftFormula(own.value, r - origin.row, c - origin.col) : own.value,
+          value: shift ? shiftFormula(own.value, at.row - origin.row, at.col - origin.col) : own.value,
         };
         const format = own.format;
         if (format) update.format = format;
@@ -11299,18 +11438,16 @@ export class Y11nSpreadsheet extends LitElement {
    * the reference cursor must be in the DOM wherever the view is.
    */
   private _getVisibleRange(): { rows: number[]; cols: number[] } {
-    const { row, col } = this._selection.activeCell;
-    return {
-      rows: renderedLines(this._rowPane, this._refMode ? [row, this._refCursorRow] : [row]),
-      cols: renderedLines(this._colPane, this._refMode ? [col, this._refCursorCol] : [col], true),
-    };
+    const active = this._selection.activeCell;
+    return linesToRender(this._rowPane, this._colPane, this._refMode ? [active, this._refCell] : [active], this._merges);
   }
 
   private _ensureCellVisible(row: number, col: number): void {
     const gridEl = this._grid;
     if (!gridEl) return;
-    const nextScrollTop = scrollToShow(this._rowPane, row);
-    const nextScrollLeft = scrollToShow(this._colPane, col);
+    const { start, end } = this._merges.spanOf({ row, col });
+    const nextScrollTop = scrollToShow(this._rowPane, start.row, end.row);
+    const nextScrollLeft = scrollToShow(this._colPane, start.col, end.col);
     if (nextScrollTop !== this._scrollTop || nextScrollLeft !== this._scrollLeft) {
       this._scrollTop = nextScrollTop;
       this._scrollLeft = nextScrollLeft;
@@ -11362,6 +11499,12 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Editor Positioning ─────────────────────────────
 
+  /** Where a cell is in the view; merged ones as large as they are drawn. */
+  private _placeOfCell(cell: CellCoord): { x: ReturnType<typeof placeOf>; y: ReturnType<typeof placeOf> } {
+    const { start, end } = this._merges.spanOf(cell);
+    return { x: placeOf(this._colPane, start.col, end.col), y: placeOf(this._rowPane, start.row, end.row) };
+  }
+
   private _getEditorStyle(): Record<string, string> {
     if (!this._isEditing) return { display: 'none' };
     if (this._editingElsewhere) {
@@ -11377,10 +11520,8 @@ export class Y11nSpreadsheet extends LitElement {
       };
     }
 
-    const { row, col } = this._selection.activeCell;
     // Below the header row; frozen cells don't move with the scroll position
-    const y = placeOf(this._rowPane, row);
-    const x = placeOf(this._colPane, col);
+    const { x, y } = this._placeOfCell(this._selection.activeCell);
     const styles: Record<string, string> = {
       display: 'block',
       position: 'absolute',
@@ -11395,7 +11536,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (y.covered > 0 || x.covered > 0) styles['clip-path'] = `inset(${y.covered}px 0 0 ${x.covered}px)`;
 
     // Inherit cell formatting into the editor (via inlineStyle for safety)
-    const fmtStyles = cellStyles(this._getCell(row, col)?.format);
+    const fmtStyles = cellStyles(this._internalData.get(this._getActiveCellKey())?.format);
     for (const [k, v] of Object.entries(fmtStyles)) {
       if (!['justify-content', 'background-color', 'align-items', 'white-space', 'overflow-wrap'].includes(k)) {
         styles[k] = v;
@@ -11416,7 +11557,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Render ─────────────────────────────────────────
 
-  static styles = [conditionalIconStyles, gridStyles, tableStyles, pivotStyles, floatingStyles, chartStyles, slicerStyles];
+  static styles = [conditionalIconStyles, gridStyles, tableStyles, pivotStyles, floatingStyles, chartStyles, slicerStyles, mergeStyles];
 
   /** Where the borders of the cells being drawn come from */
   private _borders: BorderGrid | null = null;
@@ -11552,8 +11693,9 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** Place a menu or popup under a cell. */
-  private _popupStyle({ row, col }: CellCoord): Record<string, string> {
-    return popupStyle(this._rowPane, this._colPane, row, col);
+  private _popupStyle(cell: CellCoord): Record<string, string> {
+    const { start, end } = this._merges.spanOf(cell);
+    return popupStyle(this._rowPane, this._colPane, start.row, start.col, end.row);
   }
 
   private _renderColumnSpacer(size: number) {
@@ -11638,16 +11780,20 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _renderCell(row: number, c: number) {
+    const merge = this._merges.mergeAt({ row, col: c });
+    // What a merge covers is only room in the row
+    if (merge && (merge.display?.row !== row || merge.display.col !== c)) return this._renderColumnSpacer(1);
     const isSelected = this._selection.isCellSelected(row, c);
     const isActive = this._selection.isCellActive(row, c);
-    const isRefTarget = this._refMode && row === this._refCursorRow && c === this._refCursorCol;
-    const key = cellKey(row, c);
+    const isRefTarget = this._refMode && row === this._refCell.row && c === this._refCell.col;
+    const at = merge?.anchor ?? { row, col: c };
+    const key = cellKey(at.row, at.col);
     const locked = this._isCellLocked(key);
     const stored = this._internalData.get(key);
-    const range = this._selection.range;
+    const corner = this._merges.displayOf(this._selection.range.end);
     // Not on a locked cell: what it would fill starts there
     const showFillHandle =
-      !this.readOnly && !this._isEditing && !locked && row === range.end.row && c === range.end.col;
+      !this.readOnly && !this._isEditing && !locked && row === corner.row && c === corner.col;
     const preview = this._fillPreview;
     const inFillPreview =
       preview !== null &&
@@ -11657,15 +11803,16 @@ export class Y11nSpreadsheet extends LitElement {
       c >= preview.start.col &&
       c <= preview.end.col;
 
-    const cf = this._cf.resultFor(row, c);
+    const cf = this._cf.resultFor(at.row, at.col);
     const filter = filterHeaderAt(this._activeState.filters, row, c);
     const filterHeader = filter !== undefined;
     const writable = !locked && !this.readOnly;
-    const choice = writable && this._input.choicesAt({ row, col: c }) !== null;
-    const added = this._extensions.cell({ row, col: c }, stored);
+    const choice = writable && this._input.choicesAt(at) !== null;
+    const added = this._extensions.cell(at, stored);
     const format = stored?.format;
     const room = cellRoom(format, filterHeader || choice ? (filterHeader && choice ? 48 : 26) : 0);
-    const textWidth = this._colWidth(c) - room.left - room.right - (cf?.icon ? 20 : 2);
+    const span = merge && mergedStyles(this._rowPane, this._colPane, merge);
+    const textWidth = (span ? parseFloat(span.width) : this._colWidth(c)) - room.left - room.right - (cf?.icon ? 20 : 2);
     const text = this._texts.view(key, stored, { width: textWidth, font: (cf?.format ? { ...format, ...cf.format } : format) ?? {} });
     const apart = saidApart(text);
     const color = text.color && this._texts.colorOn(
@@ -11673,13 +11820,13 @@ export class Y11nSpreadsheet extends LitElement {
       `${added?.classes ?? ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''}`,
       cf?.format.backgroundColor ?? format?.backgroundColor ?? added?.style?.['background-color']
     );
-    const styles = cellStyles(format, cf?.format, { color, room, edges: edgesOf(row, c, this._borders!) });
-    Object.assign(styles, this._rowHeightStyle(row));
+    const styles = cellStyles(format, cf?.format, { color, room, edges: merge ? mergedEdges(merge, this._borders!, this._rowAxis, this._colAxis) : edgesOf(row, c, this._borders!) });
+    Object.assign(styles, span ?? this._rowHeightStyle(row));
     if (row < this._frozenRowCount) styles.top = this._stickyTop(row);
     if (c < this._frozenColCount) styles.left = stickyLeft(this._colAxis, c);
     const filtered = filter?.criteria.has(c) === true;
     const array = stored?.array;
-    const hint = writable ? this._validationHint({ row, col: c }) : '';
+    const hint = writable ? this._validationHint(at) : '';
     const hasPopup = filterHeader || !!array || choice;
     const expanded = (filterHeader && this._filterMenu.isOpenFor(filter, c)) ||
       this._valuesCard.state?.key === key || this._choicePicker.state?.key === key;
@@ -11688,9 +11835,11 @@ export class Y11nSpreadsheet extends LitElement {
 
     return html`
       <div
-        class="ls-cell ${isActive ? 'active-cell' : ''} ${isRefTarget ? 'ref-highlight' : ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''} ${inFillPreview ? 'fill-preview' : ''} ${filterHeader ? 'filter-header' : ''} ${choice ? 'choice-cell' : ''} ${cf ? conditionalClasses(cf) : ''} ${styles['background-color'] ? 'has-fill' : ''} ${array ? 'array-cell' : ''} ${added?.classes ?? ''} ${this._spillClasses(row, c)} ${this._frozenClasses(row, c)}"
+        class="ls-cell ${isActive ? 'active-cell' : ''} ${isRefTarget ? 'ref-highlight' : ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''} ${inFillPreview ? 'fill-preview' : ''} ${filterHeader ? 'filter-header' : ''} ${choice ? 'choice-cell' : ''} ${cf ? conditionalClasses(cf) : ''} ${styles['background-color'] ? 'has-fill' : ''} ${array ? 'array-cell' : ''} ${added?.classes ?? ''} ${merge ? 'merged-cell' : ''} ${this._spillClasses(row, c)} ${this._frozenClasses(row, c)}"
         role="gridcell"
         aria-colindex="${c + 2}"
+        aria-colspan="${merge && merge.cols > 1 ? merge.cols : nothing}"
+        aria-rowspan="${merge && merge.rows > 1 ? merge.rows : nothing}"
         aria-selected="${isSelected}"
         aria-readonly="${this.readOnly || locked}"
         aria-current="${isActive ? 'true' : nothing}"
@@ -11794,7 +11943,8 @@ export class Y11nSpreadsheet extends LitElement {
     `;
   }
 
-  private _getAnnouncement(activeCell: CellCoord): string {
+  private _getAnnouncement(shown: CellCoord): string {
+    const activeCell = this._merges.anchorOf(shown);
     const ref = `${colToLetter(activeCell.col)}${activeCell.row + 1}`;
     const display = this._saidText(activeCell);
     let base = display ? this._t('cellValue', { ref, value: display }) : ref;
@@ -11816,7 +11966,10 @@ export class Y11nSpreadsheet extends LitElement {
       base += `, ${this._t('spillsTo', { ref: coordToRef(end) })}`;
     } else if (cell?.displayValue === '#SPILL!' && cell.rawValue.startsWith('=')) {
       const needs = this._formulaEngine.blockedSpill(cellKey(activeCell.row, activeCell.col));
-      if (needs) {
+      const last = needs && { row: activeCell.row + needs.rows - 1, col: activeCell.col + needs.cols - 1 };
+      if (last && this._merges.intersecting({ start: activeCell, end: last }).length > 0) {
+        base += `, ${this._l10n.t(this._l10n.strings.merges.spillBlocked)}`;
+      } else if (needs) {
         base += `, ${this._t(
           activeCell.row + needs.rows > this.rows || activeCell.col + needs.cols > this.cols ? 'spillNoFit' : 'spillBlocked'
         )}`;
@@ -11824,14 +11977,15 @@ export class Y11nSpreadsheet extends LitElement {
     }
     const cf = this._cf.resultFor(activeCell.row, activeCell.col);
     if (cf && cf.labels.length > 0) base += `, ${cf.labels.join(', ')}`;
-    const filterHeader = filterHeaderAt(this._activeState.filters, activeCell.row, activeCell.col);
+    const filterHeader = filterHeaderAt(this._activeState.filters, shown.row, shown.col);
     if (filterHeader) {
-      base += `, ${this._t(filterHeader.criteria.has(activeCell.col) ? 'filterHeaderFilteredHint' : 'filterHeaderHint')}`;
+      base += `, ${this._t(filterHeader.criteria.has(shown.col) ? 'filterHeaderFilteredHint' : 'filterHeaderHint')}`;
     }
     const hint = this._activeValidationHint();
     if (hint) base += `, ${hint}`;
 
-    return selectionText(base, this._selection.range, this, (key, params) => this._t(key, params));
+    const range = this._selection.range;
+    return this._isOneCell(range) ? base : selectionText(base, range, this, (key, params) => this._t(key, params));
   }
 
   protected updated(): void {

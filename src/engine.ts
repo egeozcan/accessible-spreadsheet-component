@@ -157,6 +157,8 @@ export type {
   SheetScenario,
   ScenarioCell,
   SheetMerge,
+  BeforeMergeChangeDetail,
+  MergedRange,
   SheetValidation,
   SheetValidationOperator,
   SheetValidationType,
