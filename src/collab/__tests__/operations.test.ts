@@ -13,11 +13,26 @@ import {
   transformOperation,
 } from '../operations.js';
 import { applyOperations } from '../apply.js';
+import { compactOperations, freshOperations } from '../batch.js';
+import { workbookView } from '../../objects/__tests__/view.js';
 import type { Workbook, WorkbookSheet } from '../../engine/workbook.js';
+
+const LAST_WRITER_WINS = [
+  'setCells',
+  'setColumnWidths',
+  'setRowHeights',
+  'setHidden',
+  'setDefaultSizes',
+  'setFrozen',
+  'setConditionalFormats',
+  'setSheetMeta',
+  'setObject',
+  'removeObject',
+];
 
 const tx = (ops: unknown[], extra: Record<string, unknown> = {}): Record<string, unknown> => ({
   id: 'client-1:7',
-  sequenced: ops.some((op) => !['setCells', 'setColumnWidths', 'setFrozen', 'setConditionalFormats', 'setSheetMeta'].includes((op as Operation | null)?.type ?? 'setCells')),
+  sequenced: ops.some((op) => !LAST_WRITER_WINS.includes((op as Operation | null)?.type ?? 'setCells')),
   ops,
   ...extra,
 });
@@ -60,6 +75,21 @@ const EVERY_OP: Operation[] = [
   { type: 'setName', name: 'Sales', refersTo: '=Orders!B2:B9', sheet: 's1' },
   { type: 'removeName', name: 'Rate' },
   { type: 'renameName', name: 'Sales', newName: 'Revenue' },
+  { type: 'setCells', sheet: 's1', cells: [{ key: '0:0', borders: { top: { style: 'thin' } } }, { key: '1:1', format: { bold: true }, borders: null }] },
+  { type: 'setRowHeights', sheet: 's1', rows: [{ row: 0, height: 40 }, { row: 3, height: null }] },
+  { type: 'setHidden', sheet: 's1', axis: 'row', ranges: [[1, 2], [5, 5]] },
+  { type: 'setHidden', sheet: 's1', axis: 'col', ranges: [] },
+  { type: 'setDefaultSizes', sheet: 's1', rowHeight: 24, colWidth: null },
+  { type: 'setObject', sheet: 's1', list: 'merges', object: { id: 'm', range: { start: { row: 0, col: 0 }, end: { row: 1, col: 1 } } } },
+  { type: 'setObject', sheet: 's1', list: 'validations', object: { id: 'v', ranges: [{ start: { row: 0, col: 0 }, end: { row: 1, col: 1 } }], type: 'list', values: ['a', 'b'] } },
+  { type: 'setObject', sheet: 's1', list: 'comments', object: { id: 'c', cell: { row: 1, col: 1 }, author: { name: 'Ada' }, text: 'Why?', at: '2026-01-05T10:00:00Z' } },
+  {
+    type: 'setObject',
+    sheet: 's1',
+    list: 'slicers',
+    object: { id: 'l', source: { table: 't' }, field: '=T[City]', anchor: { row: 0, col: 0, dx: 0, dy: 0, width: 100, height: 100 }, columns: 1, sort: 'ascending' },
+  },
+  { type: 'removeObject', sheet: 's1', list: 'comments', id: 'c' },
 ];
 
 describe('isSequenced', () => {
@@ -75,6 +105,16 @@ describe('isSequenced', () => {
       'setConditionalFormats',
       'setSheetMeta',
       'setSheetMeta',
+      'setCells',
+      'setRowHeights',
+      'setHidden',
+      'setHidden',
+      'setDefaultSizes',
+      'setObject',
+      'setObject',
+      'setObject',
+      'setObject',
+      'removeObject',
     ]);
   });
 });
@@ -108,6 +148,12 @@ describe('parseOperations', () => {
   it('treats an empty format as removing the format', () => {
     const parsed = parseOperations(tx([{ type: 'setCells', sheet: 's1', cells: [{ key: '0:0', format: {} }] }]));
     expect(parsed.ops[0]).toEqual({ type: 'setCells', sheet: 's1', cells: [{ key: '0:0', format: null }] });
+  });
+
+  it('makes borders inside a format a part of their own: how clients before version 3 write them', () => {
+    const borders = { top: { style: 'thin' } };
+    const parsed = parseOperations(tx([{ type: 'setCells', sheet: 's1', cells: [{ key: '0:0', format: { bold: true, borders } }, { key: '0:1', borders: {} }] }]));
+    expect(parsed.ops[0]).toEqual({ type: 'setCells', sheet: 's1', cells: [{ key: '0:0', format: { bold: true }, borders }, { key: '0:1', borders: null }] });
   });
 
   it('reads own properties only: __proto__ in the input is data', () => {
@@ -205,6 +251,17 @@ describe('parseOperations', () => {
     ['a name without a sheet field', tx([{ type: 'setName', name: 'Rate', refersTo: '=1' }]), 'ops[0].sheet'],
     ['a name refersTo too long', tx([{ type: 'setName', name: 'Rate', refersTo: '='.repeat(DEFAULT_OPERATION_LIMITS.formulaLength + 1), sheet: null }]), 'ops[0].refersTo'],
     ['a rename to an invalid name', tx([{ type: 'renameName', name: 'Rate', newName: '1x' }]), 'ops[0].newName'],
+    ['a border style that is none', tx([{ type: 'setCells', sheet: 's1', cells: [{ key: '0:0', borders: { top: { style: 'wavy' } } }] }]), 'ops[0].cells[0].borders.top'],
+    ['a height of zero', tx([{ type: 'setRowHeights', sheet: 's1', rows: [{ row: 0, height: 0 }] }]), 'ops[0].rows[0].height'],
+    ['a row twice', tx([{ type: 'setRowHeights', sheet: 's1', rows: [{ row: 1, height: 10 }, { row: 1, height: 20 }] }]), 'ops[0].rows[1].row'],
+    ['too many row heights', tx([{ type: 'setRowHeights', sheet: 's1', rows: Array.from({ length: DEFAULT_OPERATION_LIMITS.cellEntries + 1 }, (_, row) => ({ row, height: 9 })) }]), 'ops[0].rows'],
+    ['hidden lines of an unknown axis', tx([{ type: 'setHidden', sheet: 's1', axis: 'z', ranges: [] }]), 'ops[0].axis'],
+    ['hidden lines past the limit', tx([{ type: 'setHidden', sheet: 's1', axis: 'row', ranges: [[0, DEFAULT_OPERATION_LIMITS.rows]] }]), 'ops[0].ranges[0]'],
+    ['hidden lines the wrong way round', tx([{ type: 'setHidden', sheet: 's1', axis: 'row', ranges: [[1, 2], [5, 4]] }]), 'ops[0].ranges[1]'],
+    ['default sizes of nothing', tx([{ type: 'setDefaultSizes', sheet: 's1' }]), 'ops[0]'],
+    ['a negative default size', tx([{ type: 'setDefaultSizes', sheet: 's1', rowHeight: -1 }]), 'ops[0].rowHeight'],
+    ['a merge of one cell', tx([{ type: 'setObject', sheet: 's1', list: 'merges', object: { id: 'm', range: { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } } } }]), 'ops[0].object.range'],
+    ['a table as a shared object', tx([{ type: 'setObject', sheet: 's1', list: 'tables', object: {} }]), 'ops[0].list'],
     ['a removal of an invalid name', tx([{ type: 'removeName', name: '' }]), 'ops[0].name'],
   ];
 
@@ -246,7 +303,7 @@ describe('parseOperations', () => {
 
 const base: Workbook = {
   format: 'y11n-workbook',
-  version: 1,
+  version: 3,
   sheets: [
     {
       id: 'a',
@@ -264,6 +321,11 @@ const base: Workbook = {
         { id: 'r', range: { start: { row: 2, col: 0 }, end: { row: 6, col: 0 } }, condition: { type: 'formula', formula: '=A3>B$1' } },
       ],
       meta: { k: 1 },
+      rowHeights: { '4': 50 },
+      hiddenRows: [[7, 8]],
+      defaultColWidth: 80,
+      merges: [{ id: 'm', range: { start: { row: 7, col: 3 }, end: { row: 8, col: 4 } } }],
+      comments: [{ id: 'c', cell: { row: 1, col: 0 }, author: { name: 'Ada' }, text: 'Why?', at: '2026-01-05T10:00:00Z' }],
     },
     { id: 'b', name: 'Other sheet', rows: 10, cols: 6, cells: { '0:0': { rawValue: '=Main!B4+A1' } } },
   ],
@@ -397,6 +459,15 @@ describe('transformOperation', () => {
     { type: 'setCells', sheet: 'b', cells: [{ key: '2:2', value: '=Main!A4:B5' }] },
     { type: 'setColumnWidths', sheet: 'a', columns: [{ col: 0, width: 40 }, { col: 4, width: 70 }] },
     { type: 'setFrozen', sheet: 'a', rows: 4, cols: 1 },
+    { type: 'setCells', sheet: 'a', cells: [{ key: '1:0', borders: { top: { style: 'thin' } }, value: 'q' }, { key: '3:1', borders: { left: { style: 'thick' } } }, { key: '0:0', borders: null, format: null }] },
+    { type: 'setRowHeights', sheet: 'a', rows: [{ row: 4, height: null }, { row: 7, height: 33 }] },
+    { type: 'setHidden', sheet: 'a', axis: 'row', ranges: [[1, 2], [6, 6]] },
+    { type: 'setHidden', sheet: 'a', axis: 'col', ranges: [[0, 0], [3, 3]] },
+    { type: 'setDefaultSizes', sheet: 'a', rowHeight: 30, colWidth: null },
+    { type: 'setObject', sheet: 'a', list: 'merges', object: { id: 'm', range: { start: { row: 0, col: 3 }, end: { row: 0, col: 4 } } } },
+    { type: 'setObject', sheet: 'a', list: 'comments', object: { id: 'c2', cell: { row: 3, col: 1 }, author: { name: 'Bo' }, text: 'So', at: '2026-01-05T11:00:00Z' } },
+    { type: 'setObject', sheet: 'b', list: 'validations', object: { id: 'v', ranges: [{ start: { row: 1, col: 1 }, end: { row: 6, col: 1 } }], type: 'custom', formula1: '=Main!B4>A2' } },
+    { type: 'removeObject', sheet: 'a', list: 'comments', id: 'c' },
     { type: 'setConditionalFormats', sheet: 'b', rules: [{ id: 'x', range: { start: { row: 0, col: 0 }, end: { row: 1, col: 1 } }, condition: { type: 'formula', formula: '=Main!A5>1' } }] },
   ];
   for (const over of OVERS) {
@@ -418,6 +489,13 @@ describe('invertOperation', () => {
     ['setColumnWidths', { type: 'setColumnWidths', sheet: 'a', columns: [{ col: 2, width: null }, { col: 0, width: 33 }] }],
     ['setFrozen', { type: 'setFrozen', sheet: 'a', rows: 0, cols: 3 }],
     ['setConditionalFormats', { type: 'setConditionalFormats', sheet: 'a', rules: [] }],
+    ['setCells (borders)', { type: 'setCells', sheet: 'a', cells: [{ key: '0:0', borders: { top: { style: 'thin' } } }, { key: '9:5', borders: { top: { style: 'thin' } } }] }],
+    ['setRowHeights', { type: 'setRowHeights', sheet: 'a', rows: [{ row: 4, height: null }, { row: 0, height: 33 }] }],
+    ['setHidden (rows)', { type: 'setHidden', sheet: 'a', axis: 'row', ranges: [] }],
+    ['setHidden (columns)', { type: 'setHidden', sheet: 'a', axis: 'col', ranges: [[1, 1]] }],
+    ['setDefaultSizes', { type: 'setDefaultSizes', sheet: 'a', rowHeight: 40, colWidth: null }],
+    ['setObject', { type: 'setObject', sheet: 'a', list: 'merges', object: { id: 'n', range: { start: { row: 0, col: 0 }, end: { row: 0, col: 1 } } } }],
+    ['removeObject', { type: 'removeObject', sheet: 'a', list: 'comments', id: 'c' }],
     ['setSheetMeta', { type: 'setSheetMeta', sheet: 'a', meta: { k: 2 } }],
     ['setSheetMeta (removal)', { type: 'setSheetMeta', sheet: 'a', meta: null }],
   ])('%s: applying the op and then its inverse gives the workbook back', (_label, op) => {
@@ -441,5 +519,38 @@ describe('invertOperation', () => {
 
   it('refuses another sheet', () => {
     expect(() => invertOperation({ type: 'setFrozen', sheet: 'b', rows: 0, cols: 0 }, sheet)).toThrow(RangeError);
+  });
+});
+
+describe('undoing what is hidden', () => {
+  const view = (hiddenRows: Array<[number, number]>) => workbookView({ ...base, sheets: [{ ...base.sheets[0], hiddenRows }] });
+  const hide = (ranges: Array<[number, number]>): LwwOperation => ({ type: 'setHidden', sheet: 'a', axis: 'row', ranges });
+
+  it('takes the own rows out of the list as it is now', () => {
+    const batch = { next: [hide([[7, 8]])], left: [hide([[2, 3], [7, 8]])] };
+    expect(freshOperations(batch, view([[0, 0], [2, 3], [7, 8]]))).toEqual({ ops: [hide([[0, 0], [7, 8]])], stale: [] });
+    // Someone showed one of them again, and hid others beside them
+    expect(freshOperations(batch, view([[3, 5]])).ops).toEqual([hide([[4, 5]])]);
+    expect(freshOperations(batch, view([[7, 8]])).ops).toEqual([]);
+  });
+});
+
+describe('compactOperations()', () => {
+  it('writes the parts of a cell, heights and default sizes of a sheet once', () => {
+    const border = { top: { style: 'thin' as const } };
+    expect(
+      compactOperations([
+        { type: 'setRowHeights', sheet: 'a', rows: [{ row: 1, height: 9 }] },
+        { type: 'setCells', sheet: 'a', cells: [{ key: '0:0', borders: border }] },
+        { type: 'setDefaultSizes', sheet: 'a', rowHeight: 9 },
+        { type: 'setRowHeights', sheet: 'a', rows: [{ row: 1, height: 8 }, { row: 2, height: null }] },
+        { type: 'setCells', sheet: 'a', cells: [{ key: '0:0', format: null }] },
+        { type: 'setDefaultSizes', sheet: 'a', colWidth: null },
+      ])
+    ).toEqual([
+      { type: 'setCells', sheet: 'a', cells: [{ key: '0:0', borders: border, format: null }] },
+      { type: 'setRowHeights', sheet: 'a', rows: [{ row: 1, height: 8 }, { row: 2, height: null }] },
+      { type: 'setDefaultSizes', sheet: 'a', rowHeight: 9, colWidth: null },
+    ]);
   });
 });

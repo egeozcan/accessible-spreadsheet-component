@@ -33,7 +33,7 @@ import {
   operationFieldEntries,
   operationFields,
 } from './operation-types.js';
-import { transformOperation } from './operations.js';
+import { readBack, sheetReader, transformOperation } from './operations.js';
 import { compactOperations, headerWrite, writtenFields } from './batch.js';
 
 // Moved to operation-types.ts; kept here so existing imports keep working
@@ -231,6 +231,7 @@ export class CollabSession {
     this._resyncing = false;
     this.grid.loadWorkbook(snapshot.workbook, { preserveView: true });
     if (dropped.size > 0) this.grid.announceCollaboration?.('dropped', dropped.size);
+    this._invertOn(kept, snapshot.workbook);
     const ops = kept.filter((e) => !e.unapplied).flatMap((e) => e.ops);
     if (ops.length > 0) {
       this._count++;
@@ -238,6 +239,24 @@ export class CollabSession {
     }
     this._queue = kept;
     this._pump();
+  }
+
+  /** Waiting changes made again on a snapshot: refused, each puts back what is there, or what the one before it wrote. */
+  private _invertOn(entries: readonly Entry[], workbook: Workbook): void {
+    const sheets = new Map(workbook.sheets.map((s) => [s.id, sheetReader(s)]));
+    const now = new Map<string, LwwOperation>();
+    for (const entry of entries) {
+      entry.inverse.clear();
+      for (const op of entry.ops) {
+        if (isSequenced(op)) continue;
+        const sheet = sheets.get(op.sheet);
+        if (!sheet) continue;
+        for (const [f, single] of operationFields(op)) {
+          if (!entry.inverse.has(f)) entry.inverse.set(f, now.get(f) ?? readBack(single, sheet));
+        }
+      }
+      for (const [f, single] of writtenFields(entry.ops)) now.set(f, single);
+    }
   }
 
   private _needResync(): void {
@@ -454,7 +473,7 @@ export class CollabSession {
     const written = new Set<string>();
     for (const op of entry.ops) if (!isSequenced(op)) for (const [f] of operationFields(op as LwwOperation)) written.add(f);
     for (const f of written) {
-      const value = this._shadows.get(f) ?? (entry.unapplied ? undefined : entry.inverse.get(f));
+      const value = this._shadows.get(f) ?? entry.inverse.get(f);
       if (!value) continue;
       // A later waiting change writes it too: it stays, and its own inverse is what this one restores
       const later = this._queue.find((e) => !e.proposal && e.ops.some((op) => !isSequenced(op) && operationFields(op as LwwOperation).some(([g]) => g === f)));
