@@ -1199,7 +1199,7 @@ Not reported: what a chart leaves to `'auto'` comes back as the choice that was 
 `keepDetails: true` also stores the objects of each sheet as they were (charts, sparklines, conditional formats, merged cells, validation rules, slicers, scenarios) and the names and formats of pivot tables, so that `readXlsx()` gives them back exactly. The report still says what Excel won't have. Two things to know before you use it:
 
 - **The texts in it stay in the file after someone deletes them in Excel**: titles, lists of allowed values, labels, scenarios. Anyone who looks inside the file can read them. Don't set it for files you pass on.
-- The objects come back only on a sheet whose parts are still byte for byte as they were written. A program that saves the file writes them anew, so this is for storing and moving files, not for a round trip through Excel. It has no effect when a name had to be changed (`renamed`).
+- The objects come back only on a sheet whose parts are still byte for byte as they were written. A program that saves the file writes them anew, so this is for storing and moving files, not for a round trip through Excel. It has no effect when a name had to be changed (`renamed`); the report then has `details-not-kept`.
 
 <details>
 <summary>All report codes</summary>
@@ -1208,7 +1208,7 @@ Not reported: what a chart leaves to `'auto'` comes back as the choice that was 
 
 | Severity | Codes |
 |----------|-------|
-| `lost` | `font-effects`, `hyperlinks`, `comments`, `validations` RW, `blank-cells`, `sheets-skipped`, `other-sheets`, `sheet-passwords`, `local-sheets` W, `names` RW, `tables`, `filters` RW, `conditional-formats` RW, `charts` RW, `sparklines` RW, `slicers` RW, `scenarios` RW, `images`, `shapes`, `controls`, `macros`, `queries`, `custom-data`, `unknown` |
+| `lost` | `font-effects`, `hyperlinks`, `comments`, `validations` RW, `blank-cells`, `sheets-skipped`, `other-sheets`, `sheet-passwords`, `local-sheets` W, `details-not-kept` W, `names` RW, `tables`, `filters` RW, `conditional-formats` RW, `charts` RW, `sparklines` RW, `slicers` RW, `scenarios` RW, `images`, `shapes`, `controls`, `macros`, `queries`, `custom-data`, `unknown` |
 | `changed` | `number-formats` RW, `borders`, `font-family` RW, `font-size`, `fills`, `colors` RW, `alignment`, `rich-text`, `long-text` RW, `comment-details` RW, `merges` RW, `validation-details` RW, `hidden-formulas`, `rich-values`, `error-values` RW, `cell-lists` W, `read-only-cells` W, `unknown-functions`, `own-functions` W, `unsupported-formulas` RW, `external-links`, `data-tables` RW, `iteration`, `date-formulas`, `dates-1900` RW, `row-heights` RW, `hidden-rows`, `hidden-columns`, `column-styles`, `column-widths` RW, `outline`, `hidden-sheets`, `sheet-names`, `protection-options`, `name-scopes`, `renamed` W, `table-headers` RW, `filter-criteria`, `conditional-details` RW, `chart-details` RW, `sparkline-details`, `pivot-tables`, `pivot-details` W, `fixed-sources` W, `slicer-details` RW |
 | `info` | `notes`, `array-formulas`, `dates-1904`, `view-options`, `print-setup`, `protection-comments` W, `host-data` W, `table-styles`, `sort-state`, `scenario-details` RW, `properties` |
 </details>

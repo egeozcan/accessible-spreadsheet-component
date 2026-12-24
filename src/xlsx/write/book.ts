@@ -113,6 +113,7 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
   const memo: Memo = { ...(workbook.calcLocale ? { calcLocale: workbook.calcLocale } : {}), sheets: [] };
   // Where names are others in the file, what goes by the old ones would not fit it
   const whole = settings.keepDetails === true && !names.renamed;
+  if (settings.keepDetails && names.renamed) report.add('details-not-kept');
   const activeAt = Math.max(0, workbook.sheets.findIndex((s) => settings.activeSheet !== undefined && foldCase(s.name) === foldCase(settings.activeSheet)));
   const ownNames: Array<{ name: string; sheet?: number; text: string }> = [];
   let sheets = '';

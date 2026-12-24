@@ -81,6 +81,8 @@ export interface XlsxReportStrings {
   'protection-comments': Message;
   'local-sheets': Message;
   'host-data': Message;
+  /** `keepDetails` was set, but a name is another one in the file (`renamed`) */
+  'details-not-kept': Message;
 
   // ─── What lies on a sheet ───
   names: Message;
@@ -196,6 +198,7 @@ export const xlsxEn: XlsxStrings = {
     'protection-comments': 'In Excel, allowing comments on a protected sheet also allows changes to its charts and slicers',
     'local-sheets': { one: '{count} sheet has cells that are not stored with the workbook, and is empty in the file: {names}', other: '{count} sheets have cells that are not stored with the workbook, and are empty in the file: {names}' },
     'host-data': 'Data the application keeps with the workbook is not written into the file',
+    'details-not-kept': 'The details to be kept are not in the file, as a name is another one there',
     names: { one: '{count} defined name was left out: {names}', other: '{count} defined names were left out: {names}' },
     'name-scopes': { one: '{count} name that belonged to one sheet now belongs to the workbook: {names}', other: '{count} names that belonged to one sheet now belong to the workbook: {names}' },
     renamed: { one: '{count} name is another one in the file, as Excel does not allow it: {names}', other: '{count} names are others in the file, as Excel does not allow them: {names}' },
@@ -292,6 +295,7 @@ export const xlsxTr: XlsxStrings = {
     'protection-comments': "Excel'de korunan bir sayfada açıklamalara izin vermek, grafiklerin ve dilimleyicilerin değiştirilmesine de izin verir",
     'local-sheets': '{count} sayfanın hücreleri çalışma kitabıyla saklanmıyor ve sayfa dosyada boş: {names}',
     'host-data': 'Uygulamanın çalışma kitabıyla sakladığı veriler dosyaya yazılmadı',
+    'details-not-kept': 'Saklanması istenen ayrıntılar dosyada yok, çünkü bir ad dosyada farklı',
     names: '{count} tanımlı ad alınmadı: {names}',
     'name-scopes': 'Tek bir sayfaya ait {count} ad artık çalışma kitabına ait: {names}',
     renamed: 'Excel izin vermediği için {count} ad dosyada değiştirildi: {names}',

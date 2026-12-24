@@ -39,6 +39,15 @@ describe('write and read', () => {
     expect(read.report).toEqual([]);
   });
 
+  it('says when details are not kept, as a name is another one in the file', async () => {
+    const workbook = parseWorkbook({ format: 'y11n-workbook', version: 1, sheets: [{ id: 'a', name: 'A', rows: 5, cols: 5, cells: {} }], names: [{ name: 'r', refersTo: '=1', sheet: 'a' }] });
+    const codes = async (options: { keepDetails?: boolean; locale?: string }) => (await writeXlsx(workbook, options)).report.map((e) => [e.code, e.severity]);
+    expect(await codes({ keepDetails: true })).toEqual([['details-not-kept', 'lost'], ['renamed', 'changed']]);
+    expect(await codes({})).toEqual([['renamed', 'changed']]);
+    const { report } = await writeXlsx(workbook, { keepDetails: true, locale: 'tr' });
+    expect(report[0].message).toBe('Saklanması istenen ayrıntılar dosyada yok, çünkü bir ad dosyada farklı');
+  });
+
   it('keeps a second copy of nothing a person wrote', async () => {
     const workbook = parseWorkbook(richWorkbook());
     const memoOf = async (keepDetails?: boolean) => /<workbook[^>]*>(.*)<\/workbook>/s.exec((await unpack((await writeXlsx(workbook, { keepDetails })).bytes))['customXml/item1.xml'])![1];
