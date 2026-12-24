@@ -3,6 +3,7 @@
 // busy / settle(), commitEdit(), the sheet limit, and the bounds on what a
 // stored workbook can make the grid compute or render.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { filterCellMatches, filteredRows } from '../engine/filter.js';
 import type { CellData, GridData } from '../types.js';
 import type { Workbook } from '../engine/workbook.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
@@ -48,11 +49,6 @@ type Internals = {
   _selection: { moveTo(row: number, col: number, extend?: boolean): void };
   _clipboardManager: { paste: (...a: unknown[]) => Promise<Array<{ id: string; value: string }>> };
   _handleSheetAdd(): void;
-  _evaluateFilter(
-    range: { start: { row: number; col: number }; end: { row: number; col: number } },
-    criteria: Map<number, Set<string>>
-  ): { hidden: Set<number> };
-  _rowMatches(row: number, criteria: Map<number, Set<string>>): boolean;
 };
 const internals = (el: Y11nSpreadsheet) => el as unknown as Internals;
 
@@ -439,10 +435,12 @@ describe('host coordination', () => {
         for (let c = 0; c < 6; c++) if (random() < 0.6) criteria.set(c, new Set(['a', 'b', 'c', ''].filter(() => random() < 0.5)));
         const top = Math.floor(random() * 5);
         const bottom = 20 + Math.floor(random() * 25);
-        const { hidden } = internals(el)._evaluateFilter({ start: { row: top, col: 0 }, end: { row: bottom, col: 5 } }, criteria);
+        const cells = el.getData();
+        const hidden = filteredRows(cells, el.rows, { start: { row: top, col: 0 }, end: { row: bottom, col: 5 } }, criteria);
+        const matches = (r: number) => [...criteria].every(([c, values]) => filterCellMatches(cells.get(`${r}:${c}`), values));
         const expected = new Set<number>();
         if (criteria.size > 0) {
-          for (let r = top + 1; r <= Math.min(bottom, 39); r++) if (!internals(el)._rowMatches(r, criteria)) expected.add(r);
+          for (let r = top + 1; r <= Math.min(bottom, 39); r++) if (!matches(r)) expected.add(r);
         }
         expect([...hidden].sort((a, b) => a - b)).toEqual([...expected].sort((a, b) => a - b));
       }

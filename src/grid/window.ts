@@ -126,10 +126,14 @@ export function popupStyle(rows: Pane, cols: Pane, row: number, col: number): Re
 // Lines of the default size stay `var(…)`, so what is computed here follows
 // the CSS variable exactly, whatever its unit.
 
-/** Sticky `top` of a frozen row: under the header and the visible rows before it. */
-export function stickyTop(rows: AxisLayout, row: number): string {
+/**
+ * Sticky `top` of a frozen row: under the header and the visible rows before
+ * it. `ownHeader`: the sheet has another default height than the header.
+ */
+export function stickyTop(rows: AxisLayout, row: number, ownHeader = false): string {
   const { defaults, px } = rows.before(row);
-  return `calc(var(--_cell-height) * ${defaults + 1}${px ? ` + ${px}px` : ''})`;
+  const lines = ownHeader ? `var(--_header-height) + var(--_cell-height) * ${defaults}` : `var(--_cell-height) * ${defaults + 1}`;
+  return `calc(${lines}${px ? ` + ${px}px` : ''})`;
 }
 
 /** Sticky `left` of a frozen column: right of the row header and the columns before it. */

@@ -258,6 +258,8 @@ export interface GridStrings {
   /** A filter outcome followed by the calculation timeout warning. */
   filterWithCalculationStopped: Message;
   nothingToFilter: Message;
+  /** A sheet with several filters, and the active cell is in none of them */
+  whichFilter: Message;
   filterAdded: Message;
   filterCancelled: Message;
   filterUnchanged: Message;
@@ -578,6 +580,7 @@ export const gridEn: GridStrings = {
   filterRemoved: 'Filter removed',
   filterWithCalculationStopped: '{summary}. {stopped}',
   nothingToFilter: 'Nothing to filter: select a table whose first row has its headers',
+  whichFilter: 'The sheet has several filters: go to a cell of the one you mean',
   filterAdded: 'Filter added to {range}. Press Alt+Down on a header cell for filter options',
   filterCancelled: 'Filter change cancelled',
   filterUnchanged: 'Filter unchanged',
@@ -857,6 +860,7 @@ export const gridTr: GridStrings = {
   filterRemoved: 'Filtre kaldırıldı',
   filterWithCalculationStopped: '{summary}. {stopped}',
   nothingToFilter: 'Filtrelenecek bir şey yok: ilk satırında başlıklar olan bir tablo seçin',
+  whichFilter: 'Sayfada birden çok filtre var: istediğiniz filtrenin bir hücresine gidin',
   filterAdded: '{range} aralığına filtre eklendi. Filtre seçenekleri için bir başlık hücresinde Alt+Down tuşlarına basın',
   filterCancelled: 'Filtre değişikliği iptal edildi',
   filterUnchanged: 'Filtre değişmedi',

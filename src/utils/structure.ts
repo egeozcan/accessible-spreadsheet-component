@@ -74,7 +74,7 @@ export function hiddenAfterStructureChange(lines: readonly LineRange[], change: 
 export interface MovableFilter<V> {
   range: SelectionRange;
   criteria: Map<number, V>;
-  hidden: Set<number>;
+  hidden: ReadonlySet<number>;
 }
 
 /**

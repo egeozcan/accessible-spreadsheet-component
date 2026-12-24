@@ -15,6 +15,7 @@ import type {
 } from '../types.js';
 import type { OperationsBatch } from '../collab/batch.js';
 import { NO_OBJECTS, type SheetObjects } from '../sheet-objects.js';
+import type { LineRange } from '../utils/line-ranges.js';
 import type { StructureChange } from '../utils/references.js';
 
 export interface CellDelta {
@@ -74,6 +75,9 @@ export interface StructureBatch {
   colsAfter: number;
   /** Custom column widths before/after, when columns with custom widths move */
   colWidths?: { before: Map<number, number>; after: Map<number, number> };
+  /** Row heights set by hand and hidden lines before/after, when they move */
+  rowHeights?: { before: ReadonlyMap<number, number>; after: ReadonlyMap<number, number> };
+  hidden?: { axis: 'row' | 'col'; before: readonly LineRange[]; after: readonly LineRange[] };
 }
 
 /** A column width change; `null` is the default width (`--ls-cell-width`). */
@@ -98,6 +102,8 @@ export interface SortBatch {
  * every change builds a new one, so undo can hold on to old states.
  */
 export interface FilterState {
+  /** Id of the table it filters, or null for the one on a plain range */
+  table: string | null;
   range: SelectionRange;
   /** Column -> displayed values to keep (`''` keeps blank cells) */
   criteria: Map<number, Set<string>>;
@@ -106,14 +112,16 @@ export interface FilterState {
    * doesn't re-filter (as in Excel): rows only hide or reappear when the
    * filter is changed or reapplied.
    */
-  hidden: Set<number>;
+  hidden: ReadonlySet<number>;
 }
 
 /**
- * One sheet of the workbook. For the sheet being shown only `id`, `uid`,
- * `name`, `protection` and `objects` are current: its data and view live in the
- * component's own fields (`_internalData`, `rows`, `_filter`, ...) and are
- * stored here when another sheet is shown.
+ * One sheet of the workbook. For the sheet being shown the cells, size,
+ * frozen panes, column widths, conditional formats and view live in the
+ * component's own fields (`_internalData`, `rows`, `_cfRules`, ...) and are
+ * stored here when another sheet is shown. Everything else (`protection`,
+ * `filters`, `objects`, row heights, hidden lines, default sizes) is always
+ * current here.
  */
 export interface SheetState {
   /** Internal per-instance number (batches, tabs); `uid` is the public, stable id. */
@@ -128,9 +136,18 @@ export interface SheetState {
   frozenRows: number;
   frozenCols: number;
   colWidths: Map<number, number>;
-  filter: FilterState | null;
+  /** Row heights set by hand, in px; immutable, replaced on every change */
+  rowHeights: ReadonlyMap<number, number>;
+  /** Rows and columns hidden by hand; immutable like the heights */
+  hiddenRows: readonly LineRange[];
+  hiddenCols: readonly LineRange[];
+  /** Sizes in px of the rows and columns without their own; null for the grid's (`--ls-cell-height`, `--ls-cell-width`) */
+  defaultRowHeight: number | null;
+  defaultColWidth: number | null;
+  /** Its filters (`grid/filters.ts`); immutable, replaced on every change */
+  filters: readonly FilterState[];
   cfRules: readonly ConditionalFormatRule[];
-  /** Tables, pivots, charts and sparklines; immutable, replaced on every change (`_setSheetObjects()`) */
+  /** Tables, charts, merges and the other kinds; immutable, replaced on every change (`_setSheetObjects()`) */
   objects: SheetObjects;
   selection: SelectionSnapshot;
   scrollTop: number;
@@ -154,7 +171,12 @@ export function newSheetState(id: number, uid: string, name: string, data: GridD
     frozenRows: 0,
     frozenCols: 0,
     colWidths: new Map(),
-    filter: null,
+    rowHeights: new Map(),
+    hiddenRows: [],
+    hiddenCols: [],
+    defaultRowHeight: null,
+    defaultColWidth: null,
+    filters: [],
     cfRules: [],
     objects: NO_OBJECTS,
     selection: { anchor: origin, head: origin, active: null },
@@ -182,10 +204,11 @@ export interface CommandBatch {
   /** Set for column width changes, which touch no cells */
   widths?: WidthDelta[];
   /**
-   * Filter before/after. On its own (no deltas, structure or sort), the
-   * batch is a filter change; structure batches carry it when they move the filter.
+   * The sheet's filters before/after. On its own (no deltas, structure or
+   * sort), the batch is a change of a filter; structure batches carry it when
+   * they move filters.
    */
-  filter?: { before: FilterState | null; after: FilterState | null };
+  filter?: { before: readonly FilterState[]; after: readonly FilterState[] };
   /**
    * Conditional-format rules before/after. On its own, the batch is a rule
    * change; structure batches carry it when they move or drop rules.

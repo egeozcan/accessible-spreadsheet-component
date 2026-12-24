@@ -17,7 +17,7 @@ const SOURCES = Object.fromEntries(
 /** First match wins. */
 const LAYERS: Array<[number, RegExp]> = [
   [1, /^(types\.ts|locale\/|i18n\/|utils\/|formats\/|objects\/|engine\/(parser|values|calc-locale|arrays)\.ts|collab\/operation-types\.ts)/],
-  [2, /^(tables|pivot|charts|merges|validation|comments|slicers|whatif)\//],
+  [2, /^(tables|pivot|charts|merges|validation|comments|slicers|whatif|lines)\//],
   [3, /^sheet-objects\.ts/],
   [4, /^(engine|collab|xlsx)\//],
   [5, /^(directives|controllers|components)\//],
@@ -101,7 +101,7 @@ describe('module boundaries', () => {
   });
 
   it('keeps the features apart', () => {
-    const feature = (file: string) => /^(tables|pivot|charts|merges|validation|comments|slicers|whatif)\//.exec(file)?.[1];
+    const feature = (file: string) => /^(tables|pivot|charts|merges|validation|comments|slicers|whatif|lines)\//.exec(file)?.[1];
     expect(EDGES.filter((e) => feature(e.from) && feature(e.to) && feature(e.from) !== feature(e.to))).toEqual([]);
     // Their grid extensions too: what they share is in `objects-host.ts`
     const extension = (file: string) => /^grid\/extensions\/([a-z-]+)\.ts/.exec(file)?.[1];
@@ -135,6 +135,6 @@ describe('module boundaries', () => {
   // Only ever lowered: a feature goes into its own module, and the component wires it.
   // Merging the Excel parity work may raise it, to 12,500 at most.
   it('keeps the component from growing', () => {
-    expect(SOURCES['y11n-spreadsheet.ts'].split('\n').length - 1).toBeLessThanOrEqual(11_500);
+    expect(SOURCES['y11n-spreadsheet.ts'].split('\n').length - 1).toBeLessThanOrEqual(11_700);
   });
 });

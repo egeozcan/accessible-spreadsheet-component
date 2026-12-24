@@ -41,7 +41,6 @@ export function testBook(cells: Record<string, string>, other: Record<string, st
     widths: (s) => s.colWidths,
     frozen: () => ({ rows: 0, cols: 0 }),
     rules: () => [],
-    filterRange: () => null,
   });
   return {
     engine,

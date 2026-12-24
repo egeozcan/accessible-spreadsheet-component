@@ -15,6 +15,8 @@ import type { Workbook } from '../engine/workbook.js';
 import { applyOperations } from '../collab/apply.js';
 import type { Operation, Transaction } from '../collab/operations.js';
 
+import { range, withVersion3 } from './version-3.js';
+
 const BOLD = { bold: true };
 
 /** A workbook where every change has something to rewrite. The filter hides row 4 (Pad). */
@@ -102,6 +104,9 @@ const INITIAL: Workbook = {
     { name: 'Here', refersTo: '=A1:A3', sheet: 'b' },
   ],
 };
+
+/** The same with everything version 3 stores */
+const RICH = withVersion3(INITIAL);
 
 type Internals = {
   _selection: { moveTo(row: number, col: number, extend?: boolean): void };
@@ -199,7 +204,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** A workbook without its filters, which are each viewer's own (never replicated). */
 function withoutFilters(workbook: Workbook): Workbook {
-  return { ...workbook, sheets: workbook.sheets.map(({ filter: _filter, ...sheet }) => sheet) };
+  return { ...workbook, sheets: workbook.sheets.map(({ filter: _filter, tableFilters: _tables, ...sheet }) => sheet) };
 }
 
 /**
@@ -209,7 +214,7 @@ function withoutFilters(workbook: Workbook): Workbook {
  * local one does, but an undo restores A's exactly where a replayed change
  * cannot (an undone deletion of rows its range ended in).
  */
-async function roundTrip(a: Y11nSpreadsheet, b: Y11nSpreadsheet, log: Transaction[], filters = true): Promise<Transaction[]> {
+async function roundTrip(a: Y11nSpreadsheet, b: Y11nSpreadsheet, log: Transaction[], filters = true, start = INITIAL): Promise<Transaction[]> {
   await settle();
   await a.updateComplete;
   const txs = drain(a);
@@ -224,7 +229,7 @@ async function roundTrip(a: Y11nSpreadsheet, b: Y11nSpreadsheet, log: Transactio
   const expected = strip(a.getWorkbook());
   expect(strip(b.getWorkbook())).toEqual(expected);
   const replaySkips: string[] = [];
-  expect(strip(applyOperations(INITIAL, log, { onSkip: (_op, reason) => replaySkips.push(reason) }))).toEqual(expected);
+  expect(strip(applyOperations(start, log, { onSkip: (_op, reason) => replaySkips.push(reason) }))).toEqual(expected);
   expect(replaySkips).toEqual([]);
   return txs;
 }
@@ -402,6 +407,44 @@ const CASES: Case[] = [
       el.setSheetMeta('d', null);
     },
     undoable: false,
+  },
+];
+
+const LINE = { style: 'thin' as const };
+
+/** Changes of what version 3 stores, on `RICH` */
+const NEW_CASES: Case[] = [
+  { name: 'set row heights, and let one fit again', act: (el) => el.setRowHeights({ 0: 50, 2: null, 9: 80 }) },
+  { name: 'hide rows beside hidden ones', act: (el) => el.hideRows(8, 2) },
+  { name: 'hide the row of the active cell', act: (el) => el.hideRows(0) },
+  { name: 'show some rows', act: (el) => el.unhideRows(7, 5) },
+  { name: 'hide columns', act: (el) => el.hideColumns(0, 2) },
+  { name: 'show all columns', act: (el) => el.unhideColumns() },
+  { name: 'set default sizes', act: (el) => el.setDefaultSizes({ rowHeight: null, colWidth: 130 }) },
+  { name: 'write borders beside a format', act: (el) => el.setCellFormat('0:0', { borders: { bottom: LINE } }) },
+  { name: 'clear a format with borders', act: (el) => el.clearCellFormat('1:1') },
+  {
+    name: 'draw borders round a range',
+    act: async (el) => {
+      await select(el, 1, 0, 4, 2);
+      el.setSelectionBorders('outline', LINE);
+    },
+  },
+  {
+    name: 'sort around rows hidden by hand',
+    act: (el) => {
+      el.hideRows(2);
+      el.sort(range(1, 0, 4, 2), { col: 1, direction: 'descending' });
+    },
+  },
+  { name: 'delete rows with heights, some hidden, a comment on one', act: (el) => el.deleteRows(2, 6) },
+  { name: 'delete the hidden column and its neighbour', act: (el) => el.deleteColumns(2, 2) },
+  {
+    name: 'clear cells, hidden ones too',
+    act: async (el) => {
+      await select(el, 5, 0, 8, 2);
+      await press(el, 'Delete');
+    },
   },
 ];
 
@@ -591,6 +634,29 @@ describe('the round trip: A emits, B applies, both store the same', () => {
     const redone = await roundTrip(a, b, log);
     if (undoable) expect(redone.map((t) => t.source)).toEqual(['redo']);
     // B recorded nothing it could undo
+    expect(b.canUndo).toBe(false);
+  });
+
+  it.each([...CASES, ...NEW_CASES])('version 3: $name, and its undo and redo', async ({ act, undoable = true }) => {
+    const a = await mount(RICH);
+    const b = await mount(RICH);
+    const log: Transaction[] = [];
+    const before = withoutFilters(a.getWorkbook());
+    await act(a);
+    await roundTrip(a, b, log, true, RICH);
+    const after = withoutFilters(a.getWorkbook());
+    expect(after).not.toEqual(before);
+    if (!undoable) return;
+    let steps = 0;
+    while (internals(a)._undo()) {
+      steps++;
+      await roundTrip(a, b, log, false, RICH);
+    }
+    expect(steps).toBeGreaterThan(0);
+    expect(withoutFilters(a.getWorkbook())).toEqual(before);
+    for (let i = 0; i < steps; i++) expect(internals(a)._redo()).toBe(true);
+    await roundTrip(a, b, log, false, RICH);
+    expect(withoutFilters(a.getWorkbook())).toEqual(after);
     expect(b.canUndo).toBe(false);
   });
 

@@ -28,14 +28,13 @@ import { frozenAfterStructureChange, hiddenAfterStructureChange, sizesAfterStruc
 import { filtersAfterStructureChange, filtersAfterTableChange, sheetFilters, storeSheetFilters } from '../engine/sheet-filters.js';
 import { functionTest, type Operation, type SortOperation, type StructureOperation, type Transaction } from './operations.js';
 import { CellGrid, splitKey } from './cell-grid.js';
-import type { RemoveObjectOperation, SetObjectOperation, TableOperation } from './operation-types.js';
-import { findObject, withObjects } from '../objects/collection.js';
+import type { TableOperation } from './operation-types.js';
+import { type ObjectOperation, eachRun, objectsAfterRun } from './object-runs.js';
+import { findObject } from '../objects/collection.js';
 import {
-  type SheetObject,
   type SheetObjects,
   adjustSheetObjects,
   mapSheetObjectFormulas,
-  objectKind,
   objectsOf,
   permuteSheetObjects,
   storeList,
@@ -217,7 +216,6 @@ export function applyOperations(
         rows: sheet.rows,
         cols: sheet.cols,
         tables: sheet.tables ?? [],
-        filter: sheet.filter?.range ?? null,
         cell: (row, col) => (cells ? cells.get(row, col) : sheet.cells[`${row}:${col}`]),
       },
       (name) => isTable(name) || names.some((n) => sameTableName(n.name, name))
@@ -237,32 +235,14 @@ export function applyOperations(
     if (filters.length > 0) storeSheetFilters(d, filtersAfterTableChange(filters, change.tables));
   };
 
-  /** Consecutive operations on the objects of one list, applied at once: thousands of merges are one action. */
-  const applyObjects = (ops: readonly (SetObjectOperation | RemoveObjectOperation)[]): void => {
-    const [first] = ops;
-    const known = indexOf(first.sheet) >= 0 && !sheets[indexOf(first.sheet)].local;
-    const sheet = known ? sheets[indexOf(first.sheet)] : undefined;
-    if (!sheet) return ops.forEach((op) => void sheetOf(op, true));
-    const list: readonly SheetObject[] = objectsOf(sheet)[first.list];
-    const kind = objectKind(first.list);
-    const had = new Set(list.map((o) => o.id));
-    const after = new Map<string, SheetObject | null>();
-    for (const op of ops) {
-      if (op.type === 'setObject') {
-        if (kind.fit(op.object, sheet.rows, sheet.cols) === op.object) after.set(op.object.id, jsonClone(op.object));
-        else skip(op, `object "${op.object.id}" is outside the sheet`);
-        continue;
-      }
-      const last = after.get(op.id);
-      if (last === null || (last === undefined && !had.has(op.id))) skip(op, `there is no object "${op.id}"`);
-      else after.set(op.id, null);
-    }
-    const next = withObjects(
-      list,
-      [...after.values()].filter((o) => o !== null),
-      [...after].flatMap(([id, o]) => (o === null ? [id] : []))
-    );
-    if (next !== list) storeList(draft(sheet.id).sheet, first.list, next);
+  /** Consecutive operations on the objects of one list. */
+  const applyObjects = (run: readonly ObjectOperation[]): void => {
+    // Each is reported when the sheet isn't there, or is local
+    const [sheet] = run.map((op) => sheetOf(op, true));
+    if (!sheet) return;
+    const objects = objectsOf(sheet);
+    const next = objectsAfterRun(objects, run, sheet, skip);
+    if (next !== objects) storeList(draft(sheet.id).sheet, run[0].list, next[run[0].list]);
   };
 
   const sheetOf = (op: Operation & { sheet: string }, content: boolean): WorkbookSheet | undefined => {
@@ -273,7 +253,7 @@ export function applyOperations(
     return sheet;
   };
 
-  const apply = (op: Exclude<Operation, SetObjectOperation | RemoveObjectOperation>): void => {
+  const apply = (op: Exclude<Operation, ObjectOperation>): void => {
     switch (op.type) {
       case 'setCells': {
         const sheet = sheetOf(op, true);
@@ -560,23 +540,7 @@ export function applyOperations(
     if (objectsAfter !== objects) setObjects(sheet.id, objectsAfter);
   };
 
-  for (const { ops } of list) {
-    for (let i = 0; i < ops.length; ) {
-      const op = ops[i];
-      if (op.type !== 'setObject' && op.type !== 'removeObject') {
-        apply(op);
-        i++;
-        continue;
-      }
-      const run: Array<SetObjectOperation | RemoveObjectOperation> = [];
-      for (; i < ops.length; i++) {
-        const next = ops[i];
-        if ((next.type !== 'setObject' && next.type !== 'removeObject') || next.sheet !== op.sheet || next.list !== op.list) break;
-        run.push(next);
-      }
-      applyObjects(run);
-    }
-  }
+  for (const { ops } of list) eachRun(ops, apply, applyObjects);
 
   if (!sheetsOwned && !namesOwned) return workbook;
   const out: Workbook = { ...workbook, sheets };

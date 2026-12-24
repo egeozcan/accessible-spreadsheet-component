@@ -2,7 +2,7 @@
 /**
  * Convergence: three grids co-editing through CollabSession and the memory
  * sequencer, under seeded random interleavings of local edits, formats,
- * widths, row/column changes, sorts, sheet changes, undo and redo, partial
+ * widths, heights, hidden lines, borders, filters, row/column changes, sorts, sheet changes, undo and redo, partial
  * deliveries, server processing and forced refusals. At quiescence every
  * grid stores the same workbook (filters and protection are each reader's
  * own and left out), and it is the server's log replayed on the initial
@@ -22,7 +22,7 @@ declare const process: { env: Record<string, string | undefined> };
 
 const INITIAL: Workbook = {
   format: 'y11n-workbook',
-  version: 2,
+  version: 3,
   sheets: [
     {
       id: 'm',
@@ -32,7 +32,7 @@ const INITIAL: Workbook = {
       cells: {
         '0:0': { rawValue: 'Item' },
         '0:1': { rawValue: 'Qty' },
-        '1:0': { rawValue: 'Pen' },
+        '1:0': { rawValue: 'Pen', format: { borders: { top: { style: 'thin' } } } },
         '1:1': { rawValue: '12' },
         '2:0': { rawValue: 'Ink' },
         '2:1': { rawValue: '30' },
@@ -58,6 +58,14 @@ const INITIAL: Workbook = {
         },
       ],
       colWidths: { '1': 90 },
+      rowHeights: { '2': 40, '8': 50 },
+      hiddenRows: [[5, 5]],
+      merges: [{ id: 'mg', range: { start: { row: 10, col: 2 }, end: { row: 11, col: 3 } } }],
+      comments: [
+        { id: 'n1', cell: { row: 2, col: 0 }, author: { name: 'Ann' }, text: 'Hi', at: '2026-01-05T14:30:00Z' },
+        { id: 'n2', cell: { row: 8, col: 1 }, author: { name: 'Bo' }, text: 'Ho', at: '2026-01-05T14:31:00Z' },
+      ],
+      validations: [{ id: 'v', ranges: [{ start: { row: 3, col: 1 }, end: { row: 3, col: 1 } }], type: 'whole', operator: 'greaterThan', formula1: '=B2' }],
     },
     { id: 'o', name: 'Other', rows: 6, cols: 3, cells: { '0:0': { rawValue: '=Main!B3+1' } } },
   ],
@@ -99,6 +107,12 @@ type Command =
   | { t: 'removeChart'; c: number }
   | { t: 'sparklines'; c: number; row: number }
   | { t: 'removeSparklines'; c: number; row: number }
+  | { t: 'height'; c: number; row: number; height: number | null }
+  | { t: 'hide'; c: number; axis: 'row' | 'col'; line: number; count: number }
+  | { t: 'unhide'; c: number; axis: 'row' | 'col'; line: number }
+  | { t: 'defaults'; c: number; size: number | null }
+  | { t: 'borders'; c: number; row: number; col: number; on: boolean }
+  | { t: 'filterTable'; c: number; value: string | null }
   | { t: 'resync'; c: number };
 
 const client = fc.integer({ min: 0, max: 2 });
@@ -130,6 +144,12 @@ const command: fc.Arbitrary<Command> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ t: fc.constant('removeChart' as const), c: client }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('sparklines' as const), c: client, row: fc.integer({ min: 0, max: 7 }) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('removeSparklines' as const), c: client, row: fc.integer({ min: 0, max: 7 }) }) },
+  { weight: 2, arbitrary: fc.record({ t: fc.constant('height' as const), c: client, row: fc.integer({ min: 0, max: 9 }), height: fc.constantFrom(40, 60, null) }) },
+  { weight: 2, arbitrary: fc.record({ t: fc.constant('hide' as const), c: client, axis: fc.constantFrom('row' as const, 'col' as const), line: fc.integer({ min: 0, max: 8 }), count: fc.integer({ min: 1, max: 3 }) }) },
+  { weight: 2, arbitrary: fc.record({ t: fc.constant('unhide' as const), c: client, axis: fc.constantFrom('row' as const, 'col' as const), line: fc.integer({ min: 0, max: 8 }) }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('defaults' as const), c: client, size: fc.constantFrom(30, 44, null) }) },
+  { weight: 2, arbitrary: fc.record({ t: fc.constant('borders' as const), c: client, row: fc.integer({ min: 0, max: 7 }), col: fc.integer({ min: 0, max: 2 }), on: fc.boolean() }) },
+  { weight: 1, arbitrary: fc.record({ t: fc.constant('filterTable' as const), c: client, value: fc.constantFrom('Bursa', 'x', null) }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant('resync' as const), c: client }) }
 );
 
@@ -260,6 +280,32 @@ async function run(w: World, cmd: Command): Promise<void> {
     case 'removeSparklines':
       if (cmd.row < rows && cols > 2) g.removeSparklines({ start: { row: cmd.row, col: 2 }, end: { row: cmd.row, col: 2 } });
       break;
+    case 'height':
+      if (cmd.row < rows) g.setRowHeight(cmd.row, cmd.height);
+      break;
+    case 'hide':
+    case 'unhide': {
+      const count = Math.min(cmd.t === 'hide' ? cmd.count : 1, (cmd.axis === 'row' ? rows : cols) - cmd.line);
+      if (count > 0) g[`${cmd.t}${cmd.axis === 'row' ? 'Rows' : 'Columns'}`](cmd.line, count);
+      break;
+    }
+    case 'defaults':
+      g.setDefaultSizes({ rowHeight: cmd.size });
+      break;
+    case 'borders':
+      if (cmd.row + 1 < rows && cmd.col + 1 < cols) {
+        select(g, cmd.row, cmd.col, cmd.row + 1, cmd.col + 1);
+        g.setSelectionBorders(cmd.on ? 'all' : 'none');
+      }
+      break;
+    case 'filterTable': {
+      // Each reader's own, but it decides which rows a sort moves
+      const table = g.getTables()[0];
+      if (!table) break;
+      if (cmd.value === null) g.removeFilter({ table: table.name });
+      else g.setFilter(table.range, [{ col: table.range.start.col, values: [cmd.value] }]);
+      break;
+    }
     case 'resync':
       w.sequencer.requestResync(c.connection.connectionId);
       break;

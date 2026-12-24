@@ -49,6 +49,8 @@ export interface SheetView {
   columnWidth(col: number): number | null;
   /** A height set by hand, or null */
   rowHeight(row: number): number | null;
+  /** The rows or columns with a size of their own, ascending */
+  sizedLines(axis: 'row' | 'col'): number[];
   /** Sizes in px of the rows and columns without their own; null for the grid's */
   defaultSizes(): { rowHeight: number | null; colWidth: number | null };
   /** Rows or columns hidden by hand */
@@ -57,8 +59,8 @@ export interface SheetView {
   rules(): readonly ConditionalFormatRule[];
   meta(): Record<string, unknown> | undefined;
   objects(): SheetObjects;
-  /** The filter's range, or null without a filter */
-  filter(): SelectionRange | null;
+  /** Whether a table has a filter, by its id */
+  isFiltered(table: string): boolean;
 }
 
 /** The workbook as commands read it. */

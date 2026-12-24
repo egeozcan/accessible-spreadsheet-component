@@ -32,19 +32,22 @@ export class SelectionManager implements ReactiveController {
   private _maxRows: number;
   private _maxCols: number;
 
-  /** Whether a row is hidden (filtered out); keyboard moves step over hidden rows */
+  /** Whether a row or column is hidden; keyboard moves step over those */
   private _isRowHidden: (row: number) => boolean;
+  private _isColHidden: (col: number) => boolean;
 
   constructor(
     host: ReactiveControllerHost,
     maxRows: number,
     maxCols: number,
-    isRowHidden: (row: number) => boolean = () => false
+    isRowHidden: (row: number) => boolean = () => false,
+    isColHidden: (col: number) => boolean = () => false
   ) {
     this.host = host;
     this._maxRows = maxRows;
     this._maxCols = maxCols;
     this._isRowHidden = isRowHidden;
+    this._isColHidden = isColHidden;
     host.addController(this);
   }
 
@@ -160,7 +163,7 @@ export class SelectionManager implements ReactiveController {
     const base = extend ? this.head : this.activeCell;
     const newHead = this.clamp({
       row: this.stepRows(base.row, dRow),
-      col: base.col + dCol,
+      col: this.stepCols(base.col, dCol),
     });
 
     this.head = newHead;
@@ -264,15 +267,12 @@ export class SelectionManager implements ReactiveController {
    * @param delta - Number of visible rows to move (negative moves up)
    */
   stepRows(from: number, delta: number): number {
-    const dir = Math.sign(delta);
-    let row = Math.max(0, Math.min(from, this._maxRows - 1));
-    for (let remaining = Math.abs(delta); remaining > 0; remaining--) {
-      let next = row + dir;
-      while (next >= 0 && next < this._maxRows && this._isRowHidden(next)) next += dir;
-      if (next < 0 || next >= this._maxRows) break;
-      row = next;
-    }
-    return row;
+    return step(from, delta, this._maxRows, this._isRowHidden);
+  }
+
+  /** The same for columns. */
+  stepCols(from: number, delta: number): number {
+    return step(from, delta, this._maxCols, this._isColHidden);
   }
 
   /** Preserve an active cell inside the selection while extending it. */
@@ -284,6 +284,11 @@ export class SelectionManager implements ReactiveController {
     // is filtered out. Keep focus on the visible row and leave the range intact.
     if (extend && this._isRowHidden(this.head.row) && this.isCellSelected(row, this.head.col)) {
       this._active = { row, col: this.head.col };
+      return;
+    }
+    // The same with its last column hidden
+    if (extend && this._isColHidden(this.head.col) && this.isCellSelected(this.head.row, col)) {
+      this._active = { row: this.head.row, col };
       return;
     }
     this._active = null;
@@ -301,6 +306,19 @@ export class SelectionManager implements ReactiveController {
       col: Math.max(0, Math.min(coord.col, this._maxCols - 1)),
     };
   }
+}
+
+/** `delta` visible lines from a line of `count`, or as far as there are some. */
+function step(from: number, delta: number, count: number, isHidden: (line: number) => boolean): number {
+  const dir = Math.sign(delta);
+  let line = Math.max(0, Math.min(from, count - 1));
+  for (let remaining = Math.abs(delta); remaining > 0; remaining--) {
+    let next = line + dir;
+    while (next >= 0 && next < count && isHidden(next)) next += dir;
+    if (next < 0 || next >= count) break;
+    line = next;
+  }
+  return line;
 }
 
 /**
