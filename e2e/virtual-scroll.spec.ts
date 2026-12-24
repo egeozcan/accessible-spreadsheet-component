@@ -366,6 +366,39 @@ test.describe('Going to a cell far away', () => {
     await expect(page.locator('#go')).toBeFocused();
   });
 
+  test('from the Name Box, the name manager and the list of comments', async ({ spreadsheet, page }) => {
+    await spreadsheet.host.evaluate((el: Host) => el.defineName('far', '=Sheet1!$CW$500'));
+    const back = async () => {
+      await spreadsheet.host.evaluate((el: Host) => el.goTo('C3'));
+      expect(await shown(spreadsheet)).toBe('2:2 in view');
+    };
+    const box = page.getByLabel('Name box').first();
+    await box.fill('far');
+    await box.press('Enter');
+    expect(await shown(spreadsheet)).toBe('499:100 in view');
+    await back();
+    await spreadsheet.host.evaluate((el: Host) => el.openNameManager());
+    await page.getByRole('dialog').getByRole('button', { name: /^Go to/ }).first().click();
+    expect(await shown(spreadsheet)).toBe('499:100 in view');
+    await back();
+    await spreadsheet.host.evaluate((el: Host) => void el.openAllComments());
+    await page.getByRole('dialog').getByRole('button', { name: /B500/ }).first().click();
+    expect(await shown(spreadsheet)).toBe('499:1 in view');
+  });
+
+  test('and to a chart, without going back to the active cell', async ({ spreadsheet, page }) => {
+    await spreadsheet.host.evaluate((el: Host) => {
+      el.addChart({ type: 'column', source: 'B499:B501', cell: { row: 700, col: 60 }, width: 300, height: 200 });
+      el.focus();
+    });
+    await page.keyboard.press('Alt+Shift+J');
+    const chart = page.locator('y11n-chart');
+    await expect(chart).toBeInViewport({ ratio: 0.9 });
+    await page.waitForTimeout(150);
+    await expect(chart).toBeInViewport({ ratio: 0.9 });
+    expect(await spreadsheet.host.evaluate((el: Host) => el.shadowRoot.activeElement?.localName)).toBe('y11n-chart');
+  });
+
   test('puts its row where rows stop', async ({ spreadsheet }) => {
     // Not one of whole rows
     await spreadsheet.host.evaluate((el: HTMLElement) => (el.style.height = '409px'));
