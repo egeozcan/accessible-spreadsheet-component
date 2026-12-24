@@ -16,7 +16,7 @@ const TEXTS = ['1', '1,', '.1', '1.', ' ', '\t', '\n', '\r\n ', 'a ', '%', '% ',
 );
 
 /** All of them at once: that one of them takes long is enough. */
-const all = (read: (text: string) => unknown) => expectLinear((n) => TEXTS.forEach((text) => void read(text(n))), 5000);
+const all = (read: (text: string) => unknown) => expectLinear((n) => TEXTS.forEach((text) => void read(text(n))), 2500);
 
 describe('text from outside is read in the time its length takes', () => {
   it.each<[string, (text: string) => unknown]>([

@@ -96,7 +96,7 @@ function cellsIn(rule: SheetValidation, { start, end }: SelectionRange): number 
 
 export class ValidationExtension implements GridExtension {
   /** What was found out about cells, until something changes */
-  private _known: { rules: readonly SheetValidation[]; sheet: string; revision: number; formulas: ValidationFormulas; broken: Map<string, boolean>; slow: boolean } | null = null;
+  private _known: { rules: readonly SheetValidation[]; sheet: string; revision: number; formulas: ValidationFormulas; broken: Map<string, boolean>; spent: { ms: number }; slow: boolean } | null = null;
   /** The message about a value that was kept: until the active cell is another than where the entry ended */
   private _note: { sheet: string; key: string; problem: InputProblem; at: string | null } | null = null;
   /** The cell whose message was closed with Escape */
@@ -125,19 +125,25 @@ export class ValidationExtension implements GridExtension {
     const { revision } = this._host.viewport;
     const { _known } = this;
     if (_known && _known.rules === rules && _known.revision === revision && _known.sheet === sheet.name) return _known;
-    return (this._known = { rules, revision, sheet: sheet.name, formulas: engineValidationFormulas(this._host.computed, sheet.name), broken: new Map(), slow: false });
+    return (this._known = { rules, revision, sheet: sheet.name, formulas: engineValidationFormulas(this._host.computed, sheet.name), broken: new Map(), spent: { ms: 0 }, slow: false });
   }
 
-  /** Whether what a cell shows breaks a rule; not when that takes too long to say. */
+  /** Whether what a cell shows breaks a rule. */
+  private _judge(sheet: SheetView, rule: SheetValidation, cell: CellCoord): boolean {
+    const { broken, formulas } = this._now(sheet);
+    const key = cellKey(cell.row, cell.col);
+    let found = broken.get(key);
+    if (found === undefined) broken.set(key, (found = !isAllowed(rule, cell, this._host.computed.cellValue(key, sheet.name), formulas)));
+    return found;
+  }
+
+  /** The same for one of many cells that are drawn; not when all of them together take too long. */
   private _breaks(sheet: SheetView, rule: SheetValidation, cell: CellCoord): boolean {
     const now = this._now(sheet);
-    const key = cellKey(cell.row, cell.col);
-    let broken = now.broken.get(key);
-    if (broken === undefined && !now.slow) {
-      const allowed = this._host.within(() => isAllowed(rule, cell, this._host.computed.cellValue(key, sheet.name), now.formulas));
-      if (allowed === null) now.slow = true;
-      else now.broken.set(key, (broken = !allowed));
-    }
+    const known = now.broken.get(cellKey(cell.row, cell.col));
+    if (known !== undefined || now.slow) return known ?? false;
+    const broken = this._host.within(() => this._judge(sheet, rule, cell), now.spent);
+    now.slow = broken === null;
     return broken ?? false;
   }
 
@@ -152,17 +158,18 @@ export class ValidationExtension implements GridExtension {
 
   /** The cells of a sheet with a value that breaks their rule, in order; null when that takes too long. */
   private _invalid(sheet: SheetView): Array<{ cell: CellCoord; rule: SheetValidation }> | null {
-    const now = this._now(sheet);
-    if (now.rules.length === 0) return [];
-    const found: Array<{ cell: CellCoord; rule: SheetValidation }> = [];
-    for (const [key, data] of this._host.computed.getSheetData(sheet.name)) {
-      if (!hasContent(data)) continue;
-      const cell = parseKey(key);
-      const rule = ruleAt(now.rules, cell);
-      if (rule && this._breaks(sheet, rule, cell)) found.push({ cell, rule });
-      if (now.slow) return null;
-    }
-    return found.sort((a, b) => a.cell.row - b.cell.row || a.cell.col - b.cell.col);
+    const { rules } = this._now(sheet);
+    if (rules.length === 0) return [];
+    return this._host.within(() => {
+      const found: Array<{ cell: CellCoord; rule: SheetValidation }> = [];
+      for (const [key, data] of this._host.computed.getSheetData(sheet.name)) {
+        if (!hasContent(data)) continue;
+        const cell = parseKey(key);
+        const rule = ruleAt(rules, cell);
+        if (rule && this._judge(sheet, rule, cell)) found.push({ cell, rule });
+      }
+      return found.sort((a, b) => a.cell.row - b.cell.row || a.cell.col - b.cell.col);
+    });
   }
 
   /** Those of the sheet shown that aren't hidden. */

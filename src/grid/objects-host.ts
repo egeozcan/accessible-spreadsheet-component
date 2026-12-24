@@ -153,8 +153,12 @@ export interface ObjectsHost {
     FormulaEngine,
     'evaluateArray' | 'arrayLayout' | 'blockedSpill' | 'getSheetData' | 'cellValue' | 'evaluateWith' | 'readWith' | 'referenceOf' | 'getNames'
   >;
-  /** Compute something in the time a calculation may take (`calcBudget`); null when that was not enough */
-  within<T>(work: () => T): T | null;
+  /**
+   * Compute something in the time a calculation may take (`calcBudget`); null
+   * when that was not enough. Work done bit by bit counts its milliseconds in
+   * `spent`, and together gets no more than that.
+   */
+  within<T>(work: () => T, spent?: { ms: number }): T | null;
   readonly viewport: HostViewport;
   /** The workbook as charts read it: formulas are on `sheet`, texts in the reader's locale */
   chartCells(sheet: SheetView): ChartCells;

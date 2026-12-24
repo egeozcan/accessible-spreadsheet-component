@@ -981,6 +981,8 @@ export class Y11nSpreadsheet extends LitElement {
     },
     today: todaySerial,
   });
+  /** Computes for many cells one by one what reads the same ranges; a new one with every change (`_contentChanged()`) */
+  private _reading = this._formulaEngine.reader();
   /** When conditional-format formulas stop being evaluated in this render (`calcBudget`); null: no limit */
   private _cfDeadline: number | null = null;
   /** Set when a conditional-format formula ran out of the budget in this render */
@@ -988,10 +990,11 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** A conditional-format formula's value, or null when this render's `calcBudget` ran out (the rule does not apply) */
   private _cfEvaluate(formula: string, at?: CellCoord) {
-    if (this._cfDeadline === null) return this._formulaEngine.evaluateCommitted(formula, undefined, at);
+    const evaluate = () => this._reading(() => this._formulaEngine.evaluateCommitted(formula, undefined, at));
+    if (this._cfDeadline === null) return evaluate();
     this._formulaEngine.setDeadline(this._cfDeadline);
     try {
-      return this._formulaEngine.evaluateCommitted(formula, undefined, at);
+      return evaluate();
     } catch (e) {
       if (!(e instanceof EvalTimeoutError)) throw e;
       // What the rules gave the cells left is not their answer: forgotten after this render
@@ -4812,15 +4815,17 @@ export class Y11nSpreadsheet extends LitElement {
       },
       chartCells: ({ name }) => engineChartCells(grid._formulaEngine, name, (on) => grid._hiddenRowsOf(on), grid._loc, (on) => grid._hiddenColsOf(on)),
       evaluate: (formula, { row, col }) => grid._formulaEngine.evaluate(formula, cellKey(row, col)).displayValue,
-      within(work) {
+      within(work, spent = { ms: 0 }) {
         const budget = grid._budgetMs;
-        grid._formulaEngine.setDeadline(budget === null ? null : Date.now() + budget);
+        const start = Date.now();
+        grid._formulaEngine.setDeadline(budget === null ? null : start + budget - spent.ms);
         try {
-          return work();
+          return grid._reading(work);
         } catch (e) {
           if (e instanceof EvalTimeoutError) return null;
           throw e;
         } finally {
+          spent.ms += Date.now() - start;
           grid._formulaEngine.setDeadline(null);
         }
       },
@@ -8662,6 +8667,7 @@ export class Y11nSpreadsheet extends LitElement {
   /** What cells show changed: those given, or any. Charts and conditional formats are worked out again. */
   private _contentChanged(keys?: Iterable<string>): void {
     this._cf.invalidate(keys);
+    this._reading = this._formulaEngine.reader();
     this._fitter.invalidate(keys ? this._fitSheet : null, keys);
     this._contentRevision++;
   }

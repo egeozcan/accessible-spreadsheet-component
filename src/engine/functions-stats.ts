@@ -1,5 +1,5 @@
 /** Statistics built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
-import { type Registrar, asArray, cellMatchesCriteria, criterionText, numericArgs } from './functions.js';
+import { type Registrar, asArray, matchAllCriteria, numericArgs } from './functions.js';
 import { RangeValue, flattenDeep, isErrorCode, toNumber } from './values.js';
 
 /** Numbers in range or array arguments: text, booleans and blanks are skipped, an error is thrown. */
@@ -194,27 +194,13 @@ function modesOf(xs: number[]): number[] {
   return [...counts].filter(([, c]) => c === best).map(([v]) => v);
 }
 
-/** Values of a range (or a single value) that satisfy every (criteria_range, criteria) pair. */
-function matchingValues(target: unknown, pairs: unknown[]): unknown[] {
-  if (pairs.length === 0 || pairs.length % 2 !== 0) throw new Error('#VALUE!');
-  const shape = asArray(target);
-  const keep = shape.values.map(() => true);
-  for (let p = 0; p < pairs.length; p += 2) {
-    const criteriaRange = asArray(pairs[p]);
-    if (criteriaRange.rows !== shape.rows || criteriaRange.cols !== shape.cols) throw new Error('#VALUE!');
-    const criteria = criterionText(pairs[p + 1]);
-    criteriaRange.values.forEach((v, i) => {
-      if (keep[i] && !cellMatchesCriteria(v, criteria)) keep[i] = false;
-    });
-  }
-  return shape.values.filter((_, i) => keep[i]);
-}
-
 /** Largest (or smallest) numeric value among the values matching the criteria; 0 if none. */
 function conditionalExtreme(pick: (a: number, b: number) => number) {
   return (_ctx: unknown, target: unknown, ...pairs: unknown[]): number => {
+    const { values } = asArray(target);
     let result: number | undefined;
-    for (const v of matchingValues(target, pairs)) {
+    for (const i of matchAllCriteria(pairs, target)) {
+      const v = values[i];
       if (isErrorCode(v)) throw new Error(v);
       if (typeof v === 'number') result = result === undefined ? v : pick(result, v);
     }

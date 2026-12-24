@@ -1895,7 +1895,7 @@ book.numberFormat(sheetId, 'B4');  // the number format of a cell
 book.functionNames();              // every function its formulas can call
 ```
 
-`evaluateWith()` takes a list of targets too and then returns a list; an override is a `value`, or a `rawValue` to be read as if typed into the workbook's JSON. `validate(sheetId)` checks one sheet: run it where workbooks are saved, since the grid checks only what users enter.
+`evaluateWith()` takes a list of targets too and then returns a list; an override is a `value`, or a `rawValue` to be read as if typed into the workbook's JSON. `validate(sheetId, { deadline })` checks one sheet (`undefined`: all), and gives up with `EvalTimeoutError` at the deadline: run it where workbooks are saved, since the grid checks only what users enter.
 
 Checking a workbook does not bound the work of computing it: `=SEQUENCE(1000000, 10)` is a valid formula. Compute workbooks you don't trust in a `worker_threads` Worker with a timeout and `resourceLimits`, and terminate it when it runs out. The entry resolves with `import.meta.resolve('y11n-spreadsheet/engine')`, for a Worker started from source.
 
