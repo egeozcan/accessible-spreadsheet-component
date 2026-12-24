@@ -54,6 +54,7 @@ const EXTENSIONS: Readonly<Record<string, XlsxReportCode | [XlsxReportCode, Chil
   '{7E03D99C-DC04-49D9-9315-930204A7B6E9}': null,
   // Of the workbook: settings of Excel itself, and caches of slicers and timelines
   '{140A7094-0E35-4892-8432-C4D2E57EDEB5}': null,
+  '{7626C862-2A13-11E5-B345-FEFF819CDC9F}': null, // LibreOffice: how it reads references
   '{79F54976-1DA5-4618-B147-4CDE4B953A38}': null,
   '{B58B0392-4F1F-4190-BB64-5DF3571DCE5F}': null,
   '{7523E5D3-25F3-A5E0-1632-64F254C22452}': null,

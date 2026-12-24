@@ -19,7 +19,7 @@ const LAYERS: Array<[number, RegExp]> = [
   [1, /^(types\.ts|locale\/|i18n\/|utils\/|objects\/|engine\/(parser|values|calc-locale|arrays)\.ts|collab\/operation-types\.ts)/],
   [2, /^(tables|pivot|charts)\//],
   [3, /^sheet-objects\.ts/],
-  [4, /^(engine|collab)\//],
+  [4, /^(engine|collab|xlsx)\//],
   [5, /^(directives|controllers|components)\//],
   [6, /^(grid\/|y11n-spreadsheet\.ts)/],
   [7, /^[^/]+\.ts/],
@@ -106,6 +106,11 @@ describe('module boundaries', () => {
 
   it('gives the extensions the grid only through their host', () => {
     const reach = EDGES.filter((e) => e.from.startsWith('grid/extensions/') && /^(y11n-spreadsheet\.ts|grid\/(?!objects-host))/.test(e.to));
+    expect(reach).toEqual([]);
+  });
+
+  it('gives the Excel converter to its entry alone, which nothing imports', () => {
+    const reach = EDGES.filter((e) => (e.to.startsWith('xlsx/') && !e.from.startsWith('xlsx/') && e.from !== 'xlsx.ts') || e.to === 'xlsx.ts');
     expect(reach).toEqual([]);
   });
 

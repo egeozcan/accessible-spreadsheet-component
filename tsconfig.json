@@ -22,7 +22,8 @@
     "paths": {
       "y11n-spreadsheet": ["./src/index.ts"],
       "y11n-spreadsheet/engine": ["./src/engine.ts"],
-      "y11n-spreadsheet/chart": ["./src/chart.ts"]
+      "y11n-spreadsheet/chart": ["./src/chart.ts"],
+      "y11n-spreadsheet/xlsx": ["./src/xlsx.ts"]
     }
   },
   "include": ["src", "e2e", "stories"]

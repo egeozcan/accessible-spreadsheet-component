@@ -104,7 +104,8 @@ function readBorder(border: XmlNode | undefined): Read {
   return { format: {}, issues: drawn ? [{ code: 'borders' }] : [] };
 }
 
-function readAlignment(alignment: XmlNode | undefined): Read {
+/** @param usual - The vertical alignment every cell of the file has, which is the grid's own here */
+function readAlignment(alignment: XmlNode | undefined, usual: string | undefined): Read {
   const format: CellFormat = {};
   if (!alignment) return { format, issues: [] };
   const { horizontal = 'general', vertical, wrapText, indent, textRotation, shrinkToFit, readingOrder } = alignment.attrs;
@@ -114,7 +115,9 @@ function readAlignment(alignment: XmlNode | undefined): Read {
     format.textAlign = horizontal === 'centerContinuous' ? 'center' : 'left';
     simple = false;
   }
-  if (vertical === 'top' || vertical === 'bottom') format.verticalAlign = vertical;
+  if (vertical === usual) {
+    // Nothing of its own
+  } else if (vertical === 'top' || vertical === 'bottom') format.verticalAlign = vertical;
   else if (vertical !== undefined) {
     format.verticalAlign = 'middle';
     if (vertical !== 'center') simple = false;
@@ -142,6 +145,7 @@ export class StyleReader {
     const fonts = children(child(sheet, 'fonts'), 'font');
     const named = children(child(sheet, 'cellStyleXfs'), 'xf');
     const normal = fonts[indexAttr(named[0]?.attrs.fontId) ?? 0];
+    const vertical = child(named[0], 'alignment')?.attrs.vertical;
     const fontsRead = fonts.map((f) => readFont(f, normal, this._palette));
     const fills = children(child(sheet, 'fills'), 'fill').map((f) => readFill(f, this._palette));
     const borders = children(child(sheet, 'borders'), 'border').map(readBorder);
@@ -158,7 +162,7 @@ export class StyleReader {
       const id = (name: string) => indexAttr(xf.attrs[name]) ?? indexAttr(base?.attrs[name]) ?? 0;
       const part = (name: string, apply: string) => child(xf, name) ?? (xf.attrs[apply] === undefined ? child(base, name) : undefined);
       const number = numberFormat(id('numFmtId'));
-      const parts = [number, fontsRead[id('fontId')] ?? none, fills[id('fillId')] ?? none, borders[id('borderId')] ?? none, readAlignment(part('alignment', 'applyAlignment'))];
+      const parts = [number, fontsRead[id('fontId')] ?? none, fills[id('fillId')] ?? none, borders[id('borderId')] ?? none, readAlignment(part('alignment', 'applyAlignment'), vertical)];
       const format = Object.assign({}, ...parts.map((p) => p.format)) as CellFormat;
       const protection = part('protection', 'applyProtection');
       return {
