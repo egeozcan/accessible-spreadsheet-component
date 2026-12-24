@@ -17,7 +17,7 @@ const DATA = new Set(['Item', 'Qty', 'Price', 'Total', 'Widget A', 'Widget B', '
 async function setUp(page: Page) {
   await page.evaluate(async () => {
     // Served by Vite in development
-    const { pseudoStrings } = await import(/* @vite-ignore */ '/src/i18n/pseudo.ts' as string);
+    const { pseudoStrings } = await import(/* @vite-ignore */ '/src/i18n/__tests__/pseudo.ts' as string);
     const sheet = document.querySelector('y11n-spreadsheet') as any;
     const toolbar = document.createElement('y11n-toolbar') as any;
     toolbar.target = sheet;

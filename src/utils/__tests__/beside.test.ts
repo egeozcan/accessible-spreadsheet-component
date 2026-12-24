@@ -27,6 +27,14 @@ describe('beside()', () => {
     }
   });
 
+  it('is from the top of the view on where it would be too low beside the cell', () => {
+    const view = { width: 320, height: 256 };
+    expect(px(beside(cell(60, 90), 320, 300, view)['max-height'])).toBeLessThan(140);
+    expect(beside(cell(60, 90), 320, 300, view, 180)).toEqual({ left: '4px', top: '4px', width: '312px', 'max-height': '248px' });
+    // Not for a box that needs no more than there is
+    expect(beside(cell(60, 90), 320, 60, view, 180)).toMatchObject({ top: '124px' });
+  });
+
   it('is at the right while the view has no size yet', () => {
     expect(beside(cell(0, 0), 200, 100, { width: 0, height: 0 })).toEqual({ left: '86px', top: '0px', width: '200px' });
   });

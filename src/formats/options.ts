@@ -103,8 +103,8 @@ function sameWithMinus(first: FormatSection, second: FormatSection): boolean {
 /**
  * The number format for a code: a simple type where one says the same
  * (`0.00%` is `percent`), else `custom` with the code. `0.00E+00` stays a
- * code: the `scientific` type writes `1.23e+3`, not `1.23E+03`. The simple
- * types keep their own rounding of an exact half and of parts of a second.
+ * code: the `scientific` type writes `1.23e+3`, not `1.23E+03`. The `date`
+ * type leaves out parts of a second, which codes round.
  * Undefined for `General`, which is no number format; null for a code that can't be read.
  */
 export function optionsForCode(code: string): NumberFormatOptions | undefined | null {

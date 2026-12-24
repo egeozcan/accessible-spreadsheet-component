@@ -60,6 +60,12 @@ export interface Growth {
 const NONE: Growth = { extra: 0, up: 0 };
 const measured = new WeakMap<HTMLTextAreaElement, { key: string; growth: Growth }>();
 
+/** Give a field back the size of its styles, without measuring it. */
+export function shrinkField(field: HTMLTextAreaElement): void {
+  if (!measured.delete(field)) return;
+  for (const name of ['min-height', 'margin-top', 'padding-block', 'overflow-y']) field.style.removeProperty(name);
+}
+
 /**
  * Make a field as tall as its text needs, `most` px at the most, and center
  * a text that needs less, as an input does. With `room`, the px from its top
@@ -81,8 +87,11 @@ export function growField(field: HTMLTextAreaElement, most: number, room = Infin
   style.overflowY = 'hidden';
   style.paddingBlock = '0';
   style.height = '0';
+  // The one of its stylesheet would be measured in place of the text
+  style.minHeight = '0';
   const text = field.scrollHeight;
   style.height = height;
+  style.removeProperty('min-height');
 
   const tall = Math.max(least, Math.min(most, text + border));
   const growth = { extra: tall - least, up: Math.min(tall - least, Math.max(0, tall - room)) };

@@ -85,8 +85,19 @@ function approximateMatch(values: unknown[], lookup: unknown): number {
   return match;
 }
 
+/** The criterion operand read last: one is tested against many cells */
+let lastOperand: { target: string; conventions: unknown; number: number } | null = null;
+
 /** The number a criterion operand stands for: 5, 1e3, 10%, $1,000, 1/1/2025, 14:30; NaN for plain text. */
 function criterionNumber(target: string): number {
+  const conventions = calcConventions();
+  if (lastOperand?.target !== target || lastOperand.conventions !== conventions) {
+    lastOperand = { target, conventions, number: operandNumber(target) };
+  }
+  return lastOperand.number;
+}
+
+function operandNumber(target: string): number {
   const plain = textNumber(target);
   if (!isNaN(plain) || target.trim() === '') return plain;
   try {
@@ -337,6 +348,95 @@ export function cellMatchesCriteria(value: unknown, criteria: string): boolean {
   return matchesCriteria(value, criteria);
 }
 
+/** The same criterion over the same range is asked for again by formulas next to each other: so many results are kept. */
+const MAX_KEPT_CRITERIA = 16;
+
+/**
+ * The values of a range by what a criterion of equality finds them with, for
+ * `=COUNTIF(A$1:A$1500,A1)` filled down: without it, every formula goes
+ * through the whole range.
+ */
+class CriteriaIndex {
+  private readonly _byNumber = new Map<number, number[]>();
+  /** All with that text, and those of them that read as no number */
+  private readonly _byText = new Map<string, { all: number[]; words: number[] }>();
+  private readonly _blank: number[] = [];
+  private readonly _kept = new Map<string, readonly number[]>();
+
+  constructor(private readonly _values: readonly unknown[]) {
+    _values.forEach((value, i) => {
+      if (value === undefined) {
+        this._blank.push(i);
+        return;
+      }
+      const text = String(value);
+      const number = typeof value === 'boolean' || text.trim() === '' ? NaN : looseNumber(value);
+      if (!isNaN(number)) {
+        const equal = this._byNumber.get(number);
+        if (equal) equal.push(i);
+        else this._byNumber.set(number, [i]);
+      }
+      const folded = foldText(text);
+      let same = this._byText.get(folded);
+      if (!same) this._byText.set(folded, (same = { all: [], words: [] }));
+      same.all.push(i);
+      if (isNaN(number)) same.words.push(i);
+    });
+  }
+
+  /** The positions a criterion of equality matches; undefined for one of another kind, or with wildcards. */
+  equal(criteria: string): readonly number[] | undefined {
+    if (criteria === '=') return this._blank;
+    if (/^[<>]/.test(criteria)) return undefined;
+    const target = criteria.replace(/^=/, '');
+    const word = foldText(target.trim());
+    if (word === 'true' || word === 'false' || compileWildcard(target)) return undefined;
+    const number = target.trim() === '' ? NaN : criterionNumber(target);
+    const text = this._byText.get(foldText(target));
+    if (!isNaN(number)) return merged(this._byNumber.get(number), text?.words);
+    return criteria === '' ? merged(this._blank, text?.all) : (text?.all ?? []);
+  }
+
+  positions(criteria: string): readonly number[] {
+    const equal = this.equal(criteria) ?? this._kept.get(criteria);
+    if (equal) return equal;
+    const found = scan(this._values, criteria);
+    if (this._kept.size >= MAX_KEPT_CRITERIA) this._kept.clear();
+    this._kept.set(criteria, found);
+    return found;
+  }
+}
+
+/** Two lists of positions as one, in order. */
+function merged(a: readonly number[] = [], b: readonly number[] = []): readonly number[] {
+  if (a.length === 0 || b.length === 0) return a.length ? a : b;
+  return [...a, ...b].sort((x, y) => x - y);
+}
+
+function scan(values: readonly unknown[], criteria: string): number[] {
+  const found: number[] = [];
+  for (let i = 0; i < values.length; i++) if (cellMatchesCriteria(values[i], criteria)) found.push(i);
+  return found;
+}
+
+/** The ranges criteria were asked about: null after the first time, when an index isn't worth its making yet */
+const INDEXES = new WeakMap<readonly unknown[], CriteriaIndex | null>();
+/** A shorter range is gone through as fast as an index of it is made */
+const MIN_INDEXED = 32;
+
+function indexOf(values: readonly unknown[]): CriteriaIndex | null {
+  if (values.length < MIN_INDEXED) return null;
+  let index = INDEXES.get(values);
+  if (index === undefined) INDEXES.set(values, (index = null));
+  else if (index === null) INDEXES.set(values, (index = new CriteriaIndex(values)));
+  return index;
+}
+
+/** The positions of the values that match a criterion, in order. A list that is asked about must not be changed any more. */
+export function matching(values: readonly unknown[], criteria: string): readonly number[] {
+  return indexOf(values)?.positions(criteria) ?? scan(values, criteria);
+}
+
 /** The values of `other` placed on the shape of `range` from its top-left cell (blank outside `other`); `range` itself if there is no `other`. */
 function alignedTo(range: unknown, other: unknown): unknown[] {
   if (other === undefined) return toValueList(range);
@@ -365,24 +465,27 @@ function toValueList(arg: unknown): unknown[] {
 
 /**
  * Evaluate `(criteria_range, criteria)` pairs as used by SUMIFS/COUNTIFS/
- * AVERAGEIFS. Returns a mask of positions that satisfy every pair. Every
+ * AVERAGEIFS. Returns the positions that satisfy every pair, in order. Every
  * criteria range must have the same shape as `shapeOf`, otherwise #VALUE!.
  */
-function matchAllCriteria(pairs: unknown[], shapeOf: unknown): boolean[] {
+export function matchAllCriteria(pairs: unknown[], shapeOf: unknown): readonly number[] {
   if (pairs.length === 0 || pairs.length % 2 !== 0) throw new Error('#VALUE!');
   const [rows, cols] = rangeShape(shapeOf);
-  const size = rows * cols;
-  const mask = new Array<boolean>(size).fill(true);
+  const tests: Array<{ values: unknown[]; criteria: string }> = [];
   for (let p = 0; p < pairs.length; p += 2) {
-    const values = toValueList(pairs[p]);
     const [r, c] = rangeShape(pairs[p]);
     if (r !== rows || c !== cols) throw new Error('#VALUE!');
-    const criteria = criterionText(pairs[p + 1]);
-    for (let i = 0; i < size; i++) {
-      if (mask[i] && !cellMatchesCriteria(values[i], criteria)) mask[i] = false;
-    }
+    tests.push({ values: toValueList(pairs[p]), criteria: criterionText(pairs[p + 1]) });
   }
-  return mask;
+  // From the shortest list that is at hand, the other pairs only test what is in it
+  let first = -1;
+  let found: readonly number[] | undefined;
+  tests.forEach(({ values, criteria }, i) => {
+    const equal = indexOf(values)?.equal(criteria);
+    if (equal && (!found || equal.length < found.length)) [first, found] = [i, equal];
+  });
+  if (!found) [first, found] = [0, matching(tests[0].values, tests[0].criteria)];
+  return tests.reduce((left, { values, criteria }, i) => (i === first ? left : left.filter((at) => cellMatchesCriteria(values[at], criteria))), found);
 }
 
 /**
@@ -896,8 +999,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     const sumArr = alignedTo(range, sumRange);
 
     let total = 0;
-    for (let i = 0; i < rangeArr.length; i++) {
-      if (!cellMatchesCriteria(rangeArr[i], criteriaStr)) continue;
+    for (const i of matching(rangeArr, criteriaStr)) {
       const v = sumArr[i];
       // An error in a summed cell is the result; text (even numeric-looking) and logicals are skipped
       if (isErrorCode(v)) throw new Error(v);
@@ -907,12 +1009,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   });
 
   def('COUNTIF', 'an', (_ctx, range, criteria) => {
-    const criteriaStr = criterionText(criteria);
-    let count = 0;
-    for (const val of toValueList(range)) {
-      if (cellMatchesCriteria(val, criteriaStr)) count++;
-    }
-    return count;
+    return matching(toValueList(range), criterionText(criteria)).length;
   });
 
   def('AVERAGEIF', 'ana', (_ctx, range, criteria, avgRange?) => {
@@ -922,8 +1019,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
     let total = 0;
     let count = 0;
-    for (let i = 0; i < rangeArr.length; i++) {
-      if (!cellMatchesCriteria(rangeArr[i], criteriaStr)) continue;
+    for (const i of matching(rangeArr, criteriaStr)) {
       const v = avgArr[i];
       if (isErrorCode(v)) throw new Error(v);
       if (typeof v === 'number') {
@@ -937,10 +1033,8 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
   def('SUMIFS', 'a|an', (_ctx, sumRange, ...pairs) => {
     const sumValues = toValueList(sumRange);
-    const mask = matchAllCriteria(pairs, sumRange);
     let total = 0;
-    for (let i = 0; i < sumValues.length; i++) {
-      if (!mask[i]) continue;
+    for (const i of matchAllCriteria(pairs, sumRange)) {
       // An error in a summed cell is the result (Excel), not a silent 0
       const v = sumValues[i];
       if (isErrorCode(v)) throw new Error(v);
@@ -952,18 +1046,15 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
   def('COUNTIFS', '|an', (_ctx, ...pairs) => {
     if (pairs.length === 0) throw new Error('#VALUE!');
-    const mask = matchAllCriteria(pairs, pairs[0]);
-    return mask.filter(Boolean).length;
+    return matchAllCriteria(pairs, pairs[0]).length;
   });
 
   def('AVERAGEIFS', 'a|an', (_ctx, avgRange, ...pairs) => {
     const avgValues = toValueList(avgRange);
-    const mask = matchAllCriteria(pairs, avgRange);
     let total = 0;
     let count = 0;
-    for (let i = 0; i < avgValues.length; i++) {
+    for (const i of matchAllCriteria(pairs, avgRange)) {
       const v = avgValues[i];
-      if (!mask[i]) continue;
       if (isErrorCode(v)) throw new Error(v);
       if (typeof v === 'number') {
         total += v;

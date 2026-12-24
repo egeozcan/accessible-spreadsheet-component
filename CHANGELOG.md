@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Number format codes** (README: Cell formats): the number format type `custom` takes a code as Excel writes it (`{ type: 'custom', code: '#,##0.00;[Red](#,##0.00)' }`), with sections, conditions, colors, fractions, scaling, elapsed time and locale tags. `TEXT` understands the same codes. `formatCodeProblem()`, `parseFormatCode()`, `renderNumber()`, `renderText()`, `formatCodeOf()`, `optionsForCode()`, `numberFormatKind()`, `builtinFormatCode()`, `builtinFormatId()`, `localizeFormatCode()`, `canonicalizeFormatCode()`.
 - **Borders, fonts and indents** (README: Cell formats): `borders`, `fontFamily` and `indent` in a cell format, `setSelectionBorders()`, `borderPreset()`, `mergeFormat()`, and the toolbar items `borders` and `fontFamily`.
-- **The Format cells dialog** (README: Cell formats): Ctrl+1, `openFormatDialog()`, More formats… in the toolbar. A user's format changes fire the cancelable `before-format-change`, and `describeCell()` (Alt+Shift+H twice) says how a cell is formatted.
+- **The Format cells dialog** (README: Cell formats): Ctrl+1, `openFormatDialog()`, More formats… in the toolbar. A user's format changes fire the cancelable `before-format-change`, and `announceCellDescription()` (Alt+Shift+H twice) says how a cell is formatted; `describeCell()` returns that text.
 - **Row heights** (README: Row heights): dragged, typed or fitted; `setRowHeight()`, `setRowHeights()`, `getRowHeight()`, `getRowHeights()`, `fitRowsToContent()`, `setDefaultSizes()`, `getDefaultSizes()`, `openSizeDialog()`, the events `before-row-resize` and `row-resize`. Rows grow with wrapped and large text (`autoFitRows`).
 - **Hidden rows and columns** (README: Hidden rows and columns): Ctrl+9, Ctrl+Shift+9, the menu and the gap in the headers; `hideRows()`, `unhideRows()`, `hideColumns()`, `unhideColumns()`, `isRowHidden()`, `isColumnHidden()`, the events `before-visibility-change` and `visibility-change`.
 - **A filter per table** (README: Filters), beside one on a plain range: `getFilters()`, and `{ table }` for the other filter methods.
@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HeadlessWorkbook`: `evaluateWith()`, `goalSeek()`, `validate()`, `hiddenRows()`, `numberFormat()`, `functionNames()`; rendered sheets have their row heights, column widths, hidden lines and merged ranges, rendered cells their borders and spans.
 - Operations `setRowHeights`, `setHidden` and `setDefaultSizes`, `borders` in the writes of `setCells`, and the new objects in `setObject` and `removeObject`.
 - Toolbar items `validation`, `whatIf`, `comments`, `merge` and `slicer`, and the actions `formatCells`, `validation`, `whatIf`, `comments`, `mergeCenter`, `mergeCells`, `mergeAcross`, `unmerge` and `slicer`. `column-resize` has `defaultWidth`.
-- `disabledShortcuts` leaves Ctrl+1, Ctrl+9, Ctrl+Shift+9 or Shift+F2 to the page, and turns off Alt+Enter while editing. `gridLabel` names the grid.
+- `disabledShortcuts` leaves Ctrl+1, Ctrl+9, Ctrl+Shift+9, Shift+F2 or Alt+Shift+D to the page, and turns off Alt+Enter while editing. `gridLabel` names the grid.
 - The message namespaces `format`, `menu`, `sizes`, `merges`, `slicers`, `validation`, `comments` and `whatif`, in English and Turkish.
 
 ### Changed
@@ -37,9 +37,10 @@ What users of a grid from 2.3 see without a change to the page, and how to keep 
 - A right click, Shift+F10 or the Menu key opens the grid's menu on every cell, not only in tables and pivot tables. `cell-menu="objects"` keeps the browser's menu elsewhere; Shift with a right click always opens it.
 - A number that doesn't fit its column is rounded, shown in scientific notation or replaced by `####`, where it was cut off. `overflow-numbers="clip"` cuts it off again.
 - Rows are as tall as their wrapped or large text needs. Wrapped text used to be cut off at the height of the row. `auto-fit-rows="false"` keeps every row at its height.
-- Ctrl+1, Ctrl+9, Ctrl+Shift+9 and Shift+F2 are the grid's while it has the focus. In some browsers Ctrl+1 and Ctrl+9 switch tabs. List those you want back in `disabledShortcuts`.
+- Ctrl+1, Ctrl+9, Ctrl+Shift+9, Shift+F2 and Alt+Shift+D (the Data menu) are the grid's while it has the focus, and Alt+Enter while a cell is edited. In some browsers Ctrl+1 and Ctrl+9 switch tabs. List those you want back in `disabledShortcuts`.
 - A cell that wraps its text shows the line breaks in it, which used to be spaces, and Alt+Enter while editing starts a new line, where it used to commit. `disabled-shortcuts="lineBreak"` makes it commit again.
 - Tables pasted from other programs keep their merged cells.
+- Numbers are rounded as Excel rounds them, from their 15 decimal digits, with a 5 away from zero: 1.005 with two decimals is `1.01`, where it was `1.00`, and 1.45 with one is `1.5`, where it was `1.4`. This is for every number format, in the grid, in `HeadlessWorkbook` and in the text of `TEXT`; the values stay as they are.
 - A toolbar without `items` shows the new controls, and its number format list ends with More formats….
 
 What your code may notice:
@@ -47,13 +48,18 @@ What your code may notice:
 - The workbook format has a version 3, written only for a workbook that uses something new (README: Saving and loading workbooks); others are stored as before. **2.3 and older refuse a version 3 workbook and the new operations** (`OPERATIONS_VERSION` is 3). When co-editing, upgrade the server first, then the clients.
 - A sheet can have several filters, so `setFilter()` on a table's range no longer replaces the filter elsewhere, `getFilter()` is `null` when the active cell is in none of several, and `setColumnFilter()` then throws a `RangeError` unless it is told which. `filter-change` has `table` for a table's filter.
 - `SUBTOTAL` with the codes 101 to 111, and the options of `AGGREGATE` that say so, leave out rows hidden by hand.
+- `TEXT` gives what Excel gives in more cases, in every workbook, so formulas that worked around it or compare its text can have other results: percent (`TEXT(0.5,"0%")` is `50%`, not `0.5`), date and time codes (`TEXT(46000,"d mmm yy")` is `9 Dec 25`, not `46000`), leading zeros (`TEXT(5,"000")` is `005`, not `5`), scaling, fractions, scientific and currency codes and sections. `TEXT(1.005,"0.00")` is `1.01`, not `1.00`; `TEXT(TRUE,"0")` is `TRUE`, not `1`; `TEXT(-0.1,"0")` is `-0`, not `0`.
 - In a workbook whose `calcLocale` is Turkish, `TEXT` reads date codes in Turkish (`gg.aa.yyyy`), as a Turkish Excel does. English ones (`dd.mm.yyyy`), which it used to read, are not date codes there any more: change them in stored formulas. Workbooks without a `calcLocale` are not affected.
 - The inline editor (`#editor`, `part="editor"`) and the field of the formula bar (`.formula-input`) are `<textarea>` elements, where they were `<input>`. Selectors such as `input.formula-input` in your tests or scripts no longer match.
 - `sort()` returns `false` and moves nothing over cells that aren't merged alike in every row, and a formula shows `#SPILL!` when its results would cover merged cells.
 - `filter-change` has `sheet` when a slicer filtered a table on another sheet than the one shown.
 - `format-change` can have `borders` and `unlocked`, and its `cellIds` then include the cells beside the selection.
 - An unreadable or longer format code, a border or a font family that isn't one is refused by `parseWorkbook()`.
-- The bundle is larger, gzipped: `index.js` with everything it loads at once 391 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 191 kB (142 kB), `y11n-spreadsheet/chart` 72 kB (50 kB) and `standalone.js` 431 kB (315 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
+- The bundle is larger, gzipped: `index.js` with everything it loads at once 413 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 161 kB (142 kB) and `standalone.js` 460 kB (315 kB); `y11n-spreadsheet/chart` is smaller, 39 kB (50 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
+
+### Fixed
+
+- A grid larger than about 590 px high or 1,450 px wide, or made larger later, drew nothing below row 20 or right of column N until it was scrolled or something else changed.
 
 
 ## [2.3.0] - 2026-12-23

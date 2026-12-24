@@ -1,7 +1,10 @@
 /** What was lost or changed between a file and a workbook, one entry for each kind of thing on each sheet. */
-import { type XlsxReportStrings, type XlsxStrings, xlsxEn, xlsxTr } from '../i18n/ns/xlsx.js';
-import { type Localization, resolveLocalization } from '../i18n/messages.js';
+import { type XlsxReportStrings, xlsxEn, xlsxTr } from '../i18n/ns/xlsx.js';
+import { localizer } from '../i18n/localize.js';
 import { colToLetter } from '../types.js';
+
+/** The converter's messages in a language. */
+export const xlsxLocalizer = localizer(xlsxEn, xlsxTr);
 
 export type XlsxReportCode = keyof XlsxReportStrings;
 
@@ -141,8 +144,8 @@ export class Report {
 
   /** The entries, what is lost first, worded for a locale. */
   entries(locale?: string): XlsxReportEntry[] {
-    const l10n = resolveLocalization(locale);
-    const strings = xlsxStrings(l10n).report;
+    const l10n = xlsxLocalizer.resolve(locale);
+    const strings = l10n.strings.report;
     const order: XlsxSeverity[] = ['lost', 'changed', 'info'];
     return [...this._entries.values()]
       .map((e): XlsxReportEntry => {
@@ -159,11 +162,6 @@ export class Report {
       })
       .sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity));
   }
-}
-
-/** The converter's messages in a localisation's language. */
-export function xlsxStrings(l10n: Localization): XlsxStrings {
-  return l10n.tag.toLowerCase().split('-')[0] === 'tr' ? xlsxTr : xlsxEn;
 }
 
 /** Runs of cells as references; equal runs in columns side by side are one range. */

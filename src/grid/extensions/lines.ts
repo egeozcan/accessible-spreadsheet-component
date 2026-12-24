@@ -53,7 +53,7 @@ export class LinesExtension implements GridExtension {
   ) {}
 
   private get _sheet(): string {
-    return this._host.selection.sheet;
+    return this._host.sheet.id;
   }
 
   private get _view(): SheetView {

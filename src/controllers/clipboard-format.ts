@@ -57,9 +57,13 @@ export function formatToStyle(format: CellFormat): string {
 /** A style in pieces: quoted text and what is behind a backslash stay whole, so that no `;` or `}` in them counts. */
 const pieces = (css: string): string[] => css.match(/"(?:\\[^]|[^"\\])*"?|'(?:\\[^]|[^'\\])*'?|\\[^]?|[;{}]|[^;{}"'\\]+/g) ?? [];
 
+/** A longer style is not read: Excel's have a few hundred characters. */
+const MAX_STYLE = 4000;
+
 /** The declarations of a style, by lower-case property. */
 function declarations(style: string): Map<string, string> {
   const out = new Map<string, string>();
+  if (style.length > MAX_STYLE) return out;
   let text = '';
   for (const piece of [...pieces(style), ';']) {
     if (piece !== ';') {
@@ -89,7 +93,10 @@ export function classRules(css: string): Map<string, string> {
   for (const piece of pieces(css)) {
     if (piece === '{') selector = text;
     else if (piece === '}') {
-      for (const name of selector.match(/\.[\w-]+(?=\s*(?:,|$))/g) ?? []) rules.set(name.slice(1), `${rules.get(name.slice(1)) ?? ''}${text};`);
+      for (const [name] of selector.matchAll(/(?<=\.)[\w-]+(?=\s*(?:,|$))/g)) {
+        const rule = `${rules.get(name) ?? ''}${text};`;
+        if (rules.size < MAX_RULES && rule.length <= MAX_STYLE) rules.set(name, rule);
+      }
       selector = '';
       if (rules.size >= MAX_RULES) break;
     } else {
@@ -116,9 +123,9 @@ function readNumberFormat(value: string): NumberFormatOptions | undefined {
   return isStorableCode(code) ? (optionsForCode(code) ?? undefined) : undefined;
 }
 
-/** A CSS length in px; NaN for one in another unit than px and pt. */
+/** A CSS length in px; NaN for one in another unit than px and pt, or with more digits than any program writes. */
 function pixels(text: string): number {
-  const [, number, unit] = /^(\d*\.?\d+)\s*(px|pt)?$/i.exec(text) ?? [];
+  const [, number, unit] = /^(\d{1,6}(?:\.\d{1,20})?|\.\d{1,20})\s*(px|pt)?$/i.exec(text) ?? [];
   return number === undefined ? NaN : Number(number) * (unit?.toLowerCase() === 'pt' ? 4 / 3 : 1);
 }
 
@@ -149,7 +156,7 @@ function readEdge(value: string): BorderEdge | null {
   let width = LINE_WIDTHS.medium;
   let style = '';
   const rest: string[] = [];
-  for (const word of value.match(/[^\s(]+(?:\([^)]*\))?/g) ?? []) {
+  for (const word of value.match(/[^\s(]+(?:\([^()]{0,100}\))?/g) ?? []) {
     const px = LINE_WIDTHS[word.toLowerCase()] ?? pixels(word);
     if (!Number.isNaN(px)) width = /pt$/i.test(word) && parseFloat(word) >= 1.5 ? LINE_WIDTHS.thick : px;
     else if (style === '' && /^(none|hidden|solid|double|dotted|dashed|hairline|dot-)/i.test(word)) style = word.toLowerCase();
@@ -214,6 +221,29 @@ export function styleToFormat(style: string): CellFormat | undefined {
     if (options) format.numberFormat = options;
   }
   return Object.keys(format).length > 0 ? format : undefined;
+}
+
+/**
+ * Reads the formats of cells with the class rules of their style sheet. What
+ * is the same in many cells is read once: a clipboard can have few different
+ * styles and many cells, or be made to take long.
+ *
+ * @param css - The text of the style sheets
+ */
+export function styleReader(css: string): (classes: Iterable<string>, own: string) => CellFormat | undefined {
+  const rules = classRules(css);
+  const known = new Map<string, CellFormat | undefined>();
+  return (classes, own) => {
+    let style = '';
+    for (const name of classes) {
+      style += `${rules.get(name) ?? ''};`;
+      if (style.length > MAX_STYLE) return undefined;
+    }
+    style += own;
+    if (!known.has(style)) known.set(style, styleToFormat(style));
+    const format = known.get(style);
+    return format && { ...format };
+  };
 }
 
 // ─── Checking ───

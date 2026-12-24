@@ -7,7 +7,7 @@ import type { Y11nNameManager } from '../y11n-name-manager.js';
 import type { Y11nSheetTabs } from '../y11n-sheet-tabs.js';
 import type { Y11nFormulaBar } from '../y11n-formula-bar.js';
 import { Localization, resolveLocalization } from '../../i18n/messages.js';
-import { pseudoStrings } from '../../i18n/pseudo.js';
+import { pseudoStrings } from '../../i18n/__tests__/pseudo.js';
 import { EN_US } from '../../locale/locale.js';
 import { sheetNameProblem, validateSheetName } from '../../utils/sheet-names.js';
 

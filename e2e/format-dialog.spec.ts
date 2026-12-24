@@ -97,6 +97,54 @@ test.describe('Format cells dialog', () => {
     }
   });
 
+  test('is measured without an error when it is narrow', async ({ spreadsheet, page }) => {
+    await onHost(spreadsheet, () => {
+      (window as Host).wrong = [];
+      window.addEventListener('error', (e) => (window as Host).wrong.push(e.message));
+    });
+    for (const width of [320, 400]) {
+      await page.setViewportSize({ width, height: 500 });
+      await fill(spreadsheet);
+      await onHost(spreadsheet, (el) => void el.openFormatDialog());
+      const dialog = page.getByRole('dialog', { name: 'Format cells' });
+      await expect(dialog.getByRole('tablist')).toHaveAttribute('aria-orientation', 'horizontal');
+      await page.waitForTimeout(100);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+    }
+    expect(await page.evaluate(() => (window as Host).wrong)).toEqual([]);
+  });
+
+  for (const [name, tag, open] of [
+    ['this dialog', 'y11n-format-dialog', (el: Host) => void el.openFormatDialog()],
+    ['the one of the validation', 'y11n-validation-dialog', (el: Host) => void el.openValidationDialog()],
+  ] as const) {
+    test(`marks only the selected tab in forced colors: ${name}`, async ({ spreadsheet, page }) => {
+      await page.emulateMedia({ forcedColors: 'active' });
+      for (const width of [1000, 320]) {
+        await page.setViewportSize({ width, height: 600 });
+        await fill(spreadsheet);
+        await onHost(spreadsheet, open);
+        const tabs = page.getByRole('tab');
+        await expect(tabs.first()).toBeVisible();
+        await page.waitForTimeout(100);
+        const looks = await tabs.evaluateAll((all) =>
+          all.map((tab) => {
+            const { borderRightWidth, borderRightColor, borderBottomWidth, borderBottomColor, backgroundColor } = getComputedStyle(tab);
+            const color = borderRightWidth === '3px' ? borderRightColor : borderBottomWidth === '3px' ? borderBottomColor : '';
+            return { selected: tab.getAttribute('aria-selected') === 'true', color, background: backgroundColor };
+          })
+        );
+        for (const { selected, color, background } of looks) {
+          expect(color).not.toBe('');
+          expect(color === background).toBe(!selected);
+        }
+        await page.keyboard.press('Escape');
+        await expect(spreadsheet.shadow(tag)).toHaveCount(0);
+      }
+    });
+  }
+
   test('shows its state in forced colors', async ({ spreadsheet, page }) => {
     await page.emulateMedia({ forcedColors: 'active' });
     await fill(spreadsheet);

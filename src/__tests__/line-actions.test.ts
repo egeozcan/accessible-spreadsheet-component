@@ -149,7 +149,7 @@ describe('hiding and showing', () => {
     // A jump over them is not a step across
     await key(el, 'Home', { key: 'Home', ctrlKey: true });
     expect(status(el)).toBe('A1');
-    el.describeCell({ row: 8, col: 2 });
+    el.announceCellDescription({ row: 8, col: 2 });
     await el.updateComplete;
     expect(said(el)).toContain('rows 5 to 8 hidden above');
     expect(said(el)).toContain('column B hidden to the left');

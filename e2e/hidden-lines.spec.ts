@@ -127,4 +127,18 @@ test.describe('Hidden rows and columns', () => {
     await page.keyboard.press('PageUp');
     await expect(spreadsheet.shadow('.active-cell')).toBeFocused();
   });
+
+  test('the line of hidden columns is on the side they are on, right to left too', async ({ spreadsheet, page }) => {
+    await onHost(spreadsheet, (el) => el.hideColumns(2, 1));
+    for (const dir of ['ltr', 'rtl']) {
+      await page.evaluate((dir) => (document.documentElement.dir = dir), dir);
+      const sides = await onHost(spreadsheet, (el) =>
+        ['before', 'after'].map((at) => {
+          const { borderLeftWidth, borderRightWidth } = getComputedStyle(el.shadowRoot.querySelector(`.ls-col-header.gap-${at}`), `::${at}`);
+          return [borderLeftWidth, borderRightWidth];
+        })
+      );
+      expect(sides).toEqual(dir === 'ltr' ? [['3px', '0px'], ['0px', '3px']] : [['0px', '3px'], ['3px', '0px']]);
+    }
+  });
 });

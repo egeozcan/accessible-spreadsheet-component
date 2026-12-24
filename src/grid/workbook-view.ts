@@ -20,6 +20,7 @@ export interface ViewSource {
   rules(state: SheetState): readonly ConditionalFormatRule[];
 }
 
+/** Everything of it is read when it is asked for: a view says what its sheet holds now, shown or not. */
 function sheetView(state: SheetState, source: ViewSource): SheetView {
   return {
     get id() {
@@ -58,12 +59,19 @@ function sheetView(state: SheetState, source: ViewSource): SheetView {
 
 export function createWorkbookView(source: ViewSource): WorkbookView {
   const find = (id: string) => source.sheets.find((s) => s.uid === id);
+  // One view for a sheet as long as there is the sheet: cells being drawn ask for it several times each
+  const views = new WeakMap<SheetState, SheetView>();
+  const viewOf = (state: SheetState): SheetView => {
+    let view = views.get(state);
+    if (!view) views.set(state, (view = sheetView(state, source)));
+    return view;
+  };
   return {
     sheet(id) {
       const state = find(id);
-      return state && sheetView(state, source);
+      return state && viewOf(state);
     },
-    sheets: () => source.sheets.map((s) => sheetView(s, source)),
+    sheets: () => source.sheets.map(viewOf),
     isNameTaken: (name) => source.engine.findTable(name) !== null || source.engine.hasName(name),
     definedName(name) {
       const key = foldCase(name);

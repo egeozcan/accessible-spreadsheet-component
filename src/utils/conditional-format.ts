@@ -25,8 +25,10 @@ import {
   refToCoord,
 } from '../types.js';
 import { foldCase } from '../engine/values.js';
-import { DEFAULT_LOCALIZATION, type Localization } from '../i18n/messages.js';
-import type { ConditionalStrings } from '../i18n/ns/conditional.js';
+import { Localization } from '../i18n/localize.js';
+import { type ConditionalStrings, conditionalEn } from '../i18n/ns/conditional.js';
+import type { SpreadsheetStrings } from '../i18n/strings.js';
+import { EN_US } from '../locale/locale.js';
 import { localizeFormula } from './formula-locale.js';
 import { adjustFormulaForStructureChange, shiftFormulaReferences, type StructureChange } from './references.js';
 import { compareSortValues, FOLDED_TEXT_ORDER, type SortValue } from './sort.js';
@@ -47,6 +49,11 @@ export interface ConditionalFormatSource {
   /** Today's date as a date serial number */
   today(): number;
 }
+
+/** What rules are described with; a grid's localisation is one. */
+type RuleLocalization = Localization<Pick<SpreadsheetStrings, 'conditional'>>;
+
+const ENGLISH: RuleLocalization = new Localization(EN_US, { conditional: conditionalEn }, false);
 
 // ─── Icon sets ──────────────────────────────────────────
 
@@ -82,13 +89,13 @@ const ICON_SET_MESSAGES: Record<ConditionalIconSetName, ReadonlyArray<keyof Cond
 };
 
 /** Text alternatives of an icon set's icons, lowest first, in `l10n`'s language. */
-export function iconSetLabels(icons: ConditionalIconSetName, l10n: Localization = DEFAULT_LOCALIZATION): string[] {
+export function iconSetLabels(icons: ConditionalIconSetName, l10n: RuleLocalization = ENGLISH): string[] {
   const strings = l10n.strings.conditional;
   return ICON_SET_MESSAGES[icons].map((key, i) => l10n.t(strings[key], { filled: i }));
 }
 
 /** The name of an icon set, for menus, in `l10n`'s language. */
-export function iconSetName(icons: ConditionalIconSetName, l10n: Localization = DEFAULT_LOCALIZATION): string {
+export function iconSetName(icons: ConditionalIconSetName, l10n: RuleLocalization = ENGLISH): string {
   return l10n.t(l10n.strings.conditional[icons]);
 }
 
@@ -430,7 +437,7 @@ const DATE_PERIOD_MESSAGES: Record<ConditionalDatePeriod, keyof ConditionalStrin
 };
 
 /** A date period as read in a sentence, in `l10n`'s language. */
-export function datePeriodText(period: ConditionalDatePeriod, l10n: Localization = DEFAULT_LOCALIZATION): string {
+export function datePeriodText(period: ConditionalDatePeriod, l10n: RuleLocalization = ENGLISH): string {
   return l10n.t(l10n.strings.conditional[DATE_PERIOD_MESSAGES[period]]);
 }
 
@@ -439,7 +446,7 @@ export function datePeriodText(period: ConditionalDatePeriod, l10n: Localization
  * with its decimal separator, formulas in its syntax (`=SUM(A1;1,5)` in tr),
  * text as it is. Without an explicit locale, exactly the stored operand.
  */
-export function localizeOperand(operand: ConditionalOperand, l10n: Localization = DEFAULT_LOCALIZATION): string {
+export function localizeOperand(operand: ConditionalOperand, l10n: RuleLocalization = ENGLISH): string {
   if (!l10n.explicit) return String(operand);
   if (typeof operand === 'number') return formatGeneral(operand, l10n.locale);
   return operand.startsWith('=') ? localizeFormula(operand, l10n.locale) : operand;
@@ -454,7 +461,7 @@ export function localizeOperand(operand: ConditionalOperand, l10n: Localization 
  */
 export function describeCondition(
   condition: ConditionalFormatCondition,
-  l10n: Localization = DEFAULT_LOCALIZATION
+  l10n: RuleLocalization = ENGLISH
 ): string {
   const c = condition;
   const m = l10n.strings.conditional;
@@ -835,7 +842,7 @@ function datePeriodBounds(period: ConditionalDatePeriod, today: number): [number
 /** Options of a `ConditionalFormatEvaluator`. */
 export interface ConditionalFormatEvaluatorOptions {
   /** The language of the labels read with cells (default: English, today's text) */
-  localization?: Localization;
+  localization?: RuleLocalization;
 }
 
 /**
@@ -850,7 +857,7 @@ export class ConditionalFormatEvaluator {
   private _stats = new Map<string, RuleStats>();
   private _cells = new Map<string, ConditionalFormatResult | null>();
   private _today = NaN;
-  private _l10n: Localization;
+  private _l10n: RuleLocalization;
 
   /** Most cell results kept; scrolling a large sheet would otherwise grow the cache without bound. */
   private static readonly MAX_CACHED_CELLS = 20_000;
@@ -859,18 +866,18 @@ export class ConditionalFormatEvaluator {
     private readonly _source: ConditionalFormatSource,
     options: ConditionalFormatEvaluatorOptions = {}
   ) {
-    this._l10n = options.localization ?? DEFAULT_LOCALIZATION;
+    this._l10n = options.localization ?? ENGLISH;
   }
 
   /**
    * The language of the labels in results (rule descriptions, icon names,
    * scale positions). Setting a different one drops the cached results.
    */
-  get localization(): Localization {
+  get localization(): RuleLocalization {
     return this._l10n;
   }
 
-  set localization(l10n: Localization) {
+  set localization(l10n: RuleLocalization) {
     if (l10n === this._l10n) return;
     this._l10n = l10n;
     this._cells.clear();

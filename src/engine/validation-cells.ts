@@ -37,7 +37,7 @@ function valueOfLiteral(rawValue: string): CellValue {
   return value === Infinity || value === -Infinity ? { error: '#NUM!' } : (value as string | number | boolean);
 }
 
-const CONSTANT = /^=[+-]?(\d+\.?\d*|\.\d+)$/;
+const CONSTANT = /^=[+-]?(\d+(?:\.\d*)?|\.\d+)$/;
 
 /** Whether what a rule allows is in the rule itself. */
 function isConstant({ type, formula1, formula2 }: SheetValidation): boolean {

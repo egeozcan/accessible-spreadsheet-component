@@ -2,12 +2,15 @@
 /**
  * Checks the built chart entry: `y11n-spreadsheet/chart` resolves through the
  * package's `exports`, registers `<y11n-chart>` and nothing else, and does not
- * load the grid or the formula engine. Run after `npm run build`.
+ * load the grid, its messages or the formula engine. Run after `npm run build`.
  */
 import { readFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+
+/** Without Lit, gzipped file by file */
+const BUDGET_KB = 41;
 
 const fail = (message) => {
   console.error(`check-chart-dist: ${message}`);
@@ -42,6 +45,9 @@ while (queue.length) {
   }
 }
 
+const kB = size / 1024;
+if (kB > BUDGET_KB) fail(`${kB.toFixed(1)} kB gzipped without lit, more than ${BUDGET_KB}`);
+
 // Lit's own server shims are enough to define an element in plain Node
 const defined = new Map();
 globalThis.HTMLElement ??= class {};
@@ -50,4 +56,4 @@ const { Y11nChart } = await import('y11n-spreadsheet/chart');
 if (defined.get('y11n-chart') !== Y11nChart) fail('it does not register <y11n-chart>');
 if (defined.size !== 1) fail(`it also registers ${[...defined.keys()].filter((name) => name !== 'y11n-chart').join(', ')}`);
 
-console.log(`check-chart-dist: ok (${seen.size} files, ${(size / 1024).toFixed(1)} kB gzipped without lit)`);
+console.log(`check-chart-dist: ok (${seen.size} files, ${kB.toFixed(1)} kB gzipped without lit)`);

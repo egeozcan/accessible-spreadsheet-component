@@ -112,6 +112,59 @@ test.describe('Slicers', () => {
     expect(await onHost(spreadsheet, (el) => el.getFilters()[0].hiddenRows)).toEqual([]);
   });
 
+  test('come into view when they get the focus, from far down the sheet too', async ({ spreadsheet, page }) => {
+    const wrapper = spreadsheet.grid;
+    /** The whole box is clear of the headers and the edges of the view. */
+    const inView = (selector: string) =>
+      expect
+        .poll(async () => {
+          const [view, box] = [await boxOf(wrapper), await boxOf(spreadsheet.shadow(selector))];
+          return box.y >= view.y + 25 && box.y + box.height <= view.y + view.height + 1;
+        })
+        .toBe(true);
+    await onHost(spreadsheet, (el) => (el.rows = 200));
+    await fill(spreadsheet, [{ field: 'Region', cell: { row: 3, col: 4 } }]);
+    const away = async (row: number) => {
+      await spreadsheet.host.evaluate((el: Host, row) => {
+        el.goTo(`A${row + 1}`);
+        el.focus();
+      }, row);
+      await expect(spreadsheet.cell(row, 0)).toBeFocused();
+      await expect(spreadsheet.cell(row, 0)).toBeInViewport();
+    };
+    for (const row of [49, 150]) {
+      await away(row);
+      await page.keyboard.press('Alt+Shift+J');
+      await expect(option(spreadsheet, 'East')).toBeFocused();
+      await inView('.ls-slicer');
+      // Where it is scrolled to stays after what is there was drawn
+      await page.waitForTimeout(300);
+      await inView('.ls-slicer');
+    }
+    // The view scrolled away under the focus: the next key in it brings it back
+    await wrapper.evaluate((el) => (el.scrollTop = 3000));
+    await page.waitForTimeout(100);
+    await page.keyboard.press('ArrowDown');
+    await inView('.ls-slicer');
+    await expect(option(spreadsheet, 'North')).toBeFocused();
+    await page.waitForTimeout(300);
+    await inView('.ls-slicer');
+    // And Shift+Tab, to its buttons
+    await wrapper.evaluate((el) => (el.scrollTop = 3000));
+    await page.waitForTimeout(100);
+    await page.keyboard.press('Shift+Tab');
+    await inView('.ls-slicer');
+    expect(await onHost(spreadsheet, (el) => el.shadowRoot.activeElement?.localName)).toBe('y11n-slicer');
+    await onHost(spreadsheet, (el) => void el.addChart({ source: 'C1:C6', type: 'column', anchor: { row: 90, col: 1, dx: 0, dy: 0, width: 300, height: 200 } }));
+    await away(20);
+    await page.keyboard.press('Alt+Shift+J');
+    if (await option(spreadsheet, 'East').evaluate((el) => el.matches(':focus'))) await page.keyboard.press('Alt+Shift+J');
+    await expect.poll(() => onHost(spreadsheet, (el) => el.shadowRoot.activeElement?.localName)).toBe('y11n-chart');
+    await inView('.ls-chart');
+    await page.waitForTimeout(300);
+    await inView('.ls-chart');
+  });
+
   test('are dragged by the title and sized by the corner', async ({ spreadsheet, page }) => {
     await fill(spreadsheet, [{ field: 'Region', cell: { row: 1, col: 4 } }]);
     const box = spreadsheet.shadow('.ls-slicer');

@@ -122,6 +122,8 @@ export interface MenuTarget {
 export interface ObjectsHost {
   /** Sheets, stored cells, objects and names, read only */
   readonly view: WorkbookView;
+  /** The sheet shown. Cheaper than looking it up in `view` with `selection`, which cells being drawn should not */
+  readonly sheet: SheetView;
   readonly l10n: Localization;
   readonly readOnly: boolean;
   /** Whether the grid is on a page */
@@ -151,8 +153,12 @@ export interface ObjectsHost {
     FormulaEngine,
     'evaluateArray' | 'arrayLayout' | 'blockedSpill' | 'getSheetData' | 'cellValue' | 'evaluateWith' | 'readWith' | 'referenceOf' | 'getNames'
   >;
-  /** Compute something in the time a calculation may take (`calcBudget`); null when that was not enough */
-  within<T>(work: () => T): T | null;
+  /**
+   * Compute something in the time a calculation may take (`calcBudget`); null
+   * when that was not enough. Work done bit by bit counts its milliseconds in
+   * `spent`, and together gets no more than that.
+   */
+  within<T>(work: () => T, spent?: { ms: number }): T | null;
   readonly viewport: HostViewport;
   /** The workbook as charts read it: formulas are on `sheet`, texts in the reader's locale */
   chartCells(sheet: SheetView): ChartCells;
@@ -334,6 +340,9 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
   layers(): TemplateResult[];
   key(e: KeyboardEvent): boolean;
 } {
+  // Asked for every cell of every drawing: only those that have an answer
+  const drawing = all.filter((e) => e.cell);
+  const offering = all.filter((e) => e.choices);
   const first = <K extends keyof GridExtension>(name: K, ...args: Parameters<Hook<K>>): ReturnType<Hook<K>> | null => {
     for (const extension of all) {
       const result = (extension[name] as ((...a: unknown[]) => ReturnType<Hook<K>>) | undefined)?.apply(extension, args);
@@ -345,8 +354,16 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
   const join = (texts: Array<string | undefined>, separator: string) => texts.filter(Boolean).join(separator) || undefined;
   return {
     cell(cell, data) {
-      const found = all.flatMap((e) => e.cell?.(cell, data) ?? []);
-      if (found.length < 2) return found[0] ?? null;
+      let only: CellDecoration | null = null;
+      let more: CellDecoration[] | null = null;
+      for (const extension of drawing) {
+        const decoration = extension.cell!(cell, data);
+        if (!decoration) continue;
+        if (only) (more ??= [only]).push(decoration);
+        else only = decoration;
+      }
+      if (!more) return only;
+      const found = more;
       return {
         classes: join(found.map((d) => d.classes), ' '),
         style: Object.assign({}, ...found.map((d) => d.style)),
@@ -369,7 +386,13 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
     interpret: (formula, cell) => all.reduce((text, e) => e.interpret?.(text, cell) ?? text, formula),
     reference: (range, from) => first('reference', range, from),
     checkInput: (writes, along) => first('checkInput', writes, along),
-    choices: (cell) => first('choices', cell),
+    choices(cell) {
+      for (const extension of offering) {
+        const choices = extension.choices!(cell);
+        if (choices) return choices;
+      }
+      return null;
+    },
     pasted: (paste) => collect(all.map((e) => e.pasted?.(paste))),
     menu: (cell, target) => all.flatMap((e) => e.menu?.(cell, target) ?? []),
     describe: (cell) => collect(all.map((e) => e.describe?.(cell))),

@@ -4,10 +4,12 @@ import type { LocaleDefinition } from '../locale/locale.js';
 import type { NumberFormatOptions } from '../types.js';
 import { dateSerialToDate } from '../utils/date-serial.js';
 import { parseFormatCode } from './code.js';
+import { decimalOf, exponentialText, fixedText, shifted } from './decimal.js';
 import { renderNumber } from './render.js';
 
 /**
  * Format a numeric value according to the given number format options.
+ * Rounded as Excel and custom codes do: on 15 digits, half away from zero.
  *
  * @param value - The numeric value to format
  * @param opts - Formatting options (type, decimals, currency symbol, thousands separator)
@@ -17,36 +19,34 @@ import { renderNumber } from './render.js';
  * @returns The formatted string representation
  */
 export function formatNumber(value: number, opts: NumberFormatOptions, locale?: LocaleDefinition): string {
+  if (opts.type !== 'date' && !Number.isFinite(value)) return String(value);
   const decimals = clampDecimals(opts.decimals);
+  const number = decimalOf(value);
+  const sign = value < 0 ? '-' : '';
+  const fixed = (n: typeof number) => fixedText(n, decimals);
+  const grouped = (text: string) => (opts.thousandsSep === false ? text : addThousandsSep(text));
   const local = (text: string) => (locale ? localizeDigits(text, locale) : text);
   switch (opts.type) {
     case 'percent': {
-      const text = local(stripNegZero((value * 100).toFixed(decimals)));
-      if (locale?.percent !== 'prefix') return text + '%';
-      return text.startsWith('-') ? `-%${text.slice(1)}` : `%${text}`;
+      const text = local(fixed(shifted(number, 2)));
+      return `${isZero(text) ? '' : sign}${locale?.percent === 'prefix' ? `%${text}` : `${text}%`}`;
     }
     case 'scientific': {
-      const text = value.toExponential(decimals);
-      return locale ? text.replace('.', locale.number.decimal) : text;
+      const text = exponentialText(number, decimals);
+      return sign + (locale ? text.replace('.', locale.number.decimal) : text);
     }
     case 'currency': {
       const symbol = opts.currencySymbol ?? '$';
-      const useSep = opts.thousandsSep !== false;
-      const abs = Math.abs(value);
-      const formatted = useSep ? addThousandsSep(abs.toFixed(decimals)) : abs.toFixed(decimals);
-      // Suppress negative sign when the formatted value rounds to zero
-      const sign = value < 0 && parseFloat(formatted) !== 0 ? '-' : '';
-      if (!locale) return `${sign}${symbol}${formatted}`;
+      const text = local(grouped(fixed(number)));
+      const minus = isZero(text) ? '' : sign;
+      if (!locale) return `${minus}${symbol}${text}`;
       const placement = /\p{L}/u.test(symbol) ? locale.currency.alphabetic : locale.currency.sign;
       const space = placement.space ? '\u00a0' : '';
-      return placement.position === 'before'
-        ? `${sign}${symbol}${space}${local(formatted)}`
-        : `${sign}${local(formatted)}${space}${symbol}`;
+      return placement.position === 'before' ? `${minus}${symbol}${space}${text}` : `${minus}${text}${space}${symbol}`;
     }
     case 'number': {
-      const useSep = opts.thousandsSep !== false;
-      const fixed = stripNegZero(value.toFixed(decimals));
-      return local(useSep ? addThousandsSep(fixed) : fixed);
+      const text = local(grouped(fixed(number)));
+      return (isZero(text) ? '' : sign) + text;
     }
     case 'date':
       return formatDateSerial(value, opts.datePattern ?? 'YYYY-MM-DD');
@@ -59,9 +59,9 @@ export function formatNumber(value: number, opts: NumberFormatOptions, locale?: 
 }
 
 /**
- * Decimal places as `toFixed`/`toExponential` accept them: a whole number from
+ * Decimal places as formats can have them: a whole number from
  * 0 to 20 (2 when missing or not a number), so a format from saved data can
- * never make them throw.
+ * never make a text of any length.
  */
 function clampDecimals(decimals: number | undefined): number {
   if (typeof decimals !== 'number' || Number.isNaN(decimals)) return 2;
@@ -101,10 +101,8 @@ function localizeDigits(text: string, locale: LocaleDefinition): string {
   return text.replace(/[.,]/g, (c) => (c === '.' ? locale.number.decimal : locale.number.group));
 }
 
-/** Remove negative sign from "-0", "-0.00", etc. produced by toFixed */
-function stripNegZero(s: string): string {
-  return s === '-0' || parseFloat(s) === 0 && s.startsWith('-') ? s.slice(1) : s;
-}
+/** Whether a number was rounded to zero, which gets no minus sign. */
+const isZero = (text: string): boolean => !/[1-9]/.test(text);
 
 function addThousandsSep(numStr: string): string {
   const [intPart, decPart] = numStr.split('.');

@@ -708,6 +708,18 @@ export class FormulaEngine {
     this._timedOut = false;
   }
 
+  /** Compute something by a deadline of its own, or by the one that is set when that is earlier (`EvalTimeoutError`). */
+  before<T>(deadline: number, work: () => T): T {
+    const outer = this._deadline;
+    this._deadline = Math.min(deadline, outer ?? Infinity);
+    try {
+      return work();
+    } finally {
+      this._deadline = outer;
+      this._timedOut = false;
+    }
+  }
+
   /** Whether the deadline set by the last `setDeadline()` has passed during evaluation. */
   get timedOut(): boolean {
     return this._timedOut;
@@ -1690,6 +1702,37 @@ export class FormulaEngine {
     } finally {
       swapCalcConventions(outer);
     }
+  }
+
+  /**
+   * Runs what only computes on the workbook as the last recalculation left it
+   * (`evaluateCommitted()`, `evaluateArray()`, `cellValue()`), and reads each
+   * range once for all of it, over any number of calls: for asking something
+   * for many cells one by one. Take a new one when what is stored changed; a
+   * recalculation makes it start again by itself.
+   */
+  reader(): <T>(read: () => T) => T {
+    let kept: { pass: Pass; version: number } | null = null;
+    return (read) =>
+      this._inPass(
+        'pure',
+        (pass) => {
+          // Within something else (a custom function), which has a pass of its own
+          if (pass.mode !== 'pure' || !pass.committed || pass.overlay) return read();
+          if (kept?.version !== this._version) kept = { pass: newPass('pure', true), version: this._version };
+          this._pass = kept.pass;
+          try {
+            return read();
+          } catch (e) {
+            // What was cut short is not known
+            kept = null;
+            throw e;
+          } finally {
+            this._pass = pass;
+          }
+        },
+        true
+      );
   }
 
   private _noteArrays(): void {

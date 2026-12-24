@@ -230,8 +230,8 @@ export const gridStyles = css`
 
   .ls-row-header.gap-before::before { inset: 0 0 auto; border-top-width: 3px; }
   .ls-row-header.gap-after::after { inset: auto 0 0; border-bottom-width: 3px; }
-  .ls-col-header.gap-before::before { inset: 0 auto 0 0; border-left-width: 3px; }
-  .ls-col-header.gap-after::after { inset: 0 0 0 auto; border-right-width: 3px; }
+  .ls-col-header.gap-before::before { inset-block: 0; inset-inline-start: 0; border-inline-start-width: 3px; }
+  .ls-col-header.gap-after::after { inset-block: 0; inset-inline-end: 0; border-inline-end-width: 3px; }
 
   /* Shows them again. In one header, so that it leaves the edge of the other to resize it */
   .ls-gap {
@@ -242,9 +242,9 @@ export const gridStyles = css`
     z-index: 2;
   }
 
-  .ls-gap.before { top: 0; left: 0; }
-  .ls-gap.after { bottom: 0; right: 0; }
-  .ls-row-header .ls-gap.after { right: auto; left: 0; }
+  .ls-gap.before { top: 0; inset-inline-start: 0; }
+  .ls-gap.after { bottom: 0; inset-inline-end: 0; }
+  .ls-row-header .ls-gap.after { inset-inline: 0 auto; }
 
   .ls-gap:hover {
     background: var(--ls-header-selected-bg, #dbe7fb);

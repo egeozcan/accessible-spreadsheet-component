@@ -41,3 +41,24 @@ export function roundDecimal({ digits, point }: Decimal, places: number): { whol
     fraction: (point > 0 ? digits.slice(point) : '0'.repeat(-point) + digits).padEnd(places, '0'),
   };
 }
+
+/** The point of a number moved: `shift` 2 is a hundred times as much. */
+export const shifted = ({ digits, point }: Decimal, shift: number): Decimal => ({ digits, point: digits === '' ? 0 : point + shift });
+
+/** A number without its sign with exactly `places` decimals (`toFixed()`, but rounded as above). */
+export function fixedText(number: Decimal, places: number): string {
+  const { whole, fraction } = roundDecimal(number, places);
+  return `${whole || '0'}${fraction && `.${fraction}`}`;
+}
+
+/** The same with an exponent, `1.50e-7` (`toExponential()`). */
+export function exponentialText(number: Decimal, places: number): string {
+  let exponent = number.digits === '' ? 0 : number.point - 1;
+  let mantissa = fixedText(shifted(number, -exponent), places);
+  // 9.99 rounded to 10.0 is 1.00 of the next exponent
+  if (mantissa.startsWith('10')) {
+    exponent++;
+    mantissa = fixedText({ digits: '1', point: 1 }, places);
+  }
+  return `${mantissa}e${exponent < 0 ? '-' : '+'}${Math.abs(exponent)}`;
+}
