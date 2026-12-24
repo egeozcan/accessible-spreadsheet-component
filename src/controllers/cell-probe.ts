@@ -51,7 +51,7 @@ export class CellProbe {
     document.fonts?.addEventListener?.('loadingdone', this._fontsLoaded);
     if (typeof ResizeObserver === 'undefined') return;
     const sample = document.createElement('span');
-    sample.textContent = COMMON;
+    sample.className = 'ls-cell-sample';
     root.append(sample);
     this._size = sample.offsetWidth;
     this._observer = new ResizeObserver(() => {

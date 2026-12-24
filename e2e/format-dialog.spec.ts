@@ -126,6 +126,25 @@ test.describe('Formats in cells', () => {
     expect(await onHost(spreadsheet, (el) => el.getData().get('0:0').displayValue)).toBe('1,234.500000000 kilograms');
   });
 
+  test('measures again when the font or the background of the page changes', async ({ spreadsheet }) => {
+    await fill(spreadsheet);
+    await onHost(spreadsheet, (el) => {
+      el.setCellFormat('0:0', { numberFormat: { type: 'number', decimals: 3 } });
+      el.setCellFormat('0:1', { numberFormat: { type: 'custom', code: '0;[Blue]-0' } });
+    });
+    const text = spreadsheet.cell(0, 0).locator('.cell-text');
+    await expect(text).toHaveText('1,234.500');
+    await onHost(spreadsheet, (el) => el.style.setProperty('--ls-font-size', '40px'));
+    await expect(text).toContainText('##');
+    await onHost(spreadsheet, (el) => el.style.removeProperty('--ls-font-size'));
+    await expect(text).toHaveText('1,234.500');
+
+    const color = () => spreadsheet.cell(0, 1).evaluate((el) => getComputedStyle(el).color);
+    const light = await color();
+    await onHost(spreadsheet, (el) => el.style.setProperty('--ls-cell-bg', '#101020'));
+    await expect.poll(color).not.toBe(light);
+  });
+
   test('draws borders without moving anything, under the selection too and in forced colors', async ({ spreadsheet, page }) => {
     await fill(spreadsheet);
     const text = spreadsheet.cell(1, 1).locator('.cell-text');

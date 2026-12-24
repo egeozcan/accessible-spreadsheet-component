@@ -95,6 +95,15 @@ export const gridStyles = css`
     transition: background-color 1ms, border-color 1ms, color 1ms;
   }
 
+  /* Its width tells when the font changes; no text of the document */
+  .ls-cell-sample {
+    display: inline-block;
+  }
+
+  .ls-cell-sample::before {
+    content: '0123456789.,-+()%E#:/';
+  }
+
   .ls-grid {
     display: grid;
     grid-template-columns: var(--_row-header-width) repeat(var(--cols), var(--_cell-width));

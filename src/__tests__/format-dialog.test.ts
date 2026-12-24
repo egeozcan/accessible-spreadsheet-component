@@ -135,7 +135,8 @@ describe('Format cells', () => {
 
   it('draws lines around the selection on both cells of a side', async () => {
     const el = await mount();
-    const { fill, click, apply } = await open(el, 'B2:C3', 'border');
+    const { dialog, fill, click, apply } = await open(el, 'B2:C3', 'border');
+    expect(dialog.shadowRoot!.activeElement?.id).toBe('format-tab-border');
     await fill('format-line-style', 'medium');
     await click('format-preset-outline');
     await apply();

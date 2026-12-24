@@ -263,6 +263,10 @@ export class Y11nFormatDialog extends ModalDialog {
     else this._close();
   }
 
+  focusInitial(): void {
+    this.renderRoot.querySelector<HTMLElement>('[data-initial]')?.focus();
+  }
+
   private _handleTabKeydown(e: KeyboardEvent): void {
     const i = FORMAT_TABS.indexOf(this.tab);
     const n = FORMAT_TABS.length;
