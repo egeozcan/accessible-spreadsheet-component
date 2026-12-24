@@ -3,8 +3,8 @@ import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { BORDER_STYLES } from '../../formats/borders.js';
 import type { BorderSide, CellFormat } from '../../types.js';
-import { classRules, formatToStyle, sanitizeFormat, styleReader, styleToFormat } from '../clipboard-format.js';
 import { expectLinear } from '../../__tests__/growth.js';
+import { classRules, formatToStyle, sanitizeFormat, styleReader, styleToFormat, takeStyles } from '../clipboard-format.js';
 import { ClipboardManager } from '../clipboard-manager.js';
 
 const EXCEL = `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style><!--
@@ -179,5 +179,23 @@ describe('formats on the clipboard', () => {
     const read = (html: string) => new ClipboardManager().parseHTMLTableWithFormat(`<table><tr><td>${html}</table>`)![0][0].value;
     expect(read('a \t\n  b  c<br> d')).toBe('a b  c\nd');
     expectLinear((n) => void read(`a${'\t'.repeat(n)}b${' '.repeat(n)}c`));
+  });
+});
+
+describe('takeStyles()', () => {
+  it.each([
+    ['one', 'a<style>.x{}</style>b', 'a b', '.x{}'],
+    ['two, written differently', '<STYLE type="a>b">.x{}</Style >b<style\n>.y{}</style/>c', ' b c', 'b">.x{}\n.y{}'],
+    ['one inside of a tag', '<sty<style></style>le>.a{}', '<sty le>.a{}', ''],
+    ['one that is not closed', '<table><style>.a{<style>.b{', '<table> >.a{ >.b{', ''],
+    ['a tag that is not closed', 'a<style', 'a<style', ''],
+    ['an end that is not closed', 'a<style>.a{}</style ', 'a ', '.a{}'],
+    ['something else', '<styles><stylesheet></styles>', '<styles><stylesheet></styles>', ''],
+  ])('%s', (_what, html, rest, css) => {
+    expect(takeStyles(html)).toEqual({ rest, css });
+  });
+
+  it('takes the time the text takes', () => {
+    for (const unit of ['<style', '<style ', '<style>', '<style></style>', '<style></style ', '</style>']) expectLinear((n) => void takeStyles(unit.repeat(n)));
   });
 });

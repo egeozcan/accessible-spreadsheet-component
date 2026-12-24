@@ -27,12 +27,12 @@ import { filledBlock, roomProblem } from '../../objects/region.js';
 import { putPivot, removePivot, writeCells } from '../../pivot/commands.js';
 import { detailsFormula, isPivotFormula, readPivot, remainingItemsFormula, writePivot } from '../../pivot/formula.js';
 import { type PivotFilter, type PivotItem, type PivotModel, type PivotProblem, type PivotSource, type PivotSummary, columnOf, isShare, pivotProblem } from '../../pivot/model.js';
-import { PIVOTS } from '../../pivot/pivot.js';
+import { MAX_PIVOT_NAME, PIVOTS } from '../../pivot/pivot.js';
 import { type SourceLookup, rangeSource, sourceFinder, tableSource } from '../../pivot/source.js';
 import { type SlicerSource, columnFormula, columnOfFormula, sameField } from '../../slicers/source.js';
 import { headerAndData } from '../../tables/table.js';
 import { jsonEqual } from '../../utils/json.js';
-import { type CellDecoration, type GridExtension, type MenuEntry, type ObjectsHost, type Spoken, type Step, type UserEdit, checkedObject } from '../objects-host.js';
+import { type CellDecoration, type GridExtension, type MenuEntry, type ObjectsHost, type Spoken, type Step, type UserEdit, checkedObject, tooLongText } from '../objects-host.js';
 
 type Text = Exclude<keyof PivotStrings, 'areas' | 'groupings' | 'summaries' | 'summaryOf' | 'totals' | 'shares' | 'problems'>;
 
@@ -676,6 +676,8 @@ export class PivotsExtension implements GridExtension {
       return { formula, problem: empty ? this._problem({ problem: 'nothingLeft' }) : this._problem({ problem: 'failed' }, { error: result }), field: empty ? 'area-filters' : undefined };
     }
     const preview = this._preview(result, this._formats(model, source));
+    const tooLong = tooLongText(this._host.l10n, ['pivot-name', draft.name.trim(), MAX_PIVOT_NAME]);
+    if (tooLong) return { formula, preview, problem: tooLong.text, field: tooLong.field };
     if (draft.newSheet && !existing) return { formula, preview };
     const target = existing ? { sheet: this._sheet, cell: existing } : this._target(draft.cell);
     const field = existing ? undefined : 'pivot-cell';

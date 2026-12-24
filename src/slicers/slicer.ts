@@ -10,6 +10,7 @@ import { adjustFormulaForStructureChange } from '../utils/references.js';
 export const MIN_SLICER_SIZE = 80;
 export const DEFAULT_SLICER_SIZE = { width: 192, height: 240 };
 export const MAX_SLICER_COLUMNS = 20;
+export const MAX_SLICER_TITLE = 255;
 
 function source(value: unknown, path: string, ctx: NormalizeContext): SheetSlicer['source'] | undefined {
   const table = isRecord(value) ? field(value, 'table') : undefined;
@@ -26,7 +27,7 @@ function normalize(input: unknown, ctx: NormalizeContext): SheetSlicer | null {
   const id = read.id();
   const from = source(field(input, 'source'), `${ctx.path}.source`, ctx);
   const by = read.formula('field');
-  const title = read.text('title', 255);
+  const title = read.text('title', MAX_SLICER_TITLE);
   const anchor = readAnchor(field(input, 'anchor'), `${ctx.path}.anchor`, ctx, MIN_SLICER_SIZE);
   const columns = field(input, 'columns') === undefined ? 1 : read.number('columns', 1, MAX_SLICER_COLUMNS);
   const sort = read.oneOf('sort', ['ascending', 'descending'] as const, 'ascending');

@@ -85,7 +85,6 @@ import {
   cellKey,
   colToLetter,
   coordToRef,
-  dateToSerial,
   formatNumber,
   formatsEqual,
   keepsEmptyCell,
@@ -94,6 +93,7 @@ import {
   refToCoord,
 } from './types.js';
 import { SelectionManager, findDataEdge } from './controllers/selection-manager.js';
+import { todaySerial } from './utils/date-serial.js';
 import { parseDelimited, serializeDelimited } from './utils/delimited.js';
 import { literalFor } from './utils/literal.js';
 import {
@@ -128,7 +128,7 @@ import {
   parseWorkbook,
 } from './engine/workbook.js';
 import { hasOwn } from './utils/json.js';
-import { sheetPrefix } from './engine/parser.js';
+import { MAX_FORMULA_LENGTH, sheetPrefix } from './engine/parser.js';
 import { engineChartCells } from './engine/chart-cells.js';
 import { foldCase } from './engine/values.js';
 import { freeSheetName, nextSheetName, validateSheetName } from './utils/sheet-names.js';
@@ -258,7 +258,7 @@ import { type InputCell, editText, readTyped } from './grid/typed-input.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
 import { InputCheck, choiceInput, lengthProblem, problemText } from './grid/validation.js';
 import { growsTooLong } from './grid/formula-growth.js';
-import { checkCells, checkedRange, checkedWidths, checkEdge, checkFilterValues, checkFormat, checkKey, checkMeta, checkNames, checkRule, checkRuleCount, checkSheet, checkText, checkWrites, isStorableData, isTooLong, sheetSize, tooManyRules } from './grid/storable.js';
+import { checkCells, checkedRange, checkedWidths, checkEdge, checkFilterValues, checkFormat, checkKey, checkMeta, checkNames, checkRule, checkRuleCount, checkSheet, checkText, checkWrites, isStorableData, isTooLong, objectProblem, sheetSize, tooManyRules } from './grid/storable.js';
 import {
   type PresenceCache,
   buildPresenceCache,
@@ -520,12 +520,6 @@ function todayText(locale?: LocaleDefinition | null): string {
   if (locale) return formatNumber(todaySerial(), { type: 'date', datePattern: locale.date.pattern });
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-/** Today's date as a date serial number, for conditional-format date rules. */
-function todaySerial(): number {
-  const d = new Date();
-  return dateToSerial(d.getFullYear(), d.getMonth(), d.getDate());
 }
 
 /** The current time as `HH:mm`, which typed input reads back as a time (Ctrl+Shift+;). */
@@ -925,7 +919,7 @@ export class Y11nSpreadsheet extends LitElement {
     () => this.renderRoot?.querySelector<HTMLElement>('.ls-cell-probe') ?? null,
     () => {
       this._fitter.reset();
-      this.requestUpdate();
+      queueMicrotask(() => this.requestUpdate()); // Not within the drawing it is measured in
     }
   );
   /** Heights of the rows with wrapped or large text, as they are on this screen */
@@ -1143,6 +1137,7 @@ export class Y11nSpreadsheet extends LitElement {
   registerFunction(name: string, fn: FormulaFunction, options?: FormulaFunctionOptions): void {
     this._formulaEngine.registerFunction(name, fn, options);
     this._recalcAll();
+    this.requestUpdate();
   }
 
   /**
@@ -1856,7 +1851,7 @@ export class Y11nSpreadsheet extends LitElement {
     const state = this._requireSheet(name, 'renameSheet');
     const problem = validateSheetName(newName, this.sheets.filter((n) => n !== state.name));
     if (problem) throw new RangeError(`renameSheet: ${problem}`);
-    this._refuseGrowth({ type: 'renameSheet', sheet: state.uid, name: newName }, 'programmatic', 'renameSheet');
+    this._refuseUnstorable({ type: 'renameSheet', sheet: state.uid, name: newName }, 'programmatic', 'renameSheet');
     this._renameSheet(state, newName, 'programmatic');
   }
 
@@ -3172,7 +3167,8 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** End an edit whose cell a co-editor deleted, without committing it, and say so (assertively). */
   private _cancelEditByRemote(message: string): void {
-    const hadFocus = this._gridHasFocus();
+    // The editor is beside the grid, not in it
+    const hadFocus = this._gridHasFocus() || this.shadowRoot?.activeElement?.id === 'editor';
     this._refMode = false;
     this._isEditing = false;
     this._editingCellKey = null;
@@ -3783,7 +3779,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (!isValidName(n.name)) throw new RangeError(`setNames: "${n.name}" is not a valid name`);
       if (this._formulaEngine.findTable(n.name)) throw new RangeError(`setNames: "${n.name}" is the name of a table`);
     }
-    checkNames(names, 'setNames');
+    checkNames(names, 'setNames', true);
     const before = this._workbookNames();
     // A name based on a sheet that doesn't exist (as getNames() reports one whose
     // sheet was removed) stays that way; only a name without a sheet gets this one
@@ -3893,7 +3889,7 @@ export class Y11nSpreadsheet extends LitElement {
       return false;
     }
     if (this._refuseStructureChange('cannotChangeNames')) return false;
-    if (rename && this._refuseGrowth({ type: 'renameName', name: rename.from, newName: rename.to }, 'user', '')) return false;
+    if (rename && this._refuseUnstorable({ type: 'renameName', name: rename.from, newName: rename.to }, 'user', '')) return false;
     const event = new CustomEvent<NamesChangeDetail>('before-names-change', {
       detail: { names: next, source: 'user' },
       bubbles: true,
@@ -4460,14 +4456,14 @@ export class Y11nSpreadsheet extends LitElement {
     this.requestUpdate();
   }
 
-  /** Refuse a change that would make a formula too long to be stored: said to the user, thrown for code. */
-  private _refuseGrowth(op: Operation | readonly Operation[], source: CommandSource, method: string): boolean {
+  /** Refuse a change after which an object or a formula could not be stored: said to the user, thrown for code. */
+  private _refuseUnstorable(op: Operation | readonly Operation[], source: CommandSource, method: string): boolean {
     const read = () => this._workbookSnapshot({ omitCells: this._sheets.map((s) => s.uid) });
     const cells = this._sheets.map((s) => this._sheetCells(s));
-    if (!growsTooLong([op].flat() as Operation[], read, cells, this._formulaEngine.functionNames())) return false;
-    const max = DEFAULT_WORKBOOK_LIMITS.formulaLength;
-    if (source === 'programmatic') throw new RangeError(`${method}: a formula would get longer than ${max} characters`);
-    this._modeAnnouncement = this._t('formulaWouldBeTooLong', { max: max.toLocaleString(this._l10n.locale.tag) });
+    const problem = objectProblem([op].flat() as Operation[], this._view);
+    if (!problem && !growsTooLong([op].flat() as Operation[], read, cells, this._formulaEngine.functionNames())) return false;
+    if (source === 'programmatic') throw new RangeError(`${method}: ${problem ?? `a formula would get longer than ${MAX_FORMULA_LENGTH} characters`}`);
+    this._modeAnnouncement = this._t(problem ? 'notStorable' : 'formulaWouldBeTooLong', { max: MAX_FORMULA_LENGTH.toLocaleString(this._l10n.locale.tag) });
     return true;
   }
 
@@ -5353,7 +5349,7 @@ export class Y11nSpreadsheet extends LitElement {
     const sheet = this._view.sheet(run.command.sheet);
     if (!ops || !sheet) return ops;
     if (run.source === 'programmatic') checkWrites(writtenCells(ops, sheet), 'y11n-spreadsheet');
-    if ((run.source === 'user' || run.source === 'programmatic') && this._refuseGrowth(ops, run.source, 'y11n-spreadsheet')) return null;
+    if ((run.source === 'user' || run.source === 'programmatic') && this._refuseUnstorable(ops, run.source, 'y11n-spreadsheet')) return null;
     if (run.source !== 'user') return ops;
     const deltas = run.vetted ? [] : writtenCells(ops, sheet);
     if (deltas.length === 0) return ops;
@@ -5404,7 +5400,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._runOperations(ops, source, emit, (commands) => {
       recorded = batch
         ? { ...batch, commands }
-        : { sheetId, deltas: [], selectionBefore: selection, selectionAfter: selection, operation: 'edit', commands, ...(run.stays && sheetId !== this._activeSheetId ? { shows: this._activeSheetId } : {}) };
+        : { sheetId, deltas: [], selectionBefore: selection, selectionAfter: selection, operation: run.operation ?? 'edit', commands, ...(run.stays && sheetId !== this._activeSheetId ? { shows: this._activeSheetId } : {}) };
       if (emit) recorded.txId = `${this._clientId}:${count + 1}`;
       else delete recorded.txId;
       if (source === 'undo') this._redoStack.push(recorded);
@@ -5416,7 +5412,8 @@ export class Y11nSpreadsheet extends LitElement {
     if (recorded && this._transactionCount === count) delete (recorded as CommandBatch).txId;
     if (batch) {
       this._restoreSelection(source === 'undo' ? batch.selectionBefore : batch.selectionAfter, undefined, !this._extensions.holdsFocus());
-      const what = this._extensions.names(ops);
+      const { operation: by } = batch;
+      const what = by === 'paste' || by === 'fill' ? this._t(by === 'paste' ? 'aPaste' : 'aFill') : this._extensions.names(ops);
       if (what) this._sayStep(source as 'undo' | 'redo', what);
     }
     if (run.announce) this._modeAnnouncement = typeof run.announce === 'string' ? run.announce : run.announce();
@@ -5531,7 +5528,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._modeAnnouncement = problem;
       return;
     }
-    if (this._refuseGrowth({ type: 'renameSheet', sheet: state.uid, name: newName }, 'user', '')) return;
+    if (this._refuseUnstorable({ type: 'renameSheet', sheet: state.uid, name: newName }, 'user', '')) return;
     const oldName = state.name;
     const sheets = this.sheets.map((n) => (n === oldName ? newName : n));
     if (!this._confirmSheetsChange({ sheets, kind: 'rename', sheet: newName, previous: oldName, source: 'user' })) return;
@@ -7280,14 +7277,14 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** Make commands, with checked cells of the sheet shown, in one step. */
-  private _runWithCells(batch: CommandBatch | null, along: readonly Command[], announce?: string): boolean {
+  private _runWithCells(batch: CommandBatch | null, along: readonly Command[], operation = batch?.operation): boolean {
     const state = this._activeState;
     const cells = batch ? this._cellOps(batch, 'after', state) : [];
     const plan = (view: WorkbookView) => {
       const ops = [...cells, ...along.flatMap((command) => command.plan(view) ?? [])];
       return ops.length > 0 ? ops : null;
     };
-    return this._runCommand({ command: { sheet: state.uid, plan }, source: 'user', vetted: true, announce });
+    return this._runCommand({ command: { sheet: state.uid, plan }, source: 'user', vetted: true, operation });
   }
 
   /** Take what needs a command of its own (a table's header) out of a user's batch. */
@@ -7618,7 +7615,6 @@ export class Y11nSpreadsheet extends LitElement {
     // Import a pending data assignment first, so the edit commits into it
     this._syncPendingData();
     if (this._isEditing) this._commitEdit();
-    if (this._refuseGrowth({ type: 'structure', sheet: this._activeState.uid, axis, kind, index, count }, source, `${kind} ${noun}s`)) return false;
 
     if (source === 'user') {
       if (this.readOnly) return false;
@@ -7931,7 +7927,6 @@ export class Y11nSpreadsheet extends LitElement {
       if (source === 'user') this._modeAnnouncement = this._t('alreadySorted');
       return false;
     }
-    if (this._refuseGrowth({ type: 'sort', sheet: this._activeState.uid, range, keys: spec.keys, hasHeader, targets, order }, source, 'sort')) return false;
 
     if (source === 'user') {
       const locked = moved.some((row) => {
@@ -10930,7 +10925,7 @@ export class Y11nSpreadsheet extends LitElement {
     const batch = this._buildCellBatch(cellUpdates, 'paste', selection);
     // Pasting onto identical cells is a completed paste. A veto can still be retried.
     if (!batch && this._pendingCut === cut) this._pendingCut = null;
-    if (!batch && along.length > 0) this._runWithCells(null, along);
+    if (!batch && along.length > 0) this._runWithCells(null, along, 'paste');
     this._modeAnnouncement = left;
     const vetted = batch && this._vetUserBatch(batch, { along, left });
     if (!vetted) return;

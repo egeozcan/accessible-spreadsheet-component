@@ -1,45 +1,67 @@
 /**
- * Rewriting formulas can make them longer: a reference to row 9 becomes one
- * to row 10, a name another. One that would be too long to be stored stops
- * the change.
+ * Renaming something, or turning a table into plain cells, can make the
+ * formulas that use it longer than can be entered. They would be left with
+ * the old name (`renamedFormula()`), so that stops the change; only when
+ * others change the workbook at the same time can it still happen.
  */
-import { applyOperations } from '../collab/apply.js';
 import type { Operation } from '../collab/operation-types.js';
-import { DEFAULT_WORKBOOK_LIMITS, type Workbook, type WorkbookCell } from '../engine/workbook.js';
-import type { GridData } from '../types.js';
+import { functionTest } from '../collab/operations.js';
+import { MAX_FORMULA_LENGTH } from '../engine/parser.js';
+import type { Workbook } from '../engine/workbook.js';
+import { type FormulaRewrite, formulaRewrite } from '../tables/operations.js';
+import { type GridData, parseKey } from '../types.js';
+import { renameNameInFormula, renameSheetInFormula } from '../utils/references.js';
 
-const LIMIT = DEFAULT_WORKBOOK_LIMITS.formulaLength;
+/** Shorter ones can't get too long: one letter becomes at most 255 characters. */
+const SHORTEST = MAX_FORMULA_LENGTH / 256;
 
-/** Shorter ones can't get too long: a reference (`A1`) at most five times as long, but a name of a letter one of 255. */
-const SHORTEST = { moved: LIMIT / 8, renamed: LIMIT / 256 };
+/** What an operation makes of formulas, however long they get; null when it names nothing anew. */
+function rewriteOf(op: Operation, { sheets }: Workbook, functions: readonly string[]): FormulaRewrite['rewrite'] | null {
+  const sheetName = (id: string) => sheets.find((s) => s.id === id)?.name ?? '';
+  switch (op.type) {
+    case 'renameSheet':
+      return (formula) => renameSheetInFormula(formula, sheetName(op.sheet), op.name, Infinity);
+    case 'renameName': {
+      const isFunction = functionTest(functions);
+      return (formula) => renameNameInFormula(formula, op.name, op.newName, isFunction, Infinity);
+    }
+    case 'renameTable':
+    case 'renameTableColumn':
+    case 'removeTable':
+      return formulaRewrite(op, sheetName(op.sheet), Infinity)?.rewrite ?? null;
+    default:
+      return null;
+  }
+}
 
-/** The operations that rewrite formulas they don't name */
-const REWRITING: ReadonlySet<Operation['type']> = new Set(['structure', 'sort', 'renameSheet', 'renameName', 'renameTable', 'renameTableColumn', 'removeTable']);
-
-/** Whether something in a workbook's JSON is a formula that is too long. */
-function hasLongFormula(value: unknown): boolean {
-  if (typeof value === 'string') return value.length > LIMIT && value.startsWith('=');
-  return typeof value === 'object' && value !== null && Object.values(value).some(hasLongFormula);
+/** Every text in a value that is a formula. */
+function* formulasIn(value: unknown): Generator<string> {
+  if (typeof value === 'string') {
+    if (value.startsWith('=')) yield value;
+  } else if (typeof value === 'object' && value !== null) for (const inner of Object.values(value)) yield* formulasIn(inner);
 }
 
 /**
- * Whether operations would make a formula too long: tried on a workbook with
- * nothing but its long formulas, as `applyOperations()` does what the grid does.
+ * Whether operations would leave a formula with an old name.
  *
  * @param read - The workbook without its cells
  * @param cells - Those of each sheet, in the same order
  */
-export function growsTooLong(ops: readonly Operation[], read: () => Workbook, cells: readonly GridData[], functions: string[]): boolean {
-  const rewriting = ops.filter((op) => REWRITING.has(op.type));
-  if (rewriting.length === 0) return false;
-  const workbook = read();
-  const shortest = rewriting.every((op) => op.type === 'structure' || op.type === 'sort') ? SHORTEST.moved : SHORTEST.renamed;
-  const sheets = workbook.sheets.map((sheet, i) => {
-    const long: Record<string, WorkbookCell> = {};
-    // Those of a local sheet aren't stored, but its rows are named by others
-    if (!sheet.local) for (const [key, { rawValue }] of cells[i]) if (rawValue.length > shortest && rawValue.startsWith('=')) long[key] = { rawValue };
-    return { ...sheet, cells: long, meta: undefined, local: undefined };
-  });
-  const after = applyOperations({ ...workbook, sheets, meta: undefined }, { id: 'local:0', ops: rewriting, sequenced: true, source: 'user', applied: true }, { functions });
-  return hasLongFormula([after.sheets, after.names]);
+export function growsTooLong(ops: readonly Operation[], read: () => Workbook, cells: readonly GridData[], functions: readonly string[]): boolean {
+  let workbook: Workbook | undefined;
+  for (const op of ops) {
+    if (op.type === 'setObject' || op.type === 'setCells') continue;
+    const rewrite = rewriteOf(op, (workbook ??= read()), functions);
+    if (!rewrite) continue;
+    const grows = (formula: string, at: Parameters<typeof rewrite>[1]) => {
+      if (formula.length <= SHORTEST) return false;
+      const { length } = rewrite(formula, at);
+      return length > MAX_FORMULA_LENGTH && length > formula.length;
+    };
+    for (const formula of formulasIn([workbook.sheets, workbook.names])) if (grows(formula, null)) return true;
+    for (const [i, { name }] of workbook.sheets.entries()) {
+      for (const [key, { rawValue }] of cells[i]) if (rawValue.startsWith('=') && grows(rawValue, { sheet: name, ...parseKey(key) })) return true;
+    }
+  }
+  return false;
 }

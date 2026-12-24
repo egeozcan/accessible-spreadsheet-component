@@ -531,8 +531,16 @@ const MAX_PARSE_DEPTH = 256;
  */
 const MAX_CHAIN_DEPTH = 1024;
 
-/** Longest formula text accepted (without the `=`), as in Excel. */
+/** Longest formula that can be entered, as in Excel. */
 export const MAX_FORMULA_LENGTH = 8192;
+/**
+ * Longest formula that is stored and computed. Inserted rows and columns and
+ * sorts make references longer, a co-editor's too, which nobody can refuse:
+ * `1:1` can become `1048576:1048576`, four times as long with what separates
+ * it from the next. Renames never make one longer than can be entered
+ * (`renamedFormula()`), so none that was entered gets longer than this.
+ */
+export const MAX_STORED_FORMULA_LENGTH = 4 * MAX_FORMULA_LENGTH;
 
 function peek(s: ParserState): Token {
   return s.tokens[s.pos];
@@ -558,7 +566,7 @@ function expect(s: ParserState, type: TokenType): Token {
  * @throws {Error} When the text is not a valid formula
  */
 export function parseFormula(input: string): Node {
-  if (input.length > MAX_FORMULA_LENGTH) throw new Error('Formula is too long');
+  if (input.length > MAX_STORED_FORMULA_LENGTH) throw new Error('Formula is too long');
   const s: ParserState = { tokens: tokenizeFormula(input), pos: 0, depth: 0, chain: 0 };
   const node = parseComparison(s);
   if (peek(s).type !== 'EOF') {

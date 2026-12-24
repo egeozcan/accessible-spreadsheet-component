@@ -1,5 +1,4 @@
 /** Reading the fields of a stored object: each reader reports a wrong value with its path and gives undefined. */
-import { MAX_FORMULA_LENGTH } from '../engine/parser.js';
 import { field } from './collection.js';
 import { type NormalizeContext, isObjectId } from './kind.js';
 
@@ -47,7 +46,7 @@ export function fieldReader(input: Input, ctx: NormalizeContext, path = ctx.path
       return value === undefined ? undefined : ctx.check.text(value, `${path}.${key}`, max);
     },
     formula(key) {
-      const value = ctx.check.text(field(input, key), `${path}.${key}`, Math.min(ctx.formulaLength, MAX_FORMULA_LENGTH));
+      const value = ctx.check.text(field(input, key), `${path}.${key}`, ctx.formulaLength);
       if (value === undefined) return undefined;
       return value.startsWith('=') && value.length > 1 ? value : bad(key, 'must be a formula, with its =');
     },

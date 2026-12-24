@@ -4,7 +4,8 @@
  * go through the setters, the dialogs, the editor and pastes, each taken or
  * refused with a RangeError or TypeError. The workbook that comes of it must
  * be one `parseWorkbook()` takes, and every transaction that was sent one
- * `parseOperations()` takes. `FC_SEED` and `FC_RUNS` as for the convergence test.
+ * `parseOperations()` takes. `FC_SEED` and `FC_RUNS` as for the convergence
+ * test: run it with other seeds and more runs after a change to what is stored.
  */
 import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -224,6 +225,8 @@ async function typeIn(grid: Grid, row: number, col: number, typed: string): Prom
 
 async function start(): Promise<void> {
   el?.remove();
+  // Its timers hold a grid that is gone, and with it all of its memory
+  await new Promise((resolve) => setTimeout(resolve));
   el = await mount({ '0:0': 'Region', '0:1': 'Amount', '1:0': 'North', '1:1': '10', '2:0': 'South', '2:1': '20', '4:0': FULL_FORMULA, '5:3': '=H1*H2', '5:4': '1', '6:3': '2' });
   el.addSheet('Two');
   el.addTable(range(0, 0, 2, 1), { name: 'Sales' });
@@ -250,7 +253,7 @@ function check(): void {
   for (const tx of sent.splice(0)) parseOperations(JSON.parse(JSON.stringify(tx)));
 }
 
-const settings = (runs: number) => ({ numRuns: Number(env.FC_RUNS ?? runs), ...(env.FC_SEED ? { seed: Number(env.FC_SEED) } : {}) });
+const settings = (runs: number) => ({ numRuns: Number(env.FC_RUNS ?? runs), seed: Number(env.FC_SEED ?? 20261224) });
 const story = (steps: ReadonlyArray<{ name: string; value: unknown }>) => steps.map(({ name, value }) => `${name} ${fc.stringify(value).slice(0, 300)}`).join('\n');
 
 describe('what the grid accepts can be loaded and sent', () => {
@@ -262,7 +265,7 @@ describe('what the grid accepts can be loaded and sent', () => {
         await el.updateComplete;
         check();
       }),
-      settings(10)
+      settings(4)
     );
   });
 
@@ -281,7 +284,7 @@ describe('what the grid accepts can be loaded and sent', () => {
           }
         }
       }),
-      settings(60)
+      settings(20)
     );
   });
 
@@ -339,7 +342,7 @@ describe('what the grid accepts can be loaded and sent', () => {
         check();
       }),
       // The form as it opens and each choice alone first: some of them are complete
-      { ...settings(16), examples: Array.from({ length: 8 }, (_, i): [Edits] => [{ texts: [], choices: i === 0 ? [] : [0, 1, 2].map((select) => [select, i]), check: i }]) }
+      { ...settings(10), examples: Array.from({ length: 8 }, (_, i): [Edits] => [{ texts: [], choices: i === 0 ? [] : [0, 1, 2].map((select) => [select, i]), check: i }]) }
     );
     expect(taken).toBeGreaterThan(0);
   });

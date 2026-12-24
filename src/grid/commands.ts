@@ -12,6 +12,7 @@ import { headerText, headerValue } from '../tables/columns.js';
 import { writtenFormat } from '../utils/cells.js';
 import { jsonEqual } from '../utils/json.js';
 import type { CellDelta, CommandBatch } from './state-types.js';
+import type { DataChangeOperation } from '../types.js';
 
 export type CommandSource = 'user' | 'programmatic' | 'undo' | 'redo';
 
@@ -29,6 +30,8 @@ export interface CommandRun {
   stays?: boolean;
   /** Its cells were checked with the user's own batch */
   vetted?: boolean;
+  /** What the user did, when it is more than the command: undo names that */
+  operation?: DataChangeOperation;
   /** Called once it has been made (at once, or when the server confirms it) */
   done?: () => void;
 }
