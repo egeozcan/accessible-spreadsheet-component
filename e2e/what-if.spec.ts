@@ -138,6 +138,8 @@ test('a data table is made from the selection and says what its results are for'
 });
 
 test('scenarios are added, shown and compared', async ({ spreadsheet, page }) => {
+  // Several scans with axe
+  test.slow();
   await start(spreadsheet);
   await spreadsheet.clickCell(0, 1);
   await page.keyboard.press('Shift+ArrowDown');
@@ -187,6 +189,8 @@ test('scenarios are added, shown and compared', async ({ spreadsheet, page }) =>
 });
 
 test('the dialogs keep Tab inside, fit a narrow window and work in forced colours', async ({ spreadsheet, page }) => {
+  // Several scans with axe
+  test.slow();
   await page.setViewportSize({ width: 320, height: 640 });
   await page.emulateMedia({ forcedColors: 'active' });
   await start(spreadsheet);
