@@ -9,9 +9,9 @@
  * `scripts/check-engine-dist.mjs` loads the built file in plain Node.
  */
 export { FormulaEngine, EvalTimeoutError, RangeValue, RefValue, LambdaValue, isValidName } from './engine/formula-engine.js';
-export type { FormulaEngineOptions, EngineSheetInput } from './engine/formula-engine.js';
+export type { CellOverride, EngineCell, FormulaEngineOptions, EngineSheetInput } from './engine/formula-engine.js';
 export { HeadlessWorkbook, renderWorkbook } from './engine/headless.js';
-export type { HeadlessLoadOptions, HeadlessFunction, RenderedCell, RenderedChart, RenderedSheet, SheetCellsInput } from './engine/headless.js';
+export type { HeadlessCell, HeadlessGoal, HeadlessLoadOptions, HeadlessFunction, HeadlessOverride, RenderedCell, RenderedChart, RenderedSheet, SheetCellsInput } from './engine/headless.js';
 export { displayCell, displayText, plainNumber } from './engine/display.js';
 export type { DisplayOptions } from './engine/display.js';
 export { parseWorkbook, migrateWorkbook, WorkbookError, WORKBOOK_VERSION, DEFAULT_WORKBOOK_LIMITS } from './engine/workbook.js';
@@ -28,6 +28,10 @@ export type { LiteralCell, LiteralValue } from './utils/literal.js';
 export { parseFormula, tokenizeFormula, sheetPrefix } from './engine/parser.js';
 export { foldCase } from './engine/values.js';
 export { isPivotFormula } from './pivot/formula.js';
+export { goalSeek, goalSeekAsync } from './whatif/goal-seek.js';
+export type { GoalSeekDriver, GoalSeekProblem, GoalSeekResult, GoalSeekStep } from './whatif/goal-seek.js';
+export { scenarioSummary } from './whatif/scenarios.js';
+export type { ScenarioSummaryLabels, ScenarioSummaryOptions, ScenarioSummaryRow } from './whatif/scenarios.js';
 export type { ChartData, ChartSeriesData } from './charts/data.js';
 export { PIVOT_SUMMARIES } from './pivot/model.js';
 export type {
@@ -136,6 +140,8 @@ export type {
   ChartAnchor,
   ChartSeriesOptions,
   SheetSparkline,
+  SheetScenario,
+  ScenarioCell,
   AddChartOptions,
   ChartChanges,
   AddSparklinesOptions,

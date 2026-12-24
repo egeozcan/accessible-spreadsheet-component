@@ -833,6 +833,22 @@ export interface SheetSparkline {
   axis: 'own' | 'group';
 }
 
+/** A cell a scenario fills in. */
+export interface ScenarioCell {
+  cell: CellCoord;
+  /** What is written into it: a literal or a formula, as `CellData.rawValue` */
+  value: string;
+}
+
+/** A named set of input values for a sheet, to be shown in its cells or compared with others. */
+export interface SheetScenario {
+  id: string;
+  name: string;
+  comment?: string;
+  /** At most 32, each cell once */
+  cells: ScenarioCell[];
+}
+
 /** The sheet objects one writer replaces as a whole, last writer wins (`setObject`). */
 export type SharedObjectKind = 'pivots' | 'charts' | 'sparklines';
 

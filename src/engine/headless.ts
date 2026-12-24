@@ -31,8 +31,10 @@ import { sheetSizeFor } from '../utils/cells.js';
 import { parseA1Range } from '../utils/conditional-format.js';
 import { applyDisplay, displayText, hasTextFormat, prepareCells, setPivotFormats } from './display.js';
 import { filteredRows } from './filter.js';
-import { FormulaEngine } from './formula-engine.js';
+import { type EngineCell, FormulaEngine } from './formula-engine.js';
+import { cellGoal } from './goal-cells.js';
 import { type SheetObjects, fitSheetObjects, objectsOf } from '../sheet-objects.js';
+import { type GoalSeekResult, goalSeek } from '../whatif/goal-seek.js';
 import { jsonClone } from '../utils/json.js';
 import { type WorkbookCell, type WorkbookLimits, cellEntries, parseWorkbook } from './workbook.js';
 
@@ -105,6 +107,34 @@ export interface RenderedChart {
   description: string;
 }
 
+/** A cell of a workbook: the id of its sheet, and its key (`"2:0"`) or reference (`"A3"`). */
+export interface HeadlessCell {
+  sheet: string;
+  cell: string;
+}
+
+/** A cell read as something else: a value, or raw text (a literal or a formula) as it would be stored. */
+export type HeadlessOverride = HeadlessCell & ({ value: string | number | boolean | null } | { rawValue: string });
+
+export interface HeadlessGoal {
+  /** The cell with the formula */
+  cell: HeadlessCell;
+  /** The value it should have */
+  goal: number;
+  /** The cell to change, which holds a number or nothing */
+  changing: HeadlessCell;
+  /** Most times the workbook is computed. Default 100 */
+  maxSteps?: number;
+  /** How near to the goal is there, relative to the size of the numbers. Default 1e-9 */
+  tolerance?: number;
+}
+
+const GOAL_PROBLEMS = {
+  'no-formula': 'the cell with the goal must have a formula',
+  'changing-formula': 'the changing cell must not be computed by a formula',
+  'changing-text': 'the changing cell must hold a number or nothing',
+};
+
 interface HeadlessSheet {
   objects: SheetObjects;
   id: string;
@@ -117,6 +147,16 @@ function compareKeys(a: string, b: string): number {
   const pa = parseKey(a);
   const pb = parseKey(b);
   return pa.row - pb.row || pa.col - pb.col;
+}
+
+function keyOf(cell: string, method: string): string {
+  if (/^\d+:\d+$/.test(cell)) return cell;
+  try {
+    const { row, col } = refToCoord(cell);
+    return `${row}:${col}`;
+  } catch {
+    throw new RangeError(`${method}: "${cell}" is neither a cell key nor a reference`);
+  }
 }
 
 export class HeadlessWorkbook {
@@ -221,16 +261,7 @@ export class HeadlessWorkbook {
    */
   cell(sheetId: string, cell: string): RenderedCell | null {
     const sheet = this._require(sheetId, 'cell');
-    let key = cell;
-    if (!/^\d+:\d+$/.test(cell)) {
-      let coord;
-      try {
-        coord = refToCoord(cell);
-      } catch {
-        throw new RangeError(`cell: "${cell}" is neither a cell key nor a reference`);
-      }
-      key = `${coord.row}:${coord.col}`;
-    }
+    const key = keyOf(cell, 'cell');
     const data = this._engine.getSheetData(sheet.name).get(key);
     return data ? this._render(sheet, key, data) : null;
   }
@@ -295,6 +326,43 @@ export class HeadlessWorkbook {
       }
       return { chart: copy, title: chartTitle(read.data, chart, l10n), data: read.data, description: describeChart(read.data, chart, l10n, read.left) };
     });
+  }
+
+  /**
+   * What cells would give if others held something else. The workbook stays
+   * as it is, and what the given cells can't change is not computed again.
+   *
+   * @param overrides - Cells to read as something else
+   * @param target - The cell wanted, or several, which costs less than one call each
+   * @throws {RangeError} If there is no sheet with an id, or a cell is not a key or reference
+   */
+  evaluateWith(overrides: readonly HeadlessOverride[], target: HeadlessCell): CellValue;
+  evaluateWith(overrides: readonly HeadlessOverride[], target: readonly HeadlessCell[]): CellValue[];
+  evaluateWith(overrides: readonly HeadlessOverride[], target: HeadlessCell | readonly HeadlessCell[]): CellValue | CellValue[] {
+    const at = (cell: HeadlessCell): EngineCell => this._engineCell(cell, 'evaluateWith');
+    const replaced = overrides.map((o) => ({ ...at(o), ...('rawValue' in o ? { rawValue: o.rawValue } : { value: o.value }) }));
+    if (Array.isArray(target)) return this._engine.evaluateWith(replaced, (target as readonly HeadlessCell[]).map(at));
+    return this._engine.evaluateWith(replaced, at(target as HeadlessCell));
+  }
+
+  /**
+   * Find the number in one cell for which another has a wanted value. The
+   * workbook stays as it is: the number found is in the result.
+   *
+   * @throws {RangeError} If a cell is not one, the first has no formula, or the changing one no number
+   */
+  goalSeek({ cell, changing, ...options }: HeadlessGoal): GoalSeekResult {
+    const search = cellGoal(this._engine, {
+      ...options,
+      cell: this._engineCell(cell, 'goalSeek'),
+      changing: this._engineCell(changing, 'goalSeek'),
+    });
+    if (typeof search === 'string') throw new RangeError(`goalSeek: ${GOAL_PROBLEMS[search]}`);
+    return goalSeek(search);
+  }
+
+  private _engineCell({ sheet, cell }: HeadlessCell, method: string): EngineCell {
+    return { key: keyOf(cell, method), sheet: this._require(sheet, method).name };
   }
 
   private _require(sheetId: string, method: string): HeadlessSheet {
