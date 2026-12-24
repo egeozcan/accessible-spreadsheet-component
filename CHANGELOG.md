@@ -39,7 +39,7 @@ What users of a grid from 2.3 see without a change to the page, and how to keep 
 - Rows are as tall as their wrapped or large text needs. Wrapped text used to be cut off at the height of the row. `auto-fit-rows="false"` keeps every row at its height.
 - Ctrl+1, Ctrl+9, Ctrl+Shift+9 and Shift+F2 are the grid's while it has the focus. In some browsers Ctrl+1 and Ctrl+9 switch tabs. List those you want back in `disabledShortcuts`.
 - A cell that wraps its text shows the line breaks in it, which used to be spaces, and Alt+Enter while editing starts a new line, where it used to commit. `disabled-shortcuts="lineBreak"` makes it commit again.
-- Tables pasted from other programs keep their merged cells, and merged cells refuse a paste that would write into a part of them.
+- Tables pasted from other programs keep their merged cells.
 - A toolbar without `items` shows the new controls, and its number format list ends with More formats….
 
 What your code may notice:
