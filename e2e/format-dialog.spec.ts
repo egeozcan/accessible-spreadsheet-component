@@ -60,6 +60,50 @@ test.describe('Format cells dialog', () => {
     expect(await onHost(spreadsheet, (el) => el.getCellFormat('0:0'))).toBeUndefined();
   });
 
+  test('sets fonts and borders with nothing but keys', async ({ spreadsheet, page }) => {
+    await fill(spreadsheet);
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('Control+1');
+    const dialog = page.getByRole('dialog', { name: 'Format cells' });
+    await expect(dialog.getByRole('tab', { name: 'Number' })).toBeFocused();
+    const focusedId = () => onHost(spreadsheet, (el) => el.shadowRoot.activeElement?.shadowRoot?.activeElement?.id);
+    const tabTo = async (id: string) => {
+      for (let i = 0; i < 40 && (await focusedId()) !== id; i++) await page.keyboard.press('Tab');
+      expect(await focusedId()).toBe(id);
+    };
+    for (let i = 0; i < 2; i++) await page.keyboard.press('ArrowDown');
+    await expect(dialog.getByRole('tab', { name: 'Font' })).toBeFocused();
+    await tabTo('format-size');
+    await page.keyboard.type('18');
+    await tabTo('format-bold');
+    await page.keyboard.press('Space');
+    await tabTo('format-tab-font');
+    await page.keyboard.press('ArrowDown');
+    await tabTo('format-line-style');
+    await page.keyboard.type('Do');
+    await tabTo('format-preset-outline');
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+    await tabTo('format-edge-left');
+    await page.keyboard.press('Space');
+    await tabTo('format-apply');
+    await page.keyboard.press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(spreadsheet.cell(1, 1)).toBeFocused();
+    const formats = () => onHost(spreadsheet, (el) => ['0:0', '1:1'].map((key) => el.getCellFormat(key)));
+    const font = { bold: true, fontSize: 18 };
+    const line = { style: 'double' };
+    expect(await formats()).toEqual([{ ...font, borders: { top: line } }, { ...font, borders: { bottom: line, right: line } }]);
+    expect(await onHost(spreadsheet, (el) => JSON.stringify(el.getSelection().range))).toBe('{"start":{"row":0,"col":0},"end":{"row":1,"col":1}}');
+    await page.keyboard.press('Control+z');
+    expect(await formats()).toEqual([undefined, undefined]);
+    await expect(spreadsheet.cell(1, 1)).toBeFocused();
+    await page.keyboard.press('Control+y');
+    expect((await formats())[1]).toEqual({ ...font, borders: { bottom: line, right: line } });
+    expect(await onHost(spreadsheet, (el) => el.canUndo)).toBe(true);
+  });
+
   test('keeps the focus inside, closes with Escape, and has no accessibility violations on any tab', async ({ spreadsheet, page }) => {
     // axe goes over the page once for each of the six tabs
     test.slow();
