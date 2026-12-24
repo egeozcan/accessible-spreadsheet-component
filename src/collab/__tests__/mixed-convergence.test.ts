@@ -15,11 +15,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import type { Workbook } from '../../engine/workbook.js';
-import type { CellCoord, SelectionRange } from '../../types.js';
+import { type CellCoord, type SelectionRange, parseKey } from '../../types.js';
 import type { Y11nFormulaBar } from '../../components/y11n-formula-bar.js';
 import type { Y11nSpreadsheet } from '../../y11n-spreadsheet.js';
 import { applyOperations } from '../apply.js';
 import type { Transaction } from '../operations.js';
+import type { SessionSnapshot } from '../session.js';
 import { type Client, type World, shared, world } from './harness.js';
 
 declare const process: { env: Record<string, string | undefined> };
@@ -79,8 +80,8 @@ const inner = (g: Y11nSpreadsheet) => g as unknown as Internals;
 type Made = 'text' | 'format' | 'borders' | 'width' | 'height' | 'hide' | 'unhide' | 'sizes' | 'freeze' | 'rule' | 'unrule' | 'name' | 'unname' | 'meta';
 type Object_ = 'chart' | 'unchart' | 'sparklines' | 'merge' | 'unmerge' | 'validate' | 'unvalidate' | 'comment' | 'reply' | 'uncomment' | 'slicer' | 'choose' | 'unslice' | 'scenario' | 'pivot' | 'table' | 'untable' | 'retable' | 'totals';
 type Structure = 'insertRows' | 'deleteRows' | 'insertColumns' | 'deleteColumns' | 'sort' | 'addSheet' | 'renameSheet' | 'removeSheet';
-type Doing = 'open' | 'openBar' | 'more' | 'enter' | 'escape' | 'pick' | 'paste' | 'fill' | 'cut' | 'copy' | 'pasteCells' | 'undo' | 'redo' | 'listen' | 'show';
-type Saying = 'deliver' | 'process' | 'deny' | 'stale' | 'resync' | 'frame';
+type Doing = 'open' | 'openBar' | 'more' | 'enter' | 'escape' | 'pick' | 'paste' | 'fill' | 'cut' | 'copy' | 'pasteCells' | 'undo' | 'redo' | 'listen' | 'shout' | 'show';
+type Saying = 'deliver' | 'process' | 'deny' | 'stale' | 'resync' | 'frame' | 'fetched' | 'reload' | 'older';
 interface Step {
   t: Made | Object_ | Structure | Doing | Saying;
   c: number;
@@ -99,9 +100,9 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   steps(6, 'text', 'text', 'text', 'format', 'borders', 'width', 'height', 'hide', 'unhide', 'sizes', 'freeze', 'rule', 'unrule', 'name', 'unname', 'meta'),
   steps(6, 'chart', 'unchart', 'sparklines', 'merge', 'unmerge', 'validate', 'unvalidate', 'comment', 'reply', 'uncomment', 'slicer', 'choose', 'unslice', 'scenario', 'pivot', 'table', 'untable', 'retable', 'totals'),
   steps(5, 'insertRows', 'insertRows', 'deleteRows', 'insertColumns', 'deleteColumns', 'sort', 'sort', 'addSheet', 'renameSheet', 'removeSheet'),
-  steps(8, 'open', 'open', 'openBar', 'more', 'enter', 'escape', 'pick', 'paste', 'paste', 'fill', 'cut', 'copy', 'pasteCells', 'undo', 'undo', 'undo', 'redo', 'listen', 'show'),
+  steps(8, 'open', 'open', 'openBar', 'more', 'enter', 'escape', 'pick', 'paste', 'paste', 'fill', 'cut', 'copy', 'pasteCells', 'undo', 'undo', 'undo', 'redo', 'listen', 'shout', 'show'),
   steps(12, 'deliver', 'deliver', 'deliver', 'process', 'process', 'frame'),
-  steps(1, 'deny', 'stale', 'resync')
+  steps(2, 'deny', 'stale', 'resync', 'fetched', 'fetched', 'reload', 'older')
 );
 
 const setup = fc.record({ clients: fc.integer({ min: 2, max: 3 }), collaborative: fc.tuple(fc.boolean(), fc.boolean(), fc.boolean()) });
@@ -139,6 +140,9 @@ function turnTo(g: Y11nSpreadsheet): void {
 /** What is being typed in a grid, or null. */
 const typing = (g: Y11nSpreadsheet) => (inner(g)._isEditing ? inner(g)._editValue : bar(g).draft);
 
+/** Snapshots made earlier in this history */
+let older = new Map<Client, SessionSnapshot>();
+
 /** What was committed in this history */
 let committed: string[] = [];
 
@@ -161,6 +165,21 @@ async function act(w: World, s: Step, id: () => string): Promise<void> {
       return w.sequencer.rejectNext(s.t === 'deny' ? 'DENIED' : 'STALE_BASE', client.connection.connectionId);
     case 'resync':
       return w.sequencer.requestResync(client.connection.connectionId);
+    case 'fetched':
+      return client.fetches.splice(0, 1).forEach((handOver) => handOver());
+    case 'older':
+      return void older.set(client, w.sequencer.snapshot());
+    case 'reload':
+      // Of the page's own accord, perhaps with one made a while ago
+      return client.session.resync((s.code && older.get(client)) || w.sequencer.snapshot());
+    case 'shout':
+      // A page that writes what is typed in capitals, reloads included
+      return g.addEventListener('data-change', () => {
+        for (const [k, cell] of [...g.getSheetData(g.activeSheet)]) {
+          const { row: r, col: c } = parseKey(k);
+          if (/^k\d+z$/.test(cell.rawValue)) g.fromCSV(cell.rawValue.toUpperCase(), { start: at(r, c) });
+        }
+      });
     case 'undo':
       return void g.undo();
     case 'redo':
@@ -334,7 +353,7 @@ type Typed = Map<Client, string>;
 
 async function make(w: World, s: Step, id: () => string, lost: string[]): Promise<void> {
   const before: Typed = new Map();
-  const said = s.t === 'deliver' || s.t === 'process';
+  const said = ['deliver', 'process', 'fetched', 'reload'].includes(s.t);
   if (said) for (const c of w.clients) if (typing(c.grid) !== null) before.set(c, typing(c.grid)!);
   try {
     await act(w, s, id);
@@ -373,10 +392,11 @@ describe('co-editing in the middle of things', () => {
       fc.asyncProperty(setup, fc.array(step, { minLength: 5, maxLength: 60, size: 'max' }), async ({ clients, collaborative }, history) => {
         acting = null;
         committed = [];
+        older = new Map();
         document.body.innerHTML = '';
         frames = [];
         clip = '';
-        const w = await world(INITIAL, ['Ana', 'Bo', 'Cy'].slice(0, clients));
+        const w = await world(INITIAL, ['Ana', 'Bo', 'Cy'].slice(0, clients), { lateSnapshots: true });
         w.clients.forEach(({ grid }, i) => {
           grid.collaborative = collaborative[i];
           // A few cells are a large paste

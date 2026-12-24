@@ -42,6 +42,7 @@ import {
   operationFields,
 } from './operation-types.js';
 import { parseOperations, readBack, sheetReader, transformOperation } from './operations.js';
+import { applyOperations } from './apply.js';
 import { compactOperations, headerWrite, writtenFields } from './batch.js';
 
 // Moved to operation-types.ts; kept here so existing imports keep working
@@ -139,14 +140,18 @@ interface Entry {
   /** What each field it writes goes back to when it is refused: the field at `head`, with the waiting changes before this one */
   inverse: Map<string, LwwOperation>;
   retries: number;
-  txId?: string;
-  /** Resent after a resync: keeps its txId */
+  /** As it was sent: sent again after a resync it is the same to the letter, since the server may have it */
+  sent?: Submission;
+  /** To be sent again */
   resend?: boolean;
 }
 
 const DEFAULT_RETRIABLE = new Set(['STALE_BASE', 'STALE_STRUCTURE']);
 /** What the server accepted is applied, however large */
 const UNLIMITED = { operations: Number.MAX_SAFE_INTEGER, cellEntries: Number.MAX_SAFE_INTEGER };
+
+/** Transactions applied, to bring forward a snapshot older than they are, and messages kept for the snapshot asked for */
+const REMEMBERED = 1000;
 
 /** One co-editing session of one grid. */
 export class CollabSession {
@@ -157,6 +162,10 @@ export class CollabSession {
   private _count = 0;
   private _resyncing = false;
   private _error: Error | null = null;
+  /** What came in while the session waited for a snapshot: it may not be in it */
+  private _held: SequencerMessage[] = [];
+  /** The last transactions applied */
+  private _applied: SequencedTransaction[] = [];
   /** While what the server said is applied: what the grid's listeners change then is sent after it */
   private _applying = false;
   private _retryOf: number | null = null;
@@ -196,7 +205,7 @@ export class CollabSession {
   }
 
   /**
-   * Why the session stopped, or null. A stopped session ignores what it
+   * Why the session stopped, or null. A stopped session applies nothing it
    * receives and sends nothing (changes made meanwhile wait), until
    * `resync()` gives it a snapshot it can read.
    */
@@ -211,17 +220,24 @@ export class CollabSession {
 
   /** A message from the server's stream. */
   receive(message: SequencerMessage): void {
-    if (this._resyncing || this._error) return;
-    this._apply(() => {
-      switch (message.type) {
-        case 'tx':
-          return this._transaction(message);
-        case 'reject':
-          return this._reject(message);
-        case 'resync':
-          return this._needResync();
-      }
-    });
+    if (this._resyncing || this._error) {
+      // One is asked for already
+      if (message.type !== 'resync') this._held.push(message);
+      if (this._held.length > REMEMBERED) this._held.shift();
+      return;
+    }
+    this._apply(() => this._handle(message));
+  }
+
+  private _handle(message: SequencerMessage): void {
+    switch (message.type) {
+      case 'tx':
+        return this._transaction(message);
+      case 'reject':
+        return this._reject(message);
+      case 'resync':
+        return this._needResync();
+    }
   }
 
   /**
@@ -232,12 +248,16 @@ export class CollabSession {
    * structural changes happened that the session never saw, waiting cell
    * changes cannot be moved over them and are dropped (announced). A proposal
    * waiting is dropped by the load, and what is being typed is kept unless
-   * there were such changes. A snapshot the grid can't read changes
-   * nothing and stops the session.
+   * there were such changes. What came in since the snapshot was made is
+   * applied after it. A snapshot the grid can't read changes nothing and
+   * stops the session.
    */
   resync(snapshot: SessionSnapshot): void {
     this._error = null;
-    this._apply(() => this._load(snapshot));
+    this._apply(() => {
+      this._load(this._forward(snapshot));
+      while (this._held.length > 0 && !this._resyncing) this._handle(this._held.shift()!);
+    });
   }
 
   /** Do to the grid what the server said, and then send what waits. An error stops the session. */
@@ -258,9 +278,20 @@ export class CollabSession {
     else throw this._error;
   }
 
+  /** A snapshot made before transactions that the grid has, with them, as far as they are remembered. */
+  private _forward(snapshot: SessionSnapshot): SessionSnapshot {
+    const since = this._applied.filter((tx) => tx.seq > snapshot.head);
+    if (since.length === 0 || since[0].seq !== snapshot.head + 1) return snapshot;
+    const workbook = applyOperations(
+      snapshot.workbook,
+      since.map((tx) => remote(`seq:${tx.seq}`, tx.ops, tx.sequenced))
+    );
+    return { workbook, head: this._head, lastStructuralSeq: this._lastStructural };
+  }
+
   private _load(snapshot: SessionSnapshot): void {
-    // Structural changes the session never saw: what waits cannot be moved over them
-    const unseen = snapshot.lastStructuralSeq > this._head;
+    // Structural changes the session never saw, or that the snapshot is without: what waits cannot be moved over them
+    const unseen = snapshot.lastStructuralSeq > this._head || this._lastStructural > snapshot.head;
     const preserveEdit = !unseen && !this._hasLocalStructure();
     const inFlight = this._inFlight;
     const queue = this._queue;
@@ -273,9 +304,9 @@ export class CollabSession {
       this._queue = [...queue, ...this._queue];
       throw error;
     }
-    // What a listener of the load changed: made on the snapshot, before what waits is made on it again
+    // What a listener of the load changed: it is on the snapshot without what waits
     const made = this._queue;
-    const waiting = [...(inFlight ? [{ ...inFlight, resend: true }] : []), ...queue].filter((e) => !e.proposal);
+    const waiting = this._waiting(inFlight, queue).filter((e) => !e.proposal);
     // A structural change applied here but not taken by the server is lost with the reload, and
     // what was made after it was made on it: those go too
     const firstSequenced = waiting.findIndex((e) => e.sequenced);
@@ -291,17 +322,35 @@ export class CollabSession {
     }
     this._head = snapshot.head;
     this._lastStructural = snapshot.lastStructuralSeq;
+    this._applied = [];
     this._resyncing = false;
     if (dropped.size > 0) this.grid.announceCollaboration?.('dropped', dropped.size);
+    if (kept.length === 0) return;
     this._invertOn(kept, snapshot.workbook);
+    // They come first, and the listener's after them, as what it changes when they are made again
     const names = new Map(snapshot.workbook.sheets.map((s) => [s.id, s.name]));
-    for (const e of made) if (!e.proposal) this._rebase(kept, e.ops, names);
-    const ops = kept.flatMap((e) => e.ops);
-    if (ops.length > 0) {
-      this._count++;
-      this.grid.applyRemote({ id: `resync:${this._count}`, ops, sequenced: false, source: 'remote', applied: true });
+    const ops = this._under(made, kept.flatMap((e) => e.ops), names);
+    if (kept[0] === inFlight) this._inFlight = { ...kept.shift()!, resend: true };
+    this._queue = [...kept, ...made];
+    this._count++;
+    if (ops.length > 0) this.grid.applyRemote(remote(`resync:${this._count}`, ops));
+    this._reproposeWaiting();
+  }
+
+  /** Put changes under ones the grid has already: returns them moved over those, which lose the fields that they write. */
+  private _under(made: readonly Entry[], ops: Operation[], names: Map<string, string>): Operation[] {
+    let under = ops.filter((op): op is LwwOperation => !isSequenced(op));
+    for (const e of made) {
+      if (e.proposal) continue;
+      const written = writtenFields(under);
+      e.ops = e.ops.flatMap((op): Operation[] => {
+        if (!isSequenced(op)) return compactOperations(operationFields(op).flatMap(([f, single]) => (written.has(f) ? [] : [single])));
+        under = under.flatMap((mine) => this._move(mine, op, names));
+        followNames(op, names);
+        return [op];
+      });
     }
-    this._queue = [...made, ...kept];
+    return under;
   }
 
   /** Waiting changes made again on a snapshot: refused, each puts back what is there, or what the one before it wrote. */
@@ -355,32 +404,40 @@ export class CollabSession {
   }
 
   private _pump(): void {
-    while (!this._inFlight && !this._applying && !this._resyncing && !this._error && this._queue.length > 0) {
-      const entry = this._queue.shift()!;
+    while (!this._applying && !this._resyncing && !this._error) {
+      const again = this._inFlight;
+      if (again) {
+        if (!again.resend || !again.sent) return;
+        again.resend = false;
+        this._options.submit(jsonClone(again.sent));
+        continue;
+      }
+      const entry = this._queue.shift();
+      if (!entry) return;
       if (entry.ops.length === 0) continue;
-      if (!entry.resend || !entry.txId) entry.txId = `${this.grid.clientId}.s${++this._count}`;
-      entry.resend = false;
-      this._inFlight = entry;
-      this._options.submit({
+      entry.sent = {
         connectionId: this._options.connectionId,
-        txId: entry.txId,
+        txId: `${this.grid.clientId}.s${++this._count}`,
         base: this._head,
         sequenced: entry.sequenced,
-        ops: entry.ops.map((op) => jsonClone(op)),
-      });
+        ops: jsonClone(entry.ops),
+      };
+      entry.resend = false;
+      this._inFlight = entry;
+      this._options.submit(jsonClone(entry.sent));
     }
   }
 
   // ─── What the server says ───────────────────────────
 
   private _transaction(tx: SequencedTransaction): void {
-    const own = this._inFlight?.txId === tx.txId ? this._inFlight : null;
+    const own = this._inFlight?.sent?.txId === tx.txId ? this._inFlight : null;
     if (tx.seq <= this._head) {
       if (!own) return;
       // A resent change the server had already: the snapshot was made with it, and with what came after it
       this._inFlight = null;
       const ops = this._withdraw(own, true);
-      if (ops.length > 0) this.grid.applyRemote({ id: `seq:${this._head}`, ops, sequenced: false, source: 'remote', applied: true });
+      if (ops.length > 0) this.grid.applyRemote(remote(`seq:${this._head}`, ops));
       return;
     }
     if (tx.seq !== this._head + 1) return this._needResync();
@@ -395,16 +452,15 @@ export class CollabSession {
       // A structural change made here at once (a programmatic call) and not yet taken: what others
       // did came first, so the server will not take it as made. The workbook is reloaded instead.
       if (this._hasLocalStructure()) return this._needResync();
-      const { ops } = parseOperations({ id: `seq:${tx.seq}`, ops: tx.ops, sequenced: tx.sequenced, source: 'remote', applied: true }, UNLIMITED);
+      const { ops } = parseOperations(remote(`seq:${tx.seq}`, tx.ops, tx.sequenced), UNLIMITED);
       const shown = this._rebase(this._waiting(), ops, this._names());
       if (shown.length > 0) {
-        this.grid.applyRemote(
-          { id: `seq:${tx.seq}`, ops: shown, sequenced: shown.some(isSequenced), source: 'remote', applied: true },
-          { author: this._options.authorName?.(tx.author) ?? tx.author }
-        );
+        this.grid.applyRemote(remote(`seq:${tx.seq}`, shown), { author: this._options.authorName?.(tx.author) ?? tx.author });
       }
     }
     this._head = tx.seq;
+    this._applied.push(tx);
+    if (this._applied.length > REMEMBERED) this._applied.shift();
     if (tx.sequenced) this._lastStructural = tx.seq;
     if (!own) this._reproposeWaiting();
     // A structural change made here at once after the proposal was made without it: reload
@@ -433,7 +489,7 @@ export class CollabSession {
 
   private _reject(message: { txId: string; reason: string }): void {
     const entry = this._inFlight;
-    if (!entry || entry.txId !== message.txId) return;
+    if (!entry || entry.sent?.txId !== message.txId) return;
     const retriable = this._retriable(message.reason);
     const again = retriable && entry.retries < this._maxRetries;
     const reason = retriable ? 'gave-up' : 'denied';
@@ -458,8 +514,8 @@ export class CollabSession {
   // ─── Between the server and the grid ────────────────
 
   /** The changes made here that the server hasn't taken, in the order they were made. */
-  private _waiting(): Entry[] {
-    return this._inFlight ? [this._inFlight, ...this._queue] : this._queue;
+  private _waiting(inFlight = this._inFlight, queue = this._queue): Entry[] {
+    return inFlight ? [inFlight, ...queue] : queue;
   }
 
   /** Whether a structural change applied here at once (not a proposal) waits for the server. */
@@ -557,6 +613,11 @@ export class CollabSession {
   private _names(): Map<string, string> {
     return new Map(this.grid.sheets.map((name) => [this.grid.getSheetId(name), name]));
   }
+}
+
+/** Operations as the grid and `applyOperations()` take what others did. */
+function remote(id: string, ops: Operation[], sequenced = ops.some(isSequenced)): Transaction {
+  return { id, ops, sequenced, source: 'remote', applied: true };
 }
 
 /** The first of the waiting changes that writes each field: the one that goes back to what the server has. */
