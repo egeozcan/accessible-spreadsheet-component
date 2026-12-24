@@ -196,7 +196,11 @@ describe('a workbook that is none', () => {
     expect(code).toBe('invalid-workbook');
     expect(detail).toContain('sheets[1].cells["5000:0"]');
     for (const none of [null, [], 'x', {}, { ...good, sheets: 3 }, { ...good, sheets: [null] }, { ...good, version: 99 }]) expect((await problem(checkWorkbook(none, undefined, pace()))).code).toBe('invalid-workbook');
-    expect((await problem(checkWorkbook(bad, { cells: 5 }, pace()))).code).toBe('invalid-workbook');
+    // One that is too large is told as that, with what there can be
+    const size = async (limits: object) => (({ code, limit }) => [code, limit])(await problem(checkWorkbook(bad, limits, pace())));
+    for (const name of ['cells', 'cellsPerSheet', 'rows', 'cols', 'sheets']) expect(await size({ [name]: 0.5 })).toEqual(['too-large', { name, most: 0.5 }]);
+    const { message } = await problem(writeXlsx(book({ '0:0': { rawValue: '1' }, '0:1': { rawValue: '2' } }), { limits: { cellsPerSheet: 1 } }));
+    expect(message).toBe('This file is too large: a sheet has more than 1 cell');
   });
 
   it('is not one that is good', async () => {

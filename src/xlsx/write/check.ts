@@ -4,7 +4,7 @@
  */
 import { DEFAULT_WORKBOOK_LIMITS, WorkbookError, type Workbook, type WorkbookLimits, type WorkbookSheet, parseWorkbook, requiredVersion } from '../../engine/workbook.js';
 import { isRecord } from '../../objects/collection.js';
-import { XlsxError } from '../errors.js';
+import { XlsxError, tooLarge } from '../errors.js';
 import type { Pace } from '../pace.js';
 
 /** Cells checked at once */
@@ -27,10 +27,21 @@ function parse(json: unknown, limits: Partial<WorkbookLimits> | undefined, at = 
 export async function checkWorkbook(json: unknown, limits: Partial<WorkbookLimits> | undefined, pace: Pace): Promise<Workbook> {
   const sheets: unknown = isRecord(json) ? json.sheets : undefined;
   const most = { ...DEFAULT_WORKBOOK_LIMITS, ...limits };
-  // What is no workbook, or too large for one, is told as such at once
-  if (!isRecord(json) || !Array.isArray(sheets) || sheets.length > most.sheets || !sheets.every((s) => isRecord(s) && isRecord(s.cells))) return parse(json, limits);
+  /** Too large is told as such, with what there can be; the rest of what `parse()` says is for a developer */
+  const atMost = (name: 'sheets' | 'rows' | 'cols' | 'cellsPerSheet' | 'cells', count: unknown, where = 'the workbook'): void => {
+    if (typeof count === 'number' && count > most[name]) throw tooLarge(`${where} has more than ${most[name]} ${name === 'cellsPerSheet' ? 'cells' : name}`, { name, most: most[name] });
+  };
+  if (Array.isArray(sheets)) atMost('sheets', sheets.length);
+  // What is no workbook is told as such at once
+  if (!isRecord(json) || !Array.isArray(sheets) || !sheets.every((s) => isRecord(s) && isRecord(s.cells))) return parse(json, limits);
   const keys = (sheets as Json[]).map((s) => Object.keys(s.cells as Json));
-  if (keys.some((list) => list.length > most.cellsPerSheet) || keys.reduce((sum, list) => sum + list.length, 0) > most.cells) return parse(json, limits);
+  (sheets as Json[]).forEach(({ rows, cols }, at) => {
+    const where = `sheets[${at}]`;
+    atMost('rows', rows, where);
+    atMost('cols', cols, where);
+    atMost('cellsPerSheet', keys[at].length, where);
+  });
+  atMost('cells', keys.reduce((sum, list) => sum + list.length, 0));
   await pace.pause();
   const checked = parse({ ...json, sheets: (sheets as Json[]).map((s) => ({ ...s, cells: {} })) }, limits);
   const { format, version } = json;
