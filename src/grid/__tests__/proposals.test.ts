@@ -20,10 +20,22 @@ describe('the history while changes wait for the server', () => {
   it('has a change where it was asked for, once it is made', () => {
     const [first, made, second, third] = [batch(1), batch(2), batch(3, ['1:0', '', 'a'], ['2:0', '', 'b']), batch(4)];
     const history = { undo: [first, second, made], redo: [third] };
-    expect(numbers(inTurn(history, made, (b) => b))).toEqual([[1, 2, 3], [4]]);
+    const same = (b: CommandBatch) => b;
+    expect(numbers(inTurn(history, made, same, same))).toEqual([[1, 2, 3], [4]]);
     // What it deleted can only be undone after it
-    expect(numbers(inTurn(history, made, (b) => (b === second ? null : b)))).toEqual([[1, 3, 2], []]);
-    expect(numbers(inTurn(history, made, (b) => (b === second ? { ...b, deltas: b.deltas.slice(1) } : b)))).toEqual([[1, 3, 2], []]);
+    expect(numbers(inTurn(history, made, (b) => (b === second ? null : b), same))).toEqual([[1, 3, 2], []]);
+    expect(numbers(inTurn(history, made, (b) => (b === second ? { ...b, deltas: b.deltas.slice(1) } : b), same))).toEqual([[1, 3, 2], []]);
+    // A reference it deleted doesn't come back by moving the text there and back
+    expect(numbers(inTurn(history, made, (b) => ({ ...b, deltas: b.deltas.map((d) => ({ ...d, after: '=#REF!' })) }), same))).toEqual([[1, 3, 2], []]);
+  });
+
+  it('keeps the order things were made in where that decides what is undone', () => {
+    const same = (b: CommandBatch) => b;
+    const [deletion, late, made] = [batch(1), batch(3, ['1:0', '', 'a']), batch(2)];
+    // Written before the deletion was made, and undone after it: the next change can't come between them
+    expect(numbers(inTurn({ undo: [late, deletion, made], redo: [] }, made, same, same))).toEqual([[3, 1, 2], []]);
+    const rule: CommandBatch = { ...batch(4), conditional: { before: [], after: [] } };
+    expect(numbers(inTurn({ undo: [late, rule, made], redo: [] }, made, same, same))).toEqual([[3, 4, 2], []]);
   });
 
   it('counts what can still be redone after what waits', () => {

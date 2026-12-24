@@ -332,6 +332,8 @@ import {
   type StaleSummary,
   changeOf,
   formatStaleMessage,
+  oppositeOf,
+  orderBack,
   restoreOverCells,
   rewriteBatchFormulas,
   staleCheckedBatch,
@@ -9172,7 +9174,7 @@ export class Y11nSpreadsheet extends LitElement {
     // What the user did while the undo waited was done to the rows as they were
     if (step === 'undo' && above >= 0 && above < this._undoStack.length) {
       this._transformHistory(state, changeOf(fresh), rules, tables, above);
-    } else if (step === 'redo' && sent) this._putInTurn(fresh, state, rules, tables);
+    } else if (step === 'redo' && sent) this._putInTurn(fresh, state);
   }
 
   /**
@@ -9186,12 +9188,7 @@ export class Y11nSpreadsheet extends LitElement {
     const target = step === 'undo' ? batch.selectionBefore : batch.selectionAfter;
     if (batch.sort) {
       const { targets, order, detail } = batch.sort;
-      let rows = order;
-      if (step === 'undo') {
-        // Each row's content goes back where it came from
-        const back = new Map(order.map((src, i) => [src, targets[i]]));
-        rows = targets.map((t) => back.get(t)!);
-      }
+      const rows = step === 'undo' ? orderBack(order, targets) : order;
       const { start, end } = detail.range;
       const fresh: CommandBatch = {
         deltas: [],
@@ -9397,17 +9394,17 @@ export class Y11nSpreadsheet extends LitElement {
     };
   }
 
-  /** Makes a row or column change or a sort that waited; what was done meanwhile stays after it in the history. */
+  /** Makes a row or column change or a sort that waited, in its turn. */
   private _commitInTurn(batch: CommandBatch, state: SheetState): void {
-    const rules = this._sheetRules(state);
-    const { tables } = state.objects;
     this._commitBatch(batch, 'user');
-    this._putInTurn(batch, state, rules, tables);
+    this._putInTurn(batch, state);
   }
 
-  private _putInTurn(made: CommandBatch, state: SheetState, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[]): void {
-    const move = this._mover(state, changeOf(made), rulesBefore, tablesBefore);
-    ({ undo: this._undoStack, redo: this._redoStack } = inTurn({ undo: this._undoStack, redo: this._redoStack }, made, move));
+  /** What was written while a change waited stays after it in the history, where it can (`inTurn()`). */
+  private _putInTurn(made: CommandBatch, state: SheetState): void {
+    const over = changeOf(made);
+    const [move, back] = [over, oppositeOf(over)].map((by) => this._mover(state, by, this._sheetRules(state), state.objects.tables));
+    ({ undo: this._undoStack, redo: this._redoStack } = inTurn({ undo: this._undoStack, redo: this._redoStack }, made, move, back));
   }
 
   /** A batch of another sheet, its formulas that refer to `sheet` rewritten for a row/column change there. */

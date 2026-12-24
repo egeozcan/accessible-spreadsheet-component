@@ -8,7 +8,7 @@ import type { SortDetail } from '../types.js';
 import { type StructureChange, shiftIndex } from '../utils/references.js';
 import { validateSheetName } from '../utils/sheet-names.js';
 import { type CommandRun, followRun } from './commands.js';
-import type { CommandBatch, SheetState } from './state-types.js';
+import type { CellDelta, CommandBatch, SheetState } from './state-types.js';
 
 /**
  * A sequenced user action in collaborative mode: what it means to do, so it
@@ -68,33 +68,57 @@ export interface History {
   redo: CommandBatch[];
 }
 
+/** Moves a batch over a change of rows, columns or order; null when nothing is left of it. */
+type Move = (batch: CommandBatch) => CommandBatch | null;
+
 /**
  * The history with a row or column change or a sort that waited for the
- * server, now made, in the place it was asked for in: what the user did
- * meanwhile stays after it, is undone before it, and has moved with it
- * (`move`; null for what can't).
- * Where any of that can't be moved, since the change deleted it, the change
- * is undone first, which brings its cells back.
+ * server, now made. What the user wrote in cells meanwhile comes after it, as
+ * it was asked for: it is undone first, and has moved with its cells
+ * (`move`). That holds only when all of it can be moved without a loss.
+ * Where the change deleted a cell or a reference that was written meanwhile,
+ * and for anything but cells, whose undo depends on more than what it holds,
+ * the history is in the order things were made here, so that the change is
+ * undone first and brings back what the others were made on.
  *
- * @param made - The change, recorded in `undo`
+ * @param made - The change, the last one recorded in `undo`
+ * @param back - Moves a batch over the opposite of the change
  */
-export function inTurn({ undo, redo }: History, made: CommandBatch, move: (batch: CommandBatch) => CommandBatch | null): History {
-  const later = (b: CommandBatch) => b !== made && b.n! > made.n!;
-  const before = (b: CommandBatch) => b !== made && !later(b);
-  const [undoNow, redoNow] = [undo, redo].map((batches) =>
-    batches.filter(later).map((b) => {
-      const moved = move(b);
-      return moved && isWhole(b, moved) ? moved : null;
-    })
-  );
-  if ([...undoNow, ...redoNow].includes(null)) return { undo: [...undo.filter((b) => b !== made), made], redo: redo.filter(before) };
-  return { undo: [...undo.filter(before), made, ...(undoNow as CommandBatch[])], redo: [...redo.filter(before), ...(redoNow as CommandBatch[])] };
+export function inTurn({ undo, redo }: History, made: CommandBatch, move: Move, back: Move): History {
+  if (undo[undo.length - 1] !== made) return { undo, redo };
+  const later = (b: CommandBatch) => b.n! > made.n!;
+  const earlier = undo.slice(0, -1);
+  // Only those right before it: one further down was made on other rows, with a change on top that brings them back
+  let first = earlier.length;
+  while (first > 0 && later(earlier[first - 1])) first--;
+  const moveAll = (batches: CommandBatch[]) => {
+    const moved = batches.map((b) => {
+      const to = isCells(b) ? move(b) : null;
+      return to && isSame(b, back(to)) ? to : null;
+    });
+    return moved.includes(null) ? null : (moved as CommandBatch[]);
+  };
+  const undoNow = moveAll(earlier.slice(first));
+  const redoNow = moveAll(redo.filter(later));
+  const redoBefore = redo.filter((b) => !later(b));
+  if (!undoNow || !redoNow) return { undo, redo: redoBefore };
+  return { undo: [...earlier.slice(0, first), made, ...undoNow], redo: [...redoBefore, ...redoNow] };
 }
 
-/** Whether a batch moved over a change of rows, columns or order still has all it had: none of it was deleted. */
-function isWhole(batch: CommandBatch, moved: CommandBatch): boolean {
-  if (batch.structure || batch.sort) return false;
-  return moved.deltas.length >= batch.deltas.length && (moved.widths?.length ?? 0) === (batch.widths?.length ?? 0);
+/** Whether a batch has nothing but values and formats of cells. */
+function isCells({ structure, sort, widths, conditional, filter, commands }: CommandBatch): boolean {
+  return !(structure || sort || widths || conditional || filter || commands);
+}
+
+/** Whether a batch that was moved there and back writes what it did before. */
+function isSame({ deltas }: CommandBatch, returned: CommandBatch | null): boolean {
+  const now = new Map<string, CellDelta>();
+  // The first one of a cell has its value: a sort leaves its borders to another
+  for (const d of returned?.deltas ?? []) if (!now.has(d.id)) now.set(d.id, d);
+  return deltas.every((d) => {
+    const there = now.get(d.id);
+    return there && (d.before === d.after || (there.before === d.before && there.after === d.after));
+  });
 }
 
 /** What a proposal's operations are made of. */

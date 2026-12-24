@@ -207,6 +207,19 @@ export function changeOf({ structure, sort }: CommandBatch): HistoryChange {
   return structure ? { change: structure.change } : { sort: { ...sort!, range: sort!.detail.range } };
 }
 
+/** The order of the sort that takes another one back: each row's content goes back where it came from. */
+export function orderBack(order: readonly number[], targets: readonly number[]): number[] {
+  const back = new Map(order.map((src, i) => [src, targets[i]]));
+  return targets.map((t) => back.get(t)!);
+}
+
+/** The change that takes another one back. */
+export function oppositeOf(over: HistoryChange): HistoryChange {
+  if ('change' in over) return { change: { ...over.change, kind: over.change.kind === 'insert' ? 'delete' : 'insert' } };
+  const { targets, order, range } = over.sort;
+  return { sort: { targets, order: orderBack(order, targets), range } };
+}
+
 /** A cell, width or rule batch of the changed sheet, moved with its cells (null when nothing is left). */
 export function transformBatchOverRemote(
   batch: CommandBatch,
