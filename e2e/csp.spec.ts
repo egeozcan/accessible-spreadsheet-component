@@ -95,6 +95,13 @@ test.describe('Strict Content-Security-Policy', () => {
     await expect(page.getByRole('alertdialog')).toBeVisible();
     await page.keyboard.press('Escape');
 
+    // The preview of a comment and its card
+    await cell(6, 4).locator('.ls-comment-mark').hover();
+    await expect(page.locator('y11n-spreadsheet').locator('.ls-comment-preview')).toContainText('A comment');
+    await cell(6, 4).locator('.ls-comment-mark').click();
+    await expect(page.getByRole('dialog', { name: 'Comments on E7' })).toBeVisible();
+    await page.keyboard.press('Escape');
+
     // The menu of a cell, and the Format cells dialog on each of its tabs
     const sheet = page.locator('y11n-spreadsheet');
     await cell(2, 1).click({ button: 'right' });
@@ -144,6 +151,7 @@ test.describe('Strict Content-Security-Policy', () => {
       ['openDataTableDialog', 'y11n-data-table-dialog'],
       ['openScenarioManager', 'y11n-scenario-dialog'],
       ['openValidationDialog', 'y11n-validation-dialog'],
+      ['openAllComments', 'y11n-comments-dialog'],
     ]) {
       await host.evaluate((el, method) => void (el as unknown as Record<string, () => unknown>)[method](), open);
       await expect(host.locator(`${tag} [role="dialog"]`)).toBeVisible();

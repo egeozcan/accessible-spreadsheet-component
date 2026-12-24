@@ -537,13 +537,62 @@ export const gridStyles = css`
   /* An invalid cell: a cross in the corner, a shape no other mark has */
   .ls-invalid-mark {
     position: absolute;
-    left: 1px;
-    bottom: 1px;
-    width: 9px;
-    height: 9px;
+    left: 0;
+    bottom: 0;
+    width: 7px;
+    height: 7px;
     pointer-events: none;
     background: var(--ls-validation-border, #d93025);
     clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%);
+  }
+
+  /* Comments: a corner that is filled for an open thread, only an outline for a resolved one */
+  .ls-comment-mark {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 1;
+    width: 13px;
+    height: 13px;
+    cursor: pointer;
+  }
+
+  .ls-comment-mark svg {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 9px;
+    height: 9px;
+    fill: var(--ls-comment-mark, #b3480f);
+    stroke: var(--ls-comment-mark, #b3480f);
+    stroke-width: 1.25;
+  }
+
+  .ls-comment-mark.resolved svg {
+    fill: none;
+  }
+
+  .ls-comment-preview {
+    position: absolute;
+    z-index: 12;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-sizing: border-box;
+    overflow: auto;
+    padding: 8px 10px;
+    background: var(--ls-filter-menu-bg, #fff);
+    color: var(--ls-text-color, #333);
+    border: 1px solid var(--ls-comment-mark, #b3480f);
+    border-radius: 4px;
+    box-shadow: var(--_editor-shadow);
+    font-size: 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ls-comment-text {
+    white-space: pre-wrap;
   }
 
   .ls-find {
@@ -900,6 +949,15 @@ export const gridStyles = css`
   }
 
   @media (forced-colors: active) {
+    .ls-comment-mark svg {
+      fill: CanvasText;
+      stroke: CanvasText;
+    }
+
+    .ls-comment-mark.resolved svg {
+      fill: none;
+    }
+
     /* Backgrounds are taken away there */
     .ls-invalid-mark {
       forced-color-adjust: none;

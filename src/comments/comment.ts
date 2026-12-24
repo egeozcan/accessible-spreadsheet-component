@@ -88,10 +88,11 @@ function byTime(a: SheetComment, b: SheetComment): number {
 
 function makeThreads(list: readonly SheetComment[]): readonly CommentThread[] {
   const replies = new Map<string, SheetComment[]>();
-  for (const comment of list) if (comment.parent === undefined) replies.set(comment.id, []);
+  const ids = new Set(list.map((c) => c.id));
+  for (const comment of list) if (comment.parent === undefined || !ids.has(comment.parent)) replies.set(comment.id, []);
   const first: SheetComment[] = [];
   for (const comment of list) {
-    const thread = comment.parent === undefined ? undefined : replies.get(comment.parent);
+    const thread = comment.parent === undefined || replies.has(comment.id) ? undefined : replies.get(comment.parent);
     if (thread) thread.push(comment);
     else first.push(comment);
   }

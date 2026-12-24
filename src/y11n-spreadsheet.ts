@@ -69,6 +69,7 @@ import {
   type AddTableOptions,
   type ChartChanges,
   type SheetChart,
+  type SheetComment,
   type SheetScenario,
   type SheetValidation,
   type SheetSparkline,
@@ -198,9 +199,10 @@ import type { BorderPreset } from './formats/borders.js';
 import type { CellFormatChange } from './formats/merge.js';
 import type { FormatTab } from './components/y11n-format-dialog.js';
 import { type CellMenu, type CellMenuCommands, buildCellMenu, cellMenuLabel, oneSection, targetOf } from './grid/cell-menu.js';
+import { type CommentOptions, CommentsExtension } from './grid/extensions/comments.js';
 import { FormatCommands, type FormatHost, customCodes } from './grid/format-commands.js';
 import { type CellFormatHost, FormatExtension } from './grid/extensions/format.js';
-import { shortcutOf, shortcutsAttribute } from './grid/shortcuts.js';
+import { SHORTCUTS, shortcutOf, shortcutsAttribute } from './grid/shortcuts.js';
 import { CellProbe } from './controllers/cell-probe.js';
 import { type BorderGrid, borderGrid, edgesOf } from './grid/cell-borders.js';
 import { CellTexts, type TextHost, drawnText, saidApart, textClasses } from './grid/cell-text.js';
@@ -530,6 +532,8 @@ function currentTimeText(): string {
  * @fires before-conditional-format-change - Before a user changes the conditional-format rules (cancelable)
  * @fires conditional-format-change - After the conditional-format rules change (also on undo/redo)
  * @fires before-validation-change - Before a user sets or removes stored validation rules (cancelable)
+ * @fires before-comment-change - Before a user adds, changes, resolves or deletes comments (cancelable)
+ * @fires comment-change - After the comments of a sheet change, by anyone (`source: 'remote'` for co-editors)
  * @fires validation-change - After the stored validation rules of a sheet change (also on undo/redo)
  * @fires locale-change - After the `locale` or `strings` property changed
  * @fires presence-change - When the sheet shown, the active cell, the selection or whether a cell is edited changes
@@ -586,7 +590,11 @@ export class Y11nSpreadsheet extends LitElement {
    * listener has prevented opens neither.
    */
   @property({ type: String, attribute: 'cell-menu' }) cellMenu: 'all' | 'objects' = 'all';
-  /** Ids of keyboard shortcuts the grid leaves alone: `formatCells` (Ctrl+1). In the attribute, separated by spaces. */
+  /** Who comments here: written with new comments. One's own comments can be edited and deleted. `id` is the host's for the person */
+  @property({ attribute: false }) currentUser: SheetComment['author'] | null = null;
+  /** Let users comment in a read-only grid */
+  @property({ type: Boolean, attribute: 'comments-in-read-only' }) commentsInReadOnly = false;
+  /** Ids of keyboard shortcuts the grid leaves alone: `formatCells` (Ctrl+1), `comments` (Shift+F2). In the attribute, separated by spaces. */
   @property({ attribute: 'disabled-shortcuts', converter: shortcutsAttribute }) disabledShortcuts: readonly string[] = [];
   /** Accessible label for the grid. Default: 'Spreadsheet' */
   @property({ type: String, attribute: 'grid-label' }) gridLabel = 'Spreadsheet';
@@ -1735,7 +1743,7 @@ export class Y11nSpreadsheet extends LitElement {
    * every cell is locked except those marked `unlocked` (`setCellsUnlocked()`),
    * and users cannot insert or delete rows or columns or change conditional
    * formats; they can still select, copy, filter (unless `allowFilter` is
-   * false), freeze panes and resize columns. Not undoable: the sheet's undo
+   * false), comment (with `allowComments`), freeze panes and resize columns. Not undoable: the sheet's undo
    * history is dropped. Fires `protection-change`. Programmatic calls are not
    * restricted, and there is no password: a host that must enforce it does
    * so on its server.
@@ -1752,9 +1760,10 @@ export class Y11nSpreadsheet extends LitElement {
     state.protection =
       protection === null
         ? null
-        : protection.allowFilter === undefined
-          ? {}
-          : { allowFilter: protection.allowFilter !== false };
+        : {
+            ...(protection.allowFilter === undefined ? {} : { allowFilter: protection.allowFilter !== false }),
+            ...(protection.allowComments ? { allowComments: true } : {}),
+          };
     this._dropHistoryOf(state.id);
     this._afterProtectionChange(state);
     this._dispatchProtectionChange({ kind: 'sheet', sheet: state.name, protection: state.protection });
@@ -3229,6 +3238,56 @@ export class Y11nSpreadsheet extends LitElement {
     return this._readyForCommand() && this._charts.openSparklineDialog();
   }
 
+  // ─── Comments API ───────────────────────────────────
+
+  /** The comments of a sheet (default: the one shown), replies included, in order of ids. `commentThreads()` makes threads of them. */
+  getComments(sheet?: string): SheetComment[] {
+    return jsonClone([...this._viewOf(sheet, 'getComments').objects().comments]);
+  }
+
+  /**
+   * Comment on a cell; where there is a thread, it is a reply in it. One undo step, as for the methods below.
+   *
+   * @returns The comment's id
+   * @throws {RangeError} If the text is empty or too long, the cell isn't on the sheet, or it is full
+   */
+  addComment(cell: CellCoord, text: string, { sheet, author }: CommentOptions = {}): string {
+    this._syncPendingData();
+    return this._comments.add(this._viewOf(sheet, 'addComment'), cell, text, author);
+  }
+
+  /** Reply in the thread a comment is in. Returns the reply's id, or null when there is no such comment. */
+  replyToComment(id: string, text: string, { author }: Pick<CommentOptions, 'author'> = {}): string | null {
+    return this._comments.reply(id, text, author);
+  }
+
+  /** Change a comment's text. Returns whether there is such a comment. */
+  updateComment(id: string, text: string): boolean {
+    return this._comments.update(id, text);
+  }
+
+  /** Delete a comment; with the first one of a thread, its replies. */
+  removeComment(id: string): boolean {
+    return this._comments.remove(id);
+  }
+
+  /** Resolve the thread a comment is in, or with `false` open it again. Returns whether that changed something. */
+  resolveComment(id: string, resolved = true): boolean {
+    return this._comments.resolve(id, resolved);
+  }
+
+  /** Open the comments of a cell of the sheet shown (default: the active one), as Shift+F2 does. */
+  async openComments(cell?: CellCoord): Promise<boolean> {
+    if (!this._readyForCommand()) return false;
+    if (cell) this.goTo(coordToRef(cell));
+    return this._comments.open();
+  }
+
+  /** Open the list of all comments in the workbook. */
+  async openAllComments(): Promise<boolean> {
+    return this._readyForCommand() && this._comments.openAll();
+  }
+
   // ─── Validation API ─────────────────────────────────
 
   /** The validation rules stored for a sheet (default: the one shown), in order of ids. `validationRules` are not among them. */
@@ -4371,11 +4430,12 @@ export class Y11nSpreadsheet extends LitElement {
   private readonly _tables = new TablesExtension(this._createHost());
   private readonly _pivots = new PivotsExtension(this._createHost());
   private readonly _charts = new ChartsExtension(this._createHost(), this._floating);
+  private readonly _comments = new CommentsExtension(this._createHost());
   private readonly _validation = new ValidationExtension(this._createHost());
   private readonly _whatIf = new WhatIfExtension(this._createHost());
   private readonly _formatHost: CellFormatHost = this._createCellFormatHost();
   private readonly _format = new FormatExtension(this._createHost(), this._formatHost);
-  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts, this._validation, this._whatIf, this._floating, this._format]);
+  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts, this._comments, this._validation, this._whatIf, this._floating, this._format]);
 
   /** What is asked of every value the user enters */
   private readonly _input = this._createInputCheck();
@@ -4433,6 +4493,14 @@ export class Y11nSpreadsheet extends LitElement {
       get locked() {
         return grid.readOnly || grid._activeState.protection !== null;
       },
+      get user() {
+        return grid.currentUser;
+      },
+      get mayComment() {
+        const { protection } = grid._activeState;
+        return (!grid.readOnly || grid.commentsInReadOnly) && (protection === null || protection.allowComments === true);
+      },
+      shortcut: (id) => (grid.disabledShortcuts.includes(id) ? null : SHORTCUTS[id].keys),
       get autoExpand() {
         return grid.autoExpandTables;
       },
@@ -4477,6 +4545,7 @@ export class Y11nSpreadsheet extends LitElement {
       run: (command, { source = 'user', announce, vetted, done } = {}) => grid._runCommand({ command, source, announce, vetted, done }),
       allowed: (name, detail) => grid.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true, cancelable: true })),
       refuse(what = 'cannotChangeObjects') {
+        if (what === 'cannotChangeComments' && this.mayComment) return false;
         if (grid.readOnly) grid._modeAnnouncement = grid._t('readOnly');
         return grid.readOnly || grid._refuseOnProtectedSheet(what);
       },
@@ -4492,9 +4561,8 @@ export class Y11nSpreadsheet extends LitElement {
       select(sheet, range, active) {
         const state = stateOf(sheet);
         if (!state || !grid._activateSheet(state, 'user')) return;
-        grid._selection.setSelection(range.start, range.end, active ?? null);
-        grid._dispatchSelectionChange();
-        grid._ensureCellVisible(range.start.row, range.start.col);
+        grid._restoreSelection({ anchor: range.start, head: range.end, active: active ?? null }, undefined, false);
+        grid._ensureCellVisible(grid._selection.activeCell.row, range.start.col);
         grid.requestUpdate();
       },
       focusCells: () => grid._focusCellUnlessOutside(),
@@ -4502,6 +4570,7 @@ export class Y11nSpreadsheet extends LitElement {
       announce(text) {
         grid._modeAnnouncement = text;
       },
+      announceRemote: (text) => grid._announceRemote(text),
       openDialog: (dialog) => grid._openObjectDialog(dialog),
       closeDialog: (focus = true) => grid._closeObjectDialog(focus),
       requestUpdate: () => grid.requestUpdate(),
@@ -4734,6 +4803,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     this.requestUpdate();
     if (!source) return;
+    this._extensions.objectsChanged(state.uid, before, objects, source);
     for (const list of OBJECT_KEYS) {
       if (before[list] === objects[list]) continue;
       const detail: ObjectsChangeDetail = { list, sheet: state.name, source };
@@ -5597,6 +5667,9 @@ export class Y11nSpreadsheet extends LitElement {
       case 'filter':
       case 'reapplyFilter':
         return protection?.allowFilter !== false;
+      case 'comments':
+        // The list of them
+        return true;
     }
     if (this.readOnly) return false;
     switch (command) {
@@ -6891,7 +6964,7 @@ export class Y11nSpreadsheet extends LitElement {
     const locked = (id: string) => this._isLockedOn(state, id);
     const allowed =
       !batch.structure &&
-      !batch.commands?.next.some((op) => op.type !== 'setCells' || op.sheet !== state.uid || op.cells.some((c) => locked(c.key))) &&
+      !batch.commands?.next.some((op) => !('list' in op && op.list === 'comments' && op.sheet === state.uid && protection.allowComments) && (op.type !== 'setCells' || op.sheet !== state.uid || op.cells.some((c) => locked(c.key)))) &&
       !batch.conditional &&
       (!batch.filter || protection.allowFilter !== false) &&
       !batch.sort?.cells.some((c) => locked(c.id)) &&
@@ -9831,8 +9904,9 @@ export class Y11nSpreadsheet extends LitElement {
       this._hearCell();
       return true;
     }
-    if (shortcutOf(e, this.disabledShortcuts) === 'formatCells') {
-      void this.openFormatDialog();
+    const shortcut = shortcutOf(e, this.disabledShortcuts);
+    if (shortcut) {
+      void (shortcut === 'comments' ? this.openComments() : this.openFormatDialog());
       return true;
     }
     if (alt && shift && !ctrl && e.code === 'KeyS') {

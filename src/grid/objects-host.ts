@@ -5,7 +5,7 @@
  * `ObjectsHost`; nothing else of the grid is reachable from an extension.
  */
 import type { TemplateResult } from 'lit';
-import type { CellCoord, CellData, NumberFormatOptions, SelectionRange, SheetTable } from '../types.js';
+import type { CellCoord, CellData, NumberFormatOptions, ObjectsChangeDetail, SelectionRange, SheetComment, SheetTable } from '../types.js';
 import { MAX_FORMULA_LENGTH } from '../engine/parser.js';
 import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../engine/workbook.js';
 import type { ObjectKind } from '../objects/kind.js';
@@ -16,6 +16,7 @@ import type { Command, SheetObjects, SheetView, WorkbookView } from '../objects/
 import type { Operation } from '../collab/operation-types.js';
 import type { StructureChange } from '../utils/references.js';
 import type { CellBox } from '../utils/beside.js';
+import type { ShortcutId } from './shortcuts.js';
 import type { CommandBatch } from './state-types.js';
 
 export interface RunOptions {
@@ -125,6 +126,12 @@ export interface ObjectsHost {
   readonly readOnly: boolean;
   /** Whether the user can't change objects here: read-only, or the sheet is protected. `refuse()` says why */
   readonly locked: boolean;
+  /** Who comments here (`currentUser`) */
+  readonly user: SheetComment['author'] | null;
+  /** Whether the user may write comments on the sheet shown, also in a read-only grid or on a protected sheet that allows it */
+  readonly mayComment: boolean;
+  /** The keys of a shortcut, or null when the page switched it off */
+  shortcut(id: ShortcutId): string | null;
   /** Whether typing next to a table makes it grow (`autoExpandTables`) */
   readonly autoExpand: boolean;
   /** The sheet shown and what is selected on it */
@@ -175,6 +182,8 @@ export interface ObjectsHost {
   /** Undo or redo as the user does */
   history(step: 'undo' | 'redo'): void;
   announce(text: string): void;
+  /** Say politely what a co-editor did */
+  announceRemote(text: string): void;
   openDialog(dialog: HostDialog): Promise<boolean>;
   closeDialog(focus?: boolean): void;
   requestUpdate(): void;
@@ -292,6 +301,8 @@ export interface GridExtension {
   data?(): MenuEntry[];
   /** Said after a sheet's name when the user shows it */
   sheetShown?(): string | null;
+  /** The objects of a sheet changed, by anyone */
+  objectsChanged?(sheet: string, before: SheetObjects, after: SheetObjects, source: ObjectsChangeDetail['source']): void;
   /** What undone or redone operations were about ("table Sales"), or null when it is not this feature's */
   names?(ops: readonly Operation[]): string | null;
   /** Whether something of it has the focus, which then stays there when a command is undone or redone */
@@ -354,6 +365,7 @@ export function combineExtensions(all: readonly GridExtension[]): Required<Omit<
     data: () => collect(all.map((e) => e.data?.())),
     sheetShown: () => all.map((e) => e.sheetShown?.()).filter(Boolean).join('. ') || null,
     names: (ops) => all.map((e) => e.names?.(ops)).filter(Boolean).join(', ') || null,
+    objectsChanged: (...change) => all.forEach((e) => e.objectsChanged?.(...change)),
     holdsFocus: () => all.some((e) => e.holdsFocus?.() === true),
     viewChanged: () => all.forEach((e) => e.viewChanged?.()),
     layers: () => all.flatMap((e) => e.layer?.() ?? []),

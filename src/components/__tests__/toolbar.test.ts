@@ -158,7 +158,7 @@ describe('Y11nToolbar', () => {
 
       const root = toolbar.shadowRoot!;
       // What a read-only grid still does stays available
-      const viewOnly = ['Copy', 'Fit column width', 'Filter', 'What-if analysis', 'Freeze panes', 'Find', 'Name manager'];
+      const viewOnly = ['Copy', 'Fit column width', 'Filter', 'What-if analysis', 'Comments', 'Freeze panes', 'Find', 'Name manager'];
       const buttons = root.querySelectorAll<HTMLButtonElement>('button');
       expect(buttons.length).toBeGreaterThan(30);
       for (const btn of buttons) {
@@ -341,8 +341,8 @@ describe('Y11nToolbar', () => {
     const separators = () => toolbar.shadowRoot!.querySelectorAll('.toolbar > [role="separator"]').length;
 
     it('shows every item in group order by default', () => {
-      expect(TOOLBAR_ITEMS.length).toBe(41);
-      expect(new Set(TOOLBAR_ITEMS).size).toBe(41);
+      expect(TOOLBAR_ITEMS.length).toBe(42);
+      expect(new Set(TOOLBAR_ITEMS).size).toBe(42);
       expect(labels().slice(0, 3)).toEqual(['Undo', 'Redo', 'Cut']);
       expect(labels().pop()).toBe('Name manager');
       expect(separators()).toBe(Object.keys(TOOLBAR_GROUPS).length - 1);

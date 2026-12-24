@@ -4,7 +4,7 @@
  * widths, frozen panes, virtual-scroll spacers, conditional-format bars,
  * meters and icons, sheet tabs, toolbar color indicators, the rule manager,
  * co-editors' outlines and name tags, validation dropdowns, input
- * messages and marks of invalid cells, tables, pivot
+ * messages and marks of invalid cells, comments, tables, pivot
  * tables, charts and sparklines, the dialogs of the what-if analysis,
  * number formats, borders, fonts and indents).
  */
@@ -55,6 +55,7 @@ sheet.validationRules = [{ sheet: first, range: range(3), type: 'list', values: 
 // Stored validation: an input message beside the active cell, a list, and a value that breaks its rule
 sheet.addValidation({ ranges: [{ start: { row: 5, col: 4 }, end: { row: 5, col: 4 } }], type: 'list', values: ['Pen', 'Ink'], prompt: { title: 'Things', text: 'Pick one' } });
 sheet.addValidation({ ranges: [{ start: { row: 1, col: 2 }, end: { row: 1, col: 2 } }], type: 'whole', operator: 'greaterThan', formula1: '=50' });
+sheet.addComment({ row: 6, col: 4 }, 'A comment');
 sheet.collaborators = [
   { id: 'ana', name: 'Ana', color: '#0b57d0', sheet: first, activeCell: '0:0' },
   { id: 'bo', name: 'Bo', sheet: first, activeCell: '2:1', editing: true },

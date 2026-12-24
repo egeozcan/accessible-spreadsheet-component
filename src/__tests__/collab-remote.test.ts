@@ -550,6 +550,31 @@ const OBJECT_CASES: Case[] = [
     },
   },
   {
+    name: 'write, edit, resolve, cut and copy comments, which follow rows and columns',
+    act: async (el) => {
+      el.currentUser = { id: 'u1', name: 'Ann' };
+      const id = el.addComment({ row: 2, col: 1 }, 'Is this right?');
+      const reply = el.replyToComment(id, 'Yes')!;
+      el.updateComment(reply, 'No');
+      el.resolveComment(id);
+      el.insertRows(1, 1);
+      el.insertColumns(0, 1);
+      setClipboard('');
+      let text = '';
+      Object.assign(navigator.clipboard, { writeText: async (t: string) => void (text = t), readText: async () => text });
+      const { _selection } = internals(el);
+      _selection.moveTo(3, 2);
+      await el.copy();
+      _selection.moveTo(8, 1);
+      await el.paste();
+      _selection.moveTo(8, 1);
+      await el.cut();
+      _selection.moveTo(9, 3);
+      await el.paste();
+      el.removeComment(reply);
+    },
+  },
+  {
     name: 'insert a data table and keep a goal',
     act: (el) => {
       el.showScenario(el.addScenario({ name: 'Start', cells: [{ cell: { row: 6, col: 0 }, value: '4' }, { cell: { row: 6, col: 1 }, value: '=A7*2' }, { cell: { row: 7, col: 0 }, value: '5' }] }));
