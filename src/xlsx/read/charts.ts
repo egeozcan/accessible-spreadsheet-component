@@ -63,7 +63,8 @@ class ChartReader {
     private readonly _chart: XmlNode
   ) {}
 
-  read(): { chart: ChartContent; simplified: boolean } | null {
+  async read(): Promise<{ chart: ChartContent; simplified: boolean } | null> {
+    const { pace } = this._sheet.book;
     const plot = child(this._chart, 'plotArea');
     const drawings = (plot?.children ?? []).flatMap((element): Drawing[] => {
       const kind = own(KINDS, element.name);
@@ -73,7 +74,7 @@ class ChartReader {
       return [{ element, type: flat ? 'bar' : kind.type, axis: val(children(element, 'axId')[1]) }];
     });
     if (!plot || drawings.length === 0) return null;
-    this._check(this._chart);
+    await this._check(this._chart);
     const type = this._type(drawings);
     const main = drawings[0].axis;
     const entries = drawings
@@ -83,7 +84,9 @@ class ChartReader {
     const kept = entries.slice(0, MAX_CHART_SERIES);
     const series: SeriesPlaces[] = [];
     const options: Array<ChartSeriesOptions | null> = [];
+    // Bound: MAX_CHART_SERIES
     for (const { node, drawing } of kept) {
+      if (pace.step(100)) await pace.pause();
       const values = this._values(child(node, type === 'scatter' ? 'yVal' : 'val'));
       if (!values) return null;
       const { name, given } = this._name(child(node, 'tx'));
@@ -110,6 +113,7 @@ class ChartReader {
     if (!source || source.source.length > this._sheet.book.limits.formulaLength) return null;
     // A name in a cell of the source needs no option; one that isn't is part of a formula
     const isFormula = /^=(?:IFNA|HSTACK)\(/.test(source.source);
+    // Bound: MAX_CHART_SERIES
     if (isFormula) for (const o of options) if (o) delete o.name;
     const named = options.map((o) => (o && Object.keys(o).length > 0 ? o : null));
 
@@ -135,20 +139,21 @@ class ChartReader {
     return [...types].some((t) => t === 'scatter' || isRound(t)) ? type : 'combo';
   }
 
-  /** Notice what is left out, wherever in the chart it is. */
-  private _check(node: XmlNode): void {
-    for (const c of node.children) {
-      if (c.name === 'extLst' || c.name === 'AlternateContent') continue;
+  /** Notice what is left out, wherever in the chart it is: as deep as XML can be. */
+  private async _check(node: XmlNode): Promise<void> {
+    await this._sheet.book.pace.each(node.children, (c) => {
+      if (c.name === 'extLst' || c.name === 'AlternateContent') return;
       if (LEFT_OUT.has(c.name) && boolAttr(val(c), true)) this._simplified = true;
       if (c.name === 'smooth' && flag(c)) this._simplified = true;
-      this._check(c);
-    }
+      if (c.children.length > 0) return this._check(c);
+    });
   }
 
   private _numbers(cache: XmlNode | undefined): Array<number | null> | null {
     const count = indexAttr(val(child(cache, 'ptCount'))) ?? 0;
     if (count === 0 || count > MAX_LITERALS) return null;
     const out = new Array<number | null>(count).fill(null);
+    // Bound, here and below: once over what one element has
     for (const pt of children(cache, 'pt')) {
       const at = indexAttr(pt.attrs.idx);
       if (at !== undefined && at < count) out[at] = numberAttr(child(pt, 'v')?.text) ?? null;
@@ -193,6 +198,7 @@ class ChartReader {
     const points = children(cache, 'pt');
     if (points.length === 0 || points.length > MAX_LITERALS) return null;
     const out: string[] = [];
+    // Bound: MAX_LITERALS
     for (const pt of points) {
       const at = indexAttr(pt.attrs.idx);
       if (at !== undefined && at < MAX_LITERALS) out[at] = decodeXString(child(pt, 'v')?.text ?? '');
@@ -206,6 +212,7 @@ class ChartReader {
     const index = indexAttr(val(child(node, 'idx'))) ?? 0;
     const isUsual = (hex: string, at: number) => hex === styles.theme(4 + (at % 6)) || `#${hex}` === SERIES_COLORS[at % SERIES_COLORS.length];
     const points = children(node, 'dPt');
+    // Bound: once over what the series has
     for (const point of points) {
       const hex = styles.drawing(descend(point, 'spPr', 'solidFill'));
       if (hex && !(round && isUsual(hex, indexAttr(val(child(point, 'idx'))) ?? 0))) this._simplified = true;
@@ -302,7 +309,7 @@ class ChartReader {
 }
 
 /** The content of a chart part; null when nothing of it can be drawn here. */
-export function readChart(root: XmlNode, sheet: SheetReading): { chart: ChartContent; simplified: boolean } | null {
+export async function readChart(root: XmlNode, sheet: SheetReading): Promise<{ chart: ChartContent; simplified: boolean } | null> {
   const chart = child(root, 'chart');
   return root.name === 'chartSpace' && chart ? new ChartReader(sheet, chart).read() : null;
 }

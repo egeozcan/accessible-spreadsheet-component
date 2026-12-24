@@ -5,13 +5,14 @@ import { RangeIndex } from '../../objects/range-index.js';
 import { TABLES, isTableName } from '../../tables/table.js';
 import { isObjectId } from '../../objects/kind.js';
 import { foldCase } from '../../engine/values.js';
-import { columnNames, headerValue } from '../../tables/columns.js';
+import { columnNames } from '../../tables/columns.js';
 import { FILE_STYLES } from '../tables.js';
 import type { StyleReader } from './styles.js';
 import { ACCENTS, nearestAccent } from './colors.js';
 import { type BookReading, type SheetPart, type SheetReading, parseRange } from './sheet.js';
 import { type XmlNode, boolAttr, child, children, decodeXString, indexAttr } from './xml.js';
 import { noteTableFilter } from './filter.js';
+import { COST } from '../budget.js';
 
 /** The nearest of our styles; a style of Excel's has the colour of one of the theme's accents, by its number. */
 function readStyle(name: string | undefined, styles: StyleReader): { name: TableStyleName; exact: boolean } {
@@ -29,7 +30,8 @@ export interface FileTable {
   table: SheetTable;
   /** What the file calls the columns, and their numbers in it */
   columns: string[];
-  columnIds: string[];
+  /** Where each is in the list, by the numbers they have */
+  columnIds: ReadonlyMap<string, number>;
 }
 
 const tablesOf = new WeakMap<SheetReading, FileTable[]>();
@@ -48,6 +50,7 @@ function idFor({ book }: SheetReading, number: string | undefined): string {
   if (!ids) idsOf.set(book, (ids = { taken: new Set(), next: 1 }));
   const known: unknown = book.tableIds[(indexAttr(number) ?? 0) - 1];
   let id = isObjectId(known) ? known : '';
+  // Bound: once over the ids there are, for all tables together
   while (id === '' || ids.taken.has(id)) id = `table${ids.next++}`;
   ids.taken.add(id);
   return id;
@@ -55,13 +58,15 @@ function idFor({ book }: SheetReading, number: string | undefined): string {
 export const tableName = ({ attrs }: XmlNode) => decodeXString(attrs.displayName ?? attrs.name ?? '');
 const columnName = (name: string) => decodeXString(name).replace(/\r\n?|\n/g, ' ');
 
-function readTable(node: XmlNode, sheet: SheetReading): void {
+async function readTable(node: XmlNode, sheet: SheetReading): Promise<void> {
   const { attrs } = node;
   const { tableNames, goneTables } = sheet.book;
   const name = tableName(node);
   const range = parseRange(attrs.ref);
   const totals = indexAttr(attrs.totalsRowCount) ?? 0;
   const tables = tablesOf.get(sheet) ?? [];
+  // It is compared with each of the others
+  if (sheet.book.pace.step(tables.length)) await sheet.book.pace.pause();
   const { rows, cols } = sheet.book.limits;
   const fits =
     range &&
@@ -82,7 +87,8 @@ function readTable(node: XmlNode, sheet: SheetReading): void {
   const look = readStyle(style?.attrs.name, sheet.book.styles);
   if (!look.exact) sheet.add('table-styles', { name });
   if (child(node, 'sortState')) sheet.add('sort-state');
-  const columns = children(child(node, 'tableColumns'), 'tableColumn');
+  const columns = children(child(node, 'tableColumns'), 'tableColumn').slice(0, range.end.col - range.start.col + 1);
+  sheet.budget.spend(columns.length * COST.item);
   const found: FileTable = {
     table: {
       id,
@@ -98,14 +104,14 @@ function readTable(node: XmlNode, sheet: SheetReading): void {
       },
     },
     columns: columns.map((c) => columnName(c.attrs.name ?? '')),
-    columnIds: columns.map((c) => c.attrs.id ?? ''),
+    columnIds: new Map(columns.map((c, i): [string, number] => [c.attrs.id ?? '', i]).reverse()),
   };
   tables.push(found);
   tablesOf.set(sheet, tables);
   const numbers = byNumber.get(sheet.book) ?? new Map<string, FileTable>();
   byNumber.set(sheet.book, numbers.set(attrs.id ?? '', found));
   sheet.uses(range.end.row, range.end.col);
-  noteTableFilter(sheet, child(node, 'autoFilter'), found.table);
+  await noteTableFilter(sheet, child(node, 'autoFilter'), found.table);
 }
 
 export const TABLES_PART: SheetPart = {
@@ -115,17 +121,16 @@ export const TABLES_PART: SheetPart = {
   // Formulas in the cells say `[#This Row]`, so tables come first
   async prepare(sheet) {
     const { pkg, pace } = sheet.book;
-    for (const relation of sheet.relations) {
-      if (relation.type !== 'table' || relation.external) continue;
+    await pace.each(sheet.relations, async (relation) => {
+      if (relation.type !== 'table' || relation.external) return;
       const xml = await pkg.text(relation.target);
-      if (xml === null) continue;
-      if (pace.due) await pace.pause();
+      if (xml === null) return;
       sheet.relatedText(xml);
-      const { node, filtered } = parseTable(pkg.parse(xml, ['autoFilter', 'tableColumns']));
-      if (node) readTable(node, sheet);
+      const { node, filtered } = parseTable(await pkg.parse(xml, ['autoFilter', 'tableColumns']));
+      if (node) await readTable(node, sheet);
       sheet.keepsValues ||= filtered;
-      for (const query of await pkg.relations(relation.target)) pkg.mark(query.target);
-    }
+      await pace.each(await pkg.relations(relation.target), (query) => pkg.mark(query.target));
+    });
     const tables = tablesOf.get(sheet) ?? [];
     if (tables.length === 0) return;
     const index = new RangeIndex(tables.map((t) => t.table.range));
@@ -136,19 +141,20 @@ export const TABLES_PART: SheetPart = {
     const { pace } = sheet.book;
     const tables = tablesOf.get(sheet) ?? [];
     const { cells } = sheet.out;
-    for (const { table, columns } of tables) {
-      if (pace.due) await pace.pause();
-      const { start, end } = table.range;
+    await pace.each(tables, async ({ table, columns }) => {
+      // A name is made for each, which is compared with those before it
+      if (pace.step(5 * columns.length)) await pace.pause();
+      const { start } = table.range;
       const key = (i: number) => `${start.row}:${start.col + i}`;
-      const names = columnNames(Array.from({ length: Math.min(end.col - start.col + 1, columns.length) }, (_, i) => cells[key(i)]));
+      const names = columnNames(columns.map((_, i) => cells[key(i)]));
       // What the file calls a column is what formulas call it, whatever its cell says
       names.forEach((name, i) => {
         const wanted = columns[i];
         if (!wanted || wanted === name) return;
-        cells[key(i)] = { ...cells[key(i)], rawValue: headerValue(wanted) };
+        cells[key(i)] = { ...cells[key(i)], rawValue: sheet.literal(wanted, { row: start.row, col: start.col + i }) };
         sheet.add('table-headers', { row: start.row, col: start.col + i });
       });
-    }
+    });
     if (tables.length > 0) sheet.out.tables = tables.map((t) => t.table).sort((a, b) => (a.id < b.id ? -1 : 1));
   },
 };

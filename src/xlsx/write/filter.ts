@@ -7,25 +7,30 @@ import { attributes, escapeAttribute } from '../xml.js';
 import { encodeXString } from './xml.js';
 import type { SheetWriting } from './sheet.js';
 
-export function filterXml({ range, columns }: Pick<SheetFilter, 'range' | 'columns'>): string {
-  const criteria = [...columns]
-    .sort((a, b) => a.col - b.col)
-    .map(({ col, values }) => {
-      const texts = values.filter((v) => v !== '').map((v) => `<filter val="${escapeAttribute(encodeXString(v))}"/>`);
-      return `<filterColumn colId="${col - range.start.col}"><filters${attributes({ blank: values.includes('') || undefined })}>${texts.join('')}</filters></filterColumn>`;
+export async function filterXml({ range, columns }: Pick<SheetFilter, 'range' | 'columns'>, target: SheetWriting): Promise<string> {
+  const { pace } = target.book;
+  let criteria = '';
+  await pace.each([...columns].sort((a, b) => a.col - b.col), async ({ col, values }) => {
+    criteria += `<filterColumn colId="${col - range.start.col}"><filters${attributes({ blank: values.includes('') || undefined })}>`;
+    await pace.each(values, (v) => {
+      if (v !== '') criteria += target.text(`<filter val="${escapeAttribute(encodeXString(v))}"/>`);
     });
-  return `<autoFilter ref="${rangeToA1(range)}">${criteria.join('')}</autoFilter>`;
+    criteria += '</filters></filterColumn>';
+  });
+  return `<autoFilter ref="${rangeToA1(range)}">${criteria}</autoFilter>`;
 }
 
+const HIDDEN = { hidden: true };
+
 /** Rows are hidden for all filters together; those of tables are written with them (`tables.ts`). */
-export function writeFilter(target: SheetWriting): void {
+export async function writeFilter(target: SheetWriting): Promise<void> {
   const { tables = [], name, id } = target.sheet;
-  for (const row of target.book.computed.hiddenRows(id)) target.rows.set(row, { hidden: true });
+  await target.book.pace.each(target.book.computed.hiddenRows(id), (row) => target.row(row, HIDDEN));
   const filter = sheetFilters(target.sheet).find((f) => f.table === null);
   if (!filter) return;
   // Excel takes a file for damaged when the sheet's filter is on part of a table
   if (tables.some((t) => rangesOverlap(t.range, filter.range))) return target.add('filters');
-  target.element('autoFilter', filterXml(filter));
+  target.element('autoFilter', await filterXml(filter, target));
   const absolute = rangeToA1(filter.range).replace(/([A-Z]+)([0-9]+)/g, '$$$1$$$2');
   target.ownNames.push({ name: '_xlnm._FilterDatabase', text: fileSheetPrefix(name) + absolute });
 }

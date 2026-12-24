@@ -5,9 +5,9 @@
  */
 import { type CellCoord, type SheetComment, coordToRef } from '../../types.js';
 import { type CommentThread, MAX_COMMENT_LENGTH, commentThreads } from '../../comments/comment.js';
-import type { CommentMemo } from '../memo.js';
 import { THREAD_AUTHOR, commentGuid, guidFrom, guidOf } from '../comments.js';
 import { attributes, element } from '../xml.js';
+import { COST, WORK } from '../budget.js';
 import { encodeXString, textElement } from './xml.js';
 import { NS } from './package.js';
 import type { BookWriting, SheetWriting } from './sheet.js';
@@ -31,14 +31,17 @@ async function peopleOf(book: BookWriting): Promise<BookComments> {
   const ids = new Map<string, string>();
   const key = ({ id, name }: SheetComment['author']) => JSON.stringify([id ?? null, name]);
   let people = '';
-  for (const { comments = [] } of book.workbook.sheets) {
-    for (const { author } of comments) {
-      if (ids.has(key(author))) continue;
-      const guid = guidFrom('person', key(author));
-      ids.set(key(author), guid);
-      people += element('person', { displayName: encodeXString(author.name), id: guid, userId: encodeXString(author.id ?? author.name), providerId: 'None' });
-    }
-  }
+  const { pace } = book;
+  await pace.each(book.workbook.sheets, ({ comments = [] }) =>
+    pace.each(comments, ({ author }) => {
+      const by = key(author);
+      if (ids.has(by)) return;
+      const guid = guidFrom('person', by);
+      pace.budget.spend(COST.item);
+      ids.set(by, guid);
+      people += pace.budget.text(element('person', { displayName: encodeXString(author.name), id: guid, userId: encodeXString(author.id ?? author.name), providerId: 'None' }));
+    }, WORK.cell)
+  );
   const path = 'xl/persons/person.xml';
   await book.pkg.add(path, 'application/vnd.ms-excel.person+xml', element('personList', { xmlns: THREADS }, people));
   book.pkg.relate(book.path, `${RELATIONS}/person`, path);
@@ -53,6 +56,7 @@ function fileTime(at: string): string {
 
 function shapesXml(cells: readonly CellCoord[], first: number): string {
   const blocks: number[] = [];
+  // Bound: one for 1024 comments
   for (let block = Math.floor(first / 1024); block <= Math.floor((first + cells.length - 1) / 1024); block++) blocks.push(block);
   const shapes = cells.map(({ row, col }, i) => {
     const top = Math.max(0, row - 1);
@@ -84,8 +88,10 @@ export async function writeComments(target: SheetWriting): Promise<void> {
   let notes = '';
   let threads = '';
   for (let i = 0; i < all.length; ) {
+    if (book.pace.step(WORK.cell)) await book.pace.pause();
     const { cell } = all[i];
     const here: CommentThread[] = [];
+    // Bound: each thread once
     for (; i < all.length && all[i].cell.row === cell.row && all[i].cell.col === cell.col; i++) here.push(all[i]);
     // Later threads at the same cell follow as replies: a file has one there
     const comments = here.flatMap((t) => [t.first, ...t.replies]);
@@ -94,25 +100,29 @@ export async function writeComments(target: SheetWriting): Promise<void> {
     if (here.length > 1) target.add('comment-details', cell);
     let root = '';
     let text = EXPLANATION;
-    for (const comment of comments) {
+    await book.pace.each(comments, (comment) => {
       const own = guidOf(comment.id);
       const id = own && !people.ids.has(own) ? own : commentGuid(sheet.id, comment.id);
       people.ids.add(id);
       if (comment.edited) target.add('comment-details', cell);
-      threads += element(
+      threads += target.text(element(
         'threadedComment',
         { ref, dT: fileTime(comment.at), personId: people.person(comment.author), id, parentId: root || undefined, done: root === '' && resolved ? true : undefined },
         textElement('text', encodeXString(comment.text))
-      );
-      text += `${root ? 'Reply' : 'Comment'}:\n    ${comment.text}\n`;
+      ));
+      // Whatever is longer than a note is cut off below
+      if (text.length < MAX_COMMENT_LENGTH) text += `${root ? 'Reply' : 'Comment'}:\n    ${comment.text}\n`;
       root ||= id;
-      const memo = memoOf(comment, { cell, first: comment === comments[0], resolved });
-      if (id !== own || Object.keys(memo).length > 1) target.comments.push(memo);
-    }
+      if (id !== own) {
+        book.pace.budget.spend(COST.item);
+        target.comments.push(comment.id);
+      }
+    }, WORK.cell);
     authors += `<author>${THREAD_AUTHOR}${root}</author>`;
-    notes += element('comment', { ref, authorId: cells.length, shapeId: 0, 'xr:uid': root }, `<text>${textElement('t', encodeXString(text.trimEnd().slice(0, MAX_COMMENT_LENGTH)))}</text>`);
+    // With its shape
+    target.spend(1000);
+    notes += target.text(element('comment', { ref, authorId: cells.length, shapeId: 0, 'xr:uid': root }, `<text>${textElement('t', encodeXString(text.trimEnd().slice(0, MAX_COMMENT_LENGTH)))}</text>`));
     cells.push(cell);
-    if (book.pace.due) await book.pace.pause();
   }
 
   const revisions = { 'xmlns:mc': 'http://schemas.openxmlformats.org/markup-compatibility/2006', 'mc:Ignorable': 'xr', 'xmlns:xr': 'http://schemas.microsoft.com/office/spreadsheetml/2014/revision' };
@@ -130,18 +140,5 @@ export async function writeComments(target: SheetWriting): Promise<void> {
   const shapePath = pkg.path('xl/drawings/vmlDrawing#.vml');
   await pkg.add(shapePath, 'application/vnd.openxmlformats-officedocument.vmlDrawing', shapesXml(cells, first), '');
   target.element('legacyDrawing', element('legacyDrawing', { 'r:id': target.relate('vmlDrawing', shapePath) }));
-  target.related.push(noteXml, threadXml);
-}
-
-/** What the file doesn't say of a comment, or says otherwise. Not its text, nor who wrote it: what is deleted in Excel is to be gone from the file. */
-function memoOf(comment: SheetComment, written: { cell: CellCoord; first: boolean; resolved: boolean }): CommentMemo {
-  const { id, cell, edited, parent, resolved, author } = comment;
-  const out: CommentMemo = { id };
-  if (cell.row !== written.cell.row || cell.col !== written.cell.col) out.cell = [coordToRef(cell), coordToRef(written.cell)];
-  if (edited !== undefined) out.edited = edited;
-  // The parent has another id in the file, and is always the first comment of the cell
-  if (!written.first || parent !== undefined) out.parent = parent ?? null;
-  if (resolved && !written.resolved) out.resolved = true;
-  if (author.id === author.name) out.named = true;
-  return out;
+  target.relatedPart(noteXml, threadXml);
 }

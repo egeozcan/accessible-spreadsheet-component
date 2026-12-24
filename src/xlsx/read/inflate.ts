@@ -19,6 +19,7 @@ interface Code {
 
 function makeCode(lengths: ArrayLike<number>): Code {
   const counts = new Uint16Array(MAX_BITS + 1);
+  // Bound, here and below: a code has at most 320 symbols, of 15 bits
   for (let i = 0; i < lengths.length; i++) counts[lengths[i]]++;
   let left = 1;
   for (let bits = 1; bits <= MAX_BITS; bits++) {
@@ -43,12 +44,26 @@ function fixedCodes(): { literals: Code; distances: Code } {
   return fixed;
 }
 
+/** Symbols and blocks between two pauses */
+const PIECE = 1 << 16;
+
 /**
  * Inflate raw deflate data.
  *
  * @param onSize - Called before the output grows beyond each size; throws to stop
  */
 export function inflateRaw(input: Uint8Array, onSize: (size: number) => void): Uint8Array {
+  const pieces = inflatePieces(input, onSize);
+  // Bound: the size unpacked, which `onSize` limits
+  for (;;) {
+    const { done, value } = pieces.next();
+    if (done) return value;
+  }
+}
+
+/** The same in pieces: its work is about `PIECE` steps for each time it yields. */
+export function* inflatePieces(input: Uint8Array, onSize: (size: number) => void): Generator<void, Uint8Array> {
+  let done = 0;
   let out = new Uint8Array(Math.max(1024, Math.min(input.length * 4, 1 << 24)));
   let size = 0;
   let at = 0;
@@ -56,6 +71,7 @@ export function inflateRaw(input: Uint8Array, onSize: (size: number) => void): U
   let held = 0;
 
   const bits = (count: number): number => {
+    // Bound: two bytes
     while (held < count) {
       if (at >= input.length) throw damaged('its compressed data ends early');
       hold |= input[at++] << held;
@@ -70,6 +86,7 @@ export function inflateRaw(input: Uint8Array, onSize: (size: number) => void): U
     let code = 0;
     let first = 0;
     let index = 0;
+    // Bound: MAX_BITS
     for (let length = 1; length <= MAX_BITS; length++) {
       code |= bits(1);
       const count = counts[length];
@@ -88,8 +105,10 @@ export function inflateRaw(input: Uint8Array, onSize: (size: number) => void): U
     larger.set(out.subarray(0, size));
     out = larger;
   };
-  const block = (literals: Code, distances: Code): void => {
+  const block = function* (literals: Code, distances: Code): Generator<void> {
+    // Bound: PIECE, then it yields
     for (;;) {
+      if (++done % PIECE === 0) yield;
       const s = symbol(literals);
       if (s === 256) return;
       if (s < 256) {
@@ -108,7 +127,9 @@ export function inflateRaw(input: Uint8Array, onSize: (size: number) => void): U
     }
   };
 
+  // Bound: PIECE, then it yields
   for (let last = 0; !last; ) {
+    if (++done % PIECE === 0) yield;
     last = bits(1);
     const type = bits(2);
     if (type === 0) {
@@ -125,7 +146,7 @@ export function inflateRaw(input: Uint8Array, onSize: (size: number) => void): U
       at += length;
     } else if (type === 1) {
       const { literals, distances } = fixedCodes();
-      block(literals, distances);
+      yield* block(literals, distances);
     } else if (type === 2) {
       const literalCount = bits(5) + 257;
       const distanceCount = bits(5) + 1;
@@ -147,7 +168,7 @@ export function inflateRaw(input: Uint8Array, onSize: (size: number) => void): U
         lengths.fill(value, i, i + count);
         i += count;
       }
-      block(makeCode(lengths.subarray(0, literalCount)), makeCode(lengths.subarray(literalCount)));
+      yield* block(makeCode(lengths.subarray(0, literalCount)), makeCode(lengths.subarray(literalCount)));
     } else throw damaged('its compressed data is not valid');
   }
   return out.slice(0, size);

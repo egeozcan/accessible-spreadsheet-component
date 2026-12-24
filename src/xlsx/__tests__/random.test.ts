@@ -240,22 +240,27 @@ describe('random workbooks', () => {
     await fc.assert(
       fc.asyncProperty(workbook, async (book) => {
         const { bytes, report } = await writeXlsx(book);
-        const { workbook: read } = await readXlsx(bytes);
-        const { workbook: plain } = await readXlsx(await withoutMemo(bytes));
+        const { workbook: read, report: said } = await readXlsx(bytes);
+        const { workbook: plain, report: plainSaid } = await readXlsx(await withoutMemo(bytes));
         expect(read.calcLocale).toBe(book.calcLocale);
+        expect(said).toEqual(plainSaid);
         read.sheets.forEach((s, i) => {
           const wanted = book.sheets[i];
-          expect([s.id, s.rows, s.cols, s.cells, s.hiddenRows]).toEqual([wanted.id, wanted.rows, wanted.cols, wanted.cells, wanted.hiddenRows]);
-          expect([s.tables, s.filter, s.tableFilters]).toEqual([wanted.tables, wanted.filter, wanted.tableFilters]);
+          const other = plain.sheets[i];
+          // All but the lists below, whose ids differ
+          const size = (of: WorkbookSheet) => [of.rows, of.cols, of.cells, of.hiddenRows, of.hiddenCols, of.colWidths, of.rowHeights, of.protection, of.frozenRows, of.frozenCols, of.filter, of.tableFilters?.map((f) => f.columns)];
+          expect([s.id, ...size(s)]).toEqual([wanted.id, ...size(other)]);
           expect(meaning(s)).toEqual(meaning(wanted));
-          for (const key of ['charts', 'sparklines', 'conditionalFormats', 'merges', 'validations', 'slicers', 'scenarios'] as const) {
+          for (const key of ['tables', 'charts', 'sparklines', 'conditionalFormats', 'merges', 'validations', 'slicers', 'scenarios'] as const) {
             // Where something lies goes by the size of the sheet; lists are in the order of the ids
             const without = (list: ReadonlyArray<object> = []) => list.map((o) => JSON.stringify({ ...o, id: 0, ...(key === 'slicers' || key === 'charts' ? { anchor: 0 } : {}) }).replace(/"table[-\w]*"/g, '"table"')).sort();
-            expect(without(s[key])).toEqual(without(plain.sheets[i][key]));
+            expect(without(s[key])).toEqual(without(other[key]));
             // Where all of a list is in the file, it is known which is which: one rule may be left out and another become two
             if (s[key]?.length === wanted[key]?.length && !(key === 'validations' && report.some((e) => e.code === key))) expect(s[key]?.map((o) => o.id)).toEqual(wanted[key]?.map((o) => o.id));
           }
-          expect(s.comments).toEqual(wanted.comments);
+          expect(s.comments?.map((c) => c.id)).toEqual(wanted.comments?.map((c) => c.id));
+          const saying = (of: WorkbookSheet['comments'] = []) => of.map(({ id: _, parent, ...c }) => JSON.stringify([c, parent !== undefined])).sort();
+          expect(saying(s.comments)).toEqual(saying(other.comments));
         });
       }),
       { ...run, numRuns: Math.ceil(run.numRuns / 3) }

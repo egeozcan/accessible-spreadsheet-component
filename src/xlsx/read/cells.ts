@@ -1,42 +1,36 @@
 /** Reads the cells of a worksheet, `<sheetData>`. */
-import { type CellFormat, type SelectionRange, dateToSerial } from '../../types.js';
+import { type SelectionRange, dateToSerial } from '../../types.js';
 import { formulaShifter } from '../../utils/references.js';
-import { jsonEqual } from '../../utils/json.js';
-import { damaged, tooLarge } from '../errors.js';
+import { damaged } from '../errors.js';
 import type { ReportPlace } from '../report.js';
 import { ERRORS } from '../cells.js';
-import type { PivotMemo } from '../memo.js';
 import { type XmlAttributes, type XmlReader, decodeXString, indexAttr } from './xml.js';
 import { type SheetPart, type SheetReading, parseCell, parseRange } from './sheet.js';
-import { type SharedText, readText } from './strings.js';
+import { type SharedText, CellText, readText } from './strings.js';
 import type { CellStyle } from './styles.js';
 import type { ReadFormula } from './formulas.js';
 import { DAYS_1904, isDayCriterion } from './days.js';
-import { COST } from './budget.js';
-
-/** Columns array formulas may cover in one sheet, all together: no real one comes near */
-const MAX_COVERED = 5_000_000;
+import { COST, WORK } from '../budget.js';
 
 interface FormulaElement {
   attrs: XmlAttributes;
-  text: string;
+  text: CellText;
 }
 
 /** What a cell element has in it. */
 interface CellElement {
   attrs: XmlAttributes;
   formula: FormulaElement | null;
-  value: string | null;
+  value: CellText | null;
   /** The text of an `<is>` */
-  inline: string | null;
+  inline: SharedText | null;
 }
 
 class CellReader {
   /** The first cell of each shared formula, by its index */
   private readonly _shared = new Map<string, { row: number; col: number; read: ReadFormula; shift: ReturnType<typeof formulaShifter> | null }>();
   /** By column: down to which row a formula above puts its values, and which one */
-  private readonly _covered = new Map<number, { to: number; pivot?: PivotMemo }>();
-  private _coveredColumns = 0;
+  private readonly _covered = new Map<number, number>();
   /** What-if tables, until every cell that may be in front of them is read */
   private readonly _dataTables: Array<{ row: number; col: number; inputs: string; rows: number; cols: number }> = [];
   /** Cells whose values come from a formula elsewhere */
@@ -53,16 +47,18 @@ class CellReader {
     const depth = reader.depth;
     let row = -1;
     for (;;) {
+      if (reader.step()) await pace.pause();
       const event = reader.next();
       if (event === 'close' && reader.depth < depth) return this._finishDataTables();
       if (event !== 'open') continue;
       if (reader.name !== 'row') {
-        await reader.leave(pace);
+        await reader.leave();
         continue;
       }
       const given = reader.attrs.r;
       row = given === undefined ? row + 1 : Number(given) - 1;
       if (!parseCell(`A${row + 1}`)) throw damaged(`"${sheet.name}" has a row ${given}`);
+      // Bound: the parts we know
       for (const part of this._parts) part.readRow?.(row, reader.attrs, sheet);
       await this._readRow(reader, row);
     }
@@ -74,45 +70,43 @@ class CellReader {
     let col = -1;
     for (;;) {
       // A row has as many cells as it likes, the same one over and over, and each a long formula
-      if (pace.due) await pace.progress(reader.at / reader.source.length);
+      if (reader.step()) await pace.progress(reader.at / reader.source.length);
       const event = reader.next();
       if (event === 'close' && reader.depth < depth) return;
       if (event !== 'open') continue;
       if (reader.name !== 'c') {
-        await reader.leave(pace);
+        await reader.leave();
         continue;
       }
       const { r } = reader.attrs;
       const at = r === undefined ? { row, col: col + 1 } : parseCell(r);
       if (!at || at.row !== row || at.col > 16_383) throw damaged(`"${this._sheet.name}" has a cell ${r ?? ''} in row ${row + 1}`);
       col = at.col;
-      this._cell(row, col, this._element(reader, row, col));
+      this._cell(row, col, await this._element(reader, row, col));
     }
   }
 
-  private _element(reader: XmlReader, row: number, col: number): CellElement {
+  private async _element(reader: XmlReader, row: number, col: number): Promise<CellElement> {
+    const { pace } = this._sheet.book;
+    pace.budget.work(WORK.cell);
     const depth = reader.depth;
     const cell: CellElement = { attrs: reader.attrs, formula: null, value: null, inline: null };
-    let into: 'f' | 'v' | null = null;
+    let into: CellText | null = null;
     for (;;) {
+      if (reader.step()) await pace.pause();
       const event = reader.next();
       if (event === 'open') {
         into = null;
         if (reader.name === 'f') {
-          into = 'f';
-          cell.formula = { attrs: reader.attrs, text: '' };
-        } else if (reader.name === 'v') {
-          into = 'v';
-          cell.value = '';
-        } else if (reader.name === 'is') {
-          const { text, rich } = readText(reader);
-          cell.inline = text;
-          if (rich) this._sheet.add('rich-text', { row, col });
-        } else reader.skip();
-      } else if (event === 'text') {
-        if (into === 'f') cell.formula!.text = reader.append(cell.formula!.text);
-        else if (into === 'v') cell.value = reader.append(cell.value!);
-      } else {
+          into = new CellText();
+          cell.formula = { attrs: reader.attrs, text: into };
+        } else if (reader.name === 'v') cell.value = into = new CellText();
+        else if (reader.name === 'is') {
+          cell.inline = await readText(reader, pace);
+          if (cell.inline.rich) this._sheet.add('rich-text', { row, col });
+        } else await reader.leave();
+      } else if (event === 'text') into?.add(reader);
+      else {
         into = null;
         if (reader.depth < depth) return cell;
       }
@@ -124,18 +118,19 @@ class CellReader {
     const place = { row, col };
     const { attrs, formula } = cell;
     const style = sheet.book.styles.cell(indexAttr(attrs.s));
+    // Bound: one for each side of a format
     for (const issue of style.issues) sheet.add(issue.code, { ...place, name: issue.name });
     if (attrs.vm !== undefined && attrs.t !== 'e') sheet.add('rich-values', place);
     if (style.days) this._noteDay(cell, style.days, place);
     const covered = this._covered.get(col);
-    if (covered && row <= covered.to && !(formula && formula.attrs.t !== 'shared' && formula.text)) {
-      // A value the formula above puts here; how it looks is the cell's own, unless the pivot table says so
+    if (covered !== undefined && row <= covered && !(formula && formula.attrs.t !== 'shared' && formula.text.text)) {
+      // A value the formula above puts here; how it looks is the cell's own
       if (cell.value !== null) {
         sheet.budget.spend(COST.item);
         this._spilled.add(`${row}:${col}`);
       }
       this._keepValue(cell, style, place);
-      return sheet.store(row, col, '', style, withoutPivotFormat(style.format, covered.pivot));
+      return sheet.store(row, col, '', style);
     }
     let raw = formula ? this._formula(row, col, formula, sheet.book.dynamic.has(indexAttr(attrs.cm) ?? -1)) : null;
     if (raw === null) raw = this._value(cell, style, place);
@@ -143,9 +138,9 @@ class CellReader {
       if (style.hidden) sheet.add('hidden-formulas', place);
       this._keepValue(cell, style, place);
       // Excel gives this where a range has no cell in the formula's row or column, and the engine its first value
-      if (attrs.t === 'e' && cell.value === '#VALUE!' && /(?:^|[^[])@/.test(raw)) sheet.add('range-values', place);
+      if (attrs.t === 'e' && cell.value?.text === '#VALUE!' && /(?:^|[^[])@/.test(raw)) sheet.add('range-values', place);
     }
-    sheet.store(row, col, raw, style, withoutPivotFormat(style.format, formula ? this._pivotAt(row, col) : undefined));
+    sheet.store(row, col, raw, style);
   }
 
   /** What the file has as the value of a formula, for filters. */
@@ -159,18 +154,14 @@ class CellReader {
   private _noteDay({ attrs, value }: CellElement, days: NonNullable<CellStyle['days']>, place: { row: number; col: number }): void {
     const sheet = this._sheet;
     if (sheet.book.date1904) return sheet.days.add(place.row, place.col);
-    if (!value || (attrs.t ?? 'n') !== 'n') return;
+    if (!value?.text || (attrs.t ?? 'n') !== 'n') return;
     // Excel has a 29 February 1900, and so its days before it are one less
-    const number = Number(value);
+    const number = Number(value.text);
     if (number < 61 && days(number)) sheet.add('dates-1900', place);
   }
 
-  private _pivotAt(row: number, col: number): PivotMemo | undefined {
-    return this._sheet.pivots.size > 0 ? this._sheet.pivots.get(`${row}:${col}`) : undefined;
-  }
-
   /** The raw value of a cell with a formula, or null when its value is all there is to it. */
-  private _formula(row: number, col: number, { attrs, text }: FormulaElement, dynamic: boolean): string | null {
+  private _formula(row: number, col: number, { attrs, text: { text } }: FormulaElement, dynamic: boolean): string | null {
     const sheet = this._sheet;
     const place = { row, col };
     if (attrs.t === 'shared' && attrs.si !== undefined) {
@@ -192,7 +183,7 @@ class CellReader {
     const single = range.start.row === range.end.row && range.start.col === range.end.col;
     const formula = sheet.formula(decodeXString(text), single && !dynamic ? 'cell' : 'array', row, col);
     if (formula === null) return null;
-    if (!single) this._cover(row, col, range);
+    if (!single) this._cover(col, range);
     if (!single && !dynamic) sheet.add('array-formulas', place);
     return formula;
   }
@@ -207,7 +198,7 @@ class CellReader {
     // An input that was deleted (`del1`) has no cell; the values are all there is then
     const deleted = attrs.del1 === '1' || attrs.del1 === 'true' || (twoInputs && (attrs.del2 === '1' || attrs.del2 === 'true'));
     if (range && !deleted && range.start.row === row && range.start.col === col && parseCell(attrs.r1) && (!twoInputs || parseCell(attrs.r2))) {
-      this._cover(row, col, range);
+      this._cover(col, range);
       this._dataTables.push({ row, col, inputs, rows: range.end.row - row + 1, cols: range.end.col - col + 1 });
       return `=TABLE(${inputs})`;
     }
@@ -216,37 +207,41 @@ class CellReader {
   }
 
   /** `TABLE()` goes as far as the cells before it are filled: where that isn't what the file says, its size is given. */
-  private _finishDataTables(): void {
+  private async _finishDataTables(): Promise<void> {
     const { cells } = this._sheet.out;
+    const { pace } = this._sheet.book;
     const filled = (row: number, col: number) => this._spilled.has(`${row}:${col}`) || (cells[`${row}:${col}`]?.rawValue ?? '') !== '';
     /** Whether exactly `count` cells are filled; more need not be looked at */
-    const runs = (count: number, at: (i: number) => boolean) => {
-      for (let i = 0; i < count; i++) if (!at(i)) return false;
+    const runs = async (count: number, at: (i: number) => boolean) => {
+      for (let i = 0; i < count; i++) {
+        if (pace.step()) await pace.pause();
+        if (!at(i)) return false;
+      }
       return !at(count);
     };
-    for (const { row, col, inputs, rows, cols } of this._dataTables) {
+    await pace.each(this._dataTables, async ({ row, col, inputs, rows, cols }) => {
       const cell = cells[`${row}:${col}`];
-      if (!cell || (runs(rows, (i) => filled(row + i, col - 1)) && runs(cols, (i) => filled(row - 1, col + i)))) continue;
+      if (!cell || ((await runs(rows, (i) => filled(row + i, col - 1))) && (await runs(cols, (i) => filled(row - 1, col + i))))) return;
       cell.rawValue = `=TABLE(${inputs},${rows},${cols})`;
-    }
+    });
   }
 
-  private _cover(row: number, col: number, range: SelectionRange): void {
-    this._coveredColumns += range.end.col - col + 1;
-    if (this._coveredColumns > MAX_COVERED) throw tooLarge('array formulas over too many cells');
-    const pivot = this._pivotAt(row, col);
+  private _cover(col: number, range: SelectionRange): void {
+    this._sheet.budget.work(range.end.col - col + 1);
     // The rest of its own row is read next, and has no value of its own either
-    for (let c = col; c <= range.end.col; c++) this._covered.set(c, { to: range.end.row, pivot });
+    // Bound: the columns, counted above
+    for (let c = col; c <= range.end.col; c++) this._covered.set(c, range.end.row);
   }
 
   /** @param stored - Whether it is what the cell gets, not only what its formula gave */
-  private _value({ attrs, value, inline }: CellElement, style: CellStyle, place: ReportPlace, stored = true): string {
+  private _value({ attrs, value: given, inline }: CellElement, style: CellStyle, place: ReportPlace, stored = true): string {
     const sheet = this._sheet;
     const type = attrs.t ?? 'n';
-    const literal = (text: string | SharedText) => {
+    const value = given && given.text;
+    const literal = (text: string | SharedText, more = 0) => {
       // What `DSUM` and filters take for a criterion
       if (stored && sheet.book.date1904 && isDayCriterion(typeof text === 'string' ? text : text.text)) sheet.add('date-formulas', place);
-      return sheet.literal(text, place);
+      return sheet.literal(text, place, more);
     };
     if (type === 'inlineStr') return literal(inline ?? decodeXString(value ?? ''));
     if (value === null) return '';
@@ -258,7 +253,7 @@ class CellReader {
         return literal(shared);
       }
       case 'str':
-        return literal(decodeXString(value));
+        return literal(decodeXString(value), given!.more);
       case 'b':
         return value.trim() === '1' || value.trim() === 'true' ? 'TRUE' : 'FALSE';
       case 'e': {
@@ -269,8 +264,8 @@ class CellReader {
       }
       case 'd': {
         // A day, a time, or both
-        const m = /^(?:(\d{4})-(\d{2})-(\d{2}))?(?:(?:^|T)(\d{2}):(\d{2})(?::(\d{2}(?:\.\d+)?))?)?/.exec(value.trim());
-        if (!m?.[0]) return sheet.literal(value, place);
+        const m = /^(?:(\d{4})-(\d{2})-(\d{2}))?(?:(?:^|[T ])(\d{2}):(\d{2})(?::(\d{2}(?:\.\d+)?))?)?/.exec(value.trim());
+        if (!m?.[0]) return literal(value, given!.more);
         const day = m[1] ? dateToSerial(+m[1], +m[2] - 1, +m[3]) : 0;
         const seconds = +(m[4] ?? 0) * 3600 + +(m[5] ?? 0) * 60 + +(m[6] ?? 0);
         return String(day + seconds / 86_400);
@@ -285,13 +280,6 @@ class CellReader {
       }
     }
   }
-}
-
-/** A cell's own format: none when it is only the number format its pivot table gives it. */
-function withoutPivotFormat(format: CellFormat | undefined, pivot: PivotMemo | undefined): CellFormat | null {
-  if (!format || !pivot) return format ?? null;
-  const given = [pivot.valueFormats, pivot.labelFormats].flatMap((list) => (Array.isArray(list) ? list : []));
-  return given.some((numberFormat) => numberFormat && jsonEqual(format, { numberFormat })) ? null : format;
 }
 
 export function readCells(reader: XmlReader, sheet: SheetReading, parts: readonly SheetPart[]): Promise<void> {

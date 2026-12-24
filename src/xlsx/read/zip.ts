@@ -7,7 +7,8 @@
 import { type ZipOptions, CENTRAL, END, LOCAL, U32, crc32, pump } from '../zip.js';
 import { XlsxError, damaged, tooLarge } from '../errors.js';
 import { type BytesTransform, decodeText, deflateRawStream } from '../platform.js';
-import { inflateRaw } from './inflate.js';
+import type { Pace } from '../pace.js';
+import { inflatePieces } from './inflate.js';
 
 export interface ZipLimits {
   /** Files in the archive */
@@ -20,6 +21,9 @@ export interface ZipLimits {
 const END64 = 0x06064b50;
 const END64_LOCATOR = 0x07064b50;
 const RATIO_FROM = 1 << 20;
+const CHUNK = 1 << 20;
+/** What a piece of `inflatePieces()` is worth */
+const PIECE_WORK = 1 << 14;
 
 interface Entry {
   name: string;
@@ -58,6 +62,7 @@ export class ZipReader {
   private _readDirectory(): void {
     const { _view: view, _bytes: bytes } = this;
     let end = -1;
+    // Bound: a comment of 64 kB
     for (let at = bytes.length - 22; at >= 0 && at >= bytes.length - 22 - 0xffff; at--) {
       if (view.getUint32(at, true) === END) {
         end = at;
@@ -78,6 +83,7 @@ export class ZipReader {
     }
     if (count > this._limits.entries) throw tooLarge(`${count} files in it`, { name: 'entries', most: this._limits.entries });
     let at = offset;
+    // Bound: `entries`
     for (let i = 0; i < count; i++) {
       if (at + 46 > bytes.length || view.getUint32(at, true) !== CENTRAL) throw damaged('its directory is not valid');
       const flags = view.getUint16(at + 8, true);
@@ -106,6 +112,7 @@ export class ZipReader {
   /** Sizes and offset that don't fit 32 bits are in the zip64 field, only those, in this order. */
   private _readExtra(entry: Entry, start: number, length: number): void {
     const end = start + length;
+    // Bound: 64 kB
     for (let at = start; at + 4 <= end; ) {
       const id = this._view.getUint16(at, true);
       const size = this._view.getUint16(at + 2, true);
@@ -131,7 +138,7 @@ export class ZipReader {
   }
 
   /** The bytes of a file, or null when there is none of that name. */
-  async read(name: string): Promise<Uint8Array | null> {
+  async read(name: string, pace?: Pace): Promise<Uint8Array | null> {
     const entry = this._entries.get(name.toLowerCase());
     if (!entry) return null;
     if (entry.encrypted) throw new XlsxError('encrypted', 'The file is encrypted');
@@ -141,6 +148,7 @@ export class ZipReader {
     if (start + entry.packed > this._bytes.length) throw damaged(`"${entry.name}" is cut off`);
     const packed = this._bytes.subarray(start, start + entry.packed);
     const onSize = (size: number): void => {
+      pace?.check();
       if (this._total + size > this._limits.unpackedBytes) throw tooLarge(`more than ${this._limits.unpackedBytes} bytes when unpacked`, { name: 'unpackedBytes', most: this._limits.unpackedBytes });
       if (size > RATIO_FROM && size > entry.packed * this._limits.ratio) throw tooLarge(`"${entry.name}" becomes more than ${this._limits.ratio} times larger`);
     };
@@ -150,11 +158,30 @@ export class ZipReader {
       bytes = packed;
     } else if (entry.method === 8) {
       const stream = this._options.native === false ? null : deflateRawStream('decompress');
-      bytes = stream ? await inflateNative(stream, packed, onSize) : inflateRaw(packed, onSize);
+      bytes = stream ? await inflateNative(stream, packed, onSize) : await inflate(packed, onSize, pace);
     } else throw damaged(`"${entry.name}" is packed in a way .xlsx files don't use`);
-    if (bytes.length !== entry.unpacked || crc32(bytes) !== entry.crc) throw damaged(`"${entry.name}" is not what was written`);
+    if (bytes.length !== entry.unpacked || (await checksum(bytes, pace)) !== entry.crc) throw damaged(`"${entry.name}" is not what was written`);
     this._total += bytes.length;
     return bytes;
+  }
+}
+
+/** The CRC-32 of a file, which may be a large one. */
+async function checksum(bytes: Uint8Array, pace?: Pace): Promise<number> {
+  let crc = 0;
+  for (let at = 0; at < bytes.length; at += CHUNK) {
+    crc = crc32(bytes.subarray(at, at + CHUNK), crc);
+    if (pace?.step(CHUNK >> 6)) await pace.pause();
+  }
+  return crc;
+}
+
+async function inflate(packed: Uint8Array, onSize: (size: number) => void, pace?: Pace): Promise<Uint8Array> {
+  const pieces = inflatePieces(packed, onSize);
+  for (;;) {
+    const { done, value } = pieces.next();
+    if (done) return value;
+    if (pace?.step(PIECE_WORK)) await pace.pause();
   }
 }
 

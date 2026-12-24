@@ -20,6 +20,8 @@ export interface XlsxReportEntry {
   /** Where on the sheet, as in formulas (`B2`, `C4:C90`); at most 100 */
   cells?: string[];
   count: number;
+  /** With `long-text`: how many characters are missing, in all of them together */
+  characters?: number;
   /** In the language of the `locale` option */
   message: string;
 }
@@ -101,6 +103,7 @@ interface Collected {
   code: XlsxReportCode;
   sheet?: string;
   count: number;
+  characters: number;
   runs: Run[];
   /** The last run of each column, for the next cell down */
   last: Map<number, Run>;
@@ -114,6 +117,8 @@ export interface ReportPlace {
   /** What it is called; a report names a few */
   name?: string;
   count?: number;
+  /** Characters of a text that are missing */
+  characters?: number;
 }
 
 export class Report {
@@ -123,8 +128,9 @@ export class Report {
   add(code: XlsxReportCode, sheet?: string, place: ReportPlace = {}): void {
     const key = `${code} ${sheet ?? ''}`;
     let entry = this._entries.get(key);
-    if (!entry) this._entries.set(key, (entry = { code, sheet, count: 0, runs: [], last: new Map(), names: new Set() }));
+    if (!entry) this._entries.set(key, (entry = { code, sheet, count: 0, characters: 0, runs: [], last: new Map(), names: new Set() }));
     entry.count += place.count ?? 1;
+    entry.characters += place.characters ?? 0;
     if (place.name && entry.names.size <= MAX_NAMES) entry.names.add(place.name.slice(0, 100));
     const { row, col } = place;
     if (row === undefined || col === undefined) return;
@@ -157,7 +163,8 @@ export class Report {
           ...(e.sheet !== undefined ? { sheet: e.sheet } : {}),
           ...(e.runs.length > 0 ? { cells: rangesOf(e.runs) } : {}),
           count: e.count,
-          message: l10n.t(strings[e.code], { count: e.count, names: shown }),
+          ...(e.characters > 0 ? { characters: e.characters } : {}),
+          message: l10n.t(strings[e.code], { count: e.count, names: shown, characters: e.characters }),
         };
       })
       .sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity));

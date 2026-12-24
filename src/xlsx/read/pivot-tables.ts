@@ -4,6 +4,7 @@ import { foldCase } from '../../engine/values.js';
 import type { SelectionRange } from '../../types.js';
 import { type BookReading, type SheetPart, parseRange } from './sheet.js';
 import { child } from './xml.js';
+import { COST } from '../budget.js';
 
 /** Where the pivot tables of a file are, by its names for the sheets. */
 export class PivotPlaces {
@@ -34,14 +35,17 @@ export const PIVOT_TABLES: SheetPart = {
 
   // Before any formula is read
   async prepare(sheet) {
-    const { pkg }: BookReading = sheet.book;
-    for (const { type, target, external } of sheet.relations) {
-      if (type !== 'pivotTable' || external) continue;
+    const { pkg, pace }: BookReading = sheet.book;
+    await pace.each(sheet.relations, async ({ type, target, external }) => {
+      if (type !== 'pivotTable' || external) return;
       const root = await pkg.xml(target, []);
       const range = parseRange(child(root ?? undefined, 'location')?.attrs.ref);
-      if (range) sheet.book.pivotTables.add(sheet.fileName, range);
+      if (range) {
+        pace.budget.spend(COST.range);
+        sheet.book.pivotTables.add(sheet.fileName, range);
+      }
       sheet.add('pivot-tables', { ...range?.start, name: root?.attrs.name });
       await pkg.markAll(target);
-    }
+    });
   },
 };

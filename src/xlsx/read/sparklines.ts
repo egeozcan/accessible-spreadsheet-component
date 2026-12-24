@@ -40,6 +40,7 @@ function blocks(singles: Single[]): Block[] {
   const sorted = [...singles].sort((a, b) => a.cell.col - b.cell.col || a.cell.row - b.cell.row);
   const columns: Block[] = [];
   let last: Single | undefined;
+  // Bound, here and below: once over cells that were counted when they were read
   for (const single of sorted) {
     const block = columns[columns.length - 1];
     const next = last && last.cell.col === single.cell.col && last.cell.row + 1 === single.cell.row ? step(last, single) : null;
@@ -80,14 +81,13 @@ async function readGroup(group: XmlNode, sheet: SheetReading, out: SheetSparklin
   const { attrs } = group;
   const singles: Single[] = [];
   let lost = 0;
-  for (const spark of children(child(group, 'sparklines'), 'sparkline')) {
-    if (pace.due) await pace.pause();
+  await pace.each(children(child(group, 'sparklines'), 'sparkline'), (spark) => {
     const cell = parseCell(child(spark, 'sqref')?.text.trim());
     const source = readReference(sheet, child(spark, 'f')?.text);
     const { rows, cols } = sheet.size();
     if (cell && source && cell.row < rows && cell.col < cols) singles.push({ cell, source });
     else lost++;
-  }
+  }, 20);
   const type = Object.prototype.hasOwnProperty.call(TYPES, attrs.type ?? 'line') ? TYPES[attrs.type ?? 'line'] : 'line';
   const color = child(group, 'colorSeries');
   const usual = color?.attrs.theme === '4' && Math.abs((numberAttr(color.attrs.tint) ?? 0) - DEFAULT_COLOR.tint) < 0.001;
@@ -95,10 +95,10 @@ async function readGroup(group: XmlNode, sheet: SheetReading, out: SheetSparklin
   const together = attrs.minAxisType === 'group' && attrs.maxAxisType === 'group';
   const own = (attrs.minAxisType ?? 'individual') === 'individual' && (attrs.maxAxisType ?? 'individual') === 'individual';
   if ((!together && !own) || MARKS.some((mark) => boolAttr(attrs[mark])) || (type !== 'winLoss' && boolAttr(attrs.negative)) || (attrs.displayEmptyCellsAs ?? 'zero') !== 'gap') sheet.add('sparkline-details');
-  for (const { first, end, fixed } of blocks(singles)) {
+  await pace.each(blocks(singles), ({ first, end, fixed }) => {
     if (out.length >= SPARKLINES.limit) {
       lost += (end.row - first.cell.row + 1) * (end.col - first.cell.col + 1);
-      continue;
+      return;
     }
     out.push({
       id: `spark${out.length + 1}`,
@@ -109,7 +109,7 @@ async function readGroup(group: XmlNode, sheet: SheetReading, out: SheetSparklin
       axis: together ? 'group' : 'own',
       ...(hex ? { color: `#${hex}` } : {}),
     });
-  }
+  });
   if (lost > 0) sheet.add('sparklines', { count: lost });
 }
 
@@ -117,19 +117,20 @@ const groups = new WeakMap<SheetReading, XmlNode[]>();
 
 export const SPARKLINES_PART: SheetPart = {
   extensions: [EXTENSION],
-  read(node, sheet) {
+  async read(node, sheet) {
+    const { pace } = sheet.book;
     const found = children(child(node, 'sparklineGroups'), 'sparklineGroup');
     collect(groups, sheet, found);
-    for (const group of found) {
-      for (const spark of children(child(group, 'sparklines'), 'sparkline')) {
+    await pace.each(found, (group) =>
+      pace.each(children(child(group, 'sparklines'), 'sparkline'), (spark) => {
         const cell = parseCell(child(spark, 'sqref')?.text.trim());
         if (cell) sheet.claim({ start: cell, end: cell });
-      }
-    }
+      })
+    );
   },
   async finish(sheet) {
     const out: SheetSparkline[] = [];
-    for (const group of groups.get(sheet) ?? []) await readGroup(group, sheet, out);
+    await sheet.book.pace.each(groups.get(sheet) ?? [], (group) => readGroup(group, sheet, out));
     if (out.length > 0) sheet.out.sparklines = out;
   },
 };

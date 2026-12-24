@@ -1,6 +1,6 @@
 /** What lies on the cells of a sheet or belongs to them: sizes, merged cells, validation, comments, slicers, scenarios. From XML as Excel writes it, and what a file can't have. */
 import { describe, expect, it } from 'vitest';
-import { type ReadXlsxOptions, readXlsx, writeXlsx } from '../../xlsx.js';
+import { type ReadXlsxOptions, type WriteXlsxOptions, readXlsx, writeXlsx } from '../../xlsx.js';
 import type { Workbook, WorkbookSheet } from '../../engine/workbook.js';
 import { commentThreads } from '../../comments/comment.js';
 import { type SmallFile, changed, smallFile, unpack, withoutMemo } from './files.js';
@@ -9,8 +9,8 @@ async function read(file: SmallFile, options?: ReadXlsxOptions) {
   const { workbook, report } = await readXlsx(await smallFile(file), options);
   return { workbook, sheet: workbook.sheets[0], report, said: report.map((e) => `${e.code}${e.cells ? ` ${e.cells.join(' ')}` : ''}`) };
 }
-async function write(sheet: object, more: object = {}) {
-  const { bytes, report } = await writeXlsx({ format: 'y11n-workbook', version: 3, sheets: [{ id: 'a', name: 'One', rows: 30, cols: 12, cells: {}, ...sheet }], ...more } as Workbook);
+async function write(sheet: object, more: object = {}, options?: WriteXlsxOptions) {
+  const { bytes, report } = await writeXlsx({ format: 'y11n-workbook', version: 3, sheets: [{ id: 'a', name: 'One', rows: 30, cols: 12, cells: {}, ...sheet }], ...more } as Workbook, options);
   return { bytes, said: report.map((e) => `${e.code}${e.cells ? ` ${e.cells.join(' ')}` : ''}`), parts: await unpack(bytes) };
 }
 const box = (row: number, col: number, toRow = row, toCol = col) => ({ start: { row, col }, end: { row: toRow, col: toCol } });
@@ -79,12 +79,13 @@ describe('hidden rows with filters', () => {
     expect(said).toEqual(['filter-criteria']);
   });
 
-  it('keep what was hidden by hand among the rows of a filter, in a file of ours', async () => {
+  it('are those of the filter among its rows, in a file of ours too unless it has all details', async () => {
     const cells = Object.fromEntries(values.map((rawValue, row) => [`${row}:0`, { rawValue }]));
-    const { bytes } = await write({ cells, filter: { range: box(0, 0, 5, 0), columns: [{ col: 0, values: ['a'] }] }, hiddenRows: [[3, 3], [9, 9]] });
-    const { sheets: [sheet] } = (await readXlsx(bytes)).workbook;
-    expect(sheet.hiddenRows).toEqual([[3, 3], [9, 9]]);
-    expect((await readXlsx(await withoutMemo(bytes))).workbook.sheets[0]).toMatchObject({ filter: sheet.filter, hiddenRows: [[9, 9]] });
+    const own = { cells, filter: { range: box(0, 0, 5, 0), columns: [{ col: 0, values: ['a'] }] }, hiddenRows: [[3, 3], [9, 9]] };
+    const { bytes } = await write(own);
+    for (const file of [bytes, await withoutMemo(bytes)]) expect((await readXlsx(file)).workbook.sheets[0]).toMatchObject({ filter: own.filter, hiddenRows: [[9, 9]] });
+    const { bytes: whole } = await write(own, {}, { keepDetails: true });
+    expect((await readXlsx(whole)).workbook.sheets[0].hiddenRows).toEqual([[3, 3], [9, 9]]);
   });
 });
 
@@ -242,7 +243,9 @@ describe('comments', () => {
     const comments = [{ id: 'secret', cell: { row: 0, col: 0 }, author: { id: 'ann@example.com', name: 'Ann' }, text: 'Do not tell', at: '2026-01-05T10:11:12Z', edited: '2026-01-06T10:11:12Z' }];
     const { bytes, parts: written, said } = await write({ comments });
     expect(said).toEqual(['comment-details A1']);
-    expect((await readXlsx(bytes)).workbook.sheets[0].comments).toEqual(comments);
+    // When it was changed is one of the details
+    const { edited: _, ...kept } = comments[0];
+    expect((await readXlsx(bytes)).workbook.sheets[0].comments).toEqual([kept]);
     // Text and author are only in the parts that Excel removes with the comment
     for (const [name, text] of Object.entries(written)) if (!/^xl\/(comments|threadedComments|persons)/.test(name)) expect(text).not.toMatch(/Do not tell|Ann|ann@/);
     const without = await changed(bytes, (name, text) => (/^xl\/(comments|threadedComments|persons|drawings)/.test(name) ? null : name.endsWith('sheet1.xml.rels') ? '<Relationships/>' : name === 'xl/worksheets/sheet1.xml' ? text.replace(/<legacyDrawing[^>]*>/, '') : text));
@@ -254,8 +257,10 @@ describe('comments', () => {
     const comments = [one('a', '2026-01-05T10:00:00Z', { resolved: true }), one('b', '2026-01-05T11:00:00Z'), one('c', '2026-01-05T12:00:00Z', { parent: 'b' })];
     const { bytes, said } = await write({ comments });
     expect(said).toEqual(['comment-details B2']);
-    expect((await readXlsx(bytes)).workbook.sheets[0].comments).toEqual(comments);
-    const [thread, ...more] = commentThreads((await readXlsx(await withoutMemo(bytes))).workbook.sheets[0].comments!);
+    const merged = (await readXlsx(bytes)).workbook.sheets[0].comments!;
+    expect(merged.map((c) => c.id)).toEqual(['a', 'b', 'c']);
+    expect((await readXlsx((await write({ comments }, {}, { keepDetails: true })).bytes)).workbook.sheets[0].comments).toEqual(comments);
+    const [thread, ...more] = commentThreads(merged);
     expect([thread.first.text, thread.resolved, thread.replies.map((c) => c.text), more]).toEqual(['a', false, ['b', 'c'], []]);
   });
 });
@@ -313,7 +318,7 @@ describe('slicers', () => {
     expect(parts['xl/tables/table1.xml']).toContain('<autoFilter ref="A1:B4"></autoFilter>');
     expect(said).toEqual(['slicers E1', 'slicer-details']);
     const { sheets: [sheet], names } = (await readXlsx(bytes)).workbook;
-    expect([sheet.filter, sheet.tableFilters, sheet.slicers!.length, names!.length]).toEqual([undefined, undefined, 2, 1]);
+    expect([sheet.filter, sheet.tableFilters, sheet.slicers!.length, names!.length]).toEqual([{ range: box(0, 0, 3, 1), columns: [] }, undefined, 2, 1]);
   });
 });
 

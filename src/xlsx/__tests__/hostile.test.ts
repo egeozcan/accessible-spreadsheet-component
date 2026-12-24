@@ -226,7 +226,7 @@ describe('many small things on a sheet', () => {
     const files: Array<[name: string, bytes: Uint8Array, code: string | null, options?: ReadXlsxOptions]> = [
       ['sheets', await bookOf(2 * N, (i) => `<sheet name="${i}" r:id="q${i}"/>`, (i) => relation(i, 'worksheet')), 'too-large'],
       ['sheets that are left out', await bookOf(2 * N, (i) => `<sheet name="${i}" state="hidden" r:id="q${i % 2 ? i : 0}"/>`, (i) => relation(i, 'worksheet')), null, { hiddenSheets: 'skip' }],
-      ['names beside sheets that are left out', await bookOf(N, (i) => `<sheet name="${i}" state="hidden" r:id="q0"/>`, (i) => relation(i, 'worksheet'), names), 'invalid-workbook', { hiddenSheets: 'skip' }],
+      ['names beside sheets that are left out', await bookOf(N, (i) => `<sheet name="${i}" state="hidden" r:id="q0"/>`, (i) => relation(i, 'worksheet'), names), null, { hiddenSheets: 'skip' }],
       [
         'drawings',
         await smallFile({

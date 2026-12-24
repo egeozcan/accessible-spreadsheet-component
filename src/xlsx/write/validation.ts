@@ -10,10 +10,11 @@ import { rangeWithout } from '../../objects/collection.js';
 import { RangeIndex } from '../../objects/range-index.js';
 import { rangeToA1 } from '../../utils/conditional-format.js';
 import { quoteDelimitedField } from '../../utils/delimited.js';
-import { shiftFormulaReferences } from '../../utils/references.js';
+import { formulaShifter } from '../../utils/references.js';
 import { placeOfRanges } from '../memo.js';
 import { type AttributeValues, element } from '../xml.js';
 import { LISTS, MAX_FORMULA, MAX_TEXT, MAX_TITLE } from '../validation.js';
+import { COST, WORK } from '../budget.js';
 import type { SheetWriting } from './sheet.js';
 import { firstCell } from '../rules.js';
 import { namesTables, ruleWriter } from './rules.js';
@@ -34,20 +35,40 @@ function givesCells(formula: string): boolean {
 }
 
 /** The cells of each rule that no rule before it has: Excel allows one for each cell, and the first is the one that counts. */
-function ownRanges(rules: readonly SheetValidation[]): SelectionRange[][] {
+async function ownRanges(rules: readonly SheetValidation[], target: SheetWriting): Promise<SelectionRange[][]> {
+  const { pace } = target.book;
   const all = rules.flatMap((rule) => rule.ranges);
+  target.spend(all.length * COST.item);
   const index = new RangeIndex(all, true);
   let at = 0;
-  return rules.map(({ ranges }) => {
-    const own = ranges.flatMap((range) => {
+  const out: SelectionRange[][] = [];
+  await pace.each(rules, async ({ ranges }) => {
+    const own: SelectionRange[] = [];
+    await pace.each(ranges, async (range) => {
       const taken: SelectionRange[] = [];
-      index.forEachIn(range, (i) => void taken.push(all[i]));
-      const rest = taken.reduce((parts, cut) => parts.flatMap((part) => rangeWithout(part, cut)), [range]);
-      index.add(at++);
-      return rest;
-    });
-    return own;
+      let rest = [range];
+      index.forEachIn(range, (i) => {
+        // One that covers all of it is enough
+        if (rangeWithout(range, all[i]).length === 0) rest = [];
+        taken.push(all[i]);
+        return rest.length > 0;
+      });
+      pace.step(taken.length);
+      for (const cut of taken) {
+        if (rest.length === 0) break;
+        if (pace.step(rest.length)) await pace.pause();
+        rest = rest.flatMap((part) => rangeWithout(part, cut));
+      }
+      // What others cover together cuts nothing more off the rest
+      if (rest.length > 0) index.add(at);
+      at++;
+      target.spend(rest.length * COST.range);
+      // Bound: counted
+      for (const part of rest) own.push(part);
+    }, WORK.cell);
+    out.push(own);
   });
+  return out;
 }
 
 const areaOf = (ranges: readonly SelectionRange[]) => ranges.reduce((sum, { start, end }) => sum + (end.row - start.row + 1) * (end.col - start.col + 1), 0);
@@ -56,26 +77,31 @@ const areaOf = (ranges: readonly SelectionRange[]) => ranges.reduce((sum, { star
 function workable(range: SelectionRange, has: (cell: CellCoord) => boolean): SelectionRange[] {
   const { start, end } = range;
   if (isSingleCell(range) || has(start) || !has(end)) return [range];
+  // Where only the rows matter only they are cut, so that a hundred columns don't become a hundred ranges
+  const byRow = has({ row: end.row, col: start.col });
+  const byCol = has({ row: start.row, col: end.col });
   const [rows, cols] = [end.row - start.row, end.col - start.col];
   const [row, col] = [start.row + (rows >> 1), start.col + (cols >> 1)];
-  const halves = rows > cols ? [{ start, end: { row, col: end.col } }, { start: { row: row + 1, col: start.col }, end }] : [{ start, end: { row: end.row, col } }, { start: { row: start.row, col: col + 1 }, end }];
+  const halves = (byRow && !byCol) || (byRow === byCol && rows > cols) ? [{ start, end: { row, col: end.col } }, { start: { row: row + 1, col: start.col }, end }] : [{ start, end: { row: end.row, col } }, { start: { row: start.row, col: col + 1 }, end }];
   return halves.flatMap((half) => workable(half, has));
 }
 
-export function writeValidations(target: SheetWriting): void {
+export async function writeValidations(target: SheetWriting): Promise<void> {
   const rules = target.sheet.validations ?? [];
   if (rules.length === 0) return;
   const write = ruleWriter(target);
-  const lists = ownRanges(rules);
+  const { pace } = target.book;
+  const lists = await ownRanges(rules, target);
   let xml = '';
   let count = 0;
   const put = (id: string, attrs: AttributeValues, ranges: readonly SelectionRange[], content: string) => {
     target.placed('validations', id, placeOfRanges(ranges));
-    xml += element('dataValidation', { ...attrs, sqref: ranges.map(rangeToA1).join(' ') }, content);
+    pace.step(ranges.length);
+    xml += target.text(element('dataValidation', { ...attrs, sqref: ranges.map(rangeToA1).join(' ') }, content));
     count++;
   };
 
-  rules.forEach((rule, i) => {
+  await pace.each(rules, async (rule, i) => {
     const ranges = lists[i];
     const { type, operator, ignoreBlank, dropdown, prompt, error, values } = rule;
     const first = rule.ranges[0].start;
@@ -109,11 +135,14 @@ export function writeValidations(target: SheetWriting): void {
       put(rule.id, attrs, ranges, list.xml);
     } else {
       if (type === 'list' && !givesCells(formulas[0])) return target.add('validations', first);
+      const length = formulas.reduce((sum, f) => sum + f.length, 0);
+      const shifted = formulas.map(formulaShifter);
       /** The formulas written for another cell; null when the file can't have them */
       const at = (cell: CellCoord): string | null => {
         let out = '';
-        for (const [n, formula] of formulas.entries()) {
-          const text = write(shiftFormulaReferences(formula, cell.row - first.row, cell.col - first.col), type === 'list')?.text;
+        // Bound: two
+        for (const [n, shift] of shifted.entries()) {
+          const text = write(shift(cell.row - first.row, cell.col - first.col), type === 'list')?.text;
           if (text === undefined || text.length > MAX_FORMULA) return null;
           out += textElement(`formula${n + 1}`, encodeXString(text));
         }
@@ -121,15 +150,24 @@ export function writeValidations(target: SheetWriting): void {
       };
       // Files write formulas for the first cell of all ranges together. Where that is too far up or left for them, each range is a rule
       const top = firstCell(ranges);
-      const has = (cell: CellCoord) => formulas.every((f) => f.includes('#REF!') || !shiftFormulaReferences(f, cell.row - first.row, cell.col - first.col).includes('#REF!'));
+      const has = (cell: CellCoord) => {
+        pace.step(WORK.move * length);
+        return shifted.every((shift, n) => formulas[n].includes('#REF!') || !shift(cell.row - first.row, cell.col - first.col).includes('#REF!'));
+      };
       let { id } = rule;
-      for (const [cell, part] of has(top) ? ([[top, ranges]] as const) : ranges.flatMap((r) => workable(r, has)).map((r) => [r.start, [r]] as const)) {
-        const content = at(cell);
-        if (content === null) return target.add('validations', first);
+      const parts: Array<[CellCoord, SelectionRange[]]> = has(top) ? [[top, ranges]] : ranges.flatMap((r) => workable(r, has)).map((r) => [r.start, [r]]);
+      let refused = false;
+      await pace.each(parts, ([cell, part]) => {
+        const content = refused ? null : at(cell);
+        if (content === null) {
+          refused = true;
+          return;
+        }
         // Of a rule that became several, the first is it
         put(id, attrs, part, content);
         id = '';
-      }
+      });
+      if (refused) return target.add('validations', first);
     }
     if (simplified) target.add('validation-details', first);
     if (formulas.some(namesTables)) target.add('fixed-sources', first);

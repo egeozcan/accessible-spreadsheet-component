@@ -1,11 +1,11 @@
 /** Writes how cells look, `xl/styles.xml`: every font, fill, border and style is there once. */
 import type { BorderSide, CellFormat, NumberFormatOptions } from '../../types.js';
 import { jsonEqual } from '../../utils/json.js';
-import { builtinFormatId } from '../../formats/builtin.js';
 import { element } from '../xml.js';
 import { type Issue, FONT_KINDS } from '../styles.js';
 import { pixelsToPoints } from '../units.js';
-import { type FormatMemo, readCode, withoutTexts, writeCode } from '../number-formats.js';
+import { type FormatMemo, idOfCode, readCode, writeCode } from '../number-formats.js';
+import { type Budget, COST } from '../budget.js';
 import { colorElement, cssToHex } from './colors.js';
 import { NS } from './package.js';
 
@@ -13,13 +13,21 @@ import { NS } from './package.js';
 class Table {
   private readonly _index = new Map<string, number>();
 
-  constructor(first: string[] = []) {
+  constructor(
+    private readonly _budget: Budget,
+    first: string[] = []
+  ) {
+    // Bound: at most two
     for (const xml of first) this.add(xml);
   }
 
   add(xml: string): number {
     let index = this._index.get(xml);
-    if (index === undefined) this._index.set(xml, (index = this._index.size));
+    if (index === undefined) {
+      this._budget.spend(COST.item);
+      this._budget.text(xml);
+      this._index.set(xml, (index = this._index.size));
+    }
     return index;
   }
 
@@ -95,16 +103,24 @@ function alignmentXml(format: CellFormat): string {
 export class StyleWriter {
   /** Number formats of the file's own, with their ids */
   private readonly _codes = new Map<string, number>();
-  private readonly _fonts = new Table([`<font>${fontXml({}, [])}</font>`]);
-  // The first two are fixed
-  private readonly _fills = new Table([NO_FILL, '<fill><patternFill patternType="gray125"/></fill>']);
-  private readonly _borders = new Table([NO_BORDER]);
-  private readonly _cells = new Table(['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>']);
-  private readonly _rules = new Table();
+  private readonly _fonts: Table;
+  private readonly _fills: Table;
+  private readonly _borders: Table;
+  private readonly _cells: Table;
+  private readonly _rules: Table;
   private readonly _known = new Map<string, { index: number; issues: Issue[] }>();
 
   /** What each code was written for; null when it was for several formats, which reading can't tell apart */
   private readonly _formats = new Map<string, { id: number; options: NumberFormatOptions | null }>();
+
+  constructor(private readonly _budget: Budget) {
+    this._fonts = new Table(_budget, [`<font>${fontXml({}, [])}</font>`]);
+    // The first two are fixed
+    this._fills = new Table(_budget, [NO_FILL, '<fill><patternFill patternType="gray125"/></fill>']);
+    this._borders = new Table(_budget, [NO_BORDER]);
+    this._cells = new Table(_budget, ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>']);
+    this._rules = new Table(_budget);
+  }
 
   private _numberFormat(options: NumberFormatOptions | undefined, issues: Issue[]): { id: number; code: string } {
     if (!options) return { id: 0, code: 'General' };
@@ -113,7 +129,7 @@ export class StyleWriter {
       issues.push({ code: 'number-formats', name: options.datePattern ?? options.code });
       return { id: 0, code: 'General' };
     }
-    let id = builtinFormatId(code) ?? this._codes.get(code);
+    let id = idOfCode(code) ?? this._codes.get(code);
     if (id === undefined) this._codes.set(code, (id = 164 + this._codes.size));
     const before = this._formats.get(code);
     this._formats.set(code, { id, options: before === undefined || jsonEqual(before.options, options) ? options : null });
@@ -121,8 +137,8 @@ export class StyleWriter {
   }
 
   /** The formats that are others when their codes are read by themselves. */
-  memo(whole: boolean): FormatMemo | undefined {
-    const own = [...this._formats].flatMap(([code, { id, options }]) => (options === null || jsonEqual(readCode(code).options, options) ? [] : [[id, whole ? { ...options } : withoutTexts(options)] as const]));
+  memo(): FormatMemo | undefined {
+    const own = [...this._formats].flatMap(([code, { id, options }]) => (options === null || jsonEqual(readCode(code).options, options) ? [] : [[id, { ...options }] as const]));
     return own.length > 0 ? Object.fromEntries(own) : undefined;
   }
 
@@ -153,6 +169,8 @@ export class StyleWriter {
         applyProtection: unlocked || undefined,
       };
       known = { index: this._cells.add(element('xf', attrs, alignment + (unlocked ? '<protection locked="0"/>' : ''))), issues };
+      this._budget.spend(COST.item);
+      this._budget.text(key);
       this._known.set(key, known);
     }
     return known;

@@ -11,24 +11,27 @@ describe('write and read', () => {
   it('gives the workbook back', async () => {
     const workbook = parseWorkbook(richWorkbook());
     const written = await writeXlsx(workbook, { activeSheet: 'Other sheet' });
-    // Labels of rules, names of pivot tables and tables as sources have no place in a file; who may comment may do more in Excel
+    // Labels of rules, what a pivot table is called and looks like and tables as sources have no place in a file; who may comment may do more in Excel
     expect(said(written.report)).toEqual(['Main: conditional-details E2', 'Main: fixed-sources I3', 'Other sheet: pivot-details B12', 'Extras: fixed-sources A13', 'Extras: protection-comments']);
     const read = await readXlsx(written.bytes);
     expect(read.activeSheet).toBe('Other sheet');
-    expect(read.report).toEqual([]);
+    expect(said(read.report)).toEqual(['Extras: protection-options']);
     // Charts come back as other programs read them, with the ids they had
     const charts = (book: Workbook) => book.sheets.map((s) => s.charts?.map((c) => [c.id, c.type, c.title, c.anchor]));
     expect(charts(read.workbook)).toEqual(charts(workbook));
     const rest = (book: Workbook) => ({ ...book, sheets: book.sheets.map(({ charts: _, ...s }) => s) });
     const [main, other, extras] = workbook.sheets;
+    // The number formats of a pivot table are those of the cells it fills
+    const formatted = Object.fromEntries([12, 13, 14].map((row) => [`${row}:2`, { rawValue: '', format: { numberFormat: { type: 'number' as const, decimals: 1 } } }]));
     expect(rest(read.workbook)).toEqual(rest({
       ...workbook,
       // A name whose references say their sheet is as good on any other
       names: workbook.names!.map((n) => (n.name === 'Rate' ? { ...n, sheet: 'other' } : n)),
       sheets: [
-        { ...main, conditionalFormats: main.conditionalFormats!.map(({ label: _, ...rule }) => rule), sparklines: main.sparklines!.map((s) => ({ ...s, source: '=C2:D2' })) },
-        { ...other, pivots: other.pivots!.map((p) => ({ ...p, name: 'PivotTable1' })) },
-        { ...extras, validations: extras.validations!.map((v) => (v.id === 'v3' ? { ...v, formula1: '=$A$4:$A$9' } : v)) },
+        // How large a sheet is isn't in a file either, and a number as `1.23e+3` is something only we write
+        { ...main, rows: 100, cols: 26, cells: { ...main.cells, '18:0': { ...main.cells['18:0'], format: { numberFormat: { type: 'custom', code: '0.000E+00' } } } }, conditionalFormats: main.conditionalFormats!.map(({ label: _, ...rule }) => rule), sparklines: main.sparklines!.map((s) => ({ ...s, source: '=C2:D2' })) },
+        { ...other, rows: 100, cols: 26, cells: { ...other.cells, ...formatted }, pivots: other.pivots!.map((p) => ({ ...p, name: 'PivotTable1', valueFormats: [], labelFormats: [] })) },
+        { ...extras, rows: 100, cols: 26, validations: extras.validations!.map((v) => (v.id === 'v3' ? { ...v, formula1: '=$A$4:$A$9' } : v)) },
       ],
     }));
   });
@@ -65,9 +68,9 @@ describe('write and read', () => {
       if (key === 'id' && typeof value === 'string') ids.add(value);
       return value;
     });
-    // Kinds of number formats and the style of a pivot table are ours, and the rest is where something is
     const places = /^[A-Z]+[1-9]\d*(:[A-Z]+[1-9]\d*)?$/;
-    expect(texts.filter((t) => !ids.has(t) && !places.test(t))).toEqual(['number', 'pivot', 'scientific']);
+    // The rest is where something is
+    expect(texts.filter((t) => !ids.has(t) && !places.test(t))).toEqual([]);
     expect(text.length).toBeLessThan(2000);
     for (const secret of ['Trend', 'By item', 'Best', 'say \\"three', 'Kinds', 'Counts &amp; prices', 'Other sheet']) {
       expect(text).not.toContain(secret);
@@ -75,16 +78,16 @@ describe('write and read', () => {
     }
   });
 
-  it('knows a sheet that was moved and renamed, and does not take a sheet for local that somebody wrote on', async () => {
+  it('knows a sheet that was moved and renamed, and takes none for local', async () => {
     const sheet = (id: string, name: string, more: object = {}) => ({ id, name, rows: 9, cols: 7, cells: { '0:0': { rawValue: name } }, merges: [{ id: `m-${id}`, range: { start: { row: 1, col: 0 }, end: { row: 1, col: 1 } } }], ...more });
     const { bytes } = await writeXlsx({ format: 'y11n-workbook', version: 3, sheets: [sheet('one', 'First'), sheet('two', 'Scratch', { local: true }), sheet('three', 'Third', { local: true })] } as unknown as Workbook);
-    const read = async (file: Uint8Array) => (await readXlsx(file)).workbook.sheets.map((s) => [s.id, s.name, s.rows, s.merges?.[0].id, s.local, s.cells['0:0']?.rawValue]);
-    expect(await read(bytes)).toEqual([['one', 'First', 9, 'm-one', undefined, 'First'], ['two', 'Scratch', 9, 'm-two', true, undefined], ['three', 'Third', 9, 'm-three', true, undefined]]);
+    const read = async (file: Uint8Array) => (await readXlsx(file)).workbook.sheets.map((s) => [s.id, s.name, s.merges?.[0].id, s.local, s.cells['0:0']?.rawValue]);
+    expect(await read(bytes)).toEqual([['one', 'First', 'm-one', undefined, 'First'], ['two', 'Scratch', 'm-two', undefined, undefined], ['three', 'Third', 'm-three', undefined, undefined]]);
     const edited = await changed(bytes, (name, text) => {
       if (name === 'xl/worksheets/sheet2.xml') return text.replace(/<sheetData><\/sheetData>|<sheetData\/>/, '<sheetData><row r="1"><c r="A1"><v>5</v></c></row></sheetData>');
       return name === 'xl/workbook.xml' ? text.replace(/(<sheet [^>]*>)(<sheet [^>]*>)(<sheet [^>]*>)/, '$2$1$3').replace('"First"', '"Renamed"') : text;
     });
-    expect(await read(edited)).toEqual([['two', 'Scratch', 9, 'm-two', undefined, '5'], ['one', 'Renamed', 9, 'm-one', undefined, 'First'], ['three', 'Third', 9, 'm-three', true, undefined]]);
+    expect(await read(edited)).toEqual([['two', 'Scratch', 'm-two', undefined, '5'], ['one', 'Renamed', 'm-one', undefined, 'First'], ['three', 'Third', 'm-three', undefined, undefined]]);
     // LibreOffice gives sheets new numbers, by their order
     const renumbered = await changed(bytes, (name, text) => (name === 'xl/workbook.xml' ? text.replace('<workbookPr', '<fileVersion appName="Calc"/><workbookPr').replace('name="First" sheetId="1"', 'name="First" sheetId="2"').replace('name="Scratch" sheetId="2"', 'name="Scratch" sheetId="1"') : text));
     expect((await read(renumbered)).map(([id, name]) => [id, name])).toEqual([['sheet1', 'First'], ['sheet2', 'Scratch'], ['sheet3', 'Third']]);
@@ -146,9 +149,9 @@ describe('write and read', () => {
     const [main, other] = workbook.sheets;
     expect(main.conditionalFormats![0]).toMatchObject({ id: 'cf-a', condition: { operator: 'lessThan', value: 120 } });
     // What does not depend on it is still known, and so is the other sheet
-    expect(main).toMatchObject({ id: 's-main', rows: 60, cols: 20, tables: [{ id: 't-sales' }] });
-    const { charts, pivots, ...rest } = parseWorkbook(richWorkbook()).sheets[1];
-    expect(other).toMatchObject({ ...rest, pivots: pivots!.map((p) => ({ ...p, name: 'PivotTable1' })) });
+    expect(main).toMatchObject({ id: 's-main', tables: [{ id: 't-sales' }] });
+    const { charts, pivots } = parseWorkbook(richWorkbook()).sheets[1];
+    expect(other).toMatchObject({ id: 'other', pivots: pivots!.map((p) => ({ ...p, name: 'PivotTable1', valueFormats: [], labelFormats: [] })) });
     expect(other.charts!.map((c) => c.id)).toEqual(charts!.map((c) => c.id));
   });
 

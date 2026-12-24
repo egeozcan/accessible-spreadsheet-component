@@ -1,33 +1,24 @@
 /**
  * Puts what our own part of a file (`../memo.ts`) says back onto a sheet.
- * Others may have changed the sheet since, and the part has nothing to tell
- * by, so each thing is looked for by what the file itself says of it; what
- * isn't found stays as the file has it.
+ * Others may have changed the sheet since, and without `keepDetails` the
+ * part has nothing to tell by: then there are only ids to give back, each to
+ * what is where it was, and one that ends up at something else does no harm.
  */
-import type { SelectionRange } from '../../types.js';
+import { isPivotFormula } from '../../pivot/formula.js';
 import { isObjectId } from '../../objects/kind.js';
 import { isRecord } from '../../objects/collection.js';
 import type { WorkbookSheet } from '../../engine/workbook.js';
-import { sheetFilters, storeSheetFilters } from '../../engine/sheet-filters.js';
-import { rangeToA1 } from '../../utils/conditional-format.js';
-import { hasOwn } from '../../utils/json.js';
-import { type LineRange, hasLine, linesOf, normalizeLines } from '../../utils/line-ranges.js';
 import { RECALLED, type RecalledList, type SheetMemo, hashOf, placeOfCell, placeOfRanges } from '../memo.js';
 import type { XlsxReportCode } from '../report.js';
 import { recallComments } from './comments.js';
 import { cellInFile } from './drawings.js';
-import type { SheetReading } from './sheet.js';
+import { type SheetReading, parseCell, parseRange } from './sheet.js';
 
-/** What is said of a list that the memo has as it was. */
-const KNOWN_BETTER: Readonly<Record<RecalledList, readonly XlsxReportCode[]>> = {
-  charts: ['charts', 'chart-details'],
-  sparklines: ['sparklines', 'sparkline-details'],
-  conditionalFormats: ['conditional-formats', 'conditional-details'],
-  merges: ['merges'],
-  validations: ['validations', 'validation-details'],
-  slicers: ['slicers', 'slicer-details'],
-  scenarios: ['scenarios', 'scenario-details'],
-};
+/** What is said of a sheet that is given back as it was. */
+const KNOWN_BETTER: readonly XlsxReportCode[] = [
+  'charts', 'chart-details', 'sparklines', 'sparkline-details', 'conditional-formats', 'conditional-details', 'merges', 'validations', 'validation-details',
+  'slicers', 'slicer-details', 'scenarios', 'scenario-details', 'comments', 'comment-details', 'notes', 'filters', 'filter-criteria', 'protection-options',
+];
 
 type Item<K extends RecalledList> = NonNullable<WorkbookSheet[K]>[number];
 
@@ -40,6 +31,7 @@ const PLACES: { readonly [K in RecalledList]: (item: Item<K>) => string } = {
   merges: ({ range }) => placeOfRanges([range]),
   validations: ({ ranges }) => placeOfRanges(ranges),
   scenarios: ({ cells }) => placeOfCell(cells[0].cell),
+  pivots: ({ cell }) => placeOfCell(cell),
 };
 
 /**
@@ -50,6 +42,7 @@ const PLACES: { readonly [K in RecalledList]: (item: Item<K>) => string } = {
 export function recallIds<T extends { id: string }>(items: readonly T[], known: unknown, placeOf: (item: T) => string): T[] {
   const before = new Map<string, unknown[]>();
   const taken = new Set<unknown>();
+  // Bound, here and below: once over what the memo has and over the things, both counted when they were read
   for (const entry of Array.isArray(known) ? known : []) {
     if (!Array.isArray(entry)) continue;
     const [id, place]: unknown[] = entry;
@@ -79,48 +72,67 @@ export function recallIds<T extends { id: string }>(items: readonly T[], known: 
   });
 }
 
-/** Rows hidden by hand in the range of a filter, which the file has together with those the filter hides. */
-function recallHiddenRows(sheet: SheetReading, memo: SheetMemo): void {
-  const { out, hiddenRows } = sheet;
-  if (!Array.isArray(memo.hiddenRows) || !Array.isArray(memo.filters)) return;
-  const byHand = normalizeLines(memo.hiddenRows.filter((line: unknown): line is LineRange => Array.isArray(line) && line.length === 2 && line.every(Number.isInteger)));
-  // Where rows came or went the filter lies elsewhere, and so do they
-  const ranges = new Set<unknown>(memo.filters);
-  const same: SelectionRange[] = sheetFilters(out).flatMap(({ range }) => (ranges.has(rangeToA1(range)) ? [range] : []));
-  if (same.length === 0 || byHand.length === 0) return;
-  const inFilter = linesOf([...hiddenRows].filter((row) => hasLine(byHand, row)).sort((a, b) => a - b)).flatMap(([from, to]) =>
-    same.flatMap(({ start, end }): LineRange[] => (from <= end.row && to > start.row ? [[Math.max(from, start.row + 1), Math.min(to, end.row)]] : []))
-  );
-  if (inFilter.length > 0) out.hiddenRows = normalizeLines([...(out.hiddenRows ?? []), ...inFilter]);
+/** Whether the sheet's parts are what was written, to the letter: only then is what `keepDetails` kept still true. */
+export async function isUnchanged({ memo, related, book }: SheetReading, text: string): Promise<boolean> {
+  return typeof memo?.kept?.hash === 'string' && memo.kept.hash === (await hashOf([text, ...related], book.pace));
 }
 
-/** Whether the sheet's parts are what was written, to the letter: only then is what `keepDetails` kept still true. */
-export const isUnchanged = (sheet: SheetReading, text: string): boolean => typeof sheet.memo?.hash === 'string' && sheet.memo.hash === hashOf([text, ...sheet.related]);
+/** Pivot tables are formulas in the file: what makes one more than that is known only by its id. */
+function recallPivots(sheet: SheetReading, known: unknown): void {
+  const { out, book } = sheet;
+  const seen = new Set<string>();
+  // Bound: what the memo has, counted when it was read
+  for (const entry of Array.isArray(known) ? known : []) {
+    const cell = Array.isArray(entry) ? parseCell(String(entry[1])) : null;
+    const key = cell ? `${cell.row}:${cell.col}` : '';
+    if (!cell || seen.has(key) || !Object.prototype.hasOwnProperty.call(out.cells, key) || !isPivotFormula(out.cells[key].rawValue)) continue;
+    seen.add(key);
+    const name = `PivotTable${++book.pivots}`;
+    (out.pivots ??= []).push({ id: `pivot${seen.size}`, name, cell, valueFormats: [], labelFormats: [], style: 'pivot' });
+  }
+}
+
+/** All of a sheet as it was, but for its cells. */
+async function restore({ out, book }: SheetReading, kept: NonNullable<SheetMemo['kept']>): Promise<void> {
+  const { id, name, cells } = out;
+  // Bound: the fields of a sheet
+  for (const key of Object.keys(out)) delete (out as unknown as Record<string, unknown>)[key];
+  Object.assign(out, kept.sheet, { id, name, cells });
+  // Number formats of a pivot table are its own again, not those of the cells it fills
+  await book.pace.each(Array.isArray(kept.pivots) ? kept.pivots : [], async (ref) => {
+    const range = typeof ref === 'string' ? parseRange(ref) : null;
+    if (!range) return;
+    const { start, end } = range;
+    for (let row = start.row; row <= end.row; row++) {
+      if (book.pace.step(1 + end.col - start.col)) await book.pace.pause();
+      // Bound: counted with the row
+      for (let col = start.col; col <= end.col; col++) {
+        const key = `${row}:${col}`;
+        const cell = cells[key];
+        if (!cell?.format) continue;
+        const { numberFormat: _, ...format } = cell.format;
+        if (Object.keys(format).length > 0) cell.format = format;
+        else if (cell.rawValue === '' && !cell.unlocked) delete cells[key];
+        else delete cell.format;
+      }
+    }
+  });
+}
 
 /** What a memo has of a sheet. `unchanged` as `isUnchanged()` says, once everything is read. */
-export function recall(sheet: SheetReading, memo: SheetMemo, unchanged: boolean): void {
-  const { out } = sheet;
-  // A pivot table is where its formula is
-  const pivots = [...sheet.pivots.values()].filter(({ cell: { row, col } }) => {
-    const key = `${row}:${col}`;
-    return hasOwn(out.cells, key) && /^=(GROUPBY|PIVOTBY)\(/i.test(out.cells[key].rawValue);
-  });
-  if (pivots.length > 0) out.pivots = pivots.map((p) => ({ ...p, name: p.name ?? `PivotTable${++sheet.book.pivots}` }));
-  // One that has cells now is not only its viewer's any more
-  if (memo.local === true && Object.keys(out.cells).length === 0) out.local = true;
+export async function recall(sheet: SheetReading, memo: SheetMemo, unchanged: boolean): Promise<void> {
+  const { out, book } = sheet;
+  if (unchanged && isRecord(memo.kept?.sheet)) {
+    await restore(sheet, memo.kept);
+    return book.report.forget(sheet.name, KNOWN_BETTER);
+  }
+  const known: Record<string, unknown> = isRecord(memo.ids) ? memo.ids : {};
+  recallPivots(sheet, known.pivots);
   const lists = out as unknown as Record<string, Array<{ id: string }> | undefined>;
   for (const key of RECALLED) {
-    const before: unknown = unchanged ? memo.lists?.[key] : undefined;
     const list = lists[key];
-    if (Array.isArray(before)) {
-      lists[key] = before as Array<{ id: string }>;
-      sheet.book.report.forget(sheet.name, KNOWN_BETTER[key]);
-    } else if (list && isRecord(memo.ids)) lists[key] = recallIds(list, memo.ids[key], PLACES[key] as (item: { id: string }) => string);
+    if (list) lists[key] = recallIds(list, known[key], PLACES[key] as (item: { id: string }) => string);
+    if (book.pace.step(list?.length)) await book.pace.pause();
   }
   if (out.comments && Array.isArray(memo.comments)) out.comments = recallComments(out.comments, memo.comments, memo.id);
-  recallHiddenRows(sheet, memo);
-  if (Array.isArray(memo.unfiltered)) {
-    const known = new Set<unknown>(memo.unfiltered);
-    storeSheetFilters(out, sheetFilters(out).filter((f) => f.columns.length > 0 || !known.has(f.table)));
-  }
 }

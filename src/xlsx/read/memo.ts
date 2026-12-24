@@ -6,15 +6,16 @@ import type { PackageReader, Relation } from './package.js';
 
 /** The memo among a workbook's `customXml` parts; the relations that are something else stay unread. */
 export async function readMemo(pkg: PackageReader, relations: Relation[]): Promise<Memo | null> {
+  // Bound: 100
   for (const { target } of relations.filter((r) => r.type === 'customXml').slice(0, 100)) {
     const seen = pkg.seen.has(target.toLowerCase());
     const text = await pkg.text(target);
     if (text?.slice(0, 500).includes(`"${NAMESPACE}"`)) {
-      for (const { target: properties } of await pkg.relations(target)) pkg.mark(properties);
+      await pkg.pace.each(await pkg.relations(target), ({ target: properties }) => pkg.mark(properties));
       try {
-        const json = pkg.parse(text, []).text;
+        const json = (await pkg.parse(text, [])).text;
         // Of two characters it can make a list
-        pkg.budget.spend(json.length * 20);
+        pkg.pace.budget.spend(json.length * 20);
         const memo: unknown = JSON.parse(json);
         if (isRecord(memo) && Array.isArray(memo.sheets)) return memo as unknown as Memo;
       } catch (error) {

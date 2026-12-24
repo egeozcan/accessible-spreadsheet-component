@@ -4,13 +4,11 @@
  * is left. A note has no time in the file; it gets the time the file was
  * last saved, which it can't be younger than.
  */
-import { type CellCoord, type SheetComment, coordToRef } from '../../types.js';
+import type { CellCoord, SheetComment } from '../../types.js';
 import { COMMENTS, MAX_COMMENT_LENGTH, isCommentTime } from '../../comments/comment.js';
-import { isRecord } from '../../objects/collection.js';
 import { isObjectId } from '../../objects/kind.js';
-import { THREAD_AUTHOR, commentGuid, guidOf } from '../comments.js';
-import type { CommentMemo } from '../memo.js';
-import { COST } from './budget.js';
+import { THREAD_AUTHOR, commentGuid } from '../comments.js';
+import { COST } from '../budget.js';
 import { type BookReading, type SheetPart, type SheetReading, parseCell } from './sheet.js';
 import { type XmlNode, boolAttr, child, children, decodeXString, indexAttr } from './xml.js';
 
@@ -43,14 +41,14 @@ interface BookComments {
 const ofBook = new WeakMap<BookReading, Promise<BookComments>>();
 
 async function readBookComments(book: BookReading): Promise<BookComments> {
-  const { pkg, relations } = book;
+  const { pkg, pace, relations } = book;
   const target = relations.find((r) => r.type === 'person' && !r.external)?.target;
   const peopleXml = target === undefined ? null : await pkg.text(target);
   const people = new Map<string, SheetComment['author']>();
-  for (const { attrs } of peopleXml === null ? [] : children(pkg.parse(peopleXml, []), 'person')) {
-    pkg.budget.spend(COST.item * 2);
+  await pace.each(peopleXml === null ? [] : children(await pkg.parse(peopleXml, []), 'person'), ({ attrs }) => {
+    pace.budget.spend(COST.item * 2);
     people.set(attrs.id ?? '', authorOf(book, attrs.displayName, attrs.userId));
-  }
+  });
   let saved = NO_TIME;
   const properties = (await pkg.relations('')).find((r) => r.type === 'core-properties' && !r.external)?.target;
   if (properties !== undefined) {
@@ -70,6 +68,7 @@ class Collected {
   readonly comments: SheetComment[] = [];
   private readonly _ids = new Set<string>();
   private readonly _most: number;
+  private _tries = 0;
 
   constructor(private readonly _sheet: SheetReading) {
     this._most = Math.min(COMMENTS.limit * 4, _sheet.book.limits.objectsPerSheet);
@@ -86,7 +85,8 @@ class Collected {
     if (cut !== text) this._sheet.add('comment-details', cell);
     let id = (given ?? '').replace(/^\{(.*)\}$/, '$1');
     if (!isObjectId(id) || this._ids.has(id)) id = `comment${this.comments.length + 1}`;
-    while (this._ids.has(id)) id += '-1';
+    // Bound: once over the ids there are, as each try is another one
+    while (this._ids.has(id)) id = `comment${this.comments.length + 1}-${++this._tries}`;
     this._ids.add(id);
     const out: SheetComment = { id, cell, ...comment, text: cut };
     this.comments.push(out);
@@ -96,11 +96,9 @@ class Collected {
 }
 
 async function readThreads(root: XmlNode, sheet: SheetReading, { people, saved }: BookComments, into: Collected): Promise<void> {
-  const { pace } = sheet.book;
   /** The first comment of each thread by the ids of its comments in the file */
   const threads = new Map<string, SheetComment>();
-  for (const node of children(root, 'threadedComment')) {
-    if (pace.due) await pace.pause();
+  await sheet.book.pace.each(children(root, 'threadedComment'), (node) => {
     const { ref, dT, personId, id, parentId, done } = node.attrs;
     const first = parentId === undefined ? undefined : threads.get(parentId);
     const cell = first?.cell ?? parseCell(ref);
@@ -114,10 +112,10 @@ async function readThreads(root: XmlNode, sheet: SheetReading, { people, saved }
       },
       id
     );
-    if (!comment) continue;
+    if (!comment) return;
     if (id !== undefined) threads.set(id, first ?? comment);
     if (child(node, 'mentions') ?? child(node, 'extLst')) sheet.add('comment-details', comment.cell);
-  }
+  }, 10);
 }
 
 /** The text of a note, and whether parts of it look different. */
@@ -134,17 +132,16 @@ async function readNotes(root: XmlNode, sheet: SheetReading, { saved }: BookComm
     return { thread: text.startsWith(THREAD_AUTHOR), author: authorOf(sheet.book, text) };
   });
   let notes = 0;
-  for (const node of children(child(root, 'commentList'), 'comment')) {
-    if (pace.due) await pace.pause();
+  await pace.each(children(child(root, 'commentList'), 'comment'), (node) => {
     const by = authors[indexAttr(node.attrs.authorId) ?? -1];
-    if (by?.thread && threaded) continue;
+    if (by?.thread && threaded) return;
     const { text, rich } = readNoteText(child(node, 'text'));
     const comment = into.add(parseCell(node.attrs.ref), { author: !by || by.thread ? { name: sheet.book.noAuthor } : by.author, text, at: saved });
-    if (!comment) continue;
+    if (!comment) return;
     notes++;
     sheet.add('notes', comment.cell);
     if (rich) sheet.add('comment-details', comment.cell);
-  }
+  }, 10);
   return notes;
 }
 
@@ -153,7 +150,7 @@ export const COMMENTS_PART: SheetPart = {
 
   async prepare(sheet) {
     const { book } = sheet;
-    const { pkg } = book;
+    const { pkg, pace } = book;
     const parts = sheet.relations.filter((r) => !r.external && (r.type === 'comments' || r.type === 'threadedComment'));
     if (parts.length === 0) return;
     let known = ofBook.get(book);
@@ -161,27 +158,28 @@ export const COMMENTS_PART: SheetPart = {
     const shared = await known;
     const into = new Collected(sheet);
     const read = async (type: string) => {
-      const xml: string[] = [];
-      for (const { target } of parts.filter((r) => r.type === type)) {
-        const text = await pkg.text(target);
-        if (text !== null) xml.push(text);
-      }
-      sheet.relatedText(...xml);
-      return xml.map((text) => pkg.parse(text));
+      const roots: XmlNode[] = [];
+      await pace.each(parts, async (part) => {
+        const text = part.type === type ? await pkg.text(part.target) : null;
+        if (text === null) return;
+        sheet.relatedText(text);
+        roots.push(await pkg.parse(text));
+      });
+      return roots;
     };
     const notes = await read('comments');
     const threads = await read('threadedComment');
-    for (const root of threads) await readThreads(root, sheet, shared, into);
+    await pace.each(threads, (root) => readThreads(root, sheet, shared, into));
     const threaded = into.comments.length > 0;
     let count = 0;
-    for (const root of notes) count += await readNotes(root, sheet, shared, threaded, into);
+    await pace.each(notes, async (root) => void (count += await readNotes(root, sheet, shared, threaded, into)));
     // Notes that are always shown are no comments of ours
-    for (const { target } of count > 0 ? sheet.relations.filter((r) => r.type === 'vmlDrawing' && !r.external) : []) {
-      const drawn = (await pkg.text(target)) ?? '';
+    await pace.each(count > 0 ? sheet.relations : [], async ({ type, target, external }) => {
+      const drawn = type === 'vmlDrawing' && !external ? ((await pkg.text(target)) ?? '') : '';
       let shown = 0;
-      for (let at = -1; shown < count && (at = drawn.indexOf('<x:Visible', at + 1)) >= 0; ) shown++;
+      for (let at = -1; shown < count && (at = drawn.indexOf('<x:Visible', at + 1)) >= 0; shown++) if (pace.step()) await pace.pause();
       if (shown > 0) sheet.add('comment-details', { count: shown });
-    }
+    });
     found.set(sheet, into.comments);
   },
 
@@ -192,42 +190,29 @@ export const COMMENTS_PART: SheetPart = {
 };
 
 /**
- * Comments with what a file doesn't say of them. Which is which is known by
- * their ids in the file, which Excel keeps.
+ * Comments with the ids they had. Which is which is known by their ids in
+ * the file, which are made from them and which Excel keeps.
+ * @param memo - The ids they had
  * @param sheet - The id the sheet had when it was written
  */
-export function recallComments(comments: readonly SheetComment[], memo: readonly CommentMemo[], sheet: string): SheetComment[] {
-  const inFile = new Map(comments.map((c) => [c.id, c]));
-  const known = new Map<string, CommentMemo>();
+export function recallComments(comments: readonly SheetComment[], memo: readonly unknown[], sheet: string): SheetComment[] {
+  const inFile = new Set(comments.map((c) => c.id));
+  const known = new Map<string, string>();
   const own = new Set<string>();
-  for (const m of memo) {
-    if (!isRecord(m) || !isObjectId(m.id) || own.has(m.id)) continue;
-    const id = [guidOf(m.id), commentGuid(String(sheet), m.id)].map((guid) => guid?.slice(1, -1) ?? '').find((guid) => inFile.has(guid) && !known.has(guid));
-    if (id === undefined) continue;
-    known.set(id, m);
-    own.add(m.id);
+  // Bound, here and below: once over what the memo has and over the comments, both counted when they were read
+  for (const id of memo) {
+    if (!isObjectId(id) || own.has(id)) continue;
+    const given = commentGuid(String(sheet), id).slice(1, -1);
+    if (!inFile.has(given) || known.has(given)) continue;
+    known.set(given, id);
+    own.add(id);
   }
   const ids = new Map<string, string>();
   for (const { id } of comments) {
-    let as = known.get(id)?.id ?? id;
+    let as = known.get(id) ?? id;
     while (!known.has(id) && own.has(as)) as += '-1';
     own.add(as);
     ids.set(id, as);
   }
-  return comments.map((comment) => {
-    const { cell, edited, parent, resolved, named } = known.get(comment.id) ?? {};
-    const { parent: root, resolved: closed, author, ...rest } = comment;
-    const at = Array.isArray(cell) && cell[1] === coordToRef(comment.cell) ? parseCell(String(cell[0])) : null;
-    // Several threads at a cell are one in the file. What was answered may be gone
-    const answers = parent === null ? undefined : root === undefined || (parent !== undefined && own.has(parent)) ? parent : ids.get(root);
-    const done = closed ?? (root === undefined ? undefined : inFile.get(root)?.resolved) ?? resolved;
-    return {
-      ...rest,
-      id: ids.get(comment.id)!,
-      author: named === true ? { id: author.name, name: author.name } : author,
-      ...(at ? { cell: at } : {}),
-      ...(edited !== undefined ? { edited } : {}),
-      ...(answers !== undefined ? { parent: answers } : done === true ? { resolved: true as const } : {}),
-    };
-  });
+  return comments.map(({ parent, ...comment }) => ({ ...comment, id: ids.get(comment.id)!, ...(parent === undefined ? {} : { parent: ids.get(parent) ?? parent }) }));
 }

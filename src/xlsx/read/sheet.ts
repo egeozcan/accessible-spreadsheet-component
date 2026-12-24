@@ -1,14 +1,13 @@
 /** What the parts of a file are read into: the workbook as a whole, and one sheet of it. */
 import type { WorkbookLimits, WorkbookSheet } from '../../engine/workbook.js';
-import { type CellFormat, type SelectionRange, type WorkbookCell, colToLetter } from '../../types.js';
+import { type SelectionRange, type WorkbookCell, colToLetter } from '../../types.js';
 import { MAX_COLS, MAX_FORMULA_LENGTH, MAX_ROWS } from '../../engine/parser.js';
 import { literalFor } from '../../utils/literal.js';
 import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
-import { isRecord } from '../../objects/collection.js';
-import type { PivotMemo, SheetMemo } from '../memo.js';
+import type { SheetMemo } from '../memo.js';
 import { tooLarge } from '../errors.js';
-import { type Budget, COST } from './budget.js';
+import { type Budget, COST, WORK } from '../budget.js';
 import { type PackageReader, type Relation, relationById } from './package.js';
 import type { CellStyle, StyleReader } from './styles.js';
 import type { Literal, SharedText } from './strings.js';
@@ -49,8 +48,6 @@ export interface BookReading {
   pivots: number;
   /** Cells read so far, in all sheets */
   cells: number;
-  /** Characters of formulas made from those the file has only once */
-  made: number;
 }
 
 /** What deals with some of what a worksheet has. Every feature is one of these (`parts.ts`). */
@@ -72,8 +69,6 @@ export interface SheetPart {
 }
 
 const NOT_READ = { external: 'external-links', pivot: 'pivot-formulas', unsupported: 'unsupported-formulas' } as const;
-/** Characters shared formulas may come to, written out: 128 for each of a million cells */
-const MAX_MADE = 1 << 27;
 const DEFAULT_ROWS = 100;
 const DEFAULT_COLS = 26;
 
@@ -91,10 +86,8 @@ export class SheetReading {
   readonly days: DayCells;
   /** The tables here, as cells ask for them */
   tableAt: (row: number, col: number) => string | undefined = () => undefined;
-  /** The text of parts related to this one, in the order they were read, for `SheetMemo.hash` */
+  /** The text of parts related to this one, in the order they were read, for the hash of `keepDetails` */
   readonly related: string[] = [];
-  /** The pivot tables the memo has, by the cells of their formulas */
-  readonly pivots = new Map<string, PivotMemo>();
   rows = 0;
   cols = 0;
   private readonly _blanks: string[] = [];
@@ -112,9 +105,6 @@ export class SheetReading {
   ) {
     this.out = { id, name, rows: 0, cols: 0, cells: {} };
     this.days = new DayCells(this.budget);
-    for (const pivot of Array.isArray(memo?.pivots) ? memo.pivots : []) {
-      if (isRecord(pivot) && isRecord(pivot.cell)) this.pivots.set(`${pivot.cell.row}:${pivot.cell.col}`, pivot);
-    }
   }
 
   get name(): string {
@@ -123,7 +113,7 @@ export class SheetReading {
 
   /** For what is kept of it, unless a limit says how much that can be. */
   get budget(): Budget {
-    return this.book.pkg.budget;
+    return this.book.pace.budget;
   }
 
   add(code: XlsxReportCode, place?: ReportPlace): void {
@@ -159,11 +149,41 @@ export class SheetReading {
     return { start, end: { row: Math.min(end.row, rows - 1), col: Math.min(end.col, cols - 1) } };
   }
 
+  /** The ranges of a list of references separated by spaces (`sqref`), with room for them. */
+  async ranges(sqref: string | undefined): Promise<SelectionRange[]> {
+    const { pace } = this.book;
+    const out: SelectionRange[] = [];
+    await pace.each(
+      (sqref ?? '').matchAll(/\S+/g),
+      ([ref]) => {
+        const range = ref.length > 50 ? null : parseRange(ref);
+        if (!range) return;
+        pace.budget.spend(COST.range);
+        this.claim(range);
+        out.push(range);
+      },
+      5
+    );
+    return out;
+  }
+
+  /** The parts of ranges that are on the sheet. */
+  async clipAll(ranges: readonly SelectionRange[]): Promise<SelectionRange[]> {
+    const out: SelectionRange[] = [];
+    await this.book.pace.each(ranges, (range) => {
+      const inside = this.clip(range);
+      if (inside) out.push(inside);
+    });
+    return out;
+  }
+
   /** Store a cell; when there are too many, those that only have a format make room. */
-  store(row: number, col: number, rawValue: string, style: CellStyle, format: CellFormat | null = style.format ?? null): void {
+  store(row: number, col: number, rawValue: string, style: CellStyle): void {
+    const { format } = style;
     const blank = rawValue === '';
     if (blank && !format && !style.unlocked) return;
     const { limits } = this.book;
+    // Bound: two
     for (const [name, at] of [['rows', row], ['cols', col]] as const) if (at >= limits[name]) throw tooLarge(`cell ${colToLetter(col)}${row + 1} of "${this.name}"`, { name, most: limits[name] });
     if (this._stored >= limits.cellsPerSheet || this.book.cells >= limits.cells) {
       if (blank) return this.add('blank-cells', { row, col });
@@ -178,10 +198,12 @@ export class SheetReading {
       this._stored--;
       this.book.cells--;
     }
+    const key = `${row}:${col}`;
+    // The same one can be there over and over
+    if (!(key in this.out.cells)) this.budget.spend(COST.cell);
     const cell: WorkbookCell = { rawValue };
     if (format) cell.format = format;
     if (style.unlocked) cell.unlocked = true;
-    const key = `${row}:${col}`;
     this.out.cells[key] = cell;
     if (blank) this._blanks.push(key);
     this._stored++;
@@ -189,21 +211,30 @@ export class SheetReading {
     this.uses(row, col);
   }
 
-  /** Text as a cell stores it, cut when it is too long. */
-  literal(text: string | SharedText, place: ReportPlace): string {
+  /** Text as a cell stores it, cut when it is too long. `more`: characters it has that were not read. */
+  literal(text: string | SharedText, place: ReportPlace, more = 0): string {
     const { raw, cut } = typeof text === 'string' ? this._literalOf(text) : (text.literal ??= this._literalOf(text.text));
-    if (cut) this.add('long-text', place);
+    const characters = cut + (typeof text === 'string' ? more : text.more);
+    if (characters > 0) this.add('long-text', { ...place, characters });
     return raw;
   }
 
+  /**
+   * Text that reads as something else (`=A1`, `007`) is stored as a formula
+   * (`="=A1"`), and formulas are shorter than texts: nothing else holds it.
+   */
   private _literalOf(text: string): Literal {
     const { rawValueLength } = this.book.limits;
     const raw = literalFor(text, 'text');
     const max = raw === text ? rawValueLength : Math.min(rawValueLength, MAX_FORMULA_LENGTH);
-    if (raw.length <= max) return { raw, cut: false };
-    let cut = text.slice(0, max);
-    for (let over = raw.length - max; literalFor(cut, 'text').length > max; over = literalFor(cut, 'text').length - max) cut = cut.slice(0, Math.max(0, cut.length - Math.max(over, 1)));
-    return { raw: literalFor(cut, 'text'), cut: true };
+    if (raw.length <= max) return { raw, cut: 0 };
+    let end = 0;
+    // Bound: the length of a formula. `=""` around it, and each quote in it twice
+    if (raw === text) end = max;
+    else for (let left = max - 3; end < text.length && (left -= text[end] === '"' ? 2 : 1) >= 0; ) end++;
+    // Two halves of one character stay together
+    if (/[\ud800-\udbff]/.test(text[end - 1] ?? '')) end--;
+    return { raw: literalFor(text.slice(0, end), 'text'), cut: text.length - end };
   }
 
   /** A formula of the file as the grid has it, or null when its value has to do. */
@@ -223,6 +254,7 @@ export class SheetReading {
       return null;
     }
     if (read.unknown.length > 0) {
+      this.budget.work(read.unknown.length);
       read.unknown.forEach((name, i) => this.add('unknown-functions', { ...place, name, count: i === 0 ? 1 : 0 }));
       if (unknownFunctions === 'values') return null;
     }
@@ -236,24 +268,27 @@ export class SheetReading {
 
   /** Keep the text of a related part, where there is a hash to compare it with. */
   relatedText(...xml: string[]): void {
-    if (this.memo?.hash !== undefined) this.related.push(...xml);
+    if (this.memo?.kept) this.related.push(...xml);
   }
 
   /** Count a formula made from one of another cell. */
   spend(formula: string): string {
-    this.book.made += formula.length;
-    if (this.book.made > MAX_MADE) throw tooLarge('shared formulas over too many cells');
+    this.budget.work(formula.length * WORK.move);
+    this.budget.spend(formula.length);
     return formula;
   }
 
-  /** The size the grid gets: what it had when it was written, or room for what is there. */
+  /** Count what it takes to move the formulas of a rule to another cell, before it is done. */
+  move(...operands: unknown[]): void {
+    const length = operands.reduce<number>((sum, operand) => sum + (typeof operand === 'string' ? operand.length : 0), 0);
+    this.budget.work(length * WORK.move);
+    this.budget.spend(length * COST.copied);
+  }
+
+  /** The size the grid gets: room for what is there. */
   size(): { rows: number; cols: number } {
-    const { memo, book } = this;
-    const fit = (known: unknown, used: number, least: number, max: number) => {
-      const size = Number.isInteger(known) ? (known as number) : Math.max(used, least);
-      return Math.min(Math.max(size, used, 1), max);
-    };
-    return { rows: fit(memo?.rows, this.rows, DEFAULT_ROWS, book.limits.rows), cols: fit(memo?.cols, this.cols, DEFAULT_COLS, book.limits.cols) };
+    const { limits } = this.book;
+    return { rows: Math.min(Math.max(this.rows, DEFAULT_ROWS), limits.rows), cols: Math.min(Math.max(this.cols, DEFAULT_COLS), limits.cols) };
   }
 }
 
@@ -261,6 +296,7 @@ export class SheetReading {
 export function collect<T>(found: WeakMap<SheetReading, T[]>, sheet: SheetReading, items: readonly T[]): void {
   const list = found.get(sheet) ?? [];
   found.set(sheet, list);
+  // Bound: once over what was counted when it was read
   for (const item of items) list.push(item);
 }
 
@@ -271,6 +307,7 @@ export function parseCell(ref: string | undefined): { row: number; col: number }
   const m = ref === undefined ? null : CELL.exec(ref);
   if (!m) return null;
   let col = 0;
+  // Bound: three letters
   for (let i = 0; i < m[1].length; i++) col = col * 26 + (m[1].charCodeAt(i) & 31);
   const row = Number(m[2]) - 1;
   return row < MAX_ROWS && col <= MAX_COLS ? { row, col: col - 1 } : null;
@@ -292,16 +329,4 @@ export function parseRange(ref: string | undefined): SelectionRange | null {
   const rows = [parseCell(`A${from}`), parseCell(`A${to}`)];
   if (/^\$?[0-9]+$/.test(from) && rows[0] && rows[1]) return { start: { row: rows[0].row, col: 0 }, end: { row: rows[1].row, col: MAX_COLS - 1 } };
   return null;
-}
-
-/** The ranges of a list of references separated by spaces (`sqref`). */
-export function parseRanges(sqref: string | undefined, budget: Budget): SelectionRange[] {
-  const out: SelectionRange[] = [];
-  for (const [ref] of (sqref ?? '').matchAll(/\S+/g)) {
-    const range = parseRange(ref);
-    if (!range) continue;
-    budget.spend(COST.range);
-    out.push(range);
-  }
-  return out;
 }

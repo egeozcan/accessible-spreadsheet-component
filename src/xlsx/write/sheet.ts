@@ -1,12 +1,13 @@
 /** What the parts of a workbook are written into: the file as a whole, and one worksheet of it. */
 import type { HeadlessWorkbook } from '../../engine/headless.js';
 import type { Workbook, WorkbookSheet } from '../../engine/workbook.js';
-import type { ChartAnchor, SheetTable } from '../../types.js';
+import type { ChartAnchor, SelectionRange, SheetTable } from '../../types.js';
 import { isObjectId } from '../../objects/kind.js';
-import type { CommentMemo, RecalledList, SheetMemo } from '../memo.js';
+import type { RecalledList, SheetMemo } from '../memo.js';
+import { COST } from '../budget.js';
 import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
-import { type AttributeValues, element } from '../xml.js';
+import { type AttributeValues, attributes } from '../xml.js';
 import type { Issue } from '../styles.js';
 import { type PackageWriter, NS } from './package.js';
 import type { StyleWriter } from './styles.js';
@@ -29,6 +30,10 @@ export interface BookWriting {
   readonly tables: ReadonlyMap<string, BookTable>;
   /** Pivot tables so far */
   pivots: number;
+  /** Whether what files have no place for is kept (`keepDetails`) */
+  readonly whole: boolean;
+  /** Whether there are dynamic array formulas, which need `metadata.xml` */
+  dynamic: boolean;
 }
 
 export interface BookTable {
@@ -60,16 +65,19 @@ export class SheetWriting {
   readonly ownNames: Array<{ name: string; text: string; /** Of the workbook, not of the sheet */ global?: true }> = [];
   /** Ids of what was written and where it is in the file */
   readonly ids: NonNullable<SheetMemo['ids']> = {};
-  /** The text of the parts related to this one, in the order they are read, for `SheetMemo.hash` */
+  /** The text of the parts related to this one, in the order they are read, for the hash of what `keepDetails` keeps */
   readonly related: string[] = [];
-  /** What the file doesn't say of each comment, in the order they are written */
-  readonly comments: CommentMemo[] = [];
-  /** Tables whose filter is only there because Excel wants one under a slicer */
-  readonly unfiltered: string[] = [];
+  /** Ids of comments, which the file has others for */
+  readonly comments: string[] = [];
+  /** Cells whose number format is that of a pivot table, not their own; for `keepDetails` */
+  readonly pivotCells: SelectionRange[] = [];
   /** Slicers written, to be drawn over the cells */
   readonly slicers: DrawnSlicer[] = [];
   private readonly _elements = new Map<WorksheetElement, string>();
   private readonly _extensions: string[] = [];
+
+  /** Bytes counted for what is gone when the sheet is written */
+  private _own = 0;
 
   constructor(
     readonly book: BookWriting,
@@ -77,28 +85,71 @@ export class SheetWriting {
     readonly path: string
   ) {}
 
+  /** Count memory that is taken until the sheet is written. */
+  spend(bytes: number): void {
+    this.book.pace.budget.spend(bytes);
+    this._own += bytes;
+  }
+
+  /** The sheet is written: only its ids are kept. */
+  done(): void {
+    this.book.pace.budget.release(this._own);
+    this._own = 0;
+  }
+
+  /** Count the XML of something, of which there may be any number, and give it back. */
+  text(xml: string): string {
+    this.spend(COST.text + 2 * xml.length);
+    return xml;
+  }
+
+  /** Keep the text of a related part, when its hash is wanted. */
+  relatedPart(...xml: string[]): void {
+    if (!this.book.whole) return;
+    this.related.push(...xml.map((text) => this.text(text)));
+  }
+
+  /** A cell whose number format is a pivot table's; cells come row by row. */
+  pivotCell(row: number, col: number): void {
+    if (!this.book.whole) return;
+    const last = this.pivotCells[this.pivotCells.length - 1];
+    if (last && last.end.row === row && last.end.col === col - 1) last.end.col = col;
+    else {
+      this.spend(COST.range);
+      this.pivotCells.push({ start: { row, col }, end: { row, col } });
+    }
+  }
+
+  /** Attributes of a row, for one without cells too. */
+  row(row: number, attrs: AttributeValues): void {
+    if (!this.rows.has(row)) this.spend(COST.item);
+    this.rows.set(row, attrs);
+  }
+
   add(code: XlsxReportCode, place?: ReportPlace): void {
     this.book.report.add(code, this.sheet.name, place);
   }
 
   /** Say that something was written, in the order of the file. `place` as `PLACES` of `../read/recall.ts` finds it. */
   placed(list: RecalledList, id: string, place: string): void {
+    this.book.pace.budget.spend(COST.item);
     // Some ids may be any text
     (this.ids[list] ??= []).push([isObjectId(id) ? id : '', place]);
   }
 
   addIssues(issues: readonly Issue[], instead?: XlsxReportCode): void {
+    // Bound: one for each side of a format
     for (const issue of issues) this.add(instead ?? issue.code, { name: issue.name });
   }
 
   /** Put XML where it belongs among the children of the worksheet; more of the same follows what is there. */
   element(name: WorksheetElement, xml: string): void {
-    this._elements.set(name, (this._elements.get(name) ?? '') + xml);
+    this._elements.set(name, (this._elements.get(name) ?? '') + this.text(xml));
   }
 
   /** Content of `<extLst>`, by the address that says what it is. */
   extension(uri: string, xml: string, namespaces = ''): void {
-    this._extensions.push(`<ext uri="${uri}" xmlns:x14="${NS.x14}"${namespaces}>${xml}</ext>`);
+    this._extensions.push(this.text(`<ext uri="${uri}" xmlns:x14="${NS.x14}"${namespaces}>${xml}</ext>`));
   }
 
   /** Relate the worksheet to another part. */
@@ -106,8 +157,18 @@ export class SheetWriting {
     return this.book.pkg.relate(this.path, type, target);
   }
 
-  xml(): string {
+  /** The worksheet in pieces. @param cells - The content of `<sheetData>`, made as it is asked for */
+  async *xml(cells: AsyncIterable<string>): AsyncGenerator<string> {
     if (this._extensions.length > 0) this._elements.set('extLst', `<extLst>${this._extensions.join('')}</extLst>`);
-    return element('worksheet', { xmlns: NS.main, 'xmlns:r': NS.r }, WORKSHEET_ORDER.map((name) => this._elements.get(name) ?? '').join(''));
+    yield `<worksheet${attributes({ xmlns: NS.main, 'xmlns:r': NS.r })}>`;
+    // Bound: the elements there are
+    for (const name of WORKSHEET_ORDER) {
+      if (name === 'sheetData') {
+        yield '<sheetData>';
+        yield* cells;
+        yield '</sheetData>';
+      } else yield this._elements.get(name) ?? '';
+    }
+    yield '</worksheet>';
   }
 }

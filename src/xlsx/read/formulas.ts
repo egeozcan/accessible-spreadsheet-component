@@ -52,6 +52,7 @@ function unscopeNames(body: string, names: ReadNames): { body: string; known: Se
   const known = new Set<number>();
   let out = '';
   let changed = false;
+  // Bound, here and below: the length of a formula, counted by who has it read (`BookNames.read()`)
   for (let i = 0; i < body.length; ) {
     const c = body[i];
     if (c === '"') {
@@ -122,6 +123,7 @@ export function readFormula(text: string, place: ReadPlace, names: ReadNames): R
   }
   const out = new Rewriter(body, tokens);
   const unknown = new Set<string>();
+  // Bound: the tokens
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     if (token.type === 'FUNC') {
@@ -147,6 +149,7 @@ export function readFormula(text: string, place: ReadPlace, names: ReadNames): R
           if (OUTSIDE.has(name) && !names.hasFunction(name)) return EXTERNAL;
           if (name === 'GETPIVOTDATA' && readsPivot(tokens, analysis.brackets.get(i + 1)?.segments[1], place, names)) return PIVOT;
         }
+        // Bound: `unknownIn()` counts them
         if (named && !variable) for (const f of names.unknownIn(source, sheet)) unknown.add(f);
         out.replaced.set(i, variable ? source : renamed ?? (named ? source : name));
         if (!named && !variable && !names.hasFunction(name)) unknown.add(name);
@@ -158,6 +161,7 @@ export function readFormula(text: string, place: ReadPlace, names: ReadNames): R
       else if (!analysis.variables.has(i)) {
         const sheet = from(token);
         if (names.isGone(token.value, sheet)) return UNSUPPORTED;
+        // Bound: the same
         if (!struct) for (const f of names.unknownIn(token.value, sheet)) unknown.add(f);
         const renamed = struct || sheet === null ? null : names.nameFor(token.value, sheet);
         if (renamed !== null) out.replaced.set(i, renamed);
@@ -178,6 +182,7 @@ export function readFormula(text: string, place: ReadPlace, names: ReadNames): R
     }
   }
   if (place.as === 'plain') {
+    // Bound: the tokens
     for (const { from, kind } of analysis.findings) {
       // `ANCHORARRAY(…)` and the like go away: `@` goes in front of what was in it
       if (kind === 'one' && !isIntersection(tokens[from - 1])) out.before.set(from, '@');

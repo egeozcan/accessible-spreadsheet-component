@@ -9,7 +9,7 @@ import { parseFormula } from '../../engine/parser.js';
 import { ICON_SET_LABELS, rangeToA1 } from '../../utils/conditional-format.js';
 import { BAR, DRAWN, EXTENSION, NEGATIVE_BAR, PLAIN } from '../conditional.js';
 import { type XmlNode, boolAttr, child, children, decodeXString, descend, indexAttr, numberAttr } from './xml.js';
-import { type SheetPart, type SheetReading, parseRanges } from './sheet.js';
+import type { SheetPart, SheetReading } from './sheet.js';
 import { firstCell } from '../rules.js';
 import { DAYS_1904, isLikelyDay } from './days.js';
 import { readRuleFormula } from './rules.js';
@@ -52,8 +52,8 @@ interface FileRule {
 
 interface Found {
   rules: FileRule[];
-  /** What the extension adds to rules of the old form, by the id that ties them together */
-  bars: Map<string, { node: XmlNode; ranges: SelectionRange[]; used?: true }>;
+  /** What the extension adds to rules of the old form, by the id that ties them together: each for one of them */
+  bars: Map<string, { node: XmlNode; ranges: SelectionRange[] }>;
 }
 
 const foundOn = new WeakMap<SheetReading, Found>();
@@ -131,7 +131,7 @@ class RuleReader {
   /** What the extension has for a rule of the old form. */
   private _newer(id: string | undefined): XmlNode | undefined {
     const bar = this._bars.get(id ?? '');
-    if (bar) bar.used = true;
+    if (bar) this._bars.delete(id!);
     return bar?.node;
   }
 
@@ -182,7 +182,7 @@ class RuleReader {
     const type = attrs.type ?? '';
     const formulas = this._formulas();
     if (Object.prototype.hasOwnProperty.call(PLAIN, type)) return { type: PLAIN[type as keyof typeof PLAIN] };
-    if (Object.prototype.hasOwnProperty.call(TEXTS, type) && attrs.text !== undefined) return { type: 'text', operator: TEXTS[type], text: decodeXString(attrs.text) };
+    if (Object.prototype.hasOwnProperty.call(TEXTS, type) && attrs.text) return { type: 'text', operator: TEXTS[type], text: decodeXString(attrs.text) };
     switch (type) {
       case 'cellIs': {
         const operator = attrs.operator ?? 'equal';
@@ -229,7 +229,9 @@ class RuleReader {
 }
 
 /** A condition written for one cell, for another one. */
-function moved(condition: ConditionalFormatCondition, rows: number, cols: number): ConditionalFormatCondition {
+function moved(sheet: SheetReading, condition: ConditionalFormatCondition, rows: number, cols: number): ConditionalFormatCondition {
+  if (condition.type === 'formula') sheet.move(condition.formula);
+  else if (condition.type === 'cellValue') sheet.move(condition.value, condition.value2);
   const shift = <T extends ConditionalOperand | undefined>(operand: T): T => (typeof operand === 'string' ? (shiftFormulaReferences(operand, rows, cols) as T) : operand);
   if (condition.type === 'formula') return { ...condition, formula: shift(condition.formula) };
   if (condition.type !== 'cellValue') return condition;
@@ -243,25 +245,21 @@ export const CONDITIONAL: SheetPart = {
   elements: ['conditionalFormatting'],
   extensions: [EXTENSION],
 
-  read(node, sheet, extension) {
+  async read(node, sheet, extension) {
     const found = foundFor(sheet);
+    const { pace } = sheet.book;
     if (!extension) {
-      const ranges = parseRanges(node.attrs.sqref, sheet.budget);
-      ranges.forEach((range) => sheet.claim(range));
-      for (const rule of children(node, 'cfRule')) found.rules.push({ priority: indexAttr(rule.attrs.priority) ?? 0, ranges, node: rule, extended: false });
-      return;
+      const ranges = await sheet.ranges(node.attrs.sqref);
+      return pace.each(children(node, 'cfRule'), (rule) => void found.rules.push({ priority: indexAttr(rule.attrs.priority) ?? 0, ranges, node: rule, extended: false }));
     }
-    for (const block of children(child(node, 'conditionalFormattings'), 'conditionalFormatting')) {
-      const ranges = parseRanges(child(block, 'sqref')?.text, sheet.budget);
-      for (const rule of children(block, 'cfRule')) {
+    await pace.each(children(child(node, 'conditionalFormattings'), 'conditionalFormatting'), async (block) => {
+      const ranges = await sheet.ranges(child(block, 'sqref')?.text);
+      await pace.each(children(block, 'cfRule'), (rule) => {
         // Without a priority it adds to a rule of the old form
         if (rule.attrs.priority === undefined) found.bars.set((rule.attrs.id ?? '').toLowerCase(), { node: rule, ranges });
-        else {
-          ranges.forEach((range) => sheet.claim(range));
-          found.rules.push({ priority: indexAttr(rule.attrs.priority) ?? 0, ranges, node: rule, extended: true });
-        }
-      }
-    }
+        else found.rules.push({ priority: indexAttr(rule.attrs.priority) ?? 0, ranges, node: rule, extended: true });
+      });
+    });
   },
 
   async finish(sheet) {
@@ -272,20 +270,18 @@ export const CONDITIONAL: SheetPart = {
     let tries = limits.conditionalFormatsPerSheet * 4;
     // Many rules can have the same ranges, and many of them
     const onSheet = new Map<readonly SelectionRange[], { inside: SelectionRange[]; first: SelectionRange['start'] }>();
-    const placed = (ranges: readonly SelectionRange[]) => {
+    const placed = async (ranges: readonly SelectionRange[]) => {
       let place = onSheet.get(ranges);
-      if (!place) onSheet.set(ranges, (place = { inside: ranges.flatMap((range) => sheet.clip(range) ?? []), first: ranges.length > 0 ? firstCell(ranges) : { row: 0, col: 0 } }));
+      if (!place) onSheet.set(ranges, (place = { inside: await sheet.clipAll(ranges), first: ranges.length > 0 ? firstCell(ranges) : { row: 0, col: 0 } }));
       return place;
     };
-    for (const rule of [...rules].sort((a, b) => a.priority - b.priority)) {
-      if (pace.due) await pace.pause();
+    await pace.each([...rules].sort((a, b) => a.priority - b.priority), async (rule) => {
       const { node, ranges } = rule;
-      const { inside, first } = placed(ranges);
+      const { inside, first } = await placed(ranges);
       const reader = new RuleReader(sheet, rule, bars, inside);
       const condition = inside.length > 0 && out.length + inside.length <= limits.conditionalFormatsPerSheet && tries-- > 0 ? reader.condition() : null;
       if (!condition) {
-        sheet.add('conditional-formats', ranges[0]?.start);
-        continue;
+        return sheet.add('conditional-formats', ranges[0]?.start);
       }
       const { format, issues } = DRAWN.has(condition.type) ? { format: {}, issues: [] } : styles.rule(rule.extended ? child(node, 'dxf') : indexAttr(node.attrs.dxfId));
       const { bold, italic, underline, strikethrough, textColor, backgroundColor, ...rest } = format;
@@ -293,16 +289,15 @@ export const CONDITIONAL: SheetPart = {
       if (reader.simplified || issues.length > 0 || Object.keys(rest).length > 0 || (inside.length > 1 && TOGETHER.has(condition.type))) sheet.add('conditional-details', inside[0].start);
       // Relative references are written for the first cell of all the ranges together
       const written = condition.type === 'formula' && (numberAttr(node.attrs.stdDev) ?? 0) > 0 ? inside[0].start : first;
-      for (const range of inside) {
-        if (pace.due) await pace.pause();
-        const own: ConditionalFormatRule = { id: `cf${out.length + 1}`, range, condition: moved(condition, range.start.row - written.row, range.start.col - written.col) };
+      await pace.each(inside, (range) => {
+        const own: ConditionalFormatRule = { id: `cf${out.length + 1}`, range, condition: moved(sheet, condition, range.start.row - written.row, range.start.col - written.col) };
         if (Object.keys(style).length > 0) own.format = style;
         if (boolAttr(node.attrs.stopIfTrue)) own.stopIfTrue = true;
         out.push(own);
-      }
-    }
+      });
+    });
     // The newer half of a rule whose older half is gone
-    for (const { ranges, used } of bars.values()) if (!used) sheet.add('conditional-formats', ranges[0]?.start);
+    await pace.each(bars.values(), ({ ranges }) => sheet.add('conditional-formats', ranges[0]?.start));
     if (out.length > 0) sheet.out.conditionalFormats = out;
   },
 };

@@ -151,10 +151,10 @@ describe('cells', () => {
     });
 
     it('days, times and parts of a second written with the letter d', async () => {
-      const texts = ['2026-01-05', '2026-01-05T06:00:00', '12:30:00', 'T18:00', '2026-01-05T00:00:43.2', '2026-01-05T06:00:00.000Z', 'soon'];
+      const texts = ['2026-01-05', '2026-01-05T06:00:00', '12:30:00', 'T18:00', '2026-01-05T00:00:43.2', '2026-01-05T06:00:00.000Z', '2026-01-05 10:00', '2026-01-05 06:00:00', 'soon'];
       for (const start of ['', before]) {
         const { sheet } = await read({ before: start, styles, sheets: [row(...texts.map((t) => `<c s="1" t="d"><v>${t}</v></c>`))] });
-        expect(Object.values(sheet.cells).map((c) => c.rawValue)).toEqual(['46027', '46027.25', '0.5208333333333334', '0.75', '46027.0005', '46027.25', 'soon']);
+        expect(Object.values(sheet.cells).map((c) => c.rawValue)).toEqual(['46027', '46027.25', '0.5208333333333334', '0.75', '46027.0005', '46027.25', '46027.416666666664', '46027.25', 'soon']);
       }
     });
 
@@ -293,9 +293,20 @@ describe('styles', () => {
     expect(styles).toContain('<border><left style="thick"><color rgb="FFFF0000"/></left><right/><top/><bottom style="hair"><color auto="1"/></bottom><diagonal/></border>');
     expect(styles).toContain('<alignment indent="2"/>');
     expect(styles).toContain('<xf numFmtId="2" ');
-    // Id 14 would be shown in the date order of whoever opens the file
-    expect(styles).toMatch(/formatCode="m\/d\/yyyy"/i);
+    // The short date of whoever opens the file, which is what Excel means by this code
+    expect(styles).toContain('<xf numFmtId="14" ');
+    expect(styles).not.toContain('<numFmts');
     expect(report).toMatchObject([{ code: 'font-family', cells: ['A1:B1'] }, { code: 'dates-1900', cells: ['C1'] }]);
+  });
+
+  it('gives dates in the order of the reader back as those', async () => {
+    const styles = '<numFmts count="1"><numFmt numFmtId="170" formatCode="d/m/yyyy"/></numFmts><cellXfs count="4"><xf/><xf numFmtId="14"/><xf numFmtId="22"/><xf numFmtId="170"/></cellXfs>';
+    const { workbook } = await readXlsx(await smallFile({ sheets: ['<sheetData><row r="1"><c r="A1" s="1"><v>46027</v></c><c r="B1" s="2"><v>46027.5</v></c><c r="C1" s="3"><v>46027</v></c></row></sheetData>'], styles }));
+    const { bytes } = await writeXlsx(workbook);
+    const written = (await unpack(bytes))['xl/styles.xml'];
+    expect([...written.matchAll(/<xf numFmtId="(\d+)"/g)].map((m) => m[1]).slice(2)).toEqual(['14', '22', '164']);
+    expect(written).toContain('<numFmts count="1"><numFmt numFmtId="164" formatCode="d/m/yyyy"/></numFmts>');
+    expect((await readXlsx(bytes)).workbook).toEqual(workbook);
   });
 
   it('writes each once', async () => {
@@ -441,6 +452,35 @@ describe('what Excel would take a file for damaged for', () => {
     expect([back.cells['0:2'].rawValue, back.cells['1:3'].rawValue, back.tables![0].name]).toEqual(['Unit\nprice', '=[@[Unit price]]*2', '__R']);
     expect(back.cells['4:0'].rawValue).toBe(`=SUM(__R[${'x'.repeat(254)}2])+SUM(__R[Unit price])`);
     expect(back.slicers![0].field).toBe('=__R[Unit price]');
+  });
+
+  it('is not written: a sheet called History', async () => {
+    const history = book({
+      name: 'History',
+      cells: { '0:0': { rawValue: '1' }, '0:1': { rawValue: '=History!A1+SUM(history!A1:A2)' }, '0:2': { rawValue: '="History!A1"' } },
+      conditionalFormats: [{ id: 'c', range: at(0, 0), condition: { type: 'formula', formula: '=History!$A$1=1' }, format: { bold: true } }],
+      charts: [{ id: 'h', type: 'line', source: '=History!$A$1:$A$2', seriesIn: 'auto', headers: 'auto', legend: 'bottom', dataLabels: false, anchor: { row: 1, col: 1, dx: 0, dy: 0, width: 300, height: 200 } }],
+    }, { names: [{ name: 'Old', refersTo: '=History!$A$1', sheet: 'a' }] });
+    const two = { ...history, sheets: [...history.sheets, { id: 'b', name: 'history_', rows: 5, cols: 5, cells: { '0:0': { rawValue: '=History!B1' } } }] };
+    const { bytes, report } = await writeXlsx(two);
+    expect(report).toMatchObject([{ code: 'renamed', message: expect.stringContaining('History → History_ 2') }]);
+    const { workbook } = await readXlsx(bytes);
+    expect(workbook.sheets.map((s) => s.name)).toEqual(['History_ 2', 'history_']);
+    expect(workbook.sheets[0].cells).toMatchObject({ '0:1': { rawValue: "='History_ 2'!A1+SUM('History_ 2'!A1:A2)" }, '0:2': { rawValue: '="History!A1"' } });
+    expect(workbook.sheets[1].cells['0:0'].rawValue).toBe("='History_ 2'!B1");
+    expect(workbook.names).toMatchObject([{ name: 'Old', refersTo: "='History_ 2'!$A$1" }]);
+    expect(JSON.stringify([workbook.sheets[0].conditionalFormats, workbook.sheets[0].charts])).not.toMatch(/History!/);
+  });
+
+  it('is not written: names that say where to print, and others of its own', async () => {
+    const own = ['Print_Area', 'print_titles', '_FilterDatabase', 'Criteria', 'Extract', 'Database', 'Consolidate_Area', 'Sheet_Title', 'Print_Areas'];
+    const { bytes, report } = await writeXlsx(book({ cells: Object.fromEntries(own.map((name, col) => [`0:${col}`, { rawValue: `=${name}+1` }])) }, { names: own.map((name, i) => ({ name, refersTo: `=One!$A$${i + 2}`, sheet: null })) }));
+    expect(report).toMatchObject([{ code: 'renamed', count: 8, message: expect.stringContaining('Print_Area → _Print_Area') }]);
+    const names = [...(await unpack(bytes))['xl/workbook.xml'].matchAll(/<definedName name="([^"]*)"/g)].map((m) => m[1]);
+    expect(names.sort()).toEqual([...own.slice(0, 8).map((n) => `_${n}`), 'Print_Areas'].sort());
+    const { workbook } = await readXlsx(bytes);
+    expect(workbook.names).toHaveLength(9);
+    expect(own.map((_, col) => workbook.sheets[0].cells[`0:${col}`].rawValue)).toEqual([...own.slice(0, 8).map((n) => `=_${n}+1`), '=Print_Areas+1']);
   });
 
   it('is not written: a number format twice', async () => {

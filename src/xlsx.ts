@@ -6,6 +6,7 @@
  */
 import type { HeadlessLoadOptions } from './engine/headless.js';
 import type { Workbook, WorkbookLimits } from './engine/workbook.js';
+import { type BudgetLimits, Budget } from './xlsx/budget.js';
 import { XlsxError } from './xlsx/errors.js';
 import { Pace } from './xlsx/pace.js';
 import type { AbortSignalLike, BlobLike } from './xlsx/platform.js';
@@ -17,8 +18,17 @@ export type { XlsxReportCode, XlsxReportEntry, XlsxSeverity } from './xlsx/repor
 export type { AbortSignalLike, BlobLike } from './xlsx/platform.js';
 export type { Workbook, WorkbookLimits } from './engine/workbook.js';
 
+/**
+ * What reading or writing may cost, whatever the size of the file: `memory`
+ * in bytes (700 MB) and `work` in steps (400 million), both estimated the same way
+ * on every machine. A program with 1 GB of memory has room for the default.
+ * Writing takes about 1 kB for each formula, so a workbook with more than
+ * some 300,000 of them needs more `memory` than that.
+ */
+export type XlsxCosts = BudgetLimits;
+
 /** Bounds for a file that may come from anyone. */
-export interface XlsxLimits extends WorkbookLimits {
+export interface XlsxLimits extends WorkbookLimits, XlsxCosts {
   /** Files in the archive (10,000) */
   entries: number;
   /** Bytes it may unpack to (256 MB) */
@@ -64,23 +74,24 @@ export interface ReadXlsxResult {
 export interface WriteXlsxOptions extends XlsxOptions, Pick<HeadlessLoadOptions, 'functions' | 'sheetCells' | 'now' | 'deadline'> {
   /** The name of the sheet to show when the file is opened. Default: the first */
   activeSheet?: string;
-  limits?: Partial<WorkbookLimits>;
+  limits?: Partial<WorkbookLimits & XlsxCosts>;
   /**
    * Keep what Excel has no place for, so that `readXlsx()` gives it back:
-   * labels of rules, names of pivot tables, charts and rules that go by a
-   * table, and all objects exactly as they were. Default: `false`, and the
-   * report says what is lost. A sheet gets them back only if it is as it was
-   * written, which a hash of its parts tells: once another program has
-   * changed it, what the file itself says counts, with the ids of what is
-   * still in its place. Has no effect when a name or table had to be renamed for Excel
-   * (`renamed` in the report). Without it the file has only ids, places and
-   * sizes in a part of its own: nothing a person wrote, nor a hash of it.
+   * the size of the grid, which sheets are `local`, which rows are hidden by
+   * hand, labels of rules, pivot tables with their formats, charts and rules
+   * that go by a table, comments and all objects exactly as they were.
+   * Default: `false`, and the report says what is lost. A sheet gets them
+   * back only if it is as it was written, which a hash of its parts tells:
+   * once another program has changed it, it is read as if this had not been
+   * set. Has no effect when a name or table had to be renamed for Excel
+   * (`renamed` in the report). Without it the file has only ids in a part of
+   * its own: nothing a person wrote, nor a hash of it.
    *
    * This stores texts of the workbook a second time, in a part of the file
-   * Excel doesn't show or change: names, lists of allowed values, rules,
-   * scenarios, titles. **They stay in the file after someone deletes them in
-   * Excel**, for anyone who looks inside. Use it for files you store and read
-   * again yourself, not for files you pass on.
+   * Excel doesn't show or change: names, comments, lists of allowed values,
+   * rules, scenarios, titles. **They stay in the file after someone deletes
+   * them in Excel**, for anyone who looks inside. Use it for files you store
+   * and read again yourself, not for files you pass on.
    */
   keepDetails?: boolean;
 }
@@ -97,11 +108,13 @@ async function worded<T>(options: XlsxOptions, work: () => Promise<T>, unexpecte
   try {
     return await work();
   } catch (error) {
-    const known = error instanceof XlsxError ? error : options.signal?.aborted ? undefined : unexpected?.(error);
+    // Whatever it was in the middle of when it was told to stop
+    if (options.signal?.aborted) throw options.signal.reason ?? new Error('Aborted');
+    const known = error instanceof XlsxError ? error : unexpected?.(error);
     if (!known) throw error;
     const l10n = xlsxLocalizer.resolve(options.locale);
     const { code, detail, cause, limit } = known;
-    const most = limit?.name === 'unpackedBytes' ? limit.most / 2 ** 20 : limit?.most;
+    const most = limit?.name === 'unpackedBytes' ? limit.most / 2 ** 20 : limit?.name === 'memory' ? limit.most / 1e6 : limit?.most;
     const text = limit ? l10n.t(l10n.strings.limit[limit.name], { count: most!.toLocaleString(l10n.tag, { maximumFractionDigits: 1 }) }) : l10n.t(l10n.strings.error[code]);
     throw new XlsxError(code, text, detail, cause, limit);
   }
@@ -113,10 +126,9 @@ const unreadable = (error: unknown) => new XlsxError('damaged', 'The file cannot
 /**
  * Read an Excel file.
  *
- * Works in slices of 20 ms, and stops between them when `signal` is aborted.
- * Two things are one step, however large the file: taking a part of it out of
- * the archive as text, and checking the result at the end (`parseWorkbook()`).
- * For files of many thousand cells use a worker.
+ * Works in slices of about 20 ms, and stops between them when `signal` is
+ * aborted. For files of many thousand cells use a worker, and for files from
+ * strangers one that can be ended (see "Files from strangers" in the README).
  *
  * @param input - The bytes of the file, or the `File` itself
  * @throws {XlsxError} If it can't be read
@@ -124,9 +136,10 @@ const unreadable = (error: unknown) => new XlsxError('damaged', 'The file cannot
 export async function readXlsx(input: ArrayBuffer | Uint8Array | BlobLike, options: ReadXlsxOptions = {}): Promise<ReadXlsxResult> {
   const { limits = {}, unknownFunctions = 'keep', functions = [], hiddenSheets = 'include', signal, onProgress, locale } = options;
   return worded(options, async () => {
-    const pace = new Pace(signal, onProgress);
+    const pace = new Pace(signal, onProgress, new Budget(limits));
     pace.check();
     const data = 'arrayBuffer' in input ? await input.arrayBuffer() : input;
+    pace.check();
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     const report = new Report();
     const l10n = xlsxLocalizer.resolve(locale);
@@ -141,10 +154,10 @@ export async function readXlsx(input: ArrayBuffer | Uint8Array | BlobLike, optio
  * Write a workbook as an Excel file. It is computed first (`HeadlessWorkbook`),
  * so programs that don't calculate show its values too.
  *
- * Writing works in slices of 20 ms, and stops between them when `signal` is
- * aborted. Checking the workbook and computing it before that are one step
- * each: `deadline` limits how long computing may take, and for workbooks of
- * many thousand cells or slow formulas use a worker.
+ * Works in slices of about 20 ms, and stops between them when `signal` is
+ * aborted. Computing the workbook is one step, though: `deadline` limits how
+ * long it may take, `limits.work` how much there may be to do, and for
+ * workbooks of many thousand cells or slow formulas use a worker.
  *
  * @param workbook - From `getWorkbook()`, or stored
  * @throws {XlsxError} With the code `invalid-workbook` if it isn't one
@@ -152,7 +165,7 @@ export async function readXlsx(input: ArrayBuffer | Uint8Array | BlobLike, optio
 export async function writeXlsx(workbook: Workbook, options: WriteXlsxOptions = {}): Promise<WriteXlsxResult> {
   const { limits = {}, activeSheet, keepDetails, functions, sheetCells, now, deadline, signal, onProgress, locale } = options;
   return worded(options, async () => {
-    const pace = new Pace(signal, onProgress);
+    const pace = new Pace(signal, onProgress, new Budget(limits));
     pace.check();
     const report = new Report();
     const { writeBook } = await import('./xlsx/write/book.js');

@@ -5,7 +5,7 @@
  */
 import type { SelectionRange } from '../../types.js';
 import { RangeIndex } from '../../objects/range-index.js';
-import { type Budget, COST } from './budget.js';
+import { type Budget, COST } from '../budget.js';
 
 /** Days from 1899-12-30, where we count from, to 1904-01-01 */
 export const DAYS_1904 = 1462;
@@ -25,6 +25,7 @@ export function isDayCriterion(text: string): boolean {
 /** Whether a formula has a number in it that may be a day, also in a text it compares with: nothing tells it from any other. */
 export function hasDayNumber(formula: string): boolean {
   const alone = /(?:COUNT|SUM|AVERAGE|MAX|MIN)IFS?\(/i.test(formula);
+  // Bound: the length of a formula
   for (const [text] of formula.matchAll(/"[^"]*"|'[^']*'/g)) {
     if (text[0] !== '"') continue;
     const inside = text.slice(1, -1);

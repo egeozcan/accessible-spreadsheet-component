@@ -5,6 +5,7 @@ import { element } from '../xml.js';
 import { referenceText } from '../references.js';
 import { placeOfRanges } from '../memo.js';
 import { DEFAULT_COLOR, EXTENSION, TYPES } from '../sparklines.js';
+import { WORK } from '../budget.js';
 import type { SheetWriting } from './sheet.js';
 import { encodeXString, textElement } from './xml.js';
 import { namesSource } from './rules.js';
@@ -15,20 +16,21 @@ export async function writeSparklines(target: SheetWriting): Promise<void> {
   const { sheet, book } = target;
   const cells = book.computed.chartCells(sheet.id);
   let xml = '';
-  for (const { id, range, source, type, markers, color, axis } of sheet.sparklines ?? []) {
+  const { pace } = book;
+  await pace.each(sheet.sparklines ?? [], async ({ id, range, source, type, markers, color, axis }) => {
     const { start, end } = range;
     let singles = '';
     let lost = 0;
     for (let row = start.row; row <= end.row; row++) {
       for (let col = start.col; col <= end.col; col++) {
+        if (pace.step(WORK.cell + WORK.formula * source.length)) await pace.pause();
         const place = cells.referenceOf(shiftFormulaReferences(source, row - start.row, col - start.col));
         if (!place) lost++;
-        else singles += element('x14:sparkline', {}, textElement('xm:f', encodeXString(referenceText(place, undefined, { row: false, col: false }))) + `<xm:sqref>${coordToRef({ row, col })}</xm:sqref>`);
+        else singles += target.text(element('x14:sparkline', {}, textElement('xm:f', encodeXString(referenceText(place, undefined, { row: false, col: false }))) + `<xm:sqref>${coordToRef({ row, col })}</xm:sqref>`));
       }
-      if (book.pace.due) await book.pace.pause();
     }
     if (lost > 0) target.add('sparklines', { ...start, count: lost });
-    if (singles === '') continue;
+    if (singles === '') return;
     target.placed('sparklines', id, placeOfRanges([range]));
     if (namesSource(source)) target.add('fixed-sources', start);
     const read = color === undefined ? null : cssToHex(color);
@@ -48,6 +50,6 @@ export async function writeSparklines(target: SheetWriting): Promise<void> {
         element('x14:colorNegative', { rgb: 'FFD00000' }) +
         element('x14:sparklines', {}, singles)
     );
-  }
+  });
   if (xml) target.extension(EXTENSION, element('x14:sparklineGroups', { 'xmlns:xm': NS.xm }, xml));
 }

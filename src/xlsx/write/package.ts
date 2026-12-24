@@ -2,6 +2,7 @@
 import type { Pace } from '../pace.js';
 import { XML_HEADER, element } from '../xml.js';
 import { encodeUtf8 } from '../platform.js';
+import { WORK } from '../budget.js';
 import { relationsPath } from '../package.js';
 import type { FileBytes } from '../zip.js';
 import type { ZipWriter } from './zip.js';
@@ -17,6 +18,12 @@ export const NS = {
   x14: 'http://schemas.microsoft.com/office/spreadsheetml/2009/9/main',
   xm: 'http://schemas.microsoft.com/office/excel/2006/main',
 } as const;
+
+/** Characters packed at once */
+const PIECE = 1 << 17;
+
+/** The content of a part: XML, in pieces when it is large. */
+export type PartContent = string | Iterable<string> | AsyncIterable<string>;
 
 export class PackageWriter {
   private readonly _types = new Map<string, string>();
@@ -45,27 +52,48 @@ export class PackageWriter {
     const list = this._relations.get(from) ?? [];
     this._relations.set(from, list);
     const id = `rId${list.length + 1}`;
-    list.push(element('Relationship', { Id: id, Type: type.includes('/') ? type : `${RELATIONSHIPS}/${type}`, Target: `/${target}` }));
+    list.push(this._pace.budget.text(element('Relationship', { Id: id, Type: type.includes('/') ? type : `${RELATIONSHIPS}/${type}`, Target: `/${target}` })));
     return id;
   }
 
-  async add(path: string, contentType: string, xml: string, header = XML_HEADER): Promise<void> {
+  async add(path: string, contentType: string, xml: PartContent, header = XML_HEADER): Promise<void> {
     this._types.set(path, contentType);
-    await this._zip.add(path, encodeUtf8(header + xml));
-    if (this._pace.due) await this._pace.pause();
+    await this._zip.add(path, this._pieces(header, xml));
+    this._pace.check();
+  }
+
+  private async *_pieces(header: string, xml: PartContent): AsyncGenerator<Uint8Array> {
+    const pace = this._pace;
+    let text = header;
+    for await (const piece of typeof xml === 'string' ? [xml] : xml) {
+      text += piece;
+      if (text.length < PIECE) continue;
+      let at = 0;
+      while (text.length - at >= PIECE) {
+        // Two halves of one character stay together
+        const end = at + PIECE - (/[\ud800-\udbff]/.test(text[at + PIECE - 1]) ? 1 : 0);
+        yield encodeUtf8(text.slice(at, end));
+        at = end;
+        if (pace.step(PIECE >> 6)) await pace.pause();
+      }
+      text = text.slice(at);
+    }
+    if (pace.step(text.length >> 6)) await pace.pause();
+    yield encodeUtf8(text);
   }
 
   /** The relationships and content types, once every part is in. */
   async finish(): Promise<FileBytes> {
-    for (const [part, list] of this._relations) {
+    await this._pace.each(this._relations, async ([part, list]) => {
       const xml = element('Relationships', { xmlns: 'http://schemas.openxmlformats.org/package/2006/relationships' }, list.join(''));
-      await this._zip.add(relationsPath(part), encodeUtf8(XML_HEADER + xml));
-    }
+      await this._zip.add(relationsPath(part), this._pieces(XML_HEADER, xml));
+    }, WORK.part);
     const types =
       element('Default', { Extension: 'rels', ContentType: 'application/vnd.openxmlformats-package.relationships+xml' }) +
       element('Default', { Extension: 'xml', ContentType: 'application/xml' }) +
       [...this._types].map(([path, ContentType]) => element('Override', { PartName: `/${path}`, ContentType })).join('');
-    await this._zip.add('[Content_Types].xml', encodeUtf8(XML_HEADER + element('Types', { xmlns: 'http://schemas.openxmlformats.org/package/2006/content-types' }, types)), true);
+    await this._zip.add('[Content_Types].xml', this._pieces(XML_HEADER, element('Types', { xmlns: 'http://schemas.openxmlformats.org/package/2006/content-types' }, types)), true);
+    await this._pace.pause();
     return this._zip.finish();
   }
 }

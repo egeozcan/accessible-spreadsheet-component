@@ -8,6 +8,7 @@ import { ICON_SET_LABELS, rangeToA1 } from '../../utils/conditional-format.js';
 import { placeOfRanges } from '../memo.js';
 import { type AttributeValues, element, escapeText } from '../xml.js';
 import { BAR, DRAWN, EXTENSION, NEGATIVE_BAR, PLAIN } from '../conditional.js';
+import { WORK } from '../budget.js';
 import type { SheetWriting } from './sheet.js';
 import { textLiteral } from './formulas.js';
 import { namesTables, ruleWriter } from './rules.js';
@@ -81,7 +82,7 @@ interface WrittenRule {
   fixed?: boolean;
 }
 
-export function writeConditional(target: SheetWriting): void {
+export async function writeConditional(target: SheetWriting): Promise<void> {
   const { sheet, book } = target;
   const ruleFormula = ruleWriter(target);
   const extended: string[] = [];
@@ -181,9 +182,9 @@ export function writeConditional(target: SheetWriting): void {
     }
   };
   const block = (rule: string, range: SelectionRange) =>
-    `<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">${rule}<xm:sqref>${rangeToA1(range)}</xm:sqref></x14:conditionalFormatting>`;
+    target.text(`<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">${rule}<xm:sqref>${rangeToA1(range)}</xm:sqref></x14:conditionalFormatting>`);
 
-  (sheet.conditionalFormats ?? []).forEach((rule, i) => {
+  await book.pace.each(sheet.conditionalFormats ?? [], (rule, i) => {
     const id = `{00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}}`;
     const written = write(rule, id);
     if (!written) return target.add('conditional-formats', rule.range.start);
@@ -203,6 +204,6 @@ export function writeConditional(target: SheetWriting): void {
       'conditionalFormatting',
       element('conditionalFormatting', { sqref: rangeToA1(rule.range) }, element('cfRule', { type: undefined, ...written.attrs, dxfId: xml ? index : undefined, ...attrs }, formulas + written.content))
     );
-  });
+  }, WORK.cell);
   if (extended.length > 0) target.extension(EXTENSION, `<x14:conditionalFormattings>${extended.join('')}</x14:conditionalFormattings>`);
 }

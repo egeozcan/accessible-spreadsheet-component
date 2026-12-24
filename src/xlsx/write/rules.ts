@@ -3,6 +3,7 @@ import { type TokenType, tokenizeFormula } from '../../engine/parser.js';
 import { foldCase } from '../../engine/values.js';
 import { rangeToA1 } from '../../utils/conditional-format.js';
 import { mapFormulaReferences } from '../../utils/references.js';
+import { WORK } from '../budget.js';
 import type { SheetWriting } from './sheet.js';
 import { writeFormula } from './formulas.js';
 
@@ -40,6 +41,7 @@ export interface RuleFormula {
 export function ruleWriter({ sheet, book }: SheetWriting): (formula: string, spills?: boolean) => RuleFormula | null {
   const cells = book.computed.chartCells(sheet.id);
   return (formula, spills = false) => {
+    book.pace.step(WORK.formula * formula.length);
     let plain = formula;
     let elsewhere = false;
     let tokens;
@@ -48,6 +50,7 @@ export function ruleWriter({ sheet, book }: SheetWriting): (formula: string, spi
     } catch {
       return null;
     }
+    // Bound: the length of the formula, counted above
     for (let i = tokens.length - 1; i >= 0; i--) {
       if (tokens[i].type === 'LBRACE' || (tokens[i].type === 'HASH' && !spills)) return null;
       if (tokens[i].type !== 'STRUCT') continue;

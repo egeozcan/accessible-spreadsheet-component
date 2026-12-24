@@ -1,26 +1,28 @@
 /** From a workbook to a file. */
-import { type HeadlessLoadOptions, type RenderedCell, HeadlessWorkbook } from '../../engine/headless.js';
-import { type Workbook, type WorkbookLimits, type WorkbookSheet, WorkbookError, parseWorkbook } from '../../engine/workbook.js';
-import { colToLetter } from '../../types.js';
+import type { HeadlessLoadOptions, SheetCellsInput } from '../../engine/headless.js';
+import { type Workbook, type WorkbookLimits, type WorkbookSheet, cellEntries } from '../../engine/workbook.js';
 import { RangeIndex } from '../../objects/range-index.js';
-import { FormulaEngine } from '../../engine/formula-engine.js';
+import { EvalLimitError, FormulaEngine } from '../../engine/formula-engine.js';
 import { foldCase } from '../../engine/values.js';
-import { XlsxError } from '../errors.js';
+import { tooLarge } from '../errors.js';
+import { checkWorkbook } from './check.js';
 import type { Report } from '../report.js';
 import type { Pace } from '../pace.js';
-import { type Memo, hashOf } from '../memo.js';
+import { type Memo, PartsHash, hashOf } from '../memo.js';
 import { attributes, element } from '../xml.js';
-import { NS, PackageWriter } from './package.js';
+import { type PartContent, NS, PackageWriter } from './package.js';
 import type { FileBytes } from '../zip.js';
 import { ZipWriter } from './zip.js';
 import { FileNames } from './names.js';
+import { withFileSheetNames } from './sheet-names.js';
 import { type BookTable, type BookWriting, SheetWriting } from './sheet.js';
 import { slicerCachesXml } from './slicers.js';
 import { StyleWriter } from './styles.js';
 import { StringWriter } from './strings.js';
 import { WRITERS } from './parts.js';
 import { headerCells } from './tables.js';
-import { writeCells } from './cells.js';
+import { placesOf, usedRange, writeCells } from './cells.js';
+import { compute } from './computing.js';
 import { themeXml } from './theme.js';
 import { METADATA_XML } from './metadata.js';
 import { sheetMemoOf, writeMemo } from './memo.js';
@@ -38,33 +40,6 @@ const TYPES = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
 /** Excel recalculates what an older version of its calculation has computed, and so what we have */
 const CALC_ID = 191029;
 
-function check(json: unknown, limits: WriteSettings['limits']): Workbook {
-  try {
-    return parseWorkbook(json, limits);
-  } catch (error) {
-    throw error instanceof WorkbookError ? new XlsxError('invalid-workbook', error.message, error.message, error) : error;
-  }
-}
-
-/** The cells to write: also those a merged cell covers, which still hold what they did, and header cells of tables without a text. */
-function cellsOf(sheet: WorkbookSheet, computed: HeadlessWorkbook, headers: ReadonlyMap<string, unknown>): RenderedCell[] {
-  const rendered = computed.cells(sheet.id);
-  if (headers.size === 0 && !sheet.merges) return rendered;
-  const missing = new Set(headers.keys());
-  if (sheet.merges) for (const key in sheet.cells) missing.add(key);
-  for (const { key } of rendered) missing.delete(key);
-  if (missing.size === 0) return rendered;
-  const place = (key: string) => key.split(':').map(Number);
-  const more = [...missing].map((key): RenderedCell => {
-    const [row, col] = place(key);
-    return computed.cell(sheet.id, key) ?? { key, ref: `${colToLetter(col)}${row + 1}`, raw: '', value: null, type: 'text', display: '' };
-  });
-  return [...rendered, ...more].sort((a, b) => {
-    const [[ra, ca], [rb, cb]] = [place(a.key), place(b.key)];
-    return ra - rb || ca - cb;
-  });
-}
-
 /** Which table a cell is in, by name. */
 function tableFinder({ tables = [] }: WorkbookSheet): (row: number, col: number) => string | undefined {
   if (tables.length === 0) return () => undefined;
@@ -72,92 +47,96 @@ function tableFinder({ tables = [] }: WorkbookSheet): (row: number, col: number)
   return (row, col) => tables[index.at(row, col)]?.name;
 }
 
-function usedRange(cells: readonly RenderedCell[]): string {
-  if (cells.length === 0) return 'A1';
-  let [top, bottom, left, right] = [Infinity, 0, Infinity, 0];
-  for (const { key } of cells) {
-    const cut = key.indexOf(':');
-    const row = Number(key.slice(0, cut));
-    const col = Number(key.slice(cut + 1));
-    top = Math.min(top, row);
-    bottom = Math.max(bottom, row);
-    left = Math.min(left, col);
-    right = Math.max(right, col);
+export async function writeBook(json: unknown, settings: WriteSettings, report: Report, pace: Pace): Promise<FileBytes> {
+  try {
+    return await write(json, settings, report, pace);
+  } catch (error) {
+    if (!(error instanceof EvalLimitError)) throw error;
+    const name = error.limit === 'bytes' ? 'memory' : 'work';
+    throw tooLarge(error.message, { name, most: pace.budget.limits[name] });
   }
-  const start = `${colToLetter(left)}${top + 1}`;
-  const end = `${colToLetter(right)}${bottom + 1}`;
-  return start === end ? start : `${start}:${end}`;
 }
 
-export async function writeBook(json: unknown, settings: WriteSettings, report: Report, pace: Pace): Promise<FileBytes> {
-  // Checking and computing are one step each: others get a turn, and the signal is heard, around them
-  const workbook = check(json, settings.limits);
+async function write(json: unknown, settings: WriteSettings, report: Report, pace: Pace): Promise<FileBytes> {
+  const checked = await checkWorkbook(json, settings.limits, pace);
   await pace.pause();
+  const activeAt = Math.max(0, checked.sheets.findIndex((s) => settings.activeSheet !== undefined && foldCase(s.name) === foldCase(settings.activeSheet)));
+  const workbook = await withFileSheetNames(checked, report, pace);
   const { functions, sheetCells, now, deadline, limits } = settings;
+  // Computing is one step: others get a turn, and the signal is heard, around it
   await pace.progress(0.05);
-  const computed = HeadlessWorkbook.load(workbook, { functions, sheetCells, now, deadline, limits });
+  const computed = await compute(workbook, { functions, sheetCells, now, deadline, limits }, pace);
   await pace.pause();
   await pace.progress(0.3);
   const known = new Set(computed.functionNames());
   const custom = new Set(Object.keys(functions ?? {}).map((name) => name.toUpperCase()));
   // A function of the host may have the name of one of ours: the file means Excel's then
   const own = new Set(new FormulaEngine().functionNames());
-  for (const name of [...custom]) if (own.has(name)) custom.delete(name);
+  // Bound: the functions we have
+  for (const name of own) custom.delete(name);
 
-  const pkg = new PackageWriter(new ZipWriter(), pace);
-  const names = new FileNames(workbook, known, custom, report);
-  const book: BookWriting = { pkg, report, pace, workbook, path: BOOK, styles: new StyleWriter(), strings: new StringWriter(), names, computed, tables: tablesOf(workbook), pivots: 0 };
+  const { budget } = pace;
+  const pkg = new PackageWriter(new ZipWriter({}, (bytes) => budget.spend(bytes)), pace);
+  const names = await FileNames.of(workbook, known, custom, report, pace);
+  // Where names are others in the file, what goes by the old ones would not fit it
+  const renamed = names.renamed || workbook !== checked;
+  const whole = settings.keepDetails === true && !renamed;
+  if (settings.keepDetails && renamed) report.add('details-not-kept');
+  const book: BookWriting = {
+    pkg, report, pace, workbook, path: BOOK, styles: new StyleWriter(budget), strings: new StringWriter(budget), names, computed, tables: await tablesOf(workbook, pace), pivots: 0, whole, dynamic: false,
+  };
   pkg.relate('', 'officeDocument', BOOK);
   pkg.path('xl/worksheets/sheet#.xml');
 
   const memo: Memo = { ...(workbook.calcLocale ? { calcLocale: workbook.calcLocale } : {}), sheets: [] };
-  // Where names are others in the file, what goes by the old ones would not fit it
-  const whole = settings.keepDetails === true && !names.renamed;
-  if (settings.keepDetails && names.renamed) report.add('details-not-kept');
-  const activeAt = Math.max(0, workbook.sheets.findIndex((s) => settings.activeSheet !== undefined && foldCase(s.name) === foldCase(settings.activeSheet)));
   const ownNames: Array<{ name: string; sheet?: number; text: string }> = [];
   let sheets = '';
-  let dynamic = false;
-  for (const [i, sheet] of workbook.sheets.entries()) {
+  await pace.each(workbook.sheets, async (sheet, i) => {
     pace.stage(0.3 + (0.6 * i) / workbook.sheets.length, 0.3 + (0.6 * (i + 1)) / workbook.sheets.length);
     const path = `xl/worksheets/sheet${i + 1}.xml`;
     const target = new SheetWriting(book, sheet, path);
+    // Bound: the parts we know
     for (const write of WRITERS) await write(target, i === activeAt);
     // What is on a local sheet is for this viewer only
     if (sheet.local) report.add('local-sheets', undefined, { name: sheet.name });
-    const headers = headerCells(sheet, names);
-    const cells = sheet.local ? [] : cellsOf(sheet, computed, headers);
-    const written = await writeCells(
-      { rendered: cells, stored: sheet.cells, headers, numberFormat: (key) => computed.numberFormat(sheet.id, key), tableAt: tableFinder(sheet), rows: target.rows },
-      { names, strings: book.strings, styles: book.styles, report, pace, sheet: sheet.name }
+    const headers = await headerCells(target);
+    const places = sheet.local ? new Float64Array() : await placesOf(keysOf(sheet, sheetCells?.[sheet.id], headers), (key) => (sheet.cells[key]?.rawValue ?? '=').startsWith('=') ? computed.cell(sheet.id, key)?.spill : undefined, target);
+    target.element('dimension', element('dimension', { ref: await usedRange(places, pace) }));
+    const cells = writeCells(
+      { places, rendered: (key) => computed.cell(sheet.id, key), stored: sheet.cells, headers, numberFormat: (key) => computed.numberFormat(sheet.id, key), tableAt: tableFinder(sheet) },
+      target
     );
-    dynamic ||= written.dynamic;
-    target.element('dimension', element('dimension', { ref: usedRange(cells) }));
-    target.element('sheetData', `<sheetData>${written.xml}</sheetData>`);
-    const xml = target.xml();
-    await pkg.add(path, `${TYPES}.worksheet+xml`, xml);
+    const hash = whole ? new PartsHash() : null;
+    await pkg.add(path, `${TYPES}.worksheet+xml`, hashed(target.xml(cells), hash));
     sheets += element('sheet', { name: sheet.name, sheetId: i + 1, 'r:id': pkg.relate(BOOK, 'worksheet', path) });
-    for (const { name, text, global } of target.ownNames) ownNames.push({ name, text, sheet: global ? undefined : i });
-    memo.sheets.push(sheetMemoOf(target, whole ? hashOf([xml, ...target.related]) : null));
+    await pace.each(target.ownNames, ({ name, text, global }) => void ownNames.push({ name, text, sheet: global ? undefined : i }));
+    memo.sheets.push(sheetMemoOf(target, hash && (await hash.parts(target.related, pace)).toString()));
     if (sheet.meta) report.add('host-data');
+    target.done();
     await pace.progress(1);
-  }
+  });
   if (workbook.meta) report.add('host-data');
 
   pace.stage(0.9, 1);
-  const part = async (path: string, type: string, relation: string, xml: string) => {
+  const part = async (path: string, type: string, relation: string, xml: PartContent) => {
     await pkg.add(path, type, xml);
     pkg.relate(BOOK, relation, path);
   };
   await part('xl/theme/theme1.xml', 'application/vnd.openxmlformats-officedocument.theme+xml', 'theme', themeXml());
-  await part('xl/styles.xml', `${TYPES}.styles+xml`, 'styles', book.styles.xml());
-  if (book.strings.size > 0) await part('xl/sharedStrings.xml', `${TYPES}.sharedStrings+xml`, 'sharedStrings', book.strings.xml());
-  if (dynamic) await part('xl/metadata.xml', `${TYPES}.sheetMetadata+xml`, 'sheetMetadata', METADATA_XML);
-  const definedNames = names.write(report, ownNames);
-  if (whole && definedNames.sheets.length > 0) memo.names = definedNames.sheets.map((at) => (at === null ? null : at + 1));
+  const styles = book.styles.xml();
+  await part('xl/styles.xml', `${TYPES}.styles+xml`, 'styles', styles);
+  if (book.strings.size > 0) await part('xl/sharedStrings.xml', `${TYPES}.sharedStrings+xml`, 'sharedStrings', book.strings.xml(pace));
+  if (book.dynamic) await part('xl/metadata.xml', `${TYPES}.sheetMetadata+xml`, 'sheetMetadata', METADATA_XML);
+  const definedNames = await names.write(report, ownNames);
   if (book.tables.size > 0) memo.tables = [...book.tables.keys()];
-  memo.formats = book.styles.memo(whole);
-  await writeMemo(pkg, BOOK, memo);
+  if (whole) {
+    const formats = book.styles.memo();
+    memo.kept = {
+      ...(definedNames.sheets.length > 0 ? { names: definedNames.sheets.map((at) => (at === null ? null : at + 1)) } : {}),
+      ...(formats ? { formats, styles: await hashOf([styles], pace) } : {}),
+    };
+  }
+  await writeMemo(pkg, BOOK, memo, pace);
   const extensions = slicerCachesXml(book);
   await pkg.add(
     BOOK,
@@ -176,9 +155,29 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
 }
 
 /** The tables of the workbook, numbered through all sheets. */
-function tablesOf({ sheets }: Workbook): Map<string, BookTable> {
+async function tablesOf({ sheets }: Workbook, pace: Pace): Promise<Map<string, BookTable>> {
   const sliced = new Set(sheets.flatMap((s) => (s.slicers ?? []).map(({ source }) => ('table' in source ? source.table : ''))));
   const out = new Map<string, BookTable>();
-  for (const sheet of sheets) for (const table of sheet.tables ?? []) out.set(table.id, { table, sheet, number: out.size + 1, sliced: sliced.has(table.id) });
+  await pace.each(sheets, (sheet) =>
+    pace.each(sheet.tables ?? [], (table) => void out.set(table.id, { table, sheet, number: out.size + 1, sliced: sliced.has(table.id) }))
+  );
   return out;
+}
+
+/** The keys of a sheet's cells: those stored, those given in their place, and header cells of tables without a text. */
+function* keysOf(sheet: WorkbookSheet, given: SheetCellsInput | undefined, headers: ReadonlyMap<string, unknown>): Generator<string> {
+  // Bound, here and below: each is counted by who asks
+  for (const key in sheet.cells) yield key;
+  for (const [key] of given ? cellEntries(given) : []) yield key;
+  yield* headers.keys();
+}
+
+/** Text as it passes, and its hash when there is to be one. */
+async function* hashed(pieces: AsyncIterable<string>, hash: PartsHash | null): AsyncGenerator<string> {
+  // Bound: the pieces, which are counted when they are packed
+  for await (const piece of pieces) {
+    hash?.add(piece);
+    yield piece;
+  }
+  hash?.end();
 }

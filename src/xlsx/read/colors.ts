@@ -35,6 +35,7 @@ export class Palette {
   constructor(theme: XmlNode | null, stylesheet: XmlNode | null) {
     const scheme = child(child(theme ?? undefined, 'themeElements'), 'clrScheme');
     const colors: string[] = [...THEME];
+    // Bound: twelve
     for (const [name, index] of THEME_NAMES) {
       const color = child(scheme, name)?.children[0];
       const hex = color?.name === 'sysClr' ? color.attrs.lastClr : color?.attrs.val;
@@ -77,7 +78,8 @@ export class Palette {
     }
     if (!hex) return null;
     let [h, s, l] = toHsl(parse(hex));
-    for (const change of color.children) {
+    // Bound: a colour has a few changes; more than that is no colour
+    for (const change of color.children.slice(0, 100)) {
       const by = (numberAttr(change.attrs.val) ?? 100_000) / 100_000;
       if (change.name === 'lumMod') l *= by;
       else if (change.name === 'lumOff') l += by;

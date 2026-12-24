@@ -7,6 +7,9 @@ import { mapFormulaReferences } from '../../utils/references.js';
 import { standsForMany } from '../formulas.js';
 import type { Report } from '../report.js';
 import { type WriteNames, writeFormula } from './formulas.js';
+import { TakenNames } from './free-names.js';
+import { COST, WORK } from '../budget.js';
+import type { Pace } from '../pace.js';
 import { encodeXString, textElement } from './xml.js';
 
 interface FileTable {
@@ -18,6 +21,8 @@ interface FileTable {
 }
 
 const MAX_COLUMN = 255;
+/** Names files have for something of Excel's own: where to print, and what filters and forms work on */
+const BUILT_IN = /^(?:print_area|print_titles|_filterdatabase|criteria|extract|database|consolidate_area|sheet_title)$/i;
 
 /**
  * What a file calls the columns of a table, which is what their header
@@ -26,14 +31,11 @@ const MAX_COLUMN = 255;
  */
 function fileColumns(headers: ReadonlyArray<HeaderCell | undefined>): Map<string, string> {
   const names = columnNames(headers);
-  const taken = new Set(names.filter((name) => name.length <= MAX_COLUMN).map(foldCase));
+  const taken = new TakenNames(names.filter((name) => name.length <= MAX_COLUMN));
   return new Map(
     names.map((name, i): [string, string] => {
       if (name.length > MAX_COLUMN) {
-        let as = name.slice(0, MAX_COLUMN);
-        for (let n = 2; taken.has(foldCase(as)); n++) as = name.slice(0, MAX_COLUMN - String(n).length) + n;
-        taken.add(foldCase(as));
-        return [foldCase(name), as];
+        return [foldCase(name), taken.take(name.slice(0, MAX_COLUMN), (n) => name.slice(0, MAX_COLUMN - String(n + 1).length) + (n + 1))];
       }
       const raw = headers[i]?.rawValue ?? '';
       const text = raw.startsWith('="') ? raw.slice(2, -1).replace(/""/g, '"') : raw;
@@ -49,39 +51,58 @@ export class FileNames implements WriteNames {
   private readonly _tables = new Map<string, FileTable>();
   private readonly _sheets: ReadonlySet<string>;
   /** Whether the file calls some of them, or a column, otherwise */
-  readonly renamed: boolean;
+  renamed = false;
 
-  constructor(
+  private constructor(
     private readonly _workbook: Workbook,
     private readonly _functions: ReadonlySet<string>,
     private readonly _custom: ReadonlySet<string>,
-    report: Report
+    private readonly _pace: Pace
   ) {
     this._sheets = new Set(_workbook.sheets.map((s) => foldCase(s.name)));
-    const names = _workbook.names ?? [];
-    const tables = _workbook.sheets.flatMap((s) => (s.tables ?? []).map((table) => ({ s, table })));
+  }
+
+  static async of(workbook: Workbook, functions: ReadonlySet<string>, custom: ReadonlySet<string>, report: Report, pace: Pace): Promise<FileNames> {
+    const names = new FileNames(workbook, functions, custom, pace);
+    await names._find(report);
+    return names;
+  }
+
+  private async _find(report: Report): Promise<void> {
+    const { _workbook: workbook, _pace: pace } = this;
+    const names = workbook.names ?? [];
+    const tables = workbook.sheets.flatMap((s) => (s.tables ?? []).map((table) => ({ s, table })));
     const taken = new Set([...names, ...tables.map((t) => t.table)].map((n) => foldCase(n.name)));
     const fileName = (name: string): string => {
       // In Excel these stand for the row and the column a cell is in, and `\` is no letter
-      let as = /^[RC]$/i.test(name) ? `_${name}` : name.startsWith('\\') ? `_${name.slice(1)}` : name;
+      let as = /^[RC]$/i.test(name) || BUILT_IN.test(name) ? `_${name}` : name.startsWith('\\') ? `_${name.slice(1)}` : name;
       if (as === name) return name;
+      // Bound: as many as there are names, for the few that are renamed at all
       while (taken.has(foldCase(as))) as = `_${as}`;
       taken.add(foldCase(as));
       report.add('renamed', undefined, { name: `${name} → ${as}` });
       return as;
     };
-    for (const { name } of names) {
+    await pace.each(names, ({ name }) => {
       const as = fileName(name);
+      if (as !== name) this.renamed = true;
       this._names.set(foldCase(name), { as: as === name ? null : as, many: false });
-    }
-    for (const { s, table } of tables) {
+    });
+    await pace.each(tables, async ({ s, table }) => {
       const { start, end } = table.range;
+      if (pace.step(WORK.column * (end.col - start.col))) await pace.pause();
+      pace.budget.spend(COST.item * (end.col - start.col + 1));
       const headers = Array.from({ length: end.col - start.col + 1 }, (_, i) => s.cells[`${start.row}:${start.col + i}`]);
       const cut = columnNames(headers).some((name) => name.length > MAX_COLUMN);
-      this._tables.set(foldCase(table.name), { as: fileName(table.name), columns: fileColumns(headers), cut });
-    }
-    this.renamed = [...this._names.values()].some((n) => n.as !== null) || [...this._tables].some(([name, t]) => t.cut || foldCase(t.as) !== name);
-    for (let round = 0; round < 2; round++) for (const n of names) this._names.get(foldCase(n.name))!.many = standsForMany(n.refersTo, this.isMany);
+      const as = fileName(table.name);
+      if (cut || as !== table.name) this.renamed = true;
+      this._tables.set(foldCase(table.name), { as, columns: fileColumns(headers), cut });
+    });
+    // A name may stand for another one: twice is as far as anyone goes
+    await pace.each([...names, ...names], (n) => {
+      pace.step(WORK.formula * n.refersTo.length);
+      this._names.get(foldCase(n.name))!.many = standsForMany(n.refersTo, this.isMany);
+    });
   }
 
   isCustom = (name: string): boolean => this._custom.has(name);
@@ -97,19 +118,21 @@ export class FileNames implements WriteNames {
    * `<definedName>` elements, sorted as Excel wants them, with those the parts
    * need for themselves; and for each of the workbook's the index of its sheet.
    */
-  write(report: Report, own: Array<{ name: string; sheet?: number; text: string }>): { xml: string; sheets: Array<number | null> } {
+  async write(report: Report, own: Array<{ name: string; sheet?: number; text: string }>): Promise<{ xml: string; sheets: Array<number | null> }> {
+    const { _pace: pace } = this;
     const entries: Array<{ name: string; xml: string; sheet?: number | null }> = own.map(({ name, sheet, text }) => ({
       name,
       xml: textElement('definedName', text, { name, localSheetId: sheet, hidden: sheet === undefined ? undefined : true }),
     }));
-    for (const { name, refersTo, sheet } of this._workbook.names ?? []) {
+    await pace.each(this._workbook.names ?? [], ({ name, refersTo, sheet }) => {
+      pace.step(WORK.formula * refersTo.length);
       const index = this._workbook.sheets.findIndex((s) => s.id === sheet);
       const owner = index < 0 ? undefined : this._workbook.sheets[index];
       const as = this.nameFor(name) ?? name;
       const written = writeFormula(owner ? qualify(refersTo, owner.name) : refersTo, this);
       if (written.text === null) report.add('names', undefined, { name });
-      else entries.push({ name: as, xml: textElement('definedName', encodeXString(written.text), { name: as }), sheet: owner ? index : null });
-    }
+      else entries.push({ name: as, xml: pace.budget.text(textElement('definedName', encodeXString(written.text), { name: as })), sheet: owner ? index : null });
+    });
     const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
     entries.sort((a, b) => order(foldCase(a.name), foldCase(b.name)));
     return { xml: entries.map((e) => e.xml).join(''), sheets: entries.flatMap((e) => (e.sheet === undefined ? [] : [e.sheet])) };

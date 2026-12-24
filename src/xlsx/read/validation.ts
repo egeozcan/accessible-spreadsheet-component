@@ -3,9 +3,9 @@ import type { SelectionRange, SheetValidation, SheetValidationOperator, SheetVal
 import { parseDelimited } from '../../utils/delimited.js';
 import { shiftFormulaReferences } from '../../utils/references.js';
 import { MAX_LIST_VALUE, MAX_LIST_VALUES, MAX_VALIDATION_RANGES, VALIDATIONS, VALIDATION_OPERATORS, VALIDATION_TYPES, hasLimits, takesTwo } from '../../validation/rule.js';
-import { type SheetPart, type SheetReading, collect, parseRanges } from './sheet.js';
+import { type SheetPart, type SheetReading, collect } from './sheet.js';
 import { firstCell } from '../rules.js';
-import { type Budget, COST } from './budget.js';
+import { type Budget, COST } from '../budget.js';
 import { DAYS_1904, isLikelyDay } from './days.js';
 import { readRuleFormula } from './rules.js';
 import { type XmlAttributes, type XmlNode, boolAttr, child, children, decodeXString } from './xml.js';
@@ -24,7 +24,7 @@ interface FileRule {
 
 const found = new WeakMap<SheetReading, FileRule[]>();
 
-function fileRule(node: XmlNode, budget: Budget): FileRule {
+async function fileRule(node: XmlNode, sheet: SheetReading): Promise<FileRule> {
   // In the extension, what else are attributes and texts are elements
   const formula = (name: string) => {
     const at = child(node, name);
@@ -32,7 +32,7 @@ function fileRule(node: XmlNode, budget: Budget): FileRule {
   };
   return {
     attrs: node.attrs,
-    ranges: parseRanges(node.attrs.sqref ?? child(node, 'sqref')?.text, budget),
+    ranges: await sheet.ranges(node.attrs.sqref ?? child(node, 'sqref')?.text),
     formulas: [formula('formula1'), formula('formula2')],
     list: child(node, 'list')?.text,
   };
@@ -103,7 +103,8 @@ function readRule(rule: FileRule, sheet: SheetReading, inside: readonly Selectio
 }
 
 /** The rule written for one cell, for another one. */
-function moved(rule: Omit<SheetValidation, 'id' | 'ranges'>, rows: number, cols: number): Omit<SheetValidation, 'id' | 'ranges'> {
+function moved(sheet: SheetReading, rule: Omit<SheetValidation, 'id' | 'ranges'>, rows: number, cols: number): Omit<SheetValidation, 'id' | 'ranges'> {
+  sheet.move(rule.formula1, rule.formula2);
   const out = { ...rule };
   if (rule.formula1 !== undefined) out.formula1 = shiftFormulaReferences(rule.formula1, rows, cols);
   if (rule.formula2 !== undefined) out.formula2 = shiftFormulaReferences(rule.formula2, rows, cols);
@@ -114,10 +115,10 @@ export const VALIDATION: SheetPart = {
   elements: ['dataValidations'],
   extensions: [EXTENSION],
 
-  read(node, sheet, extension) {
+  async read(node, sheet, extension) {
     const list = extension ? child(node, 'dataValidations') : node;
-    const rules = children(list, 'dataValidation').map((rule) => fileRule(rule, sheet.budget));
-    for (const { ranges } of rules) ranges.forEach((range) => sheet.claim(range));
+    const rules: FileRule[] = [];
+    await sheet.book.pace.each(children(list, 'dataValidation'), async (rule) => void rules.push(await fileRule(rule, sheet)));
     collect(found, sheet, rules);
   },
 
@@ -127,25 +128,25 @@ export const VALIDATION: SheetPart = {
     const most = Math.min(VALIDATIONS.limit * 4, limits.objectsPerSheet);
     // Those that come to nothing take their time too
     let tries = most * 2;
-    for (const fileRule of found.get(sheet) ?? []) {
-      if (pace.due) await pace.pause();
+    await pace.each(found.get(sheet) ?? [], async (fileRule) => {
       const { ranges, attrs } = fileRule;
-      const inside = ranges.flatMap((range) => sheet.clip(range) ?? []);
+      const inside = await sheet.clipAll(ranges);
       const read = inside.length > 0 && out.length < most && tries-- > 0 ? readRule(fileRule, sheet, inside) : null;
       if (!read) {
         // `none` without a message is no rule
         if (attrs.type !== undefined && attrs.type !== 'none') sheet.add('validations', ranges[0]?.start);
-        continue;
+        return;
       }
       if (read.simplified) sheet.add('validation-details', inside[0].start);
-      if (read.rule.type === 'any' && !read.rule.prompt) continue;
+      if (read.rule.type === 'any' && !read.rule.prompt) return;
       const first = firstCell(ranges);
       for (let i = 0; i < inside.length && out.length < most; i += MAX_VALIDATION_RANGES) {
+        if (pace.step()) await pace.pause();
         const { row, col } = inside[i].start;
         // Of rules that overlap the one with the lowest id counts: the first in the file
-        out.push({ id: `rule${String(out.length + 1).padStart(4, '0')}`, ranges: inside.slice(i, i + MAX_VALIDATION_RANGES), ...moved(read.rule, row - first.row, col - first.col) });
+        out.push({ id: `rule${String(out.length + 1).padStart(4, '0')}`, ranges: inside.slice(i, i + MAX_VALIDATION_RANGES), ...moved(sheet, read.rule, row - first.row, col - first.col) });
       }
-    }
+    });
     if (out.length > 0) sheet.out.validations = out;
   },
 };

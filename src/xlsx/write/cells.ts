@@ -3,14 +3,13 @@ import { type WorkbookCell, colToLetter } from '../../types.js';
 import type { RenderedCell } from '../../engine/headless.js';
 import { literalFor } from '../../utils/literal.js';
 import { type AttributeValues, attributes, escapeText } from '../xml.js';
-import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
+import { WORK } from '../budget.js';
+import type { ReportPlace, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
 import { ERRORS } from '../cells.js';
-import type { Issue } from '../styles.js';
 import { daysOf } from '../number-formats.js';
-import { type WriteNames, dataTableOf, writeFormula } from './formulas.js';
-import type { StringWriter } from './strings.js';
-import type { StyleWriter } from './styles.js';
+import { dataTableOf, writeFormula } from './formulas.js';
+import type { SheetWriting } from './sheet.js';
 import { headerIssue } from './tables.js';
 import { encodeXString } from './xml.js';
 
@@ -19,49 +18,83 @@ function areaAt(row: number, col: number, rows: number, cols: number): string {
   return rows * cols === 1 ? start : `${start}:${colToLetter(col + cols - 1)}${row + rows}`;
 }
 
+/** More than the columns of any sheet: a place is `row * WIDTH + col` */
+const WIDTH = 2 ** 20;
+/** Bytes of a place, with the copy that is sorted */
+const PLACE = 24;
+
+const rowOf = (key: string) => Number(key.slice(0, key.indexOf(':')));
+const colOf = (key: string) => Number(key.slice(key.indexOf(':') + 1));
+
+/**
+ * The places of cells in the order of the file, each once: those with these
+ * keys, and those that show what formulas among them spill.
+ */
+export async function placesOf(keys: Iterable<string>, spillAt: (key: string) => RenderedCell['spill'], target: SheetWriting): Promise<Float64Array> {
+  const { pace } = target.book;
+  const places: number[] = [];
+  await pace.each(keys, async (key) => {
+    const row = rowOf(key);
+    const col = colOf(key);
+    const { rows, cols } = spillAt(key) ?? { rows: 1, cols: 1 };
+    target.spend(rows * cols * PLACE);
+    for (let r = 0; r < rows; r++) {
+      if (pace.step(cols)) await pace.pause();
+      // Bound: counted with the row
+      for (let c = 0; c < cols; c++) places.push((row + r) * WIDTH + col + c);
+    }
+  });
+  await pace.pause();
+  const sorted = Float64Array.from(places).sort();
+  let count = 0;
+  await pace.each(sorted, (place, i) => {
+    if (i === 0 || place !== sorted[count - 1]) sorted[count++] = place;
+  });
+  return sorted.subarray(0, count);
+}
+
+/** The range that has all of the places. */
+export async function usedRange(places: Float64Array, pace: Pace): Promise<string> {
+  if (places.length === 0) return 'A1';
+  let [left, right] = [Infinity, 0];
+  await pace.each(places, (place) => {
+    const col = place % WIDTH;
+    if (col < left) left = col;
+    if (col > right) right = col;
+  });
+  const top = Math.floor(places[0] / WIDTH);
+  return areaAt(top, left, Math.floor(places[places.length - 1] / WIDTH) - top + 1, right - left + 1);
+}
+
 export interface CellsToWrite {
-  /** Every cell that shows something or is stored, row by row */
-  rendered: readonly RenderedCell[];
+  /** From `placesOf()` */
+  places: Float64Array;
+  /** What a cell shows; null for one that shows nothing */
+  rendered(key: string): RenderedCell | null;
   stored: Readonly<Record<string, WorkbookCell>>;
   /** The texts that header cells of tables have to have */
   headers: ReadonlyMap<string, { text: string }>;
   /** The number format of a cell, a pivot table's included */
   numberFormat(key: string): NonNullable<WorkbookCell['format']>['numberFormat'];
   tableAt(row: number, col: number): string | undefined;
-  /** Attributes of rows, for rows without cells too */
-  rows: ReadonlyMap<number, AttributeValues>;
 }
 
-export interface CellTarget {
-  names: WriteNames;
-  strings: StringWriter;
-  styles: StyleWriter;
-  report: Report;
-  pace: Pace;
-  sheet: string;
-}
+/** The rows with their cells, made as they are asked for: all of them together may be larger than everything else. */
+export async function* writeCells(cells: CellsToWrite, target: SheetWriting): AsyncGenerator<string> {
+  const { book, rows } = target;
+  const { names, strings, styles, pace } = book;
+  const add = (code: XlsxReportCode, place: ReportPlace) => target.add(code, place);
 
-export interface WrittenCells {
-  xml: string;
-  /** Whether there are dynamic array formulas, which need `metadata.xml` */
-  dynamic: boolean;
-}
-
-export async function writeCells(cells: CellsToWrite, target: CellTarget): Promise<WrittenCells> {
-  const { names, strings, styles, report, pace, sheet } = target;
-  const add = (code: XlsxReportCode, place: ReportPlace) => report.add(code, sheet, place);
-  let dynamic = false;
-
-  const content = (cell: RenderedCell, row: number, col: number): { attrs: AttributeValues; xml: string } => {
+  const content = (key: string, cell: RenderedCell | null, row: number, col: number): { attrs: AttributeValues; xml: string } => {
     const place = { row, col };
-    const { value, raw } = cell;
-    const header = cells.headers.get(cell.key);
+    const header = cells.headers.get(key);
     if (header !== undefined) {
       const issue = headerIssue(cell, header.text);
       if (issue) add(issue, place);
       return text(header.text);
     }
-    if (raw === '' && cell.spilledFrom === undefined) return { attrs: {}, xml: '' };
+    if (!cell || (cell.raw === '' && cell.spilledFrom === undefined)) return { attrs: {}, xml: '' };
+    const { value, raw } = cell;
     // Text that only looks like a formula, a number, …: `="00123"`
     const constant = typeof value === 'string' && (!raw.startsWith('=') || raw === literalFor(value, 'text'));
     let formula = '';
@@ -85,7 +118,7 @@ export async function writeCells(cells: CellsToWrite, target: CellTarget): Promi
         // A formula the grid can't calculate either is what was typed
         if (!functions && cell.error === '#ERROR!') return text(raw);
       } else if (written.array) {
-        dynamic = true;
+        book.dynamic = true;
         attrs.cm = 1;
         const { rows, cols } = cell.spill ?? { rows: 1, cols: 1 };
         formula = `<f${attributes({ t: 'array', ref: areaAt(row, col, rows, cols) })}>${escapeText(encodeXString(written.text))}</f>`;
@@ -102,51 +135,52 @@ export async function writeCells(cells: CellsToWrite, target: CellTarget): Promi
   };
   const text = (shown: string) => ({ attrs: { t: 's' }, xml: `<v>${strings.add(shown)}</v>` });
 
-  const styleOf = (cell: RenderedCell, row: number, col: number): number => {
-    const stored = Object.prototype.hasOwnProperty.call(cells.stored, cell.key) ? cells.stored[cell.key] : undefined;
+  const styleOf = (key: string, cell: RenderedCell | null, row: number, col: number): number => {
+    const stored = Object.prototype.hasOwnProperty.call(cells.stored, key) ? cells.stored[key] : undefined;
     if (stored?.readOnly) add('read-only-cells', { row, col });
     let format = stored?.format;
-    if (cell.spill || cell.spilledFrom !== undefined) {
-      const numberFormat = cells.numberFormat(cell.key);
-      if (numberFormat && !format?.numberFormat) format = { ...format, numberFormat };
+    if (cell?.spill || cell?.spilledFrom !== undefined) {
+      const numberFormat = cells.numberFormat(key);
+      if (numberFormat && !format?.numberFormat) {
+        format = { ...format, numberFormat };
+        target.pivotCell(row, col);
+      }
     }
     if (!format && !stored?.unlocked) return 0;
     // Excel has a 29 February 1900, and so its days before it are one less
-    if (typeof cell.value === 'number' && cell.value < 61 && cell.value >= 0 && format?.numberFormat && daysOf(format.numberFormat)?.(cell.value)) add('dates-1900', { row, col });
+    if (typeof cell?.value === 'number' && cell.value < 61 && cell.value >= 0 && format?.numberFormat && daysOf(format.numberFormat)?.(cell.value)) add('dates-1900', { row, col });
     const { index, issues } = styles.cell(format, stored?.unlocked);
-    reportIssues(issues, (issue) => add(issue.code, { row, col, name: issue.name }));
+    // Bound: one for each side of a format
+    for (const issue of issues) add(issue.code, { row, col, name: issue.name });
     return index;
   };
 
-  const out: string[] = [];
-  const { rendered } = cells;
-  const extra = [...cells.rows.keys()].sort((a, b) => a - b);
+  const { places } = cells;
+  const extra = Float64Array.from(rows.keys()).sort();
   let i = 0;
   let nextExtra = 0;
-  while (i < rendered.length || nextExtra < extra.length) {
-    const cellRow = i < rendered.length ? rowOf(rendered[i].key) : Infinity;
+  while (i < places.length || nextExtra < extra.length) {
+    const cellRow = i < places.length ? Math.floor(places[i] / WIDTH) : Infinity;
     const row = Math.min(cellRow, extra[nextExtra] ?? Infinity);
     if (row === extra[nextExtra]) nextExtra++;
-    let xml = '';
-    for (; i < rendered.length && rowOf(rendered[i].key) === row; i++) {
-      const cell = rendered[i];
-      const col = Number(cell.key.slice(cell.key.indexOf(':') + 1));
-      const s = styleOf(cell, row, col);
-      const { attrs, xml: inner } = content(cell, row, col);
-      if (s === 0 && inner === '') continue;
-      const open = `<c${attributes({ r: `${colToLetter(col)}${row + 1}`, s: s || undefined, ...attrs })}`;
-      xml += inner === '' ? `${open}/>` : `${open}>${inner}</c>`;
+    const open = `<row${attributes({ r: row + 1, ...rows.get(row) })}`;
+    let empty = true;
+    for (; i < places.length && places[i] < (row + 1) * WIDTH; i++) {
+      const col = places[i] % WIDTH;
+      const key = `${row}:${col}`;
+      const cell = cells.rendered(key);
+      const s = styleOf(key, cell, row, col);
+      const { attrs, xml } = content(key, cell, row, col);
+      if (pace.step(WORK.cell + WORK.formula * (cell?.raw.length ?? 0) + (xml.length >> 4))) await pace.pause();
+      if (s === 0 && xml === '') continue;
+      const start = `<c${attributes({ r: `${colToLetter(col)}${row + 1}`, s: s || undefined, ...attrs })}`;
+      yield `${empty ? `${open}>` : ''}${xml === '' ? `${start}/>` : `${start}>${xml}</c>`}`;
+      empty = false;
     }
-    const attrs = cells.rows.get(row);
-    if (xml !== '' || attrs) out.push(`<row${attributes({ r: row + 1, ...attrs })}${xml === '' ? '/>' : `>${xml}</row>`}`);
-    if (pace.due) await pace.pause();
+    if (!empty) yield '</row>';
+    else if (rows.has(row)) yield `${open}/>`;
+    await pace.progress((i + nextExtra) / (places.length + extra.length));
   }
-  return { xml: out.join(''), dynamic };
 }
 
-const rowOf = (key: string) => Number(key.slice(0, key.indexOf(':')));
 const isObject = (value: unknown): value is object => typeof value === 'object' && value !== null;
-
-export function reportIssues(issues: readonly Issue[], add: (issue: Issue) => void): void {
-  for (const issue of issues) add(issue);
-}

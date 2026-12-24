@@ -8,7 +8,8 @@ import { attributes, element } from '../xml.js';
 import { FILE_STYLES } from '../tables.js';
 import type { SheetWriting } from './sheet.js';
 import type { XlsxReportCode } from '../report.js';
-import { type WriteNames, writeFormula } from './formulas.js';
+import { COST, WORK } from '../budget.js';
+import { writeFormula } from './formulas.js';
 import { encodeXString, textElement } from './xml.js';
 import { NS } from './package.js';
 import { type SheetFilter, sheetFilters } from '../../engine/sheet-filters.js';
@@ -17,18 +18,23 @@ import { filterXml } from './filter.js';
 const FILE_TOTALS: Partial<Record<TableTotal, string>> = { countNumbers: 'countNums' };
 
 /** The names of a sheet's table columns by their header cells: here, and in the file, whose cells have to say just that. */
-export function headerCells(sheet: SheetWriting['sheet'], names: WriteNames): Map<string, { name: string; text: string }> {
+export async function headerCells(target: SheetWriting): Promise<Map<string, { name: string; text: string }>> {
+  const { sheet, book } = target;
+  const { names, pace } = book;
   const out = new Map<string, { name: string; text: string }>();
-  for (const { name: table, range } of sheet.tables ?? []) {
+  await pace.each(sheet.tables ?? [], async ({ name: table, range }) => {
     const { start, end } = range;
+    if (pace.step(WORK.column * (end.col - start.col))) await pace.pause();
+    target.spend(COST.item * (end.col - start.col + 1));
     const keys = Array.from({ length: end.col - start.col + 1 }, (_, i) => `${start.row}:${start.col + i}`);
     columnNames(keys.map((key) => sheet.cells[key])).forEach((name, i) => out.set(keys[i], { name, text: names.columnFor(table, name)! }));
-  }
+  });
   return out;
 }
 
 /** What has to be told of a header cell that says something else than the name of its column. */
-export function headerIssue(cell: RenderedCell, text: string): XlsxReportCode | null {
+export function headerIssue(cell: RenderedCell | null, text: string): XlsxReportCode | null {
+  if (!cell) return 'table-headers';
   if (typeof cell.value === 'string' && cell.value.replace(/\r\n?/g, '\n') === text) return null;
   return typeof cell.value === 'string' && cell.value.length > text.length && headerText({ rawValue: cell.raw }) !== '' ? 'long-text' : 'table-headers';
 }
@@ -39,18 +45,23 @@ export const columnAttribute = (text: string) => encodeXString(text).replace(/\n
 export async function writeTables(target: SheetWriting): Promise<void> {
   const { sheet, book } = target;
   const { cells } = sheet;
-  const headers = headerCells(sheet, book.names);
+  const { pace } = book;
+  const headers = await headerCells(target);
   const filters = new Map(sheetFilters(sheet).map((f) => [f.table, f]));
   let parts = '';
-  for (const table of sheet.tables ?? []) {
+  await pace.each(sheet.tables ?? [], async (table) => {
     const { start, end } = table.range;
     const rows = dataRows(table);
     let columns = '';
     for (let col = start.col; col <= end.col; col++) {
+      if (pace.step(WORK.column)) await pace.pause();
       const { name, text } = headers.get(`${start.row}:${col}`)!;
       const raw = cells[`${rows.first}:${col}`]?.rawValue ?? '';
       let calculated = raw.startsWith('=') ? writeFormula(raw, book.names, table.name) : null;
-      for (let row = rows.first + 1; calculated && row <= rows.last; row++) if (cells[`${row}:${col}`]?.rawValue !== raw) calculated = null;
+      for (let row = rows.first + 1; calculated && row <= rows.last; row++) {
+        if (pace.step(1 + (raw.length >> 4))) await pace.pause();
+        if (cells[`${row}:${col}`]?.rawValue !== raw) calculated = null;
+      }
       let content = calculated?.text && !calculated.array ? textElement('calculatedColumnFormula', encodeXString(calculated.text)) : '';
       const attrs: Record<string, string | number | undefined> = { id: col - start.col + 1, name: columnAttribute(text) };
       if (table.totalsRow) {
@@ -67,15 +78,12 @@ export async function writeTables(target: SheetWriting): Promise<void> {
           }
         }
       }
-      columns += element('tableColumn', attrs, content);
+      columns += target.text(element('tableColumn', attrs, content));
     }
     const { style } = table;
     const { number: id, sliced } = book.tables.get(table.id)!;
-    let filter: Pick<SheetFilter, 'range' | 'columns'> | undefined = filters.get(table.id);
-    if (!filter && sliced) {
-      filter = { range: headerAndData(table), columns: [] };
-      target.unfiltered.push(table.id);
-    }
+    // Excel wants a filter under a slicer
+    const filter: Pick<SheetFilter, 'range' | 'columns'> | undefined = filters.get(table.id) ?? (sliced ? { range: headerAndData(table), columns: [] } : undefined);
     const as = book.names.tableFor(table.name)!;
     const info = {
       name: FILE_STYLES[style.name],
@@ -86,14 +94,14 @@ export async function writeTables(target: SheetWriting): Promise<void> {
     };
     const xml =
       `<table${attributes({ xmlns: NS.main, id, name: as, displayName: as, ref: rangeToA1(table.range), totalsRowCount: table.totalsRow ? 1 : undefined, totalsRowShown: table.totalsRow ? undefined : false })}>` +
-      (filter ? filterXml(filter) : '') +
+      (filter ? await filterXml(filter, target) : '') +
       element('tableColumns', { count: end.col - start.col + 1 }, columns) +
       element('tableStyleInfo', info) +
       '</table>';
     const path = book.pkg.path('xl/tables/table#.xml');
     await book.pkg.add(path, 'application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml', xml);
-    target.related.push(xml);
+    target.relatedPart(xml);
     parts += element('tablePart', { 'r:id': target.relate('table', path) });
-  }
+  });
   if (parts) target.element('tableParts', element('tableParts', { count: sheet.tables!.length }, parts));
 }

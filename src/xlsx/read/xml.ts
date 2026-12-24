@@ -8,7 +8,7 @@
 import { damaged, tooLarge } from '../errors.js';
 import { decodeText } from '../platform.js';
 import type { Pace } from '../pace.js';
-import { type Budget, COST } from './budget.js';
+import { COST, WORK } from '../budget.js';
 
 /** Attributes by name, with the prefix as written. Has no prototype, so any name is just a name. */
 export type XmlAttributes = Readonly<Record<string, string>>;
@@ -26,6 +26,13 @@ export interface XmlNode {
 const MAX_DEPTH = 256;
 /** No element of Office has a tenth of them */
 const MAX_ATTRIBUTES = 1000;
+/** Characters of a tag, or of a text that is kept: the longest there are, lists of ranges, have a hundredth of it */
+const MAX_LENGTH = 4_000_000;
+/** Characters of a text given at once: the rest follows as another one */
+const PIECE = 1 << 20;
+const LONGEST_ENTITY = 12;
+/** Comments and instructions outside of the document element: there are one or two */
+const MAX_OUTSIDE = 1000;
 const NOTHING: readonly XmlNode[] = [];
 const NO_ATTRIBUTES: XmlAttributes = Object.freeze(Object.create(null) as Record<string, string>);
 const ENTITIES: ReadonlyMap<string, string> = new Map([['lt', '<'], ['gt', '>'], ['amp', '&'], ['quot', '"'], ['apos', "'"]]);
@@ -53,6 +60,7 @@ function unescape(text: string): string {
   if (at < 0) return text;
   const out = new Pieces();
   let last = 0;
+  // Bound: once over a text, which is as long as an attribute or a piece of one
   while (at >= 0) {
     const end = text.indexOf(';', at);
     if (end < 0 || end - at > 12) throw damaged('its XML has a "&" that starts nothing');
@@ -76,6 +84,7 @@ function lineEnds(text: string): string {
   if (at < 0) return text;
   const out = new Pieces();
   let last = 0;
+  // Bound: once over a text
   for (; at >= 0; at = text.indexOf('\r', last)) {
     out.add(text.slice(last, at), '\n');
     last = text.charCodeAt(at + 1) === 10 ? at + 2 : at + 1;
@@ -115,11 +124,16 @@ export class XmlReader {
   private _bare = false;
   /** What the attributes at hand take */
   private _weight = 0;
+  /** Up to where the work has been counted */
+  private _counted = 0;
+  private _outside = 0;
+  /** Where the next tag is, or the last one was */
+  private _tag = -1;
 
-  /** @param _budget - What elements that are kept (`node()`) are counted in */
+  /** @param _pace - Counts what is read, and what elements that are kept (`node()`) take */
   constructor(
     readonly source: string,
-    private readonly _budget: Budget
+    private readonly _pace: Pace
   ) {
     // A byte order mark that decoding left
     if (source.charCodeAt(0) === 0xfeff) this.at = 1;
@@ -130,20 +144,31 @@ export class XmlReader {
     return this._open.length;
   }
 
+  /** Count what was read since the last time. Whether it is time for a pause: to be asked in every loop over `next()`. */
+  step(): boolean {
+    const steps = WORK.tag + ((this.at - this._counted) >> 6);
+    this._counted = this.at;
+    return this._pace.step(steps);
+  }
+
   next(): XmlEvent {
     if (this._closing) {
       this._closing = false;
       return this._close(this._open[this._open.length - 1]);
     }
     const { source } = this;
+    // Bound: MAX_OUTSIDE; what is inside of an element is given one by one
     for (;;) {
       if (this.at >= source.length) {
         if (this._open.length > 0) throw damaged('its XML ends early');
         return 'end';
       }
-      const tag = source.indexOf('<', this.at);
+      if (this._tag < this.at) this._tag = source.indexOf('<', this.at);
+      // Looked for once: a text may be given in many pieces
+      if (this._tag < 0) this._tag = source.length;
+      const tag = this._tag;
       if (tag !== this.at) {
-        const end = tag < 0 ? source.length : tag;
+        const end = this._pieceEnd(tag);
         const raw = source.slice(this.at, end);
         this.at = end;
         if (this._open.length === 0) {
@@ -154,11 +179,17 @@ export class XmlReader {
         return 'text';
       }
       const next = source.charCodeAt(tag + 1);
-      if (next === 63 /* ? */) this.at = this._after('?>', tag + 2);
-      else if (next === 33 /* ! */) {
-        if (source.startsWith('<!--', tag)) this.at = this._after('-->', tag + 4);
-        else if (source.startsWith('<![CDATA[', tag)) {
+      const comment = source.startsWith('<!--', tag);
+      if (next === 63 /* ? */ || comment) {
+        this.at = comment ? this._after('-->', tag + 4) : this._after('?>', tag + 2);
+        // Nothing, but there can be any number of them
+        this.text = '';
+        if (this._open.length > 0) return 'text';
+        if (++this._outside > MAX_OUTSIDE) throw damaged('its XML has no end of comments');
+      } else if (next === 33 /* ! */) {
+        if (source.startsWith('<![CDATA[', tag)) {
           const end = this._after(']]>', tag + 9);
+          if (!this._bare && end - tag > MAX_LENGTH) throw tooLarge(`a text of more than ${MAX_LENGTH} characters`);
           this.text = this._bare ? '' : lineEnds(source.slice(tag + 9, end - 3));
           this.at = end;
           return 'text';
@@ -174,6 +205,16 @@ export class XmlReader {
         return 'open';
       }
     }
+  }
+
+  /** Where the text at hand is cut, when it is a long one: not in the middle of what stands for one character. */
+  private _pieceEnd(end: number): number {
+    if (end - this.at <= PIECE) return end;
+    const { source } = this;
+    const cut = this.at + PIECE;
+    const entity = source.slice(cut - LONGEST_ENTITY, cut).lastIndexOf('&');
+    if (entity >= 0) return cut - LONGEST_ENTITY + entity;
+    return /[\r\ud800-\udbff]/.test(source[cut - 1]) ? cut - 1 : cut;
   }
 
   private _after(mark: string, from: number): number {
@@ -193,6 +234,7 @@ export class XmlReader {
     let at = start;
     const word = (): string => {
       const from = at;
+      // Bound, here and below: MAX_ATTRIBUTES, and once over the tag
       for (; at < source.length; at++) {
         const c = source.charCodeAt(at);
         // > / = or space
@@ -225,6 +267,7 @@ export class XmlReader {
       const quote = source[at];
       const end = quote === '"' || quote === "'" ? source.indexOf(quote, at + 1) : -1;
       if (end < 0) throw damaged('its XML has a tag that is not valid');
+      if (!this._bare && end - start > MAX_LENGTH) throw tooLarge(`a tag "${name.slice(0, 100)}" of more than ${MAX_LENGTH} characters`);
       if (++count > MAX_ATTRIBUTES) throw tooLarge(`a tag "${name.slice(0, 100)}" with more than ${MAX_ATTRIBUTES} attributes`);
       if (!this._bare) {
         attrs ??= Object.create(null) as Record<string, string>;
@@ -245,65 +288,69 @@ export class XmlReader {
    *
    * @param only - Which elements in it are of use: of the others there is no more than their names and attributes
    */
-  node(only?: readonly string[]): XmlNode {
-    const { name, attrs } = this;
-    this._budget.spend(COST.node + this._weight);
-    let children: XmlNode[] | undefined;
-    let text = '';
+  async node(only?: readonly string[]): Promise<XmlNode> {
+    const { _pace: pace } = this;
+    const open = [this._begin()];
     for (;;) {
+      if (this.step()) await pace.pause();
       const event = this.next();
-      if (event === 'close') break;
-      if (event === 'text') text = this.append(text);
-      else (children ??= []).push(only && !only.includes(this.name) && this.name !== 'AlternateContent' ? this.outline() : this.node());
+      const at = open[open.length - 1];
+      if (event === 'text') {
+        at.text = this.append(at.text);
+        if (at.text.length > MAX_LENGTH) throw tooLarge(`a text of more than ${MAX_LENGTH} characters in "${at.name}"`);
+      } else if (event === 'open') {
+        if (open.length > 1 || !only || only.includes(this.name) || this.name === 'AlternateContent') open.push(this._begin());
+        else (at.children ??= []).push(await this.outline());
+      } else {
+        open.pop();
+        const { name, attrs, children, text } = at;
+        pace.budget.spend(text.length);
+        const node: XmlNode = { name, attrs, children: !children ? NOTHING : children.some((c) => c.name === 'AlternateContent') ? children.flatMap(alternative) : children, text };
+        if (open.length === 0) return node;
+        (open[open.length - 1].children ??= []).push(node);
+      }
     }
-    this._budget.spend(text.length);
-    return { name, attrs, children: !children ? NOTHING : children.some((c) => c.name === 'AlternateContent') ? children.flatMap(alternative) : children, text };
+  }
+
+  private _begin(): { name: string; attrs: XmlAttributes; children?: XmlNode[]; text: string } {
+    this._pace.budget.spend(COST.node + this._weight);
+    return { name: this.name, attrs: this.attrs, text: '' };
   }
 
   /** The element whose `open` was just read, without what is in it. */
-  outline(): XmlNode {
-    const { name, attrs } = this;
-    this._budget.spend(COST.node + this._weight);
-    this.skip();
+  async outline(): Promise<XmlNode> {
+    const { name, attrs } = this._begin();
+    await this.leave();
     return { name, attrs, children: NOTHING, text: '' };
   }
 
   /** The text at hand after what is there already: comments and the like can cut one into any number of pieces. */
   append(before: string): string {
-    if (before === '') return this.text;
-    this._budget.spend(COST.text + this.text.length);
+    if (before === '' || this.text === '') return before + this.text;
+    this._pace.budget.spend(COST.text + this.text.length);
     return before + this.text;
   }
 
-  /** Go past the element whose `open` was just read. */
-  skip(): void {
-    this._pass(this.depth - 1, Infinity);
-  }
-
-  /** The same for one that may be as large as the file. */
-  async leave(pace: Pace): Promise<void> {
+  /** Go past the element whose `open` was just read, however large it is. */
+  async leave(): Promise<void> {
     const depth = this.depth - 1;
-    while (!this._pass(depth, 10_000)) if (pace.due) await pace.pause();
+    this._bare = true;
+    while (this.depth > depth) {
+      if (this.step()) await this._pace.pause();
+      this.next();
+    }
+    this._bare = false;
   }
 
   /** Go through the elements in the one whose `open` was just read. `visit` is called at the `open` of each, and has to read or leave it. */
-  async inside(pace: Pace, visit: () => Promise<void> | void): Promise<void> {
+  async inside(visit: () => Promise<void> | void): Promise<void> {
     const { depth } = this;
     for (;;) {
+      if (this.step()) await this._pace.pause();
       const event = this.next();
       if (this.depth < depth) return;
-      if (event !== 'open') continue;
-      await visit();
-      if (pace.due) await pace.pause();
+      if (event === 'open') await visit();
     }
-  }
-
-  /** Read on, but no more than so many tags and texts. Whether so few elements are open then. */
-  private _pass(depth: number, most: number): boolean {
-    this._bare = true;
-    for (let i = 0; i < most && this.depth > depth; i++) this.next();
-    this._bare = false;
-    return this.depth <= depth;
   }
 }
 
@@ -317,10 +364,10 @@ export function alternative(node: XmlNode): readonly XmlNode[] {
 }
 
 /** The document element of an XML part. For `only` see `XmlReader.node()`. */
-export function parseXml(text: string, budget: Budget, only?: readonly string[]): XmlNode {
-  const reader = new XmlReader(text, budget);
+export async function parseXml(text: string, pace: Pace, only?: readonly string[]): Promise<XmlNode> {
+  const reader = new XmlReader(text, pace);
   if (reader.next() !== 'open') throw damaged('a part of it is empty');
-  const root = reader.node(only);
+  const root = await reader.node(only);
   if (reader.next() !== 'end') throw damaged('its XML has more than one root');
   return root;
 }
@@ -332,6 +379,7 @@ function index(node: XmlNode): Map<string, XmlNode[]> {
   let names = byName.get(node);
   if (!names) {
     byName.set(node, (names = new Map()));
+    // Bound: once over children that were counted when they were read
     for (const c of node.children) {
       const same = names.get(c.name);
       if (same) same.push(c);
@@ -358,6 +406,7 @@ export function descend(node: XmlNode | undefined, ...path: string[]): XmlNode |
 
 /** An attribute of the relationships namespace (`r:id`), whatever its prefix. */
 export function relationAttr(attrs: XmlAttributes, name = 'id'): string | undefined {
+  // Bound: MAX_ATTRIBUTES
   for (const key in attrs) if (key.includes(':') && !key.startsWith('xml') && localName(key) === name) return attrs[key];
   return undefined;
 }
@@ -384,6 +433,7 @@ export function decodeXString(text: string): string {
   if (at < 0) return text;
   const out = new Pieces();
   let last = 0;
+  // Bound: once over a text, which is as long as an attribute or a piece of one
   while (at >= 0) {
     const hex = /^_x([0-9A-Fa-f]{4})_/.exec(text.slice(at, at + 7))?.[1];
     if (hex !== undefined) {

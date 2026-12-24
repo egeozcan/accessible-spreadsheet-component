@@ -1,17 +1,13 @@
 /** Number formats of files, as `src/formats/` reads and writes them. */
 import type { NumberFormatOptions } from '../types.js';
-import { builtinFormatCode } from '../formats/builtin.js';
+import { builtinFormatCode, builtinFormatId } from '../formats/builtin.js';
 import { DEFAULT_WORKBOOK_LIMITS, workbookValidators } from '../engine/workbook.js';
 import { parseFormatCode } from '../formats/code.js';
 import { sectionFor } from '../formats/render.js';
 import { formatCodeOf, isStorableCode, optionsForCode } from '../formats/options.js';
 import { isRecord } from '../objects/collection.js';
 
-/**
- * Simple formats that read back as another kind of format, by the ids of
- * their codes in the file (`Memo.formats`). `true` stands for a text that
- * the code has too.
- */
+/** Simple formats that read back as another kind of format, by the ids of their codes in the file (`Memo.formats`). */
 export type FormatMemo = Record<number, Record<string, unknown>>;
 
 /**
@@ -27,6 +23,12 @@ export function codeOfId(id: number): { code: string; known: boolean } {
   if ([32, 34, 55].includes(id)) return { code: 'h:mm', known: false };
   return { code: [33, 35, 56].includes(id) ? 'h:mm:ss' : 'm/d/yyyy', known: false };
 }
+
+/** Dates in the order of who opens the file: read as the code an English Excel shows, and given back as what they were. */
+const SHORT_DATES = new Map([14, 22].map((id) => [builtinFormatCode(id), id]));
+
+/** The id a file has for a code without listing it; undefined where the code has to be written. */
+export const idOfCode = (code: string): number | undefined => builtinFormatId(code) ?? SHORT_DATES.get(code);
 
 /** Whether a number is shown as a day. */
 export type ShowsDay = (value: number) => boolean;
@@ -56,18 +58,11 @@ export interface ReadFormat {
 /** What a simple format says when it says nothing. */
 const USUAL: Readonly<Record<string, unknown>> = { decimals: 2, thousandsSep: true, currencySymbol: '$' };
 
-/** A format as the memo has it: what the code doesn't say. */
-export function withoutTexts(options: NumberFormatOptions): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(options).map(([key, value]) => [key, key !== 'type' && typeof value === 'string' ? true : value]));
-}
-
 /** A format of the memo, which is as untrusted as the rest: only one that is written with this very code. */
 function remembered(stored: unknown, code: string): NumberFormatOptions | undefined {
   if (!isRecord(stored)) return undefined;
-  const texts: Record<string, unknown> = { ...optionsForCode(code), code };
-  const whole = Object.fromEntries(Object.entries(stored).map(([key, value]) => [key, value === true && typeof texts[key] === 'string' ? texts[key] : value]));
   let valid = true;
-  const options = workbookValidators(DEFAULT_WORKBOOK_LIMITS, () => (valid = false)).numberFormat(whole, 'format');
+  const options = workbookValidators(DEFAULT_WORKBOOK_LIMITS, () => (valid = false)).numberFormat(stored, 'format');
   return valid && options && formatCodeOf(options) === code ? options : undefined;
 }
 

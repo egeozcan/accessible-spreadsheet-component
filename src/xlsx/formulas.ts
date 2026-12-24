@@ -30,7 +30,6 @@ const MANY = words('ANCHORARRAY COLUMN FREQUENCY GROWTH INDEX INDIRECT LINEST LO
 const ARRAY_ARGUMENTS = words(`
   CHISQ.TEST CHITEST CORREL COVAR COVARIANCE.P COVARIANCE.S F.TEST FREQUENCY FTEST INTERCEPT MDETERM MINVERSE MMULT MODE MODE.MULT MODE.SNGL PEARSON RSQ SLOPE STEYX SUMPRODUCT
   SUMX2MY2 SUMX2PY2 SUMXMY2 TRANSPOSE`);
-const NO_ARGUMENTS = words('COLUMN FALSE NA NOW PI RAND RANDARRAY ROW SHEET SHEETS TODAY TRUE');
 
 /**
  * How an argument, or a formula, takes a range: as itself (`ref`; but as one
@@ -72,7 +71,6 @@ interface Signature {
   takes: readonly Takes[];
   /** Those after them, over and over */
   rest: readonly Takes[];
-  arity?: readonly [number, number];
 }
 
 let signatures: Map<string, Signature> | null = null;
@@ -82,15 +80,15 @@ function signatureOf(name: string): Signature | undefined {
     const map = (signatures = new Map<string, Signature>());
     registerPureBuiltins(
       {
-        def: (fn, kinds, _run, options) => {
+        def: (fn, kinds) => {
           const [first, rest] = kinds.split('|').map((part) => [...part].map((k): Takes => ('ntv'.includes(k) ? 'value' : 'ref')));
-          map.set(fn, { takes: first, rest: rest ?? (first.length > 0 ? first.slice(-1) : ['ref']), arity: options?.arity });
+          map.set(fn, { takes: first, rest: rest ?? (first.length > 0 ? first.slice(-1) : ['ref']) });
         },
-        agg: (fn) => void map.set(fn, { takes: [], rest: ['ref'], arity: [1, 255] }),
+        agg: (fn) => void map.set(fn, { takes: [], rest: ['ref'] }),
       },
       () => 0
     );
-    for (const [fn, takes] of [...Object.entries(SPECIAL), ...Object.entries(MIXED)]) map.set(fn, { takes, rest: takes.slice(-1), arity: map.get(fn)?.arity });
+    for (const [fn, takes] of [...Object.entries(SPECIAL), ...Object.entries(MIXED)]) map.set(fn, { takes, rest: takes.slice(-1) });
   }
   return signatures.get(name);
 }
@@ -138,7 +136,7 @@ export class Analysis {
   readonly findings: Finding[] = [];
   /** Tokens that name a variable of LET or LAMBDA */
   readonly variables = new Set<number>();
-  /** Calls with a number of arguments the function doesn't take, arrays with something else than constants */
+  /** Arrays with something else than constants */
   invalid = false;
 
   constructor(
@@ -265,13 +263,8 @@ export class Analysis {
   private _call(i: number, segments: Segment[], here: 'value' | 'ref' | 'array', shown: boolean, outer: ReadonlySet<string>): boolean {
     const { tokens } = this;
     const name = plainFunction(tokens[i].value);
-    const count = segments.length === 1 && segments[0].from === segments[0].to ? 0 : segments.length;
     let scope = outer;
     if (scope.has(foldCase(tokens[i].value))) this.variables.add(i);
-    else {
-      const arity = signatureOf(name)?.arity;
-      if (count === 0 ? !!signatureOf(name) && !NO_ARGUMENTS.has(name) : arity && (count < arity[0] || count > arity[1])) this.invalid = true;
-    }
     if (name === 'LET' || name === 'LAMBDA') {
       const bound = segments.slice(0, -1).filter((s, at) => s.to === s.from + 1 && tokens[s.from].type === 'NAME' && (name === 'LAMBDA' || at % 2 === 0));
       scope = new Set([...outer, ...bound.map((s) => foldCase(tokens[s.from].value))]);

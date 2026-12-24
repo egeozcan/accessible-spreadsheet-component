@@ -19,15 +19,15 @@ interface Cache {
 /** The caches of the workbook by their names. */
 const ofBook = new WeakMap<BookReading, Promise<Map<string, Cache>>>();
 
-async function readCaches({ pkg, relations }: BookReading): Promise<Map<string, Cache>> {
+async function readCaches({ pkg, pace, relations }: BookReading): Promise<Map<string, Cache>> {
   const out = new Map<string, Cache>();
-  for (const { type, target, external } of relations) {
+  await pace.each(relations, async ({ type, target, external }) => {
     const xml = type === 'slicerCache' && !external ? await pkg.text(target) : null;
-    if (xml === null) continue;
-    const root = pkg.parse(xml, ['extLst']);
+    if (xml === null) return;
+    const root = await pkg.parse(xml, ['extLst']);
     const table = children(child(root, 'extLst'), 'ext').flatMap((ext) => child(ext, 'tableSlicerCache') ?? [])[0];
     out.set(decodeXString(root.attrs.name ?? ''), { xml, table: table?.attrs });
-  }
+  });
   return out;
 }
 
@@ -44,33 +44,31 @@ export const SLICERS_PART: SheetPart = {
 
   async prepare(sheet) {
     const { book } = sheet;
-    for (const { type, target, external } of sheet.relations) {
+    await book.pace.each(sheet.relations, async ({ type, target, external }) => {
       const xml = type === 'slicer' && !external ? await book.pkg.text(target) : null;
-      if (xml === null) continue;
+      if (xml === null) return;
       let known = ofBook.get(book);
       if (!known) ofBook.set(book, (known = readCaches(book)));
       const caches = await known;
-      const slicers = children(book.pkg.parse(xml, []), 'slicer').map(({ attrs }): Found => ({ attrs, cache: caches.get(decodeXString(attrs.cache ?? '')) }));
+      const slicers = children(await book.pkg.parse(xml, []), 'slicer').map(({ attrs }): Found => ({ attrs, cache: caches.get(decodeXString(attrs.cache ?? '')) }));
       sheet.relatedText(xml, ...new Set(slicers.flatMap((s) => s.cache?.xml ?? [])));
       collect(found, sheet, slicers);
-    }
+    });
   },
 
   // The tables of all sheets are known by then
   async finish(sheet) {
     const { pace } = sheet.book;
     const out: SheetSlicer[] = [];
-    for (const { attrs, cache } of found.get(sheet) ?? []) {
-      if (pace.due) await pace.pause();
+    await pace.each(found.get(sheet) ?? [], async ({ attrs, cache }) => {
       const { name = '', caption, columnCount, showCaption, style } = attrs;
       const source = tableByNumber(sheet.book, cache?.table?.tableId);
-      const at = source?.columnIds.indexOf(cache?.table?.column ?? '') ?? -1;
-      const column = source?.columns[at];
+      const column = source?.columns[source.columnIds.get(cache?.table?.column ?? '') ?? -1];
       const title = decodeXString(caption ?? name);
-      const anchor = drawnAt(sheet, decodeXString(name), MIN_SLICER_SIZE, DEFAULT_SLICER_SIZE);
+      const anchor = await drawnAt(sheet, decodeXString(name), MIN_SLICER_SIZE, DEFAULT_SLICER_SIZE);
       if (!source || column === undefined || !anchor || out.length >= MOST) {
         sheet.add('slicers', { ...(anchor ? { row: anchor.row, col: anchor.col } : {}), name: title });
-        continue;
+        return;
       }
       if ((style ?? USUAL_STYLE) !== USUAL_STYLE || !boolAttr(showCaption, true)) sheet.add('slicer-details', { row: anchor.row, col: anchor.col, name: title });
       out.push({
@@ -82,7 +80,7 @@ export const SLICERS_PART: SheetPart = {
         columns: Math.min(MAX_SLICER_COLUMNS, Math.max(1, indexAttr(columnCount) ?? 1)),
         sort: cache?.table?.sortOrder === 'descending' ? 'descending' : 'ascending',
       });
-    }
+    });
     if (out.length > 0) sheet.out.slicers = out;
   },
 };

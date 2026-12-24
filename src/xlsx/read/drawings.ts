@@ -4,6 +4,7 @@ import type { CellCoord, ChartAnchor, SheetChart } from '../../types.js';
 import { emuToPixels } from '../units.js';
 import { type ChartContent, readChart } from './charts.js';
 import { relationById } from './package.js';
+import type { Pace } from '../pace.js';
 import type { SheetPart, SheetReading } from './sheet.js';
 import { shownSizes } from './sizes.js';
 import { type XmlNode, alternative, child, decodeXString, descend, indexAttr, numberAttr, relationAttr } from './xml.js';
@@ -29,7 +30,7 @@ interface Drawn {
   /** By name */
   slicers: Map<string, Box>;
   /** Chart parts read, by their path: many drawings can show the same one */
-  read: Map<string, ReturnType<typeof readChart>>;
+  read: Map<string, Awaited<ReturnType<typeof readChart>>>;
   /** Made when the first one asks for it */
   sizes?: ReturnType<typeof shownSizes>;
 }
@@ -68,7 +69,7 @@ function boxOf(anchor: XmlNode, sheet: SheetReading, own?: Size): Box | null {
 }
 
 async function readFrame(frame: XmlNode, anchor: XmlNode | null, relations: Awaited<ReturnType<SheetReading['book']['pkg']['relations']>>, sheet: SheetReading): Promise<void> {
-  const { pkg } = sheet.book;
+  const { pkg, pace } = sheet.book;
   const content = descend(frame, 'graphic', 'graphicData')?.children[0];
   // Slicers and timelines are counted where they are defined
   if (content?.name === 'timeslicer') return;
@@ -86,10 +87,10 @@ async function readFrame(frame: XmlNode, anchor: XmlNode | null, relations: Awai
   const { charts, read: known } = drawnFor(sheet);
   if (!known.has(target)) {
     const xml = await pkg.text(target);
-    for (const related of await pkg.relations(target)) if (!related.external) pkg.mark(related.target);
+    await pace.each(await pkg.relations(target), (related) => void (related.external || pkg.mark(related.target)));
     if (xml !== null) sheet.relatedText(xml);
     // Charts bring copies of all their numbers along: nothing of that is kept
-    known.set(target, xml === null ? null : pkg.budget.lend(() => readChart(pkg.parse(xml, ['chart']), sheet)));
+    known.set(target, xml === null ? null : await pace.budget.lend(async () => readChart(await pkg.parse(xml, ['chart']), sheet)));
   }
   const read = anchor && known.get(target);
   const box = read && charts.length < CHARTS.limit ? boxOf(anchor!, sheet) : null;
@@ -98,30 +99,35 @@ async function readFrame(frame: XmlNode, anchor: XmlNode | null, relations: Awai
   charts.push({ chart: read.chart, alt, box });
 }
 
-/** Everything in an anchor or a group; a chart in a group has no place of its own. */
+/** Everything in an anchor or a group (one in the other as deep as XML can be); a chart in a group has no place of its own. */
 async function readContent(nodes: readonly XmlNode[], anchor: XmlNode | null, relations: Parameters<typeof readFrame>[2], sheet: SheetReading): Promise<void> {
-  const { pace } = sheet.book;
-  for (const node of nodes.flatMap(alternative)) {
-    if (pace.due) await pace.pause();
+  await sheet.book.pace.each(nodes.flatMap(alternative), async (node) => {
     if (node.name === 'graphicFrame') await readFrame(node, anchor, relations, sheet);
     else if (node.name === 'pic') sheet.add('images', { name: nameOf(node).name });
     else if (node.name === 'grpSp') await readContent(node.children, null, relations, sheet);
     else if (node.name === 'sp' || node.name === 'cxnSp' || node.name === 'contentPart') sheet.add('shapes', { name: nameOf(node).name });
-  }
+  });
 }
 
 /** The cell a distance from another one ends in, and how far into it. */
-function walk(from: number, distance: number, sizeOf: (i: number) => number, count: number): [index: number, rest: number] {
+async function walk(from: number, distance: number, sizeOf: (i: number) => number, count: number, pace: Pace): Promise<[index: number, rest: number]> {
   let at = from;
   let left = distance;
-  while (at < count - 1 && left >= sizeOf(at)) left -= sizeOf(at++);
+  // Over a million hidden rows it is a long way, and there can be thousands of drawings
+  while (at < count - 1 && left >= sizeOf(at)) {
+    if (pace.step()) await pace.pause();
+    left -= sizeOf(at++);
+  }
   return [at, Math.round(Math.min(left, 100_000))];
 }
 
-function between(from: number, dx: number, to: number, dto: number, sizeOf: (i: number) => number): number {
+async function between(from: number, dx: number, to: number, dto: number, sizeOf: (i: number) => number, pace: Pace): Promise<number> {
   let size = Math.min(dto, sizeOf(to)) - Math.min(dx, sizeOf(from));
   // Beyond this it is as large as it can be
-  for (let i = from; i < to && size < MAX_CHART_SIZE * 2; i++) size += sizeOf(i);
+  for (let i = from; i < to && size < MAX_CHART_SIZE * 2; i++) {
+    if (pace.step()) await pace.pause();
+    size += sizeOf(i);
+  }
   return size;
 }
 
@@ -135,15 +141,16 @@ interface Size {
 }
 
 /** Where on the grid a box is, once all of the sheet but its drawings is known. */
-function settle(sheet: SheetReading, { from, to, size }: Box, min: Size, usual: Size): ChartAnchor {
+async function settle(sheet: SheetReading, { from, to, size }: Box, min: Size, usual: Size): Promise<ChartAnchor> {
+  const { pace } = sheet.book;
   const { rows, cols } = sheet.size();
   const drawn = drawnFor(sheet);
   const { width, height } = (drawn.sizes ??= shownSizes(sheet));
   // What lies over cells stays over these cells, whatever their size here
-  const wide = to ? between(from.col, from.dx, Math.max(from.col, to.col), to.dx, width) : (size?.width ?? 0);
-  const high = to ? between(from.row, from.dy, Math.max(from.row, to.row), to.dy, height) : (size?.height ?? 0);
-  const [col, dx] = walk(Math.min(from.col, cols - 1), from.dx, width, cols);
-  const [row, dy] = walk(Math.min(from.row, rows - 1), from.dy, height, rows);
+  const wide = to ? await between(from.col, from.dx, Math.max(from.col, to.col), to.dx, width, pace) : (size?.width ?? 0);
+  const high = to ? await between(from.row, from.dy, Math.max(from.row, to.row), to.dy, height, pace) : (size?.height ?? 0);
+  const [col, dx] = await walk(Math.min(from.col, cols - 1), from.dx, width, cols, pace);
+  const [row, dy] = await walk(Math.min(from.row, rows - 1), from.dy, height, rows, pace);
   const anchor = (size: Size): ChartAnchor => {
     const out = { row, col, dx, dy, ...size };
     inFile.set(out, { row: from.row, col: from.col });
@@ -154,7 +161,7 @@ function settle(sheet: SheetReading, { from, to, size }: Box, min: Size, usual: 
 }
 
 /** Where a slicer is, or null when the drawing doesn't have it. */
-export function drawnAt(sheet: SheetReading, slicer: string, min: number, usual: Size): ChartAnchor | null {
+export async function drawnAt(sheet: SheetReading, slicer: string, min: number, usual: Size): Promise<ChartAnchor | null> {
   const box = drawnFor(sheet).slicers.get(slicer);
   return box ? settle(sheet, box, { width: min, height: min }, usual) : null;
 }
@@ -165,25 +172,23 @@ export const DRAWINGS: SheetPart = {
 
   async read(node, sheet) {
     const target = sheet.relation(relationAttr(node.attrs))?.target;
-    const { pkg } = sheet.book;
+    const { pkg, pace } = sheet.book;
     const xml = target === undefined ? null : await pkg.text(target);
     if (target === undefined || xml === null) return;
     sheet.relatedText(xml);
     const relations = await pkg.relations(target);
     // Pictures are reported once for each place they are shown in
-    for (const r of relations) if (!r.external && r.type !== 'chart') pkg.mark(r.target);
-    for (const anchor of pkg.parse(xml).children.flatMap(alternative)) await readContent(anchor.children, anchor, relations, sheet);
+    await pace.each(relations, (r) => void (r.external || r.type === 'chart' || pkg.mark(r.target)));
+    await pace.each((await pkg.parse(xml)).children.flatMap(alternative), (anchor) => readContent(anchor.children, anchor, relations, sheet));
   },
 
   async finish(sheet) {
     const { pace } = sheet.book;
     const least = { width: MIN_CHART_SIZE, height: MIN_CHART_SIZE };
     const charts: SheetChart[] = [];
-    for (const { chart, alt, box } of drawnFor(sheet).charts) {
-      // Over a million hidden rows it is a long way
-      if (pace.due) await pace.pause();
-      charts.push({ id: `chart${charts.length + 1}`, ...chart, ...(alt ? { alt } : {}), anchor: settle(sheet, box, least, DEFAULT_CHART_SIZE) });
-    }
+    await pace.each(drawnFor(sheet).charts, async ({ chart, alt, box }) => {
+      charts.push({ id: `chart${charts.length + 1}`, ...chart, ...(alt ? { alt } : {}), anchor: await settle(sheet, box, least, DEFAULT_CHART_SIZE) });
+    });
     if (charts.length > 0) sheet.out.charts = charts;
   },
 };

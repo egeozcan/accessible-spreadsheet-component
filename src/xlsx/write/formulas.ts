@@ -3,6 +3,7 @@ import { type Token, MAX_FORMULA_LENGTH, formatStruct, functionKey, parseFormula
 import { type CellCoord, coordToRef } from '../../types.js';
 import { fileSheetPrefix } from '../references.js';
 import { Analysis, Rewriter, isIntersection, words } from '../formulas.js';
+import { fits } from './signatures.js';
 
 /** Functions Excel marks as newer than its file format. */
 const FUTURE = words(`
@@ -50,6 +51,7 @@ const MAX_LITERAL = 255;
 /** A text as a formula has it. */
 export function textLiteral(text: string): string {
   const parts: string[] = [];
+  // Bound: once over the text
   for (let at = 0; at < text.length || at === 0; ) {
     let end = Math.min(text.length, at + MAX_LITERAL);
     // Two halves of one character stay together
@@ -83,6 +85,7 @@ export function writeFormula(formula: string, names: WriteNames, table?: string,
   const own = new Set<string>();
   const out = new Rewriter(body, tokens);
   let inArray = false;
+  // Bound, here and below: the length of a formula, which who asks counts
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     const next = tokens[i + 1]?.type;
@@ -93,8 +96,10 @@ export function writeFormula(formula: string, names: WriteNames, table?: string,
       if (name === 'TABLE') return refused('unsupported');
       if (analysis.variables.has(i)) out.replaced.set(i, `_xlpm.${source}`);
       else if (names.isCustom(name) || OWN.has(name)) own.add(name);
-      else if (names.hasFunction(name) || !names.hasName(source)) out.replaced.set(i, fileFunction(name));
-      else out.replaced.set(i, names.nameFor(source) ?? source);
+      else if (names.hasFunction(name) || !names.hasName(source)) {
+        if (!fits(analysis, i)) return refused('unsupported');
+        out.replaced.set(i, fileFunction(name));
+      } else out.replaced.set(i, names.nameFor(source) ?? source);
     } else if (token.type === 'NAME') {
       const { value } = token;
       const key = functionKey(value);
@@ -169,6 +174,7 @@ export function dataTableOf(formula: string): { row?: string; col?: string } | n
 
 /** Where the operand that starts at `i` ends, signs in front and ranges included. */
 function operandEnd(tokens: Token[], i: number, analysis: Analysis): number {
+  // Bound, here and below: the tokens of a formula
   while (tokens[i].type === 'OPERATOR') i++;
   for (;;) {
     if (tokens[i].type === 'FUNC') i++;

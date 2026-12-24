@@ -25,6 +25,7 @@ export interface XlsxReportStrings {
   alignment: Message;
   'rich-text': Message;
   /** Text longer than a cell can hold */
+  /** `{characters}`: how many are missing */
   'long-text': Message;
   hyperlinks: Message;
   comments: Message;
@@ -153,6 +154,9 @@ export interface XlsxLimitStrings {
   entries: Message;
   /** `{count}` in megabytes */
   unpackedBytes: Message;
+  /** `{count}` in megabytes; also for a workbook to write */
+  memory: Message;
+  work: Message;
 }
 
 export interface XlsxStrings {
@@ -175,7 +179,7 @@ export const xlsxEn: XlsxStrings = {
     colors: { one: '{count} color was replaced, as it is transparent or has no value of its own', other: '{count} colors were replaced, as they are transparent or have no value of their own' },
     alignment: { one: 'The alignment of {count} cell was simplified: rotated or justified text and shrinking to fit are left out', other: 'The alignment of {count} cells was simplified: rotated or justified text and shrinking to fit are left out' },
     'rich-text': { one: '{count} cell has parts in different formats, which became plain text', other: '{count} cells have parts in different formats, which became plain text' },
-    'long-text': { one: 'The text of {count} cell was cut, as it is too long', other: 'The texts of {count} cells were cut, as they are too long' },
+    'long-text': { one: 'The text of {count} cell was cut, as it is too long: {characters} characters are missing', other: 'The texts of {count} cells were cut, as they are too long: {characters} characters are missing' },
     hyperlinks: { one: '{count} link was left out; its text is kept', other: '{count} links were left out; their text is kept' },
     comments: { one: '{count} comment or note was left out', other: '{count} comments and notes were left out' },
     'comment-details': { one: '{count} comment was simplified: text formats, mentions and times of changes are left out, and a cell has one thread', other: '{count} comments were simplified: text formats, mentions and times of changes are left out, and a cell has one thread' },
@@ -238,7 +242,7 @@ export const xlsxEn: XlsxStrings = {
     sparklines: { one: '{count} sparkline was left out', other: '{count} sparklines were left out' },
     'sparkline-details': { one: '{count} group of sparklines was simplified', other: '{count} groups of sparklines were simplified' },
     'pivot-tables': { one: '{count} pivot table became its values: {names}', other: '{count} pivot tables became their values: {names}' },
-    'pivot-details': { one: 'The name of {count} pivot table, or its number formats for new cells, are not in the file: {names}', other: 'The names of {count} pivot tables, or their number formats for new cells, are not in the file: {names}' },
+    'pivot-details': { one: 'The name of {count} pivot table, its style or its number formats for new cells are not in the file: {names}', other: 'The names of {count} pivot tables, their style or their number formats for new cells are not in the file: {names}' },
     'fixed-sources': { one: '{count} chart, sparkline or rule now refers to cells, where it named a table, a name or a formula', other: '{count} charts, sparklines or rules now refer to cells, where they named a table, a name or a formula' },
     slicers: { one: '{count} slicer or timeline was left out', other: '{count} slicers and timelines were left out' },
     'slicer-details': { one: '{count} slicer was simplified: {names}', other: '{count} slicers were simplified: {names}' },
@@ -271,6 +275,8 @@ export const xlsxEn: XlsxStrings = {
     cellsPerSheet: { one: 'This file is too large: a sheet has more than {count} cell', other: 'This file is too large: a sheet has more than {count} cells' },
     entries: { one: 'This file is too large: it is made of more than {count} part', other: 'This file is too large: it is made of more than {count} parts' },
     unpackedBytes: 'This file is too large: unpacked it takes more than {count} MB',
+    memory: 'This is too much to convert: it would take more than {count} MB of memory',
+    work: 'This is too much to convert: it would take too long',
   },
 };
 
@@ -286,7 +292,7 @@ export const xlsxTr: XlsxStrings = {
     colors: '{count} renk, saydam olduğu veya kendi değeri olmadığı için değiştirildi',
     alignment: '{count} hücrenin hizalaması basitleştirildi: döndürülmüş veya iki yana yaslı metin ve sığdırmak için küçültme alınmadı',
     'rich-text': '{count} hücrenin farklı biçimli bölümleri düz metne dönüştü',
-    'long-text': '{count} hücrenin metni çok uzun olduğu için kısaltıldı',
+    'long-text': '{count} hücrenin metni çok uzun olduğu için kısaltıldı: {characters} karakter eksik',
     hyperlinks: '{count} bağlantı alınmadı; metinleri korundu',
     comments: '{count} açıklama veya not alınmadı',
     'comment-details': '{count} açıklama basitleştirildi: metin biçimleri, bahsetmeler ve değişiklik zamanları alınmadı, ve bir hücrede tek yazışma var',
@@ -346,7 +352,7 @@ export const xlsxTr: XlsxStrings = {
     sparklines: '{count} mini grafik alınmadı',
     'sparkline-details': '{count} mini grafik grubu basitleştirildi',
     'pivot-tables': '{count} özet tablo değerlerine dönüştü: {names}',
-    'pivot-details': '{count} özet tablonun adı veya yeni hücreler için sayı biçimleri dosyada yok: {names}',
+    'pivot-details': '{count} özet tablonun adı, stili veya yeni hücreler için sayı biçimleri dosyada yok: {names}',
     'fixed-sources': '{count} grafik, mini grafik veya kural, bir tablonun, bir adın veya bir formülün yerine artık hücrelere başvuruyor',
     slicers: '{count} dilimleyici veya zaman çizelgesi alınmadı',
     'slicer-details': '{count} dilimleyici basitleştirildi: {names}',
@@ -379,5 +385,7 @@ export const xlsxTr: XlsxStrings = {
     cellsPerSheet: 'Bu dosya çok büyük: bir sayfada {count} hücreden fazlası var',
     entries: 'Bu dosya çok büyük: {count} parçadan fazlasından oluşuyor',
     unpackedBytes: 'Bu dosya çok büyük: açıldığında {count} MB üzerinde yer kaplıyor',
+    memory: 'Bu, dönüştürmek için çok fazla: {count} MB üzerinde bellek gerektirirdi',
+    work: 'Bu, dönüştürmek için çok fazla: çok uzun sürerdi',
   },
 };
