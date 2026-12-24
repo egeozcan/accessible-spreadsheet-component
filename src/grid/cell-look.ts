@@ -69,7 +69,8 @@ export function cellStyles(format: CellFormat | undefined, conditional?: Conditi
   }
   if (fmt.verticalAlign) styles['align-items'] = ALIGN[fmt.verticalAlign];
   if (fmt.wrap) {
-    styles['white-space'] = 'normal';
+    // Its line breaks count too
+    styles['white-space'] = 'pre-line';
     styles['overflow-wrap'] = 'anywhere';
   }
   return styles;

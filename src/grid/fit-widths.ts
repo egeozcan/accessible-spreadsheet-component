@@ -2,6 +2,7 @@
 import type { CellProbe } from '../controllers/cell-probe.js';
 import type { CellData, CellFormat, GridData } from '../types.js';
 import { parseKey } from '../types.js';
+import { onOneLine, plainBreaks } from '../utils/line-breaks.js';
 import { cellRoom } from './cell-look.js';
 
 /** The right border, and a little room so that text isn't cut off. */
@@ -47,12 +48,15 @@ export function fitWidths(
     const { row, col } = parseKey(key);
     const current = widest.get(col);
     if (current === undefined || row >= rows) continue;
-    const text = shown(key, cell);
-    let measured = probe.width(text, cell.format);
-    if (measured === 0) {
+    const measure = (text: string): number => {
+      const width = probe.width(text, cell.format);
+      if (width > 0) return width;
       fallback ??= canvasMeasure(host) ?? ((t, format) => t.length * (format?.fontSize ?? 13) * 0.6);
-      measured = fallback(text, cell.format);
-    }
+      return fallback(text, cell.format);
+    };
+    const text = shown(key, cell);
+    // Line breaks show only where the text wraps
+    const measured = cell.format?.wrap ? Math.max(...plainBreaks(text).split('\n').map(measure)) : measure(onOneLine(text));
     const { left, right } = cellRoom(cell.format);
     const width = Math.ceil(measured) + left + right + SPARE;
     if (measured > 0 && width > current) widest.set(col, width);

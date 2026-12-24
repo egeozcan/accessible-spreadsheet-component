@@ -218,6 +218,8 @@ import { SHORTCUTS, shortcutOf, shortcutsAttribute } from './grid/shortcuts.js';
 import { CellProbe } from './controllers/cell-probe.js';
 import { type FitSheet, RowFitter } from './controllers/row-fitter.js';
 import { LineResizer } from './controllers/line-resizer.js';
+import { type Growth, canMoveLine, growField, insertText, isComposing, isEnterInput, isLineBreakKey, pasteLine } from './controllers/text-field.js';
+import { lineBreaks, onOneLine, saidLines } from './utils/line-breaks.js';
 import { type BorderGrid, borderGrid, edgesOf } from './grid/cell-borders.js';
 import { CellTexts, type TextHost, drawnText, saidApart, textClasses } from './grid/cell-text.js';
 import { fitWidths } from './grid/fit-widths.js';
@@ -757,7 +759,8 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── DOM Refs ───────────────────────────────────────
 
-  @query('#editor') private _editor!: HTMLInputElement;
+  @query('#editor') private _editor!: HTMLTextAreaElement;
+  private _editorGrowth: Growth = { extra: 0, up: 0 };
   @query('.ls-grid') private _grid!: HTMLDivElement;
 
   // ─── Controllers / Managers ─────────────────────────
@@ -5513,7 +5516,7 @@ export class Y11nSpreadsheet extends LitElement {
         : this._shownText(key, cell);
       if (!text) continue;
       const haystack = matchCase ? text : lower(text);
-      if (!haystack.includes(needle)) continue;
+      if (!haystack.includes(needle) && !onOneLine(haystack).includes(needle)) continue;
       const coord = parseKey(key);
       if (coord.row < this.rows && coord.col < this.cols) hits.push(coord);
     }
@@ -5829,8 +5832,10 @@ export class Y11nSpreadsheet extends LitElement {
   describeCell(cell: CellCoord = this._selection.activeCell): string {
     const key = cellKey(cell.row, cell.col);
     const locked = this._isCellLocked(key);
+    const lines = lineBreaks(this._getCellDisplay(cell.row, cell.col)) + 1;
     const text = [
       this._contextText(cell),
+      lines > 1 ? this._l10n.t(this._l10n.strings.format.saidLines, { count: lines }) : '',
       ...this._extensions.describe(cell),
       ...(this._cf.resultFor(cell.row, cell.col)?.labels ?? []),
       this._validationHint(cell),
@@ -5862,7 +5867,7 @@ export class Y11nSpreadsheet extends LitElement {
     const labels = new Set<string>();
     const value = this._saidText({ row, col });
     const addLabel = (label: string) => {
-      const text = label.trim();
+      const text = saidLines(label.trim());
       if (text && text !== value.trim()) labels.add(text);
     };
     const own = this._extensions.headings({ row, col });
@@ -10347,20 +10352,14 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _handleEditorKeydown(e: KeyboardEvent): void {
     e.stopPropagation();
+    if (isComposing(e)) return;
     // The question about what was typed is on its way
     if (this._validation.asking && e.key !== 'Escape') return e.preventDefault();
 
     // Ctrl+; / Ctrl+Shift+;: insert today's date / the current time at the caret
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'Semicolon') {
       e.preventDefault();
-      const input = e.target as HTMLInputElement;
-      const text = e.shiftKey ? currentTimeText() : todayText(this._loc);
-      if (typeof input.setRangeText === 'function') {
-        input.setRangeText(text, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, 'end');
-        this._editValue = input.value;
-      } else {
-        this._editValue += text;
-      }
+      insertText(this._editor, e.shiftKey ? currentTimeText() : todayText(this._loc));
       return;
     }
 
@@ -10389,6 +10388,11 @@ export class Y11nSpreadsheet extends LitElement {
       case 'Enter':
         e.preventDefault();
         this._exitRefMode();
+        if (isLineBreakKey(e) && !this.disabledShortcuts.includes('lineBreak')) {
+          insertText(this._editor, '\n');
+          this._sayAgain(this._t('newLine'));
+          break;
+        }
         if (e.ctrlKey || e.metaKey) {
           // Ctrl/Cmd+Enter: write the value into every selected cell, stay put
           this._commitEditToSelection();
@@ -10414,7 +10418,8 @@ export class Y11nSpreadsheet extends LitElement {
       case 'ArrowDown':
       case 'ArrowLeft':
       case 'ArrowRight':
-        if (this._refMode || this._isRefPositionInFormula()) {
+        // Up and Down go to another line of the text first, unless a reference is being picked
+        if (this._refMode || (this._isRefPositionInFormula() && !canMoveLine(this._editor, e.key))) {
           e.preventDefault();
           this._handleRefArrow(e.key);
         }
@@ -11197,9 +11202,17 @@ export class Y11nSpreadsheet extends LitElement {
   // ─── Editor Input ───────────────────────────────────
 
   private _handleEditorInput(e: Event): void {
-    this._editValue = (e.target as HTMLInputElement).value;
+    this._editValue = (e.target as HTMLTextAreaElement).value;
     this._validationMessage = '';
     this._exitRefMode();
+  }
+
+  /** Enter from a touch keyboard or an input method. */
+  private _handleEditorBeforeInput(e: InputEvent): void {
+    if (!isEnterInput(e)) return;
+    e.preventDefault();
+    this._exitRefMode();
+    this._commitEdit('keep', () => this._moveOn(1, 0));
   }
 
   private _handleEditorBlur(e: FocusEvent): void {
@@ -11465,7 +11478,7 @@ export class Y11nSpreadsheet extends LitElement {
   private _getValidationMessageStyle(): Record<string, string> {
     const editor = this._getEditorStyle();
     return {
-      top: `${parseFloat(editor.top) + parseFloat(editor.height)}px`,
+      top: `${parseFloat(editor.top) + parseFloat(editor.height) + this._editorGrowth.extra - this._editorGrowth.up}px`,
       left: editor.left,
     };
   }
@@ -11506,6 +11519,9 @@ export class Y11nSpreadsheet extends LitElement {
           @name-box-cancel="${() => this._focusActiveCell()}"
           .mode="${this._formulaBarMode}"
           .readOnly="${this.readOnly || this._isCellLocked(this._getActiveCellKey())}"
+          .maxFieldHeight=${(this._grid?.clientHeight ?? 0) / 2}
+          .lineBreaks=${!this.disabledShortcuts.includes('lineBreak')}
+          @formula-bar-line-break="${() => this._sayAgain(this._t('newLine'))}"
           @formula-bar-mode-change="${this._handleFormulaBarModeChange}"
           @formula-bar-commit="${this._handleFormulaBarCommit}"
         ></y11n-formula-bar>
@@ -11513,19 +11529,23 @@ export class Y11nSpreadsheet extends LitElement {
         <div class="ls-grid-shell">
           <div class="ls-size-probe" aria-hidden="true"></div>
           <div class="ls-cell-probe" aria-hidden="true" @transitionend="${this._probe.themeChanged}"></div>
-          <input
+          <textarea
             id="editor"
             part="editor"
+            rows="1"
+            enterkeyhint="done"
             style=${inlineStyle(this._getEditorStyle())}
             .value="${this._editValue}"
+            @beforeinput="${this._handleEditorBeforeInput}"
             @input="${this._handleEditorInput}"
+            @paste="${pasteLine}"
             @keydown="${this._handleEditorKeydown}"
             @blur="${this._handleEditorBlur}"
             ?readonly=${this._validation.asking}
             aria-label="${this._t('cellEditor')}"
             aria-invalid="${this._validationMessage ? 'true' : nothing}"
             aria-describedby="${this._validationMessage ? 'editor-error' : nothing}"
-          />
+          ></textarea>
           ${this._isEditing && this._validationMessage
             ? html`<div
                 id="editor-error"
@@ -11932,6 +11952,11 @@ export class Y11nSpreadsheet extends LitElement {
           composed: true,
         })
       );
+    }
+    if (this._isEditing && this._editor) {
+      const height = this._grid?.clientHeight ?? 0;
+      const top = parseFloat(this._editor.style.top);
+      this._editorGrowth = growField(this._editor, height / 2, Number.isFinite(top) ? height - top : Infinity);
     }
     if (this._isEditing && this._editor && !this._validation.asking) {
       this._editor.focus();

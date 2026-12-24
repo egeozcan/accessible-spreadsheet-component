@@ -165,7 +165,7 @@ describe('entering values', () => {
     const id = el.addValidation(whole());
     await go(el, 0, 0);
     const bar = q('y11n-formula-bar') as LitElement;
-    const input = bar.shadowRoot!.querySelector<HTMLInputElement>('input:not(.name-box)')!;
+    const input = bar.shadowRoot!.querySelector<HTMLInputElement>('.formula-input')!;
     const enter = async (text: string) => {
       input.focus();
       input.value = text;

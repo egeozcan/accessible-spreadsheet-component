@@ -41,6 +41,8 @@ export interface FormatStrings {
   saidBottom: Message;
   saidIndent: Message;
   saidWrap: Message;
+  /** Text with line breaks */
+  saidLines: Message;
   /** `{line}` is a line style, or `coloredLine` */
   saidAllBorders: Message;
   saidTopBorder: Message;
@@ -170,6 +172,7 @@ export const formatEn: FormatStrings = {
   saidBottom: 'at the bottom',
   saidIndent: { one: 'indented {count} step', other: 'indented {count} steps' },
   saidWrap: 'wrapped',
+  saidLines: 'text in {count} lines',
   saidAllBorders: 'borders {line}',
   saidTopBorder: 'top border {line}',
   saidRightBorder: 'right border {line}',
@@ -308,6 +311,7 @@ export const formatTr: FormatStrings = {
   saidBottom: 'alta hizalı',
   saidIndent: '{count} adım girintili',
   saidWrap: 'metin kaydırılıyor',
+  saidLines: '{count} satırlık metin',
   saidAllBorders: 'kenarlıklar {line}',
   saidTopBorder: 'üst kenarlık {line}',
   saidRightBorder: 'sağ kenarlık {line}',

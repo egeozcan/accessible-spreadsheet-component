@@ -563,6 +563,8 @@ export const gridStyles = css`
     font-size: inherit;
     color: inherit;
     outline: none;
+    resize: none;
+    scrollbar-width: thin;
     z-index: 10;
   }
 
