@@ -92,24 +92,15 @@ export class MergesExtension implements GridExtension {
     const cells = merges.growRange(range);
     const inside = merges.intersecting(cells);
     const one = merges.isOneMerge(cells) || (cells.start.row === cells.end.row && cells.start.col === cells.end.col);
-    if (one && inside.length === 0) return null;
-    const entries: MenuEntry[] = [];
-    if (!one) {
-      const kinds: MergeKind[] = cells.start.row === cells.end.row ? ['center', 'cells'] : ['center', 'cells', 'across'];
-      for (const kind of kinds) {
-        const problem = mergeProblem(this._host.view, this._sheet.id, range, OPTIONS[kind]);
-        entries.push({
-          id: `merge-${kind}`,
-          label: this._t(kind),
-          run: () => void this.mergeSelection(kind),
-          ...(problem ? { disabled: true, description: this._why(problem, cells) } : locked ? { disabled: true } : {}),
-        });
-      }
-    }
-    if (inside.length > 0) {
-      const hides = inside.some((merge) => this._hides(merge.range.start) > 0);
-      entries.push({ id: 'unmerge', label: this._t(hides ? 'unmergeToShow' : 'unmerge'), disabled: locked, run: () => void this.unmergeSelection() });
-    }
+    // Without a reason of its own, what is locked says that it is
+    const unless = (why: string | null) => (locked ? { disabled: true } : why === null ? {} : { disabled: true, description: why });
+    const kinds: MergeKind[] = one || cells.start.row === cells.end.row ? ['center', 'cells'] : ['center', 'cells', 'across'];
+    const entries = kinds.map((kind): MenuEntry => {
+      const problem = one ? null : mergeProblem(this._host.view, this._sheet.id, range, OPTIONS[kind]);
+      return { id: `merge-${kind}`, label: this._t(kind), run: () => void this.mergeSelection(kind), ...unless(one ? this._t('single') : problem && this._why(problem, cells)) };
+    });
+    const hides = inside.some((merge) => this._hides(merge.range.start) > 0);
+    entries.push({ id: 'unmerge', label: this._t(hides ? 'unmergeToShow' : 'unmerge'), run: () => void this.unmergeSelection(), ...unless(inside.length > 0 ? null : this._t('none')) });
     return { group: 'merge', entries };
   }
 

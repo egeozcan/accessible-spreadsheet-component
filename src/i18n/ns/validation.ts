@@ -9,8 +9,10 @@ export interface ValidationStrings {
   chooseFromList: Message;
   /** `{what}` is one of `kinds`; `{min}` and `{max}` are the limits */
   ask: Record<SheetValidationOperator, Message>;
-  /** What `ask` asks for; the text length is a part of a phrase too ("text with a length … less than 5") */
-  kinds: Record<Exclude<SheetValidationType, 'any' | 'list' | 'custom'>, Message>;
+  /** The same for the length of a text */
+  askLength: Record<SheetValidationOperator, Message>;
+  /** What `ask` asks for */
+  kinds: Record<Exclude<SheetValidationType, 'any' | 'list' | 'custom' | 'textLength'>, Message>;
   /** A rule that is a formula */
   notAllowed: Message;
 
@@ -129,12 +131,21 @@ export const validationEn: ValidationStrings = {
     greaterThanOrEqual: 'Enter {what} of at least {min}',
     lessThanOrEqual: 'Enter {what} of at most {min}',
   },
+  askLength: {
+    between: 'Enter text with a length between {min} and {max}',
+    notBetween: 'Enter text with a length that is not between {min} and {max}',
+    equal: 'Enter text with a length equal to {min}',
+    notEqual: 'Enter text with a length other than {min}',
+    greaterThan: 'Enter text with a length greater than {min}',
+    lessThan: 'Enter text with a length less than {min}',
+    greaterThanOrEqual: 'Enter text with a length of at least {min}',
+    lessThanOrEqual: 'Enter text with a length of at most {min}',
+  },
   kinds: {
     whole: 'a whole number',
     decimal: 'a number',
     date: 'a date',
     time: 'a time',
-    textLength: 'text with a length',
   },
   notAllowed: 'This value is not allowed here',
 
@@ -255,12 +266,21 @@ export const validationTr: ValidationStrings = {
     greaterThanOrEqual: 'En az {min} olan {what} girin',
     lessThanOrEqual: 'En fazla {min} olan {what} girin',
   },
+  askLength: {
+    between: 'Uzunluğu {min} ile {max} karakter arasında olan bir metin girin',
+    notBetween: 'Uzunluğu {min} ile {max} karakter arasında olmayan bir metin girin',
+    equal: 'Tam {min} karakterlik bir metin girin',
+    notEqual: 'Uzunluğu {min} karakterden farklı bir metin girin',
+    greaterThan: '{min} karakterden uzun bir metin girin',
+    lessThan: '{min} karakterden kısa bir metin girin',
+    greaterThanOrEqual: 'En az {min} karakterlik bir metin girin',
+    lessThanOrEqual: 'En fazla {min} karakterlik bir metin girin',
+  },
   kinds: {
     whole: 'bir tam sayı',
     decimal: 'bir sayı',
     date: 'bir tarih',
     time: 'bir saat',
-    textLength: 'uzunlukta bir metin',
   },
   notAllowed: 'Bu değere burada izin verilmiyor',
 

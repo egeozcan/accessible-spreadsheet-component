@@ -183,11 +183,14 @@ describe('the keyboard and what is said', () => {
     await key(el, slicer, 'ArrowDown');
     await key(el, slicer, ' ');
     await key(el, slicer, 'ArrowDown');
+    const behind = status(el);
     await key(el, slicer, ' ', { ctrlKey: true });
     expect(hidden(el)).toEqual([4, 5]);
     await wait(600);
     await el.updateComplete;
     expect(said(el)).toBe('Region: 2 of 4 selected, 3 rows shown');
+    // Only that: the active cell, which the focus is not on, isn't read
+    expect(status(el)).toBe(behind);
     // The focus and the active cell stay where they are, undo too
     expect(focused(slicer)!.querySelector('.text')!.textContent).toBe('South');
     await key(el, slicer, 'z', { ctrlKey: true });
@@ -199,6 +202,20 @@ describe('the keyboard and what is said', () => {
     expect(said(el)).toBe('Region: all selected, 5 rows shown');
     await key(el, slicer, 'Escape');
     expect(el.shadowRoot!.activeElement?.getAttribute('data-key')).toBe('9:0');
+  });
+
+  it('says that a choice was undone, with what is selected then', async () => {
+    const { el, id } = await withSlicer();
+    const slicer = await focusOn(el, id);
+    await key(el, slicer, ' ');
+    await key(el, slicer, 'z', { ctrlKey: true });
+    await vi.waitFor(() => expect(said(el)).toBe('Undone: filter on Sheet1. Region: all selected, 5 rows shown'));
+    await key(el, slicer, 'y', { ctrlKey: true });
+    await vi.waitFor(() => expect(said(el)).toBe('Redone: filter on Sheet1. Region: 1 of 4 selected, 1 row shown'));
+    // From the cells too
+    await key(el, slicer, 'Escape');
+    await press(el, 'z', { ctrlKey: true });
+    expect(said(el)).toBe('Undone: filter on Sheet1');
   });
 
   it('adds and takes out with plain keys while "Several" is on', async () => {

@@ -140,6 +140,10 @@ export class ClipboardManager {
   private _copySourceMerges: TableSpan[] = [];
   /** Computed values of the copied formula cells, for pasting values */
   private _copySourceValues: Map<string, string> | null = null;
+  /** What a `paste` event brought along with Ctrl+V: it is there when the page may not read the clipboard itself */
+  given: { html: string; text: string } | null = null;
+  /** The last paste had nothing to go by, since the clipboard can't be read */
+  unreadable = false;
   /** The TSV text we last wrote to the clipboard, used to detect external overwrites */
   private _lastWrittenText: string | null = null;
   /** Distinguish a cut from another clipboard entry with the very same displayed text. */
@@ -345,6 +349,7 @@ export class ClipboardManager {
     options: PasteOptions = {}
   ): Promise<PasteUpdate[] | null> {
     const toRow = rowFor ?? ((i: number) => targetRow + i);
+    this.unreadable = false;
     // Try internal paste with formula reference adjustment, but only if
     // the system clipboard still contains what we wrote (i.e. the user
     // hasn't copied something from an external app since the last copy).
@@ -359,11 +364,9 @@ export class ClipboardManager {
     // Try reading HTML from clipboard first
     try {
       // As it was written, where the browser can: with Excel's style sheet and number formats. It is only parsed, never shown
-      const items = await (navigator.clipboard as UnsanitizedClipboard).read({ unsanitized: ['text/html'] });
-      for (const item of items) {
-        if (item.types.includes('text/html')) {
-          const blob = await item.getType('text/html');
-          const htmlText = await blob.text();
+      for (const readHtml of await this._htmlSources()) {
+        const htmlText = await readHtml();
+        if (htmlText) {
           const readLabel = this.readLabel;
           // HTML parsing sees source coordinates. Text handling depends on
           // the destination after transposition and skipping filtered rows.
@@ -392,10 +395,32 @@ export class ClipboardManager {
     try {
       text = await navigator.clipboard.readText();
     } catch {
-      return null;
+      const given = await this._given();
+      if (!given) {
+        this.unreadable = true;
+        return null;
+      }
+      text = given.text;
     }
 
     return this.parseTSV(text, targetRow, targetCol, maxRows, maxCols, toRow, options.transpose);
+  }
+
+  /** The clipboard's HTML, to be read: from the clipboard, else from the `paste` event. */
+  private async _htmlSources(): Promise<Array<() => Promise<string>>> {
+    try {
+      const items = await (navigator.clipboard as UnsanitizedClipboard).read({ unsanitized: ['text/html'] });
+      return items.filter((item) => item.types.includes('text/html')).map((item) => async () => (await item.getType('text/html')).text());
+    } catch {
+      const given = await this._given();
+      return given ? [async () => given.html] : [];
+    }
+  }
+
+  /** The `paste` event comes after the key press, which a refusal can be faster than. */
+  private async _given(): Promise<{ html: string; text: string } | null> {
+    if (!this.given) await new Promise((resolve) => setTimeout(resolve));
+    return this.given;
   }
 
   /**

@@ -280,6 +280,7 @@ import {
 import type { Command, SheetView } from './objects/command.js';
 import type { PivotModel } from './pivot/model.js';
 import { FloatingLayer, floatingStyles } from './controllers/floating-layer.js';
+import { FocusKeeper } from './controllers/focus-keeper.js';
 import { ChartsExtension, chartStyles } from './grid/extensions/charts.js';
 import { SlicersExtension, slicerStyles } from './grid/extensions/slicers.js';
 import { PivotsExtension, type PivotInfo, pivotStyles } from './grid/extensions/pivots.js';
@@ -777,6 +778,8 @@ export class Y11nSpreadsheet extends LitElement {
   // ─── Controllers / Managers ─────────────────────────
 
   private _selection = new SelectionManager(this, this.rows, this.cols, (row) => this._isRowHidden(row), (col) => this._colAxis.isHidden(col), () => this._merges);
+  /** While a cell is edited `updated()` focuses the editor */
+  protected readonly _focusKeeper = new FocusKeeper(this, '.ls-cell', () => (this._isEditing ? null : this._activeCellElement));
   private _formulaEngine = new FormulaEngine({
     filteredRows: (name) => this._filteredRowsOf(name),
     hiddenRows: (name) => {
@@ -4754,6 +4757,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** The active cell and the one before it, for what is said on entering and leaving a table */
+  /** What is said of the active cell; as it was while the focus is in a dialog or slicer, which says what is done there */
+  private _announcement = '';
   private _spoken: { at: string; cell: CellCoord; from: CellCoord | null } = { at: '', cell: { row: 0, col: 0 }, from: null };
 
   /** The dialog or menu of a feature that is open */
@@ -4951,7 +4956,13 @@ export class Y11nSpreadsheet extends LitElement {
         rest -= steps * step;
         const end = scrollTop + el.clientHeight >= el.scrollHeight - 1;
         if (x) el.scrollLeft += x;
-        if (steps) el.scrollTop += steps * step;
+        if (steps) {
+          // Rows snap only once those there are drawn: it would go back to one that is, such as the active cell's
+          el.style.scrollSnapType = 'none';
+          el.scrollTop += steps * step;
+          grid._scrollTop = el.scrollTop;
+          void grid.updateComplete.then(() => (el.style.scrollSnapType = ''));
+        }
         return el.scrollTop !== scrollTop || el.scrollLeft !== scrollLeft || (y > 0 && !end) || (y < 0 && scrollTop > 0);
       },
     };
@@ -5023,6 +5034,7 @@ export class Y11nSpreadsheet extends LitElement {
       load: () => import('./components/y11n-menu.js'),
       render: () => html`<y11n-menu
         style=${inlineStyle({ top, left })}
+        .l10n=${this._l10n}
         .label=${label}
         .sections=${sections}
         @menu-select=${(e: CustomEvent<{ id: string }>) => {
@@ -5209,6 +5221,8 @@ export class Y11nSpreadsheet extends LitElement {
     this._setSheetObjects(state, next, ctx.source);
     if (next.merges === merges) return;
     this._recalcAffectedOn(state, []); // Spills
+    // The cell a merge was reached at can be hidden, now that it is taken apart
+    if (this._isShown(state) && this._leaveHidden()) this._dispatchSelectionChange();
     // The focused cell may be under a merge now
     if (focused && focused !== this._getActiveCellKey()) this.updateComplete.then(() => this._focusActiveCell());
   }
@@ -5386,7 +5400,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (batch) {
       this._restoreSelection(source === 'undo' ? batch.selectionBefore : batch.selectionAfter, undefined, !this._extensions.holdsFocus());
       const what = this._extensions.names(ops);
-      if (what) this._modeAnnouncement = this._t(source === 'undo' ? 'undone' : 'redone', { what });
+      if (what) this._sayStep(source as 'undo' | 'redo', what);
     }
     if (run.announce) this._modeAnnouncement = typeof run.announce === 'string' ? run.announce : run.announce();
     run.done?.();
@@ -8381,6 +8395,12 @@ export class Y11nSpreadsheet extends LitElement {
     };
   }
 
+  /** Say what was undone or redone. */
+  private _sayStep(step: 'undo' | 'redo', what: string): void {
+    this._modeAnnouncement = this._t(step === 'undo' ? 'undone' : 'redone', { what });
+    this._slicers.undone(this._modeAnnouncement);
+  }
+
   private _applyFilterBatch(batch: CommandBatch, side: 'before' | 'after', source: ChangeSource): void {
     const hadFocus = this._gridHasFocus();
     const state = this._sheets.find((s) => s.id === batch.sheetId) ?? this._activeState;
@@ -8405,7 +8425,7 @@ export class Y11nSpreadsheet extends LitElement {
     const cells = !this._extensions.holdsFocus();
     if (source === 'undo' || source === 'redo') {
       this._restoreSelection(selection, undefined, cells);
-      if (!shown) this._modeAnnouncement = this._t(source === 'undo' ? 'undone' : 'redone', { what: this._l10n.t(this._l10n.strings.slicers.filterOn, { sheet: state.name }) });
+      this._sayStep(source, this._l10n.t(this._l10n.strings.slicers.filterOn, { sheet: state.name }));
     } else if (this._isRowHidden(this._selection.activeCell.row)) {
       // Don't move the selection (or focus) unless the active cell was hidden
       this._selection.setSelection(selection.anchor, selection.head, selection.active);
@@ -9906,13 +9926,12 @@ export class Y11nSpreadsheet extends LitElement {
   private _focusActiveCell(): void {
     const { row, col } = this._selection.activeCell;
     this._ensureCellVisible(row, col);
-    const cellEl = this.shadowRoot?.querySelector(
-      `[data-row="${row}"][data-col="${col}"]`
-    ) as HTMLElement | null;
+    this._activeCellElement?.focus();
+  }
 
-    if (cellEl) {
-      cellEl.focus();
-    }
+  private get _activeCellElement(): HTMLElement | null | undefined {
+    const { row, col } = this._selection.activeCell;
+    return this.shadowRoot?.querySelector<HTMLElement>(`[data-row="${row}"][data-col="${col}"]`);
   }
 
   // ─── Keyboard Handling ──────────────────────────────
@@ -10203,8 +10222,7 @@ export class Y11nSpreadsheet extends LitElement {
 
       case 'v':
         if (ctrl) {
-          e.preventDefault();
-          // Ctrl+Shift+V: paste values only
+          // Not prevented: the `paste` event brings what the page may not read itself. Ctrl+Shift+V: paste values only
           void this._handlePaste({ mode: shift ? 'values' : 'all', transpose: false });
         } else {
           handled = false;
@@ -10970,6 +10988,7 @@ export class Y11nSpreadsheet extends LitElement {
     cell.array ? arrayToFormula(cell.array) : this._formulaEngine.resultFor(key, cell.rawValue).displayValue;
 
   private _handlePaste(options: Required<PasteSpecialOptions> = { mode: 'all', transpose: false }): Promise<void> {
+    this._clipboardManager.given = null;
     return this._whilePending(this._paste(options));
   }
 
@@ -11015,6 +11034,7 @@ export class Y11nSpreadsheet extends LitElement {
     });
     if (cut) cut.claimed = false;
 
+    if (!pasted && this._clipboardManager.unreadable) this._modeAnnouncement = this._t('pasteUnreadable', { keys: /mac/i.test(navigator.platform) ? 'Cmd+V' : 'Ctrl+V' });
     if (!pasted || pasted.length === 0) return;
     if (
       revision !== this._structureRevision ||
@@ -11809,6 +11829,7 @@ export class Y11nSpreadsheet extends LitElement {
             tabindex="-1"
             @keydown="${this._handleGridKeydown}"
             @contextmenu="${this._handleContextMenu}"
+            @paste="${({ clipboardData: d }: ClipboardEvent) => (this._clipboardManager.given = d && { html: d.getData('text/html'), text: d.getData('text/plain') })}"
             @scroll="${this._handleScroll}"
             @focusin="${this._extensions.viewChanged}"
             @focusout="${this._extensions.viewChanged}"
@@ -11835,7 +11856,7 @@ export class Y11nSpreadsheet extends LitElement {
         ${this.hideStatusBar ? nothing : this._renderStatusBar()}
 
         <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-          ${this._getAnnouncement(activeCell)}
+          ${this._objectDialog || this._extensions.holdsFocus() ? this._announcement : (this._announcement = this._getAnnouncement(activeCell))}
         </div>
         <div class="sr-only" role="log" aria-live="assertive" aria-atomic="true">
           ${keyed(this._contextRequest, this._modeAnnouncement)}

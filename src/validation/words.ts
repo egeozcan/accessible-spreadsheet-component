@@ -107,8 +107,8 @@ export function ruleText(rule: SheetValidation, cell: CellCoord, formulas: Valid
     if (!values || values.length > LISTED) return l10n.t(strings.chooseFromList);
     return l10n.t(strings.chooseOneOf, { values: values.map((v) => choiceText(v, locale)).join(l10n.locale.listSeparator) });
   }
-  return l10n.t(strings.ask[operator], {
-    what: l10n.t(strings.kinds[type]),
+  return l10n.t((type === 'textLength' ? strings.askLength : strings.ask)[operator], {
+    what: type === 'textLength' ? '' : l10n.t(strings.kinds[type]),
     min: limitAt(rule, formula1, cell, formulas, locale),
     max: takesTwo(operator) ? limitAt(rule, formula2, cell, formulas, locale) : '',
   });
