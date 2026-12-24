@@ -5032,7 +5032,8 @@ export class Y11nSpreadsheet extends LitElement {
         grid._syncPendingData();
         if (grid._isEditing && !grid._validation.asking) grid._commitEdit();
       },
-      focusCells: () => void (grid._openText() || grid._focusActiveCell()),
+      // A text that is typed keeps the focus, and so does the caret in a formula while it is there
+      focusCells: () => void ((grid._openText()?.untouched ? grid.shadowRoot?.activeElement : grid._openText()) || grid._focusActiveCell()),
       announce(text) {
         grid._modeAnnouncement = text;
         if (grid._served && text) grid._served.ended = text;
@@ -9036,6 +9037,14 @@ export class Y11nSpreadsheet extends LitElement {
     follow: (controller, cancel) => this._followGesture(controller, cancel),
   });
 
+  private _undo(): boolean {
+    return this._step('undo');
+  }
+
+  private _redo(): boolean {
+    return this._step('redo');
+  }
+
   /** The change that undo or redo takes next; null when none is recorded, or when it waits for one that is on its way. */
   private _nextStep(step: 'undo' | 'redo', asked?: number): CommandBatch | null {
     const stack = step === 'undo' ? this._undoStack : this._redoStack;
@@ -10153,7 +10162,7 @@ export class Y11nSpreadsheet extends LitElement {
       case 'y':
         if (ctrl) {
           e.preventDefault();
-          this._step('redo');
+          this._redo();
         } else {
           handled = false;
         }
@@ -10162,7 +10171,8 @@ export class Y11nSpreadsheet extends LitElement {
       case 'z':
         if (ctrl) {
           e.preventDefault();
-          this._step(shift ? 'redo' : 'undo');
+          if (shift) this._redo();
+          else this._undo();
         } else {
           handled = false;
         }
@@ -11452,11 +11462,8 @@ export class Y11nSpreadsheet extends LitElement {
   private _scrolls = 0;
 
   /**
-   * Scroll to a position, near or far, and stay there: rows only snap to
-   * those that are drawn, so the grid would go back to one of them, such as
-   * the active cell's, before the rows there are. It goes there at once and
-   * again when they are, since a sheet that was just shown or has grown can
-   * be higher only then.
+   * Scroll to a position, near or far, and stay there: rows snap only to
+   * those that are drawn, so it is done again once those there are.
    */
   private _scrollGrid(top: number, left: number): void {
     const el = this._grid;
