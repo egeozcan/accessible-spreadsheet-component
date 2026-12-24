@@ -15,21 +15,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Row heights** (README: Row heights): dragged, typed or fitted; `setRowHeight()`, `setRowHeights()`, `getRowHeight()`, `getRowHeights()`, `fitRowsToContent()`, `setDefaultSizes()`, `getDefaultSizes()`, `openSizeDialog()`, the events `before-row-resize` and `row-resize`. Rows grow with wrapped and large text (`autoFitRows`).
 - **Hidden rows and columns** (README: Hidden rows and columns): Ctrl+9, Ctrl+Shift+9, the menu and the gap in the headers; `hideRows()`, `unhideRows()`, `hideColumns()`, `unhideColumns()`, `isRowHidden()`, `isColumnHidden()`, the events `before-visibility-change` and `visibility-change`.
 - **A filter per table** (README: Filters), beside one on a plain range: `getFilters()`, and `{ table }` for the other filter methods.
+- **Merged cells** (README: Merged cells), from the toolbar, the cell menu or code, one cell to the keyboard and to screen readers: `mergeCells()`, `unmergeCells()`, `getMergedRanges()`, `mergeAt()`, `mergeSelection()`, `unmergeSelection()`, the events `before-merge-change` and `merge-change`. Copies, pastes and fills carry them, tables in pasted HTML arrive with theirs, and a merged cell with values under it says so. `effectiveMerges()` for code that reads a workbook itself.
+- **Slicers** (README: Slicers) for tables and pivot tables, on any sheet: `addSlicer()`, `getSlicers()`, `updateSlicer()`, `removeSlicer()`, `getSlicerSelection()`, `setSlicerSelection()`, `openSlicerDialog()`, `focusSlicer()`, the events `before-slicer-change` and `slicer-change`. Alt+Shift+J goes through charts and slicers.
+- **Line breaks in cells** (README: Line breaks in cells): Alt+Enter in the inline editor and the formula bar. `<y11n-formula-bar>` has `maxFieldHeight`, `lineBreaks` and the event `formula-bar-line-break`.
 - **Data validation stored in the workbook** (README: Data validation): lists, numbers, dates, times, text lengths and formulas, with input messages and three kinds of refusal; `addValidation()`, `updateValidation()`, `removeValidation()`, `clearValidation()`, `getValidations()`, `getInvalidCells()`, `goToInvalidCell()`, `openValidationDialog()`, the events `before-validation-change` and `validation-change`.
 - **Comments** (README: Comments) in threads: `currentUser`, `commentsInReadOnly`, `addComment()`, `replyToComment()`, `updateComment()`, `removeComment()`, `resolveComment()`, `getComments()`, `openComments()` (Shift+F2), `openAllComments()`, the events `before-comment-change` and `comment-change`, and `allowComments` in a sheet's protection.
 - **What-if analysis** (README: What-if analysis): goal seek (`goalSeek()`, `openGoalSeek()`), data tables (`=TABLE()`, `insertDataTable()`, `openDataTableDialog()`) and scenarios (`addScenario()`, `updateScenario()`, `removeScenario()`, `showScenario()`, `getScenarios()`, `openScenarioManager()`, the events `before-scenario-change` and `scenario-change`), in a Data menu (Alt+Shift+D, `openDataMenu()`).
 - **Excel files** (README: Excel files): the entry `y11n-spreadsheet/xlsx` with `readXlsx()` and `writeXlsx()`, which report what a file has that is not carried over.
 - **A menu of commands on every cell** (README: Cell menu): right click, Shift+F10 or the Menu key.
 - Paste Special pastes validation rules or comments only. HTML copied to and pasted from other programs has borders, fonts, indents and Excel's number formats.
-- `HeadlessWorkbook`: `evaluateWith()`, `goalSeek()`, `validate()`, `hiddenRows()`, `numberFormat()`, `functionNames()`; rendered sheets have their row heights, column widths and hidden lines, rendered cells their borders.
+- `HeadlessWorkbook`: `evaluateWith()`, `goalSeek()`, `validate()`, `hiddenRows()`, `numberFormat()`, `functionNames()`; rendered sheets have their row heights, column widths, hidden lines and merged ranges, rendered cells their borders and spans.
 - Operations `setRowHeights`, `setHidden` and `setDefaultSizes`, `borders` in the writes of `setCells`, and the new objects in `setObject` and `removeObject`.
-- Toolbar items `validation`, `whatIf` and `comments`, and the actions `formatCells`, `validation`, `whatIf` and `comments`. `column-resize` has `defaultWidth`.
-- `disabledShortcuts` leaves Ctrl+1, Ctrl+9, Ctrl+Shift+9 or Shift+F2 to the page. `gridLabel` names the grid.
-- The message namespaces `format`, `menu`, `sizes`, `validation`, `comments` and `whatif`, in English and Turkish.
-
-<!-- 2.4: merged cells -->
-<!-- 2.4: slicers -->
-<!-- 2.4: line breaks in cells -->
+- Toolbar items `validation`, `whatIf`, `comments`, `merge` and `slicer`, and the actions `formatCells`, `validation`, `whatIf`, `comments`, `mergeCenter`, `mergeCells`, `mergeAcross`, `unmerge` and `slicer`. `column-resize` has `defaultWidth`.
+- `disabledShortcuts` leaves Ctrl+1, Ctrl+9, Ctrl+Shift+9 or Shift+F2 to the page, and turns off Alt+Enter while editing. `gridLabel` names the grid.
+- The message namespaces `format`, `menu`, `sizes`, `merges`, `slicers`, `validation`, `comments` and `whatif`, in English and Turkish.
 
 ### Changed
 
@@ -39,6 +38,8 @@ What users of a grid from 2.3 see without a change to the page, and how to keep 
 - A number that doesn't fit its column is rounded, shown in scientific notation or replaced by `####`, where it was cut off. `overflow-numbers="clip"` cuts it off again.
 - Rows are as tall as their wrapped or large text needs. Wrapped text used to be cut off at the height of the row. `auto-fit-rows="false"` keeps every row at its height.
 - Ctrl+1, Ctrl+9, Ctrl+Shift+9 and Shift+F2 are the grid's while it has the focus. In some browsers Ctrl+1 and Ctrl+9 switch tabs. List those you want back in `disabledShortcuts`.
+- A cell that wraps its text shows the line breaks in it, which used to be spaces, and Alt+Enter while editing starts a new line, where it used to commit. `disabled-shortcuts="lineBreak"` makes it commit again.
+- Tables pasted from other programs keep their merged cells.
 - A toolbar without `items` shows the new controls, and its number format list ends with More formats….
 
 What your code may notice:
@@ -47,11 +48,13 @@ What your code may notice:
 - A sheet can have several filters, so `setFilter()` on a table's range no longer replaces the filter elsewhere, `getFilter()` is `null` when the active cell is in none of several, and `setColumnFilter()` then throws a `RangeError` unless it is told which. `filter-change` has `table` for a table's filter.
 - `SUBTOTAL` with the codes 101 to 111, and the options of `AGGREGATE` that say so, leave out rows hidden by hand.
 - In a workbook whose `calcLocale` is Turkish, `TEXT` reads date codes in Turkish (`gg.aa.yyyy`), as a Turkish Excel does. English ones (`dd.mm.yyyy`), which it used to read, are not date codes there any more: change them in stored formulas. Workbooks without a `calcLocale` are not affected.
+- The inline editor (`#editor`, `part="editor"`) and the field of the formula bar (`.formula-input`) are `<textarea>` elements, where they were `<input>`. Selectors such as `input.formula-input` in your tests or scripts no longer match.
+- `sort()` returns `false` and moves nothing over cells that aren't merged alike in every row, and a formula shows `#SPILL!` when its results would cover merged cells.
+- `filter-change` has `sheet` when a slicer filtered a table on another sheet than the one shown.
 - `format-change` can have `borders` and `unlocked`, and its `cellIds` then include the cells beside the selection.
 - An unreadable or longer format code, a border or a font family that isn't one is refused by `parseWorkbook()`.
 - The bundle is larger, gzipped: `index.js` with everything it loads at once 391 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 191 kB (142 kB), `y11n-spreadsheet/chart` 72 kB (50 kB) and `standalone.js` 431 kB (315 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
 
-<!-- 2.4: line breaks in cells: the inline editor is a <textarea> (Changed) -->
 <!-- 2.4: xlsx private part: nothing to say here unless it differs from README: Excel files -->
 
 ## [2.3.0] - 2026-12-23

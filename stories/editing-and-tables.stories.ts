@@ -4,6 +4,7 @@ import validation from './examples/validation.js';
 import dataValidation from './examples/data-validation.js';
 import comments from './examples/comments.js';
 import severalFilters from './examples/several-filters.js';
+import lineBreaks from './examples/line-breaks.js';
 import findAndFill from './examples/find-and-fill.js';
 import sorting from './examples/sorting.js';
 import filter from './examples/filter.js';
@@ -45,6 +46,12 @@ export const Comments: StoryObj = {
   name: 'Comments',
   render: comments,
   parameters: example('comments', { height: 360 }),
+};
+
+export const LineBreaks: StoryObj = {
+  name: 'Line breaks in cells',
+  render: lineBreaks,
+  parameters: example('line-breaks', { height: 360 }),
 };
 
 export const FindAndFill: StoryObj = {
