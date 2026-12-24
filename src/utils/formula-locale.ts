@@ -8,7 +8,7 @@
  * The scanner is lenient and never throws, because half-typed and invalid
  * formulas are stored too.
  */
-import { ERROR_CODE_LIST, IDENT_RE, structEnd } from '../engine/parser.js';
+import { ERROR_CODE_LIST, IDENT_RE, MAX_STORED_FORMULA_LENGTH, structEnd } from '../engine/parser.js';
 import { CANONICAL_FORMULA_SYNTAX, type FormulaSyntax, type LocaleDefinition } from '../locale/locale.js';
 
 /** Something in locale formula text that has no canonical meaning. */
@@ -35,7 +35,7 @@ function sameSyntax(a: FormulaSyntax, b: FormulaSyntax): boolean {
 
 /** Whether a value (an operand, not an operator or a closing bracket) starts at `i`, after any spaces. */
 function startsValueAfter(text: string, i: number): boolean {
-  while (i < text.length && /\s/.test(text[i])) i++;
+  i = afterSpaces(text, i);
   if (i >= text.length) return false;
   return !/[)}+\-*/^&=<>%;:,!\\]/.test(text[i]);
 }
@@ -56,21 +56,44 @@ function skipQuoted(text: string, start: number, quote: string): number {
   return i;
 }
 
+/** `structEnd()` of every `[` from `at` on that is closed. */
+function structEnds(text: string, at: number): Map<number, number> {
+  const ends = new Map<number, number>();
+  const open: number[] = [];
+  for (let i = at; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "'") i++;
+    else if (ch === '[') open.push(i);
+    else if (ch === ']' && open.length > 0) ends.set(open.pop()!, i + 1);
+  }
+  return ends;
+}
+
+/** Where the next character is that isn't a space. */
+function afterSpaces(text: string, i: number): number {
+  while (i < text.length && /\s/.test(text[i])) i++;
+  return i;
+}
+
 function convertStruct(text: string, from: FormulaSyntax, to: FormulaSyntax): string {
   if (from.argSep === to.argSep) return text;
   let out = '';
   let depth = 0;
+  /** The last character that isn't a space */
+  let before = '';
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (ch === "'") {
       out += text.slice(i, i + 2);
+      before = '';
       i++;
       continue;
     }
     if (ch === '[') depth++;
     else if (ch === ']') depth--;
-    const between = ch === from.argSep && depth === 1 && /\]\s*$/.test(text.slice(0, i)) && /^\s*\[/.test(text.slice(i + 1));
+    const between = ch === from.argSep && depth === 1 && before === ']' && text[afterSpaces(text, i + 1)] === '[';
     out += between ? to.argSep : ch;
+    if (!/\s/.test(ch)) before = ch;
   }
   return out;
 }
@@ -84,6 +107,10 @@ function convert(text: string, from: FormulaSyntax, to: FormulaSyntax, problems?
   let i = 0;
   /** Open `(` and `{`, innermost last: separators inside `{` are array separators */
   const stack: string[] = [];
+  /** How many of each are in it */
+  const open: Record<string, number> = { '(': 0, '{': 0 };
+  /** Where brackets end, once one was found that doesn't: looking from each of many takes too long */
+  let ends: Map<number, number> | null = null;
   /** Whether the last significant thing was an operand, after which a value cannot start */
   let afterOperand = false;
 
@@ -108,7 +135,11 @@ function convert(text: string, from: FormulaSyntax, to: FormulaSyntax, problems?
 
     // The brackets of a structured reference: column names are never changed, only
     // what separates one inner bracket from the next (`Sales[[#Headers],[Amount]]`)
-    const end = ch === '[' ? structEnd(text, i) : -1;
+    let end = -1;
+    if (ch === '[') {
+      end = ends ? (ends.get(i) ?? -1) : structEnd(text, i);
+      if (end < 0) ends ??= structEnds(text, i);
+    }
     if (end > 0) {
       out += convertStruct(text.slice(i, end), from, to);
       i = end;
@@ -184,9 +215,14 @@ function convert(text: string, from: FormulaSyntax, to: FormulaSyntax, problems?
 
     if (ch === '(' || ch === '{') {
       stack.push(ch);
+      open[ch]++;
     } else if (ch === ')' || ch === '}') {
-      const at = stack.lastIndexOf(ch === ')' ? '(' : '{');
-      if (at >= 0) stack.length = at;
+      const opener = ch === ')' ? '(' : '{';
+      if (open[opener] > 0) {
+        let closed: string;
+        do open[(closed = stack.pop()!)]--;
+        while (closed !== opener);
+      }
     }
     out += ch;
     i++;
@@ -199,10 +235,10 @@ function convert(text: string, from: FormulaSyntax, to: FormulaSyntax, problems?
  * A canonical formula as a reader of `locale` writes it: `=SUM(A1,1.5)` is
  * `=SUM(A1;1,5)` in tr, `={1,2;3,4}` is `={1\2;3\4}`. Text that is not a
  * formula (no leading `=`) is returned as it is, and so is everything in
- * en-US.
+ * en-US and text that is too long to be a formula.
  */
 export function localizeFormula(canonical: string, locale: LocaleDefinition): string {
-  if (!canonical.startsWith('=') || sameSyntax(locale.formula, CANONICAL_FORMULA_SYNTAX)) return canonical;
+  if (!canonical.startsWith('=') || canonical.length > MAX_STORED_FORMULA_LENGTH || sameSyntax(locale.formula, CANONICAL_FORMULA_SYNTAX)) return canonical;
   return convert(canonical, CANONICAL_FORMULA_SYNTAX, locale.formula);
 }
 
@@ -217,7 +253,7 @@ export function canonicalizeFormula(
   text: string,
   locale: LocaleDefinition
 ): { text: string; problems: FormulaTextProblem[] } {
-  if (!text.startsWith('=') || sameSyntax(locale.formula, CANONICAL_FORMULA_SYNTAX)) return { text, problems: [] };
+  if (!text.startsWith('=') || text.length > MAX_STORED_FORMULA_LENGTH || sameSyntax(locale.formula, CANONICAL_FORMULA_SYNTAX)) return { text, problems: [] };
   const problems: FormulaTextProblem[] = [];
   return { text: convert(text, locale.formula, CANONICAL_FORMULA_SYNTAX, problems), problems };
 }

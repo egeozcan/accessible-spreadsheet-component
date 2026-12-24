@@ -5,6 +5,7 @@ import { parseColor } from '../../formats/contrast.js';
 import { parseFormatCode } from '../../formats/code.js';
 import { TR_TR } from '../../locale/locale.js';
 import { parseDelimited } from '../delimited.js';
+import { canonicalizeFormula, localizeFormula } from '../formula-locale.js';
 import { literalFor } from '../literal.js';
 import { canonicalLiteral, parseInput, parseLocalInput } from '../input-parse.js';
 import { lineBreaks, onOneLine, plainBreaks, saidLines } from '../line-breaks.js';
@@ -31,6 +32,26 @@ describe('text from outside is read in the time its length takes', () => {
     ['a comment', (text) => excerpt(text, 100)],
     ['tab separated text', (text) => parseDelimited(text, '\t')],
   ])('%s', (_what, read) => all(read));
+
+  it('formulas in a locale', () => {
+    const read = (n: number) => {
+      for (const unit of ['[', '[]', '[[a];', "['", '(', '{', '1; ', '[a]', ']']) {
+        for (const text of [`=${unit.repeat(n / unit.length)}`, `=[${unit.repeat(n / unit.length)}]`, `=${unit.repeat(n / 2 / unit.length)}${'})'.repeat(n / 4)}`]) {
+          void localizeFormula(text, TR_TR);
+          void canonicalizeFormula(text, TR_TR);
+        }
+      }
+    };
+    expectLinear(read, 4000);
+    // Nothing longer is a formula
+    const long = `=${'1,5;'.repeat(9000)}`;
+    expect([localizeFormula(long, TR_TR), canonicalizeFormula(long, TR_TR)]).toEqual([long, { text: long, problems: [] }]);
+  });
+
+  it('brackets that are not closed leave the others what they are', () => {
+    expect(canonicalizeFormula('=[+T[[#Headers] ; [a;b]]+SUM(1,5;2)', TR_TR).text).toBe('=[+T[[#Headers] , [a;b]]+SUM(1.5,2)');
+    expect(canonicalizeFormula("=T[['];a];[b]]&{(1\\2)}", TR_TR).text).toBe("=T[['];a],[b]]&{(1\\2)}");
+  });
 
   it('still reads what it did', () => {
     expect(['12.', '.5', '-1.5', '1.5e3', '1..5', '.', '1e'].map((text) => canonicalLiteral(text, TR_TR))).toEqual(['="12."', '=".5"', '="-1.5"', '="1.5e3"', '1..5', '.', '1e']);
