@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Y11nFormatDialog } from '../components/y11n-format-dialog.js';
-import { pseudoStrings } from '../i18n/pseudo.js';
+import { pseudoStrings } from '../i18n/__tests__/pseudo.js';
 import type { CellData, FormatChangeDetail } from '../types.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
 import '../y11n-spreadsheet.js';

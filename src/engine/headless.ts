@@ -28,7 +28,7 @@ import {
 import type { ChartData } from '../charts/data.js';
 import { chartTitle, describeChart } from '../charts/describe.js';
 import { type ChartCells, sourceChart } from '../charts/source.js';
-import { resolveLocalization } from '../i18n/messages.js';
+import { chartLocalizer } from '../i18n/chart-messages.js';
 import { engineChartCells } from './chart-cells.js';
 import { sheetFilters } from './sheet-filters.js';
 import { engineValidationFormulas } from './validation-cells.js';
@@ -454,7 +454,7 @@ export class HeadlessWorkbook {
    */
   charts(sheetId: string, { locale }: { locale?: string } = {}): RenderedChart[] {
     const sheet = this._require(sheetId, 'charts');
-    const l10n = resolveLocalization(locale, null);
+    const l10n = chartLocalizer.resolve(locale);
     const { strings } = l10n;
     const cells = engineChartCells(this._engine, sheet.name, (name) => this._hiddenRowsOf(name), l10n.explicit ? l10n.locale : null, (name) => {
       const hiddenCols = this._sheets.find((s) => s.name === name)?.hiddenCols ?? [];

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../y11n-conditional-format-dialog.js';
 import type { Y11nConditionalFormatDialog } from '../y11n-conditional-format-dialog.js';
 import { Localization, resolveLocalization } from '../../i18n/messages.js';
-import { pseudoStrings } from '../../i18n/pseudo.js';
+import { pseudoStrings } from '../../i18n/__tests__/pseudo.js';
 import { EN_US } from '../../locale/locale.js';
 import type { ConditionalFormatRule } from '../../types.js';
 

@@ -6,12 +6,11 @@
  */
 import type { HeadlessLoadOptions } from './engine/headless.js';
 import type { Workbook, WorkbookLimits } from './engine/workbook.js';
-import { resolveLocalization } from './i18n/messages.js';
 import { XlsxError } from './xlsx/errors.js';
 import { Pace } from './xlsx/pace.js';
 import type { AbortSignalLike, BlobLike } from './xlsx/platform.js';
 import type { FileBytes } from './xlsx/zip.js';
-import { Report, type XlsxReportEntry, xlsxStrings } from './xlsx/report.js';
+import { Report, type XlsxReportEntry, xlsxLocalizer } from './xlsx/report.js';
 
 export { XlsxError, type XlsxErrorCode } from './xlsx/errors.js';
 export type { XlsxReportCode, XlsxReportEntry, XlsxSeverity } from './xlsx/report.js';
@@ -96,8 +95,8 @@ async function worded<T>(options: XlsxOptions, work: () => Promise<T>, unexpecte
   } catch (error) {
     const known = error instanceof XlsxError ? error : options.signal?.aborted ? undefined : unexpected?.(error);
     if (!known) throw error;
-    const l10n = resolveLocalization(options.locale);
-    throw new XlsxError(known.code, l10n.t(xlsxStrings(l10n).error[known.code]), known.detail, known.cause);
+    const l10n = xlsxLocalizer.resolve(options.locale);
+    throw new XlsxError(known.code, l10n.t(l10n.strings.error[known.code]), known.detail, known.cause);
   }
 }
 
@@ -123,8 +122,8 @@ export async function readXlsx(input: ArrayBuffer | Uint8Array | BlobLike, optio
     const data = 'arrayBuffer' in input ? await input.arrayBuffer() : input;
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     const report = new Report();
-    const l10n = resolveLocalization(locale);
-    const noAuthor = l10n.t(xlsxStrings(l10n).noAuthor);
+    const l10n = xlsxLocalizer.resolve(locale);
+    const noAuthor = l10n.t(l10n.strings.noAuthor);
     const { readBook } = await import('./xlsx/read/book.js');
     const { workbook, activeSheet } = await readBook(bytes, { limits, unknownFunctions, functions, hiddenSheets, noAuthor }, report, pace);
     return { workbook, activeSheet, report: report.entries(locale) };

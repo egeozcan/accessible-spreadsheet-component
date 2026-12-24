@@ -316,11 +316,6 @@ export function flattenDeep(value: unknown, out: unknown[] = []): unknown[] {
   return out;
 }
 
-/** Whether any element of an array is itself an array. */
-export function hasNested(value: RangeValue): boolean {
-  return value.values.some((v) => v instanceof RangeValue);
-}
-
 /**
  * Text shown for an array kept in one cell: items separated by `, `, rows
  * by `; `, nested arrays in braces. It is a display value, so numbers are
