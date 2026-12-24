@@ -1,17 +1,16 @@
 /** What the parts of a file are read into: the workbook as a whole, and one sheet of it. */
-import { MAX_COLS, MAX_ROWS } from '../engine/parser.js';
-import type { WorkbookLimits, WorkbookSheet } from '../engine/workbook.js';
-import { MAX_FORMULA_LENGTH } from '../engine/parser.js';
-import { type CellFormat, type SelectionRange, type WorkbookCell, colToLetter } from '../types.js';
-import { literalFor } from '../utils/literal.js';
-import { damaged, tooLarge } from './errors.js';
-import type { SheetMemo } from './memo.js';
-import type { BookNames } from './names.js';
-import type { Pace } from './pace.js';
+import type { WorkbookLimits, WorkbookSheet } from '../../engine/workbook.js';
+import { type CellFormat, type SelectionRange, type WorkbookCell, colToLetter } from '../../types.js';
+import { MAX_COLS, MAX_FORMULA_LENGTH, MAX_ROWS } from '../../engine/parser.js';
+import { literalFor } from '../../utils/literal.js';
+import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
+import type { Pace } from '../pace.js';
+import type { SheetMemo } from '../memo.js';
+import { tooLarge } from '../errors.js';
 import type { PackageReader, Relation } from './package.js';
-import type { Report, ReportPlace, XlsxReportCode } from './report.js';
-import type { SharedText } from './strings.js';
 import type { CellStyle, StyleReader } from './styles.js';
+import type { SharedText } from './strings.js';
+import type { BookNames } from './names.js';
 import type { XmlAttributes, XmlNode } from './xml.js';
 
 export interface BookReading {
@@ -229,10 +228,4 @@ export function parseRange(ref: string | undefined): SelectionRange | null {
 /** The ranges of a list of references separated by spaces (`sqref`). */
 export function parseRanges(sqref: string | undefined): SelectionRange[] {
   return (sqref ?? '').split(/\s+/).flatMap((ref) => parseRange(ref) ?? []);
-}
-
-export function requireRange(ref: string | undefined, what: string): SelectionRange {
-  const range = parseRange(ref);
-  if (!range) throw damaged(`${what} has no valid range`);
-  return range;
 }

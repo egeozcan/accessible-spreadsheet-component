@@ -2,19 +2,23 @@
 /**
  * Checks the built Excel converter: `y11n-spreadsheet/xlsx` resolves through the
  * package's `exports`, loads in plain Node without `lit` or any element, writes
- * and reads a file, is not part of what `index.js` or `engine.js` load, and adds
- * no more than its budget to the engine. Run after `npm run build`.
+ * and reads a file, is not part of what `index.js` or `engine.js` load, and that
+ * reading and writing each load no more than their budget. Run after `npm run build`.
  */
 import { readFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
 /**
- * Reading and writing together, as built (not minified). A host's bundler drops
- * the half it doesn't import, and minifies: about 40 kB to read, 31 kB to write.
+ * What one call loads: `xlsx.js` and everything it imports, and the chunk that
+ * `readXlsx()` or `writeXlsx()` imports when it is called with everything that
+ * chunk imports; each file gzipped by itself, as built (a host's bundler
+ * minifies, so its users load less). Files that `engine.js` loads too are not
+ * counted: who has the grid has them already. What both halves need is counted
+ * in each, so the two numbers don't add up to the size of the converter.
  */
-const BUDGET_KB = 64;
+const BUDGETS_KB = { read: 55, write: 45 };
 
 const fail = (message) => {
   console.error(`check-xlsx-dist: ${message}`);
@@ -33,8 +37,8 @@ function entry(name) {
   return file;
 }
 
-/** Every file an entry loads, now or later. */
-function graph(file, allowed) {
+/** Every file an entry loads, now or, unless told otherwise, later. */
+function graph(file, allowed, { later = true } = {}) {
   const seen = new Map();
   const queue = [file];
   while (queue.length) {
@@ -42,9 +46,10 @@ function graph(file, allowed) {
     if (seen.has(next)) continue;
     const text = readFileSync(next, 'utf8');
     seen.set(next, text);
-    for (const m of text.matchAll(/(?<![.\w$])(?:from\s*|import\s*\(?\s*)["']([^"'\s]+)["']/g)) {
-      if (m[1].startsWith('.')) queue.push(resolve(dirname(next), m[1]));
-      else if (!allowed.test(m[1])) fail(`${basename(next)} imports "${m[1]}"`);
+    for (const m of text.matchAll(/(?<![.\w$])(?:from\s*|import\s*(\(?)\s*)["']([^"'\s]+)["']/g)) {
+      if (!later && m[1]) continue;
+      if (m[2].startsWith('.')) queue.push(resolve(dirname(next), m[2]));
+      else if (!allowed.test(m[2])) fail(`${basename(next)} imports "${m[2]}"`);
     }
   }
   return seen;
@@ -61,8 +66,26 @@ if (!own.some((file) => ofConverter(xlsx.get(file)))) fail('its code is in a chu
 for (const [name, files] of [['engine.js', engine], ['index.js', graph(entry('index'), /^lit(\/|$)/)]]) {
   for (const [file, text] of files) if (ofConverter(text)) fail(`${name} loads it (${basename(file)})`);
 }
-const size = own.reduce((sum, file) => sum + gzipSync(xlsx.get(file)).length, 0) / 1024;
-if (size > BUDGET_KB) fail(`${size.toFixed(1)} kB gzipped beside the engine, more than ${BUDGET_KB}`);
+
+const main = entry('xlsx');
+const atOnce = graph(main, /^$/, { later: false });
+const halves = {};
+for (const m of xlsx.get(main).matchAll(/import\(\s*["'](\.[^"']+)["']\s*\)/g)) {
+  const file = resolve(dirname(main), m[1]);
+  const { readBook, writeBook } = await import(pathToFileURL(file).href);
+  if (readBook && writeBook) fail(`${basename(file)} reads and writes`);
+  if (readBook || writeBook) halves[readBook ? 'read' : 'write'] = file;
+}
+const sizes = Object.entries(BUDGETS_KB).map(([half, budget]) => {
+  if (!halves[half]) fail(`the entry has no chunk to ${half} with`);
+  if (atOnce.has(halves[half])) fail(`the entry loads what it needs to ${half} at once`);
+  const files = new Map([...atOnce, ...graph(halves[half], /^$/)]);
+  for (const other of Object.values(halves)) if (other !== halves[half] && files.has(other)) fail(`to ${half}, ${basename(other)} is loaded too`);
+  const bytes = [...files].filter(([file]) => !engine.has(file)).reduce((sum, [, text]) => sum + gzipSync(text).length, 0);
+  const size = (bytes / 1024).toFixed(1);
+  if (bytes > budget * 1024) fail(`to ${half}, ${size} kB gzipped are loaded beside the engine, more than ${budget}`);
+  return `${half} ${size} kB of ${budget}`;
+});
 
 const { readXlsx, writeXlsx, XlsxError } = await import('y11n-spreadsheet/xlsx');
 if (typeof globalThis.document !== 'undefined') fail('a DOM was present');
@@ -73,4 +96,4 @@ if (JSON.stringify(read.workbook) !== JSON.stringify(workbook)) fail(`a workbook
 const refused = await readXlsx(bytes.slice(0, 100)).catch((e) => e);
 if (!(refused instanceof XlsxError)) fail('half a file was no XlsxError');
 
-console.log(`check-xlsx-dist: ok (${size.toFixed(1)} kB gzipped beside the engine, budget ${BUDGET_KB})`);
+console.log(`check-xlsx-dist: ok (gzipped, beside the engine: ${sizes.join(', ')})`);

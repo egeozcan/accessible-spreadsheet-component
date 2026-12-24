@@ -1,13 +1,14 @@
 /** What the parts of a workbook are written into: the file as a whole, and one worksheet of it. */
-import type { HeadlessWorkbook } from '../engine/headless.js';
-import type { WorkbookSheet } from '../engine/workbook.js';
-import type { FileNames } from './names.js';
-import type { Pace } from './pace.js';
-import { NS, type PackageWriter } from './package.js';
-import type { Report, ReportPlace, XlsxReportCode } from './report.js';
+import type { HeadlessWorkbook } from '../../engine/headless.js';
+import type { WorkbookSheet } from '../../engine/workbook.js';
+import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
+import type { Pace } from '../pace.js';
+import { type AttributeValues, element } from '../xml.js';
+import type { Issue } from '../styles.js';
+import { type PackageWriter, NS } from './package.js';
+import type { StyleWriter } from './styles.js';
 import type { StringWriter } from './strings.js';
-import type { Issue, StyleWriter } from './styles.js';
-import { type AttributeValues, element } from './xml.js';
+import type { FileNames } from './names.js';
 
 export interface BookWriting {
   readonly pkg: PackageWriter;

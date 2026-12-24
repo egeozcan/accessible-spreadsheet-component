@@ -30,7 +30,11 @@ describe('write and read', () => {
     expect(said(report)).toEqual([]);
     const [main, other] = read.sheets;
     const [wantedMain, wantedOther] = workbook.sheets;
-    expect(main.cells).toEqual(wantedMain.cells);
+    // A number as `1.23e+3` is something only we write
+    const { '18:0': scientific, ...cells } = main.cells;
+    const { '18:0': written, ...wantedCells } = wantedMain.cells;
+    expect(cells).toEqual(wantedCells);
+    expect([written.format, scientific.format]).toEqual([{ numberFormat: { type: 'scientific', decimals: 3 } }, { numberFormat: { type: 'custom', code: '0.000E+00' } }]);
     for (const key of ['frozenRows', 'frozenCols', 'colWidths', 'filter', 'protection'] as const) expect(main[key]).toEqual(wantedMain[key]);
     expect(main.tables).toEqual(wantedMain.tables!.map((t) => ({ ...t, id: 'table1' })));
     expect(main.sparklines).toEqual(wantedMain.sparklines!.map((s) => ({ ...s, id: 'spark1', source: '=C2:D2' })));

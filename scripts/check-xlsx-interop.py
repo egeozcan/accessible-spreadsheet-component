@@ -19,7 +19,7 @@ warnings.filterwarnings("ignore", message=".*extension is not supported.*")
 
 
 def plain(value):
-    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time, datetime.timedelta)):
         return to_excel(value)
     return value
 
@@ -34,7 +34,7 @@ def strip(source, target):
         for name in old.namelist():
             data = old.read(name)
             if name.startswith("xl/worksheets/sheet"):
-                data = re.sub(rb"(</f>)<v>[^<]*</v>", rb"\1", data)
+                data = re.sub(rb"(</f>|<f [^>]*/>)<v>[^<]*</v>", rb"\1", data)
             new.writestr(name, data)
 
 
@@ -73,10 +73,20 @@ def inspect(path, wanted_path):
                 same(f"{where} fill", ("solid", "FF" + fmt["backgroundColor"][1:].upper()), (cell.fill.fill_type, cell.fill.fgColor.rgb))
             same(f"{where} align", fmt.get("textAlign"), cell.alignment.horizontal)
             same(f"{where} wrap", fmt.get("wrap", False), bool(cell.alignment.wrap_text))
+            same(f"{where} indent", fmt.get("indent", 0), cell.alignment.indent)
+            same(f"{where} font", fmt["fontFamily"].split(",")[0].strip('"') if "fontFamily" in fmt else "Calibri", cell.font.name)
+            for side in ("left", "right", "top", "bottom"):
+                edge = fmt.get("borders", {}).get(side, {})
+                line = getattr(cell.border, side)
+                same(f"{where} {side} border", edge.get("style"), line.style)
+                if "color" in edge:
+                    same(f"{where} {side} border colour", "FF" + edge["color"][1:].upper(), line.color.rgb)
             same(f"{where} locked", not stored.get("unlocked", False), cell.protection.locked is not False)
             kind = fmt.get("numberFormat", {}).get("type")
             if kind == "date":
                 same(f"{where} is a date", True, cell.is_date)
+            elif kind == "custom":
+                same(f"{where} number format", fmt["numberFormat"]["code"], cell.number_format)
             elif kind is None and not stored["rawValue"].startswith("="):
                 same(f"{where} number format", "General", cell.number_format)
         for col, width in sheet.get("colWidths", {}).items():

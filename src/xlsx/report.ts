@@ -1,6 +1,6 @@
 /** What was lost or changed between a file and a workbook, one entry for each kind of thing on each sheet. */
-import { type Localization, resolveLocalization } from '../i18n/messages.js';
 import { type XlsxReportStrings, type XlsxStrings, xlsxEn, xlsxTr } from '../i18n/ns/xlsx.js';
+import { type Localization, resolveLocalization } from '../i18n/messages.js';
 import { colToLetter } from '../types.js';
 
 export type XlsxReportCode = keyof XlsxReportStrings;
@@ -23,6 +23,8 @@ export interface XlsxReportEntry {
 
 const SEVERITY: Partial<Record<XlsxReportCode, XlsxSeverity>> = {
   'number-formats': 'changed',
+  borders: 'changed',
+  'font-family': 'changed',
   'font-size': 'changed',
   fills: 'changed',
   colors: 'changed',

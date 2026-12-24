@@ -1,7 +1,6 @@
-/** Texts of cells: the shared list both ways, and texts written into the cell itself. */
-import { NS } from './package.js';
-import type { Pace } from './pace.js';
-import { XmlReader, decodeXString, element, encodeXString, textElement } from './xml.js';
+/** Reads texts of cells: the shared list, and texts written into the cell itself. */
+import type { Pace } from '../pace.js';
+import { XmlReader, decodeXString } from './xml.js';
 
 export interface SharedText {
   text: string;
@@ -43,26 +42,4 @@ export async function readStrings(xml: string | null, pace: Pace): Promise<Share
     if (pace.due) await pace.pause();
   }
   return out;
-}
-
-export class StringWriter {
-  private readonly _index = new Map<string, number>();
-  private _uses = 0;
-
-  add(text: string): number {
-    this._uses++;
-    let index = this._index.get(text);
-    if (index === undefined) this._index.set(text, (index = this._index.size));
-    return index;
-  }
-
-  get size(): number {
-    return this._index.size;
-  }
-
-  xml(): string {
-    let items = '';
-    for (const text of this._index.keys()) items += `<si>${textElement('t', encodeXString(text))}</si>`;
-    return element('sst', { xmlns: NS.main, count: this._uses, uniqueCount: this._index.size }, items);
-  }
 }

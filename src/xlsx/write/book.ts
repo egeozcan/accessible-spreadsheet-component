@@ -1,25 +1,27 @@
 /** From a workbook to a file. */
-import { HeadlessWorkbook, type HeadlessLoadOptions, type RenderedCell } from '../engine/headless.js';
-import { FormulaEngine } from '../engine/formula-engine.js';
-import { type Workbook, WorkbookError, type WorkbookLimits, type WorkbookSheet, parseWorkbook } from '../engine/workbook.js';
-import { foldCase } from '../engine/values.js';
-import { colToLetter } from '../types.js';
-import { writeCells } from './cells.js';
-import { XlsxError } from './errors.js';
-import { type Memo, type SheetMemo, hashOf, writeMemo } from './memo.js';
-import { METADATA_XML } from './metadata.js';
-import { FileNames } from './names.js';
-import type { Pace } from './pace.js';
+import { type HeadlessLoadOptions, type RenderedCell, HeadlessWorkbook } from '../../engine/headless.js';
+import { type Workbook, type WorkbookLimits, type WorkbookSheet, WorkbookError, parseWorkbook } from '../../engine/workbook.js';
+import { colToLetter } from '../../types.js';
+import { objectsOf } from '../../sheet-objects.js';
+import { FormulaEngine } from '../../engine/formula-engine.js';
+import { foldCase } from '../../engine/values.js';
+import { XlsxError } from '../errors.js';
+import type { Report } from '../report.js';
+import type { Pace } from '../pace.js';
+import { type Memo, type SheetMemo, hashOf } from '../memo.js';
+import { attributes, element } from '../xml.js';
 import { NS, PackageWriter } from './package.js';
-import { WRITERS } from './parts.js';
-import type { Report } from './report.js';
-import { StringWriter } from './strings.js';
-import { StyleWriter } from './styles.js';
-import { headerCells } from './tables.js';
-import { themeXml } from './theme.js';
-import { type BookWriting, SheetWriting } from './writing.js';
-import { attributes, element } from './xml.js';
 import { ZipWriter } from './zip.js';
+import { FileNames } from './names.js';
+import { type BookWriting, SheetWriting } from './sheet.js';
+import { StyleWriter } from './styles.js';
+import { StringWriter } from './strings.js';
+import { WRITERS } from './parts.js';
+import { headerCells } from './tables.js';
+import { writeCells } from './cells.js';
+import { themeXml } from './theme.js';
+import { METADATA_XML } from './metadata.js';
+import { writeMemo } from './memo.js';
 
 export interface WriteSettings extends Pick<HeadlessLoadOptions, 'functions' | 'sheetCells' | 'now' | 'deadline'> {
   limits: Partial<WorkbookLimits>;
@@ -81,10 +83,13 @@ function usedRange(cells: readonly RenderedCell[]): string {
 }
 
 export async function writeBook(json: unknown, settings: WriteSettings, report: Report, pace: Pace): Promise<Uint8Array> {
+  // Checking and computing are one step each: others get a turn, and the signal is heard, around them
   const workbook = check(json, settings.limits);
+  await pace.pause();
   const { functions, sheetCells, now, deadline, limits } = settings;
   await pace.progress(0.05);
   const computed = HeadlessWorkbook.load(workbook, { functions, sheetCells, now, deadline, limits });
+  await pace.pause();
   await pace.progress(0.3);
   const known = new Set(computed.functionNames());
   const custom = new Set(Object.keys(functions ?? {}).map((name) => name.toUpperCase()));
@@ -124,6 +129,7 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
     sheets += element('sheet', { name: sheet.name, sheetId: i + 1, 'r:id': pkg.relate(BOOK, 'worksheet', path) });
     for (const { name, text } of target.ownNames) ownNames.push({ name, text, sheet: i });
     memo.sheets[sheet.name] = sheetMemoOf(sheet, hashOf([xml, ...target.related]));
+    for (const { name, cells } of objectsOf(sheet).scenarios) report.add('scenarios', sheet.name, { ...cells[0]?.cell, name });
     if (sheet.meta) report.add('host-data');
     await pace.progress(1);
   }
@@ -139,6 +145,7 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
   if (book.strings.size > 0) await part('xl/sharedStrings.xml', `${TYPES}.sharedStrings+xml`, 'sharedStrings', book.strings.xml());
   if (dynamic) await part('xl/metadata.xml', `${TYPES}.sheetMetadata+xml`, 'sheetMetadata', METADATA_XML);
   if (workbook.names?.length) memo.names = Object.fromEntries(workbook.names.map(({ name, sheet }) => [names.nameFor(name) ?? name, sheet]));
+  memo.formats = book.styles.memo();
   await writeMemo(pkg, BOOK, memo);
   const definedNames = names.xml(report, ownNames);
   await pkg.add(

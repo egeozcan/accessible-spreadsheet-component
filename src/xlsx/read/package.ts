@@ -1,0 +1,71 @@
+/** Reads the parts of an Office file and the relationships between them. */
+import { relationsPath } from '../package.js';
+import type { ZipReader } from './zip.js';
+import { type XmlNode, children, parseXml, xmlText } from './xml.js';
+
+/** A relationship of a part to another, `target` as the path in the archive. */
+export interface Relation {
+  id: string;
+  /** The last part of its type: `worksheet`, `styles`, `table`, … */
+  type: string;
+  target: string;
+  external: boolean;
+}
+
+/** `../tables/table1.xml` seen from `xl/worksheets/sheet1.xml` */
+export function resolvePath(from: string, target: string): string {
+  if (target.startsWith('/')) return target.slice(1);
+  const parts = from.split('/').slice(0, -1);
+  for (const part of target.split('/')) {
+    if (part === '..') parts.pop();
+    else if (part !== '.' && part !== '') parts.push(part);
+  }
+  return parts.join('/');
+}
+
+export class PackageReader {
+  /** Parts that were read or are known not to matter; the others are reported */
+  readonly seen = new Set<string>();
+  private readonly _relations = new Map<string, Promise<Relation[]>>();
+
+  constructor(readonly zip: ZipReader) {}
+
+  /** Say that a part was dealt with. */
+  mark(path: string): void {
+    this.seen.add(path.toLowerCase());
+  }
+
+  /** The text of an XML part, or null when there is none. */
+  async text(path: string): Promise<string | null> {
+    this.mark(path);
+    const bytes = await this.zip.read(path);
+    return bytes && xmlText(bytes);
+  }
+
+  async xml(path: string): Promise<XmlNode | null> {
+    const text = await this.text(path);
+    return text === null ? null : parseXml(text);
+  }
+
+  /** The relationships of a part; of the package itself for `''`. */
+  relations(part: string): Promise<Relation[]> {
+    let found = this._relations.get(part);
+    if (!found) this._relations.set(part, (found = this._readRelations(part)));
+    return found;
+  }
+
+  private async _readRelations(part: string): Promise<Relation[]> {
+    const root = await this.xml(relationsPath(part));
+    return children(root ?? undefined, 'Relationship').flatMap(({ attrs }) => {
+      const external = attrs.TargetMode === 'External';
+      if (attrs.Id === undefined || attrs.Target === undefined) return [];
+      const type = attrs.Type ?? '';
+      return [{ id: attrs.Id, type: type.slice(type.lastIndexOf('/') + 1), target: external ? attrs.Target : resolvePath(part, attrs.Target), external }];
+    });
+  }
+
+  /** Parts nobody asked for. */
+  unseen(): string[] {
+    return this.zip.names.filter((name) => !this.seen.has(name.toLowerCase()));
+  }
+}

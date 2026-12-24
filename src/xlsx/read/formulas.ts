@@ -1,0 +1,194 @@
+/** Formula text of files as the grid has it (`../formulas.ts` says what differs). */
+import { type Token, MAX_FORMULA_LENGTH, formatStruct, isValidName, parseFormula, sheetPrefix, tokenizeFormula } from '../../engine/parser.js';
+import { foldCase } from '../../engine/values.js';
+import { type Segment, Analysis, PREFIX, Rewriter, isIntersection, plainFunction } from '../formulas.js';
+
+/** What is known of the workbook when its formulas are read. */
+export interface ReadNames {
+  /** Whether a function exists, by its name in upper case */
+  hasFunction(name: string): boolean;
+  /** Whether a defined name stands for several cells */
+  isMany(name: string): boolean;
+  /** Whether there is a defined name (a LAMBDA can be called by it) */
+  hasName(name: string): boolean;
+  /** What a name is called here, as read on a sheet (or with one in front); null when it is the same */
+  nameFor(name: string, sheet: string): string | null;
+  /** What a sheet is called here; null when it is the same, undefined when there is none */
+  sheetFor(name: string): string | null | undefined;
+}
+
+/** Where a formula is, and how the file says it is to be evaluated. */
+export interface ReadPlace {
+  sheet: string;
+  /** The table the cell is in, by name */
+  table?: string;
+  /** `plain`: gives one value; `array`: calculates with arrays; `cell`: does so too, but shows only the first value */
+  as: 'plain' | 'array' | 'cell';
+}
+
+export type ReadFormula =
+  | { formula: string; unknown: string[] }
+  /** It can't be a formula here: it reads another file, or has something the parser doesn't know */
+  | { formula: null; reason: 'external' | 'unsupported' };
+
+const UNSUPPORTED: ReadFormula = { formula: null, reason: 'unsupported' };
+const EXTERNAL: ReadFormula = { formula: null, reason: 'external' };
+const QUOTED_SHEET = /'((?:[^']|'')+)'!/y;
+const SHEET = /([\p{L}_][\p{L}\p{N}_.]*)!/uy;
+const NAME = /[\p{L}_\\][\p{L}\p{N}_.\\?]*/uy;
+
+/** `Sales!Rate` and `[0]!Rate` by the name the workbook has for it now; null when that isn't it. */
+function unscopeNames(body: string, names: ReadNames): string | null {
+  let out = '';
+  let changed = false;
+  for (let i = 0; i < body.length; ) {
+    const c = body[i];
+    if (c === '"') {
+      const end = body.indexOf('"', i + 1);
+      if (end < 0) return null;
+      out += body.slice(i, end + 1);
+      i = end + 1;
+      continue;
+    }
+    if (body.startsWith('[0]!', i)) {
+      i += 4;
+      changed = true;
+      continue;
+    }
+    QUOTED_SHEET.lastIndex = SHEET.lastIndex = i;
+    const m = c === "'" ? QUOTED_SHEET.exec(body) : SHEET.exec(body);
+    if (!m && c === "'") return null;
+    if (m) {
+      const at = i + m[0].length;
+      const sheet = m[1].replace(/''/g, "'");
+      NAME.lastIndex = at;
+      const name = NAME.exec(body)?.[0];
+      if (name && isValidName(name) && body[at + name.length] !== ':') {
+        out += names.nameFor(name, sheet) ?? name;
+        i = at + name.length;
+        changed = true;
+      } else {
+        out += m[0];
+        i = at;
+      }
+      continue;
+    }
+    NAME.lastIndex = i;
+    const word = NAME.exec(body)?.[0] ?? c;
+    out += word;
+    i += word.length;
+  }
+  return changed ? out : null;
+}
+
+/**
+ * A formula of a file (without `=`) as the grid has it.
+ */
+export function readFormula(text: string, place: ReadPlace, names: ReadNames): ReadFormula {
+  let body = text.replace(/^\s*=/, '');
+  if (body.trim() === '' || body.length > MAX_FORMULA_LENGTH * 2) return UNSUPPORTED;
+  let tokens: Token[];
+  let analysis: Analysis;
+  try {
+    try {
+      tokens = tokenizeFormula(body);
+    } catch (e) {
+      const unscoped = body.includes('!') ? unscopeNames(body, names) : null;
+      if (unscoped === null) return /\[\d+\][^"]*!/.test(body.slice(0, 1000)) ? EXTERNAL : UNSUPPORTED;
+      tokens = tokenizeFormula((body = unscoped));
+    }
+    if (readsAnotherFile(tokens)) return EXTERNAL;
+    if (spansSheets(tokens)) return UNSUPPORTED;
+    analysis = new Analysis(tokens, names.isMany);
+  } catch {
+    return UNSUPPORTED;
+  }
+  const out = new Rewriter(body, tokens);
+  const unknown = new Set<string>();
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.type === 'FUNC') {
+      const name = plainFunction(token.value);
+      const source = out.source(i).replace(PREFIX, '');
+      if (name === 'ANCHORARRAY' || name === 'SINGLE') {
+        const { close, segments } = analysis.brackets.get(i + 1)!;
+        const [inner] = segments;
+        out.replaced.set(i, name === 'SINGLE' ? '@' : '');
+        const one = isOneOperand(tokens, inner, analysis);
+        if (name === 'ANCHORARRAY' || one) {
+          out.replaced.set(i + 1, '');
+          out.replaced.set(close, name === 'SINGLE' ? '' : '#');
+        }
+      } else if (/^_xlpm\./i.test(source)) out.replaced.set(i, source.slice(6));
+      else {
+        const renamed = names.nameFor(source, place.sheet);
+        if (renamed !== null) out.replaced.set(i, renamed);
+        else {
+          out.replaced.set(i, names.hasName(source) || analysis.variables.has(i) ? source : name);
+          if (!analysis.variables.has(i) && !names.hasFunction(name) && !names.hasName(source)) unknown.add(name);
+        }
+      }
+    } else if (token.type === 'NAME') {
+      const plain = token.value.replace(/^(?:_xlpm|_xleta)\./i, '');
+      const struct = tokens[i + 1]?.type === 'STRUCT';
+      if (plain !== token.value) out.replaced.set(i, plain);
+      else if (!struct && !analysis.variables.has(i)) {
+        const renamed = names.nameFor(token.value, place.sheet);
+        if (renamed !== null) out.replaced.set(i, renamed);
+      }
+    } else if (token.type === 'STRUCT') {
+      const struct = { ...token.struct! };
+      // A line break in a heading is a space in the column's name
+      if (struct.from !== undefined) struct.from = struct.from.replace(/\r?\n/g, ' ');
+      if (struct.to !== undefined) struct.to = struct.to.replace(/\r?\n/g, ' ');
+      const table = tokens[i - 1]?.type === 'NAME' ? tokens[i - 1].value : null;
+      const own = table !== null && place.table !== undefined && foldCase(table) === foldCase(place.table) && struct.items.length === 1 && struct.items[0] === 'row';
+      if (own) out.replaced.set(i - 1, '');
+      out.replaced.set(i, table !== null && struct.items.length === 0 && struct.from === undefined ? '' : formatStruct(struct));
+    } else if (token.type === 'REF' && token.ref!.sheet !== undefined) {
+      const sheet = names.sheetFor(token.ref!.sheet);
+      if (sheet === undefined) return UNSUPPORTED;
+      if (sheet !== null) out.replaced.set(i, sheetPrefix(sheet) + body.slice(token.refStart, token.end));
+    }
+  }
+  if (place.as === 'plain') {
+    for (const { from, kind } of analysis.findings) {
+      // `ANCHORARRAY(…)` and the like go away: `@` goes in front of what was in it
+      if (kind === 'one' && !isIntersection(tokens[from - 1])) out.before.set(from, '@');
+    }
+  }
+  let formula = out.text();
+  const several = analysis.findings.some((f) => (place.as === 'cell' ? f.shown && f.kind !== 'dynamic' : place.as === 'plain' && f.kind === 'constant'));
+  if (several && !isIntersection(tokens[0])) formula = `@(${formula})`;
+  try {
+    parseFormula(formula);
+  } catch {
+    return UNSUPPORTED;
+  }
+  return { formula: `=${formula}`, unknown: [...unknown] };
+}
+
+/** Whether what is in parentheses means the same without them after `@`. */
+function isOneOperand(tokens: Token[], { from, to, operator }: Segment, analysis: Analysis): boolean {
+  if (operator || from >= to || isIntersection(tokens[from])) return false;
+  const last = analysis.brackets.get(tokens[from].type === 'FUNC' ? from + 1 : from)?.close ?? from;
+  return to === last + 1 || (to === from + 2 && (tokens[from + 1].type === 'STRUCT' || tokens[from + 1].type === 'HASH'));
+}
+
+/** `[1]Sheet1!A1`, `'[1]My sheet'!A1`, `[1]!Name` */
+function readsAnotherFile(tokens: Token[]): boolean {
+  return tokens.some((token, i) => {
+    if (token.ref?.sheet?.includes('[')) return true;
+    return token.type === 'STRUCT' && tokens[i - 1]?.type !== 'NAME' && /^\[\d+\]$/.test(token.value);
+  });
+}
+
+/** `Sheet1:Sheet3!A1`, `'Q1:Q4'!A1` */
+function spansSheets(tokens: Token[]): boolean {
+  return tokens.some((token, i) => {
+    if (token.ref?.sheet === undefined) return false;
+    if (token.ref.sheet.includes(':')) return true;
+    const before = tokens[i - 2];
+    return tokens[i - 1]?.type === 'COLON' && (before.type === 'NAME' || before.type === 'NUMBER' || (before.type === 'REF' && before.ref!.sheet === undefined));
+  });
+}

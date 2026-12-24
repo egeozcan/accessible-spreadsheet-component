@@ -1,9 +1,6 @@
 /** How a sheet is shown: frozen panes. Zoom, hidden gridlines and the like have no counterpart. */
-import type { SheetPart } from './reading.js';
-import { parseCell } from './reading.js';
-import type { SheetWriting } from './writing.js';
-import { boolAttr, child, element, indexAttr } from './xml.js';
-import { colToLetter } from '../types.js';
+import { type SheetPart, parseCell } from './sheet.js';
+import { boolAttr, child, indexAttr } from './xml.js';
 
 export const VIEW: SheetPart = {
   elements: ['sheetViews'],
@@ -28,13 +25,3 @@ export const VIEW: SheetPart = {
     sheet.uses(rows - 1, cols - 1);
   },
 };
-
-export function writeView(target: SheetWriting, active: boolean): void {
-  const { frozenRows = 0, frozenCols = 0 } = target.sheet;
-  let pane = '';
-  if (frozenRows > 0 || frozenCols > 0) {
-    const activePane = frozenRows > 0 ? (frozenCols > 0 ? 'bottomRight' : 'bottomLeft') : 'topRight';
-    pane = element('pane', { xSplit: frozenCols || undefined, ySplit: frozenRows || undefined, topLeftCell: `${colToLetter(frozenCols)}${frozenRows + 1}`, activePane, state: 'frozen' }) + element('selection', { pane: activePane });
-  }
-  target.element('sheetViews', element('sheetViews', {}, element('sheetView', { tabSelected: active || undefined, workbookViewId: 0 }, pane)));
-}

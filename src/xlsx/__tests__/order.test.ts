@@ -6,8 +6,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { writeXlsx } from '../../xlsx.js';
-import { WORKSHEET_ORDER } from '../writing.js';
-import { type XmlNode, parseXml } from '../xml.js';
+import { WORKSHEET_ORDER } from '../write/sheet.js';
+import { type XmlNode, parseXml } from '../read/xml.js';
 import { unpack } from './files.js';
 import { richWorkbook } from './rich.js';
 

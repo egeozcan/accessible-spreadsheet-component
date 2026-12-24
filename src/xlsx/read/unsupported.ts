@@ -4,10 +4,10 @@
  * silence. A part that learns to read one of these claims it
  * (`SheetPart.elements`, `extensions`, `relations`), and this is never asked.
  */
-import type { PackageReader, Relation } from './package.js';
-import { type SheetReading, parseCell, parseRange } from './reading.js';
-import type { Report, XlsxReportCode } from './report.js';
+import type { Report, XlsxReportCode } from '../report.js';
+import { type SheetReading, parseCell, parseRange } from './sheet.js';
 import { type XmlNode, boolAttr, child, children, descend, parseXml } from './xml.js';
+import type { PackageReader, Relation } from './package.js';
 
 type Children = 'children';
 /** What an element is about; `children`: one for each of its children. Null: nothing is missing without it. */

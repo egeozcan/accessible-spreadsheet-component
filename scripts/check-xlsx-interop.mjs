@@ -30,6 +30,11 @@ const FORMULAS = [
 ];
 const ROWS = [['North', 12, 3.5, 'Pen', 4], ['South', 7, 12.25, 'Ink', 9], ['North', 31, 1, 'Cap', 2], ['West', 4, 99.99, 'Nib', 7], ['South', 15, 20, 'Box', 1], ['North', 1, 8, 'Lid', 3]];
 
+/** With a data table: what A1*A2 is for other values of both */
+const OTHER = Object.fromEntries([['0:0', '21'], ['1:0', '3'], ['3:0', '=A1*A2'], ['3:1', '1'], ['3:2', '2'], ['4:0', '10'], ['5:0', '20'], ['4:1', '=TABLE(A1,A2)']].map(([key, rawValue]) => [key, { rawValue }]));
+/** LibreOffice saves it as a function that only it has */
+const inDataTable = (sheet, ref) => sheet === 'Other sheet' && ['B5', 'C5', 'B6', 'C6'].includes(ref);
+
 function workbook() {
   const cells = { '0:6': { rawValue: 'Dates' }, '1:6': { rawValue: '46027', format: { numberFormat: { type: 'date', datePattern: 'YYYY-MM-DD' } } }, '2:6': { rawValue: '46027.5', format: { numberFormat: { type: 'date', datePattern: 'DD/MM/YYYY HH:mm' } } } };
   ['Region', 'Count', 'Price', 'Item', 'Rank'].forEach((h, c) => (cells[`0:${c}`] = { rawValue: h, format: { bold: true, backgroundColor: '#ddeeff', textAlign: 'center' } }));
@@ -38,6 +43,8 @@ function workbook() {
   cells['1:9'] = { rawValue: '=B2:B7*2' };
   cells['1:10'] = { rawValue: ' kept  spaces\nand lines ', format: { wrap: true, verticalAlign: 'top' }, unlocked: true };
   cells['2:10'] = { rawValue: 'TRUE' };
+  cells['4:10'] = { rawValue: '-1234.5', format: { numberFormat: { type: 'custom', code: '#,##0.00;[Red]-#,##0.00' }, fontFamily: '"Courier New", monospace', textAlign: 'left', indent: 2, borders: { left: { style: 'thin' }, right: { style: 'double' }, top: { style: 'medium', color: '#aa0011' }, bottom: { style: 'dotted' } } } };
+  cells['5:10'] = { rawValue: '30.25', format: { numberFormat: { type: 'custom', code: '[h]:mm:ss' }, fontFamily: 'Georgia, serif' } };
   cells['3:10'] = { rawValue: '<&>"\' 😀 ığ' };
   const chart = (type, row, col, more = {}) => ({ id: `chart-${type}`, type, source: '=Data!$D$1:$E$7', seriesIn: 'auto', headers: 'auto', legend: 'auto', dataLabels: false, anchor: anchor(row, col), title: `A ${type} chart`, ...more });
   return parseWorkbook({
@@ -56,7 +63,7 @@ function workbook() {
           { id: 'e', range: range(1, 3, 6, 3), condition: { type: 'text', operator: 'contains', text: 'n' }, format: { italic: true } },
         ],
       },
-      { id: 'other', name: 'Other sheet', rows: 60, cols: 30, cells: { '0:0': { rawValue: '21' } }, protection: {}, charts: [chart('column', 1, 1), chart('bar', 1, 9), chart('line', 18, 1), chart('area', 18, 9), chart('pie', 35, 1), chart('doughnut', 35, 9), chart('scatter', 52, 1, { source: '=Data!$B$1:$C$7' }), chart('combo', 52, 9, { source: '=Data!$B$1:$C$7', series: [{ type: 'column' }, { type: 'line', axis: 'secondary' }] })] },
+      { id: 'other', name: 'Other sheet', rows: 60, cols: 30, cells: OTHER, protection: {}, charts: [chart('column', 1, 1), chart('bar', 1, 9), chart('line', 18, 1), chart('area', 18, 9), chart('pie', 35, 1), chart('doughnut', 35, 9), chart('scatter', 52, 1, { source: '=Data!$B$1:$C$7' }), chart('combo', 52, 9, { source: '=Data!$B$1:$C$7', series: [{ type: 'column' }, { type: 'line', axis: 'secondary' }] })] },
     ],
   });
 }
@@ -106,13 +113,16 @@ try {
   // What LibreOffice saved, read again
   const again = await readXlsx(readFileSync(join(out, 'bare.xlsx')));
   const reread = valuesOf(again.workbook);
-  for (const [sheet, cells] of Object.entries(values)) for (const [ref, value] of Object.entries(cells)) same(`Back from LibreOffice ${sheet}!${ref}`, value, reread[sheet]?.[ref] ?? null);
+  for (const [sheet, cells] of Object.entries(values)) for (const [ref, value] of Object.entries(cells)) if (!inDataTable(sheet, ref)) same(`Back from LibreOffice ${sheet}!${ref}`, value, reread[sheet]?.[ref] ?? null);
   const [data, other] = again.workbook.sheets;
   same('Back: panes', [1, 1], [data.frozenRows, data.frozenCols]);
   same('Back: rules', wanted.sheets[0].conditionalFormats.map((r) => r.condition.type).sort(), (data.conditionalFormats ?? []).map((r) => r.condition.type).sort());
   same('Back: charts', wanted.sheets[1].charts.map((c) => c.type).sort(), (other.charts ?? []).map((c) => c.type).sort());
   same('Back: table', 'Sales', data.tables?.[0]?.name);
   same('Back: format', wanted.sheets[0].cells['1:8'].format, data.cells['1:8'].format);
+  // It writes `[RED]\-` for `[Red]-`
+  const spelled = (format) => ({ ...format, numberFormat: { ...format?.numberFormat, code: format?.numberFormat?.code?.replace('\\-', '-').toLowerCase() } });
+  for (const key of ['4:10', '5:10']) same(`Back: format of ${key}`, spelled(wanted.sheets[0].cells[key].format), spelled(data.cells[key].format));
   console.log('LibreOffice: its file reads back');
 } catch (error) {
   problems.push(error.message);

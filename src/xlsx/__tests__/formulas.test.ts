@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FormulaEngine } from '../../engine/formula-engine.js';
-import { type ReadNames, type WriteNames, readFormula, writeFormula } from '../formulas.js';
+import { type ReadNames, readFormula } from '../read/formulas.js';
+import { type WriteNames, writeFormula } from '../write/formulas.js';
 
 const known = new Set(new FormulaEngine().functionNames());
 const reading: ReadNames = {

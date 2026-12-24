@@ -1,6 +1,7 @@
 /** Single parts, from XML as Excel writes it. */
 import { describe, expect, it } from 'vitest';
 import { type ReadXlsxOptions, readXlsx, writeXlsx } from '../../xlsx.js';
+import { HeadlessWorkbook } from '../../engine/headless.js';
 import type { Workbook } from '../../engine/workbook.js';
 import { type SmallFile, smallFile, unpack } from './files.js';
 
@@ -30,17 +31,55 @@ describe('cells', () => {
   });
 
   it('with formulas shared, in arrays, dynamic or of data tables', async () => {
-    const { sheet, said } = await read({
+    const { workbook, sheet, said } = await read({
       sheets: [
         '<sheetData><row r="1"><c r="A1"><f t="shared" ref="A1:B2" si="0">C1+$D$1</f><v>1</v></c><c r="B1"><f t="shared" si="0"/><v>1</v></c><c r="E1"><f t="array" ref="E1:E2">C1:C2*2</f><v>1</v></c><c r="F1"><f>_xlfn.CONCAT(_xlfn.ANCHORARRAY(E1))</f><v>1</v></c></row>' +
           '<row r="2"><c r="B2"><f t="shared" si="0"/><v>1</v></c><c r="E2"><v>4</v></c><c r="H2"><f t="dataTable" ref="H2:H3" dt2D="0" dtr="0" r1="A1"/><v>5</v></c></row><row r="3"><c r="H3"><v>6</v></c></row></sheetData>',
       ],
     });
     const raw = Object.fromEntries(Object.entries(sheet.cells).map(([k, c]) => [k, c.rawValue]));
-    expect(raw).toMatchObject({ '0:0': '=C1+$D$1', '0:1': '=D1+$D$1', '1:1': '=D2+$D$1', '0:4': '=C1:C2*2', '0:5': '=CONCAT(E1#)', '1:7': '5', '2:7': '6' });
+    expect(raw).toMatchObject({ '0:0': '=C1+$D$1', '0:1': '=D1+$D$1', '1:1': '=D2+$D$1', '0:4': '=C1:C2*2', '0:5': '=CONCAT(E1#)', '1:7': '=TABLE(,A1,2,1)' });
     expect(raw).not.toHaveProperty('1:4');
+    // H3 is stored no more, because it is a result of the table in H2
+    expect(raw).not.toHaveProperty('2:7');
+    expect(HeadlessWorkbook.load(workbook).cells(sheet.id, 'H2:H3').map((c) => c.spilledFrom)).toEqual([undefined, '1:7']);
     expect(said).toContain('array-formulas E1');
-    expect(said).toContain('data-tables H2');
+  });
+
+  describe('of data tables', () => {
+    const table = (attrs: string, ref = 'B2:C3') =>
+      `<sheetData><row r="1"><c r="A1"><f>E1*E2</f><v>6</v></c><c r="B1"><v>1</v></c><c r="C1"><v>2</v></c><c r="E1"><v>2</v></c></row><row r="2"><c r="A2"><v>10</v></c><c r="B2"><f t="dataTable" ref="${ref}" ${attrs}/><v>10</v></c><c r="C2"><v>20</v></c><c r="E2"><v>3</v></c></row><row r="3"><c r="A3"><v>20</v></c><c r="B3"><v>20</v></c><c r="C3"><v>40</v></c></row></sheetData>`;
+
+    it('with one input or two', async () => {
+      for (const [attrs, formula] of [['dt2D="1" dtr="1" r1="E1" r2="E2"', '=TABLE(E1,E2)'], ['dt2D="0" dtr="1" r1="E1"', '=TABLE(E1,)'], ['dt2D="0" dtr="0" r1="E1" ca="1"', '=TABLE(,E1)']]) {
+        const { workbook, raw, said } = await read({ sheets: [table(attrs)] });
+        expect([raw('1:1'), raw('1:2'), raw('2:1'), said]).toEqual([formula, undefined, undefined, []]);
+        const { bytes } = await writeXlsx(workbook);
+        expect((await unpack(bytes))['xl/worksheets/sheet1.xml']).toContain(`<f t="dataTable" ref="B2:C3" ${attrs.replace(' ca="1"', '')}/>`);
+        expect((await readXlsx(bytes)).workbook).toEqual(workbook);
+      }
+    });
+
+    it('that are calculated as Excel does', async () => {
+      const { sheet, workbook } = await read({ sheets: [table('dt2D="1" dtr="1" r1="E1" r2="E2"')] });
+      expect(HeadlessWorkbook.load(workbook).cells(sheet.id, 'B2:C3').map((c) => c.value)).toEqual([10, 20, 20, 40]);
+    });
+
+    it('with their size where it is not that of what is before them', async () => {
+      const smaller = await read({ sheets: [table('dt2D="1" dtr="1" r1="E1" r2="E2"', 'B2:C2')] });
+      expect([smaller.raw('1:1'), smaller.raw('2:1')]).toEqual(['=TABLE(E1,E2,1,2)', '20']);
+      const xml = (await unpack((await writeXlsx(smaller.workbook)).bytes))['xl/worksheets/sheet1.xml'];
+      expect(xml).toContain('<f t="dataTable" ref="B2:C2" dt2D="1" dtr="1" r1="E1" r2="E2"/><v>10</v>');
+    });
+
+    it('as values where they can be nothing else', async () => {
+      const deleted = await read({ sheets: [table('dt2D="1" dtr="1" r1="E1" r2="E2" del1="1"')] });
+      expect([deleted.raw('1:1'), deleted.raw('2:2'), deleted.said]).toEqual(['10', '40', ['data-tables B2']]);
+      const cells = { '0:0': { rawValue: '=B1' }, '0:1': { rawValue: '1' }, '1:0': { rawValue: '2' }, '1:1': { rawValue: '=SUM(TABLE(D1,D2))' }, '5:5': { rawValue: '=TABLE(D1,D2)' } };
+      const { bytes, report } = await writeXlsx(book({ cells }));
+      expect(report.map((e) => [e.code, e.cells])).toEqual([['unsupported-formulas', ['B2']], ['data-tables', ['F6']]]);
+      expect((await unpack(bytes))['xl/worksheets/sheet1.xml']).not.toContain('TABLE');
+    });
   });
 
   it('with unknown functions keep the formula, or the value where asked to', async () => {
@@ -78,6 +117,43 @@ describe('styles', () => {
     expect(said).toEqual(['font-effects B1']);
   });
 
+  it('reads borders, fonts, indents and number formats, and says what is only near', async () => {
+    const styles =
+      '<numFmts><numFmt numFmtId="164" formatCode="[Red]0.0;(0.0)"/><numFmt numFmtId="165" formatCode="[bad"/></numFmts>' +
+      '<fonts><font><sz val="11"/><name val="Calibri"/></font><font><sz val="11"/><name val="Courier New"/><family val="3"/></font><font><sz val="11"/><name val="a;b"/></font></fonts>' +
+      '<borders><border/><border><left style="double"><color rgb="FF112233"/></left><right style="none"/><top style="thin"><color auto="1"/></top></border><border><end style="mediumDashDot"/><diagonal style="thin"/></border></borders>' +
+      '<cellXfs><xf/><xf borderId="1" fontId="1"><alignment horizontal="right" indent="3"/></xf><xf borderId="2" fontId="2"><alignment indent="40" textRotation="90"/></xf><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="14"/><xf numFmtId="31"/><xf numFmtId="44"/></cellXfs>';
+    const { sheet, said } = await read({ styles, sheets: [row(...[1, 2, 3, 4, 5, 6, 7].map((s) => `<c s="${s}"><v>1</v></c>`))] });
+    expect(Object.values(sheet.cells).map((c) => c.format)).toEqual([
+      { fontFamily: '"Courier New", monospace', textAlign: 'right', indent: 3, borders: { left: { style: 'double', color: '#112233' }, top: { style: 'thin' } } },
+      { indent: 15, borders: { right: { style: 'dashed' } } },
+      { numberFormat: { type: 'custom', code: '[Red]0.0;(0.0)' } },
+      undefined,
+      { numberFormat: { type: 'date', datePattern: 'M/D/YYYY' } },
+      { numberFormat: { type: 'date', datePattern: 'M/D/YYYY' } },
+      { numberFormat: { type: 'custom', code: expect.stringContaining('_("$"* #,##0.00_)') } },
+    ]);
+    expect(said.sort()).toEqual(['alignment B1', 'borders B1', 'font-family B1', 'number-formats D1 F1']);
+  });
+
+  it('writes them as files have them', async () => {
+    const cells: Workbook['sheets'][0]['cells'] = {
+      '0:0': { rawValue: '1', format: { fontFamily: 'Georgia, "Times New Roman", serif', indent: 2, borders: { bottom: { style: 'hair' }, left: { style: 'thick', color: 'red' } } } },
+      '0:1': { rawValue: '1', format: { fontFamily: 'monospace', numberFormat: { type: 'custom', code: '0.00' } } },
+      '0:2': { rawValue: '1', format: { numberFormat: { type: 'date', datePattern: 'M/D/YYYY' } } },
+    };
+    const { bytes, report } = await writeXlsx(book({ cells }));
+    const styles = (await unpack(bytes))['xl/styles.xml'];
+    expect(styles).toContain('<name val="Georgia"/><family val="1"/></font>');
+    expect(styles).toContain('<name val="Courier New"/><family val="3"/></font>');
+    expect(styles).toContain('<border><left style="thick"><color rgb="FFFF0000"/></left><right/><top/><bottom style="hair"><color auto="1"/></bottom><diagonal/></border>');
+    expect(styles).toContain('<alignment indent="2"/>');
+    expect(styles).toContain('<xf numFmtId="2" ');
+    // Id 14 would be shown in the date order of whoever opens the file
+    expect(styles).toMatch(/formatCode="m\/d\/yyyy"/i);
+    expect(report).toMatchObject([{ code: 'font-family', cells: ['A1:B1'] }]);
+  });
+
   it('writes each once', async () => {
     const format = { bold: true, backgroundColor: '#ff0000' };
     const cells = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`${i % 20}:${i % 2}`, { rawValue: '1', format: { ...format } }]));
@@ -106,6 +182,7 @@ describe('filters', () => {
 
 describe('conditional formats', () => {
   const dxfs = '<cellXfs><xf/></cellXfs><dxfs><dxf><font><b/><color rgb="FF9C0006"/></font><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf></dxfs>';
+  const main = 'xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"';
   const rules = async (xml: string, after = '') => {
     const { sheet, said } = await read({ styles: dxfs, sheets: [`<sheetData/>${xml}${after}`] });
     return { rules: sheet.conditionalFormats ?? [], said };
@@ -121,7 +198,6 @@ describe('conditional formats', () => {
   });
 
   it('reads the newer half of a data bar and rules only the extension has', async () => {
-    const main = 'xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"';
     const { rules: list, said } = await rules(
       '<conditionalFormatting sqref="A1:A5"><cfRule type="dataBar" priority="1"><dataBar showValue="0"><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar><extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}"><id>{A}</id></ext></extLst></cfRule></conditionalFormatting>',
       `<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}"><conditionalFormattings ${main}>` +
@@ -137,6 +213,14 @@ describe('conditional formats', () => {
     ]);
     expect(list[2].format).toEqual({ italic: true });
     expect(said).toEqual(['conditional-details B1']);
+  });
+
+  it('says so of a newer half without its older one', async () => {
+    const { rules: list, said } = await rules(
+      '',
+      `<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}"><conditionalFormattings ${main}><conditionalFormatting><cfRule type="dataBar" id="{Z}"><dataBar><cfvo type="autoMin"/><cfvo type="autoMax"/></dataBar></cfRule><xm:sqref>D4:D9</xm:sqref></conditionalFormatting></conditionalFormattings></ext></extLst>`
+    );
+    expect([list, said]).toEqual([[], ['conditional-formats D4']]);
   });
 
   it('says which it can not have', async () => {
@@ -222,5 +306,10 @@ describe('the report', () => {
     const cells = { '0:0': { rawValue: '=LISTEMIZ(1)' }, '0:1': { rawValue: 'x', format: { textColor: 'currentColor' } } };
     const { report } = await writeXlsx(book({ name: 'One', cells }), { functions: { LISTEMIZ: () => 1 } });
     expect(report.map((e) => e.code).sort()).toEqual(['colors', 'own-functions']);
+  });
+
+  it('tells of scenarios, which are not written yet', async () => {
+    const scenarios = [{ id: 's', name: 'Best', cells: [{ cell: { row: 1, col: 2 }, value: '5' }] }];
+    expect((await writeXlsx(book({ scenarios } as Partial<Workbook['sheets'][0]>))).report).toMatchObject([{ code: 'scenarios', count: 1 }]);
   });
 });

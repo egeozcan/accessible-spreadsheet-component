@@ -1,7 +1,6 @@
-/** Protected sheets. Cells say themselves whether they are locked (`styles.ts`). */
-import type { SheetPart } from './reading.js';
-import type { SheetWriting } from './writing.js';
-import { boolAttr, element } from './xml.js';
+/** Reads whether a sheet is protected. Cells say themselves whether they are locked (`styles.ts`). */
+import type { SheetPart } from './sheet.js';
+import { boolAttr } from './xml.js';
 
 /** What protection forbids unless it says otherwise, and we always forbid. */
 const FORBIDDEN = ['formatCells', 'formatColumns', 'formatRows', 'insertColumns', 'insertRows', 'insertHyperlinks', 'deleteColumns', 'deleteRows', 'sort', 'pivotTables'];
@@ -19,8 +18,3 @@ export const PROTECTION: SheetPart = {
     if (FORBIDDEN.some((key) => !boolAttr(attrs[key], true)) || ALLOWED.some((key) => boolAttr(attrs[key]))) sheet.add('protection-options');
   },
 };
-
-export function writeProtection(target: SheetWriting): void {
-  const { protection } = target.sheet;
-  if (protection) target.element('sheetProtection', element('sheetProtection', { sheet: true, objects: true, scenarios: true, autoFilter: protection.allowFilter ? false : undefined }));
-}
