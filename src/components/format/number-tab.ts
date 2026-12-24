@@ -7,7 +7,7 @@ import { formatCodeOf } from '../../formats/options.js';
 import { renderNumber, renderText } from '../../formats/render.js';
 import type { Localization } from '../../i18n/messages.js';
 import type { NumberFormatOptions } from '../../types.js';
-import { type TabContext, choiceField, formatOf, setFormat } from './context.js';
+import { type TabContext, choiceField, commandSelect, formatOf, setFormat } from './context.js';
 import { MIXED, readTyped } from './draft.js';
 
 /** Shown for an empty cell: a number, a day and time. */
@@ -128,8 +128,7 @@ export function numberTab(tab: TabContext, choice: FormatChoice | null, choose: 
             hint: tab.t('codeHint'),
             error: problem ? tab.t('problemAt', { problem: l10n.t(strings.problems[problem.reason]), position: problem.position + 1 }) : undefined,
           })}
-          ${tab.select('format-known-codes', tab.t('knownCodes'), [['', tab.t('pickCode')], ...known.map((code) => [code, localizeFormatCode(code, l10n.locale)] as const)], '', (code) => {
-            if (!code) return;
+          ${commandSelect('format-known-codes', tab.t('knownCodes'), tab.t('pickCode'), known.map((code) => [code, localizeFormatCode(code, l10n.locale)] as const), tab.t('pickCodeHint'), (code) => {
             tab.touch({ typed: { ...draft.typed, code: undefined } });
             choose({ ...choice!, code });
           })}`
