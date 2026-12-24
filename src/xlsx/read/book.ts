@@ -11,9 +11,11 @@ import type { FormatMemo } from '../number-formats.js';
 import { type Memo, RECALLED, type SheetMemo, hashOf } from '../memo.js';
 import { sheetFilters, storeSheetFilters } from '../../engine/sheet-filters.js';
 import { type ZipLimits, ZipReader } from './zip.js';
-import { type Relation, PackageReader } from './package.js';
+import { type Relation, PackageReader, relationById } from './package.js';
 import { type BookReading, type SheetPart, SheetReading } from './sheet.js';
+import { foldCase } from '../../engine/values.js';
 import { READERS } from './parts.js';
+import { tableName } from './tables.js';
 import { recallComments } from './comments.js';
 import { readMemo, sheetMemo } from './memo.js';
 import { StyleReader } from './styles.js';
@@ -112,11 +114,12 @@ class BookReader {
       unknownFunctions: this._settings.unknownFunctions,
       relations,
       tableNames: new Set(),
+      goneTables: new Set(),
       cells: 0,
     };
     await pace.progress(1);
 
-    const { all, kept } = await this._sheets(root, relations);
+    const { all, kept } = await this._sheets(root, relations, book.goneTables);
     const names = sheetNames(kept.map((s) => s.name), report);
     const ids = this._ids(names, memo);
     const sheets: SheetReading[] = [];
@@ -127,8 +130,9 @@ class BookReader {
 
     const functions = new Set(new FormulaEngine().functionNames());
     for (const name of this._settings.functions) functions.add(name.toUpperCase());
-    const here = all.map((s) => ({ name: s.name, as: kept.includes(s) ? names[kept.indexOf(s)] : null }));
-    book.names = new BookNames(children(child(root, 'definedNames'), 'definedName'), here, book.tableNames, functions, report);
+    const at = new Map(kept.map((s, i) => [s, i]));
+    const here = all.map((s) => ({ name: s.name, as: names[at.get(s) ?? -1] ?? null }));
+    book.names = new BookNames(children(child(root, 'definedNames'), 'definedName'), here, book.tableNames, book.goneTables, functions, report);
 
     const trusted = new Set<SheetReading>();
     for (const [i, sheet] of sheets.entries()) {
@@ -152,53 +156,60 @@ class BookReader {
     leaveUnseen(pkg, report);
 
     const workbook: Workbook = { format: 'y11n-workbook', version: 1, sheets: sheets.map((s) => s.out) };
-    const definedNames = book.names.names(here.map((s) => (s.as === null ? null : ids[names.indexOf(s.as)])), all.map((s) => s.name), isRecord(memo?.names) ? memo.names : undefined);
+    const definedNames = book.names.names(all.map((s) => ids[at.get(s) ?? -1] ?? null), memo?.names);
     if (definedNames.length > 0) workbook.names = definedNames;
     if (boolAttr(protection?.attrs.lockStructure)) workbook.protection = { structure: true };
     if (typeof memo?.calcLocale === 'string') workbook.calcLocale = memo.calcLocale;
     const active = all[indexAttr(child(child(root, 'bookViews'), 'workbookView')?.attrs.activeTab) ?? 0];
     pace.stage(0.9, 1);
     await pace.pause();
-    const out = { workbook: await this._parse(workbook), activeSheet: names[Math.max(0, kept.indexOf(active))] };
+    const out = { workbook: await this._parse(workbook), activeSheet: names[at.get(active) ?? 0] };
     await pace.pause();
     await pace.progress(1);
     return out;
   }
 
   /** The sheets with cells in the file, and those of them that are read. */
-  private async _sheets(root: XmlNode, relations: readonly Relation[]): Promise<{ all: FileSheet[]; kept: FileSheet[] }> {
-    const { _report: report } = this;
+  private async _sheets(root: XmlNode, relations: readonly Relation[], goneTables: Set<string>): Promise<{ all: FileSheet[]; kept: FileSheet[] }> {
+    const { _report: report, _pace: pace } = this;
+    const limit = this._settings.limits.sheets ?? DEFAULT_WORKBOOK_LIMITS.sheets;
     const all: FileSheet[] = [];
     const kept: FileSheet[] = [];
     for (const { attrs } of children(child(root, 'sheets'), 'sheet')) {
-      const relation = relations.find((r) => r.id === relationAttr(attrs) && !r.external);
+      const relation = relationById(relations, relationAttr(attrs));
       const sheet: FileSheet = { name: decodeXString(attrs.name ?? ''), hidden: (attrs.state ?? 'visible') !== 'visible', target: relation?.target };
       all.push(sheet);
       const place = { name: sheet.name };
       if (relation?.type !== 'worksheet') {
         report.add('other-sheets', undefined, place);
-        if (relation) await this._markSheet(relation.target);
+        if (relation) await this._markSheet(relation.target, goneTables);
       } else if (sheet.hidden && this._settings.hiddenSheets === 'skip') {
         report.add('sheets-skipped', undefined, place);
-        await this._markSheet(relation.target);
+        await this._markSheet(relation.target, goneTables);
       } else {
         if (sheet.hidden) report.add('hidden-sheets', undefined, place);
-        kept.push(sheet);
+        if (kept.push(sheet) > limit) throw tooLarge(`more than ${limit} sheets`);
       }
+      if (pace.due) await pace.pause();
     }
-    const limit = this._settings.limits.sheets ?? DEFAULT_WORKBOOK_LIMITS.sheets;
     if (kept.length === 0) throw new XlsxError('not-xlsx', 'The workbook has no sheet with cells');
-    if (kept.length > limit) throw tooLarge(`more than ${limit} sheets`);
     if (new Set(kept.map((s) => s.target)).size < kept.length) throw damaged('two of its sheets are the same');
     return { all, kept };
   }
 
   /** A sheet that is left out takes what belongs to it along. */
-  private async _markSheet(target: string): Promise<void> {
-    this._pkg.mark(target);
-    for (const relation of await this._pkg.relations(target)) {
-      if (relation.external || this._pkg.seen.has(relation.target.toLowerCase())) continue;
-      await this._markSheet(relation.target);
+  private async _markSheet(target: string, goneTables: Set<string>): Promise<void> {
+    const { _pkg: pkg } = this;
+    if (pkg.seen.has(target.toLowerCase())) return;
+    pkg.mark(target);
+    for (const { type, target: next, external } of await pkg.relations(target)) {
+      if (external || pkg.seen.has(next.toLowerCase())) continue;
+      if (type === 'table') {
+        const table = await pkg.xml(next);
+        pkg.seen.delete(next.toLowerCase());
+        if (table) goneTables.add(foldCase(tableName(table)));
+      }
+      await this._markSheet(next, goneTables);
     }
   }
 

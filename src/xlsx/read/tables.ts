@@ -1,6 +1,7 @@
 /** Reads tables, `xl/tables/table1.xml`. */
 import type { SheetTable, TableStyleName } from '../../types.js';
 import { rangesOverlap } from '../../objects/collection.js';
+import { RangeIndex } from '../../objects/range-index.js';
 import { TABLES, isTableName } from '../../tables/table.js';
 import { isObjectId } from '../../objects/kind.js';
 import { foldCase } from '../../engine/values.js';
@@ -52,12 +53,13 @@ function idFor(sheet: SheetReading, name: string): string {
   ids.add(id);
   return id;
 }
+export const tableName = ({ attrs }: XmlNode) => decodeXString(attrs.displayName ?? attrs.name ?? '');
 const columnName = (name: string) => decodeXString(name).replace(/\r\n?|\n/g, ' ');
 
 function readTable(node: XmlNode, sheet: SheetReading): void {
   const { attrs } = node;
-  const { tableNames } = sheet.book;
-  const name = decodeXString(attrs.displayName ?? attrs.name ?? '');
+  const { tableNames, goneTables } = sheet.book;
+  const name = tableName(node);
   const range = parseRange(attrs.ref);
   const totals = indexAttr(attrs.totalsRowCount) ?? 0;
   const tables = tablesOf.get(sheet) ?? [];
@@ -71,7 +73,10 @@ function readTable(node: XmlNode, sheet: SheetReading): void {
     range.end.col < cols &&
     !tables.some((t) => rangesOverlap(t.table.range, range));
   if (attrs.tableType === 'queryTable') sheet.add('queries');
-  if (!fits || !isTableName(name) || tableNames.has(foldCase(name)) || tables.length >= TABLES.limit) return sheet.add('tables', { name });
+  if (!fits || !isTableName(name) || tableNames.has(foldCase(name)) || tables.length >= TABLES.limit) {
+    goneTables.add(foldCase(name));
+    return sheet.add('tables', { name });
+  }
   tableNames.add(foldCase(name));
   const id = idFor(sheet, name);
   const style = child(node, 'tableStyleInfo');
@@ -123,13 +128,8 @@ export const TABLES_PART: SheetPart = {
     }
     const tables = tablesOf.get(sheet) ?? [];
     if (tables.length === 0) return;
-    sheet.tableAt = (row, col) => {
-      for (const { table } of tables) {
-        const { start, end } = table.range;
-        if (row >= start.row && row <= end.row && col >= start.col && col <= end.col) return table.name;
-      }
-      return undefined;
-    };
+    const index = new RangeIndex(tables.map((t) => t.table.range));
+    sheet.tableAt = (row, col) => tables[index.at(row, col)]?.table.name;
   },
 
   finish(sheet) {

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { type ReadXlsxOptions, readXlsx, writeXlsx } from '../../xlsx.js';
 import { HeadlessWorkbook } from '../../engine/headless.js';
 import type { Workbook } from '../../engine/workbook.js';
-import { type SmallFile, smallFile, unpack } from './files.js';
+import { type SmallFile, changed, smallFile, unpack } from './files.js';
 
 async function read(file: SmallFile, options?: ReadXlsxOptions) {
   const { workbook, report, activeSheet } = await readXlsx(await smallFile(file), options);
@@ -244,7 +244,50 @@ describe('tables', () => {
   it('without a header row become cells', async () => {
     const { sheet, said } = await read({ sheets: [`${cells}<tableParts count="1"><tablePart r:id="rId1"/></tableParts>`], related: [['table', 'xl/tables/table1.xml', table('ref="A2:B3" headerRowCount="0"', '<tableColumn id="1" name="A"/><tableColumn id="2" name="B b"/>')]] });
     expect(sheet.tables).toBeUndefined();
-    expect(said.some((s) => s.startsWith('tables'))).toBe(true);
+    // What formulas ask of it has no answer any more: their values stay
+    expect([sheet.cells['1:1'].rawValue, sheet.cells['2:0'].rawValue]).toEqual(['2', '1']);
+    expect(said.sort()).toEqual(['tables', 'unsupported-formulas B2 A3']);
+  });
+});
+
+describe('defined names', () => {
+  const values = '<sheetData><row r="1"><c r="A1"><v>7</v></c><c r="B1"><f>Rate*2</f><v>14</v></c><c r="C1"><f>Twice+1</f><v>15</v></c></row></sheetData>';
+  const names = (...list: string[]) => `<definedNames>${list.join('')}</definedNames>`;
+
+  it('of one sheet are what formulas there mean, also where they stand for several cells', async () => {
+    const own = '<definedName name="Rate">Sheet1!$A$1</definedName><definedName name="Rate" localSheetId="1">Sheet2!$A$1:$A$3</definedName><definedName name="Rate_2" localSheetId="0">Sheet1!$A$1:$A$2</definedName>';
+    const cells = (...formulas: string[]) => `<sheetData><row r="1">${formulas.map((f) => `<c><f>${f}</f><v>1</v></c>`).join('')}</row></sheetData>`;
+    const { workbook } = await read({ sheets: [cells('Rate*2', 'Sheet2!Rate*2', 'Rate_2*2'), cells('Rate*2', 'Sheet1!Rate*2')], workbook: names(own) });
+    const raw = workbook.sheets.map((s) => Object.values(s.cells).map((c) => c.rawValue));
+    expect(raw).toEqual([['=Rate*2', '=@Rate_2*2', '=@Rate_2_2*2'], ['=@Rate_2*2', '=Rate*2']]);
+    expect(workbook.names!.map((n) => [n.name, n.refersTo])).toEqual([['Rate', '=Sheet1!$A$1'], ['Rate_2', '=Sheet2!$A$1:$A$3'], ['Rate_2_2', '=Sheet1!$A$1:$A$2']]);
+  });
+
+  it('that cannot be carried over leave the values of the formulas with them', async () => {
+    const { sheet, said, workbook } = await read({
+      sheets: [values],
+      workbook: names('<definedName name="Rate">[1]Data!$A$1</definedName>', '<definedName name="Twice">Later*2</definedName>', '<definedName name="Later">Rate+1</definedName>', '<definedName name="Fine">Sheet1!$A$1</definedName>'),
+    });
+    expect([sheet.cells['0:1'].rawValue, sheet.cells['0:2'].rawValue]).toEqual(['14', '15']);
+    expect(workbook.names!.map((n) => n.name)).toEqual(['Fine']);
+    expect(said).toContain('unsupported-formulas B1:C1');
+    expect(said.filter((s) => !s.startsWith('unsupported')).sort()).toEqual(['external-links', 'names']);
+  });
+
+  it('of a hidden sheet that is left out, and its tables, do so too', async () => {
+    const table = '<table id="1" name="Stock" displayName="Stock" ref="A1:A2"><tableColumns count="1"><tableColumn id="1" name="A"/></tableColumns></table>';
+    const file = await smallFile({
+      sheets: [
+        '<sheetData><row r="1"><c r="A1" t="str"><v>A</v></c></row><row r="2"><c r="A2"><v>5</v></c></row></sheetData><tableParts count="1"><tablePart r:id="rId1"/></tableParts>',
+        '<sheetData><row r="1"><c r="A1"><f>SUM(Stock[A])</f><v>5</v></c><c r="B1"><f>Rate*2</f><v>10</v></c><c r="C1"><f>Sheet1!Own</f><v>4</v></c><c r="D1"><f>Sheet1!A2</f><v>5</v></c></row></sheetData>',
+      ],
+      related: [['table', 'xl/tables/table1.xml', table]],
+      workbook: names('<definedName name="Rate">Sheet1!$A$2</definedName>', '<definedName name="Own" localSheetId="0">4</definedName>'),
+    });
+    const hidden = await changed(file, (name, text) => (name === 'xl/workbook.xml' ? text.replace('name="Sheet1"', 'name="Sheet1" state="hidden"') : text));
+    const { workbook, report } = await readXlsx(hidden, { hiddenSheets: 'skip' });
+    expect(Object.values(workbook.sheets[0].cells).map((c) => c.rawValue)).toEqual(['5', '10', '4', '5']);
+    expect(report.find((r) => r.code === 'unsupported-formulas')).toMatchObject({ cells: ['A1:D1'], count: 4 });
   });
 });
 
@@ -271,7 +314,6 @@ describe('sheets', () => {
   it('that are hidden can stay out', async () => {
     const parts = { sheets: ['<sheetData/>', '<sheetData/>'] };
     const file = await smallFile(parts);
-    const { changed } = await import('./files.js');
     const hidden = await changed(file, (name, text) => (name === 'xl/workbook.xml' ? text.replace('name="Sheet2"', 'name="Sheet2" state="veryHidden"') : text));
     const shown = await readXlsx(hidden);
     expect([shown.workbook.sheets.length, shown.report.map((e) => e.code)]).toEqual([2, ['hidden-sheets']]);

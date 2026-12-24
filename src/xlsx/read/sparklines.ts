@@ -4,7 +4,7 @@ import { SPARKLINES } from '../../charts/sparkline.js';
 import { type SheetRange, referenceText } from '../references.js';
 import { DEFAULT_COLOR, EXTENSION, TYPES } from '../sparklines.js';
 import { type XmlNode, boolAttr, child, children, numberAttr } from './xml.js';
-import { type SheetPart, type SheetReading, parseCell } from './sheet.js';
+import { type SheetPart, type SheetReading, collect, parseCell } from './sheet.js';
 import { readReference } from './references.js';
 
 /** What can be marked that isn't here */
@@ -117,7 +117,7 @@ export const SPARKLINES_PART: SheetPart = {
   extensions: [EXTENSION],
   read(node, sheet) {
     const found = children(child(node, 'sparklineGroups'), 'sparklineGroup');
-    groups.set(sheet, [...(groups.get(sheet) ?? []), ...found]);
+    collect(groups, sheet, found);
     for (const group of found) {
       for (const spark of children(child(group, 'sparklines'), 'sparkline')) {
         const cell = parseCell(child(spark, 'sqref')?.text.trim());

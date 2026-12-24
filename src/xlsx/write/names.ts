@@ -51,23 +51,27 @@ export class FileNames implements WriteNames {
   hasSheet = (name: string): boolean => this._sheets.has(foldCase(name));
   nameFor = (name: string): string | null => this._names.get(foldCase(name))?.as ?? null;
 
-  /** `<definedName>` elements, sorted as Excel wants them, with those the parts need for themselves. */
-  xml(report: Report, own: Array<{ name: string; sheet?: number; text: string }>): string {
-    const entries: Array<{ name: string; xml: string }> = own.map(({ name, sheet, text }) => ({
+  /**
+   * `<definedName>` elements, sorted as Excel wants them, with those the parts
+   * need for themselves; and for each of the workbook's the index of its sheet.
+   */
+  write(report: Report, own: Array<{ name: string; sheet?: number; text: string }>): { xml: string; sheets: Array<number | null> } {
+    const entries: Array<{ name: string; xml: string; sheet?: number | null }> = own.map(({ name, sheet, text }) => ({
       name,
       xml: textElement('definedName', text, { name, localSheetId: sheet, hidden: sheet === undefined ? undefined : true }),
     }));
     for (const { name, refersTo, sheet } of this._workbook.names ?? []) {
-      const owner = this._workbook.sheets.find((s) => s.id === sheet);
+      const index = this._workbook.sheets.findIndex((s) => s.id === sheet);
+      const owner = index < 0 ? undefined : this._workbook.sheets[index];
       const as = this.nameFor(name) ?? name;
       if (as !== name) report.add('name-scopes', undefined, { name: as });
       const written = writeFormula(owner ? qualify(refersTo, owner.name) : refersTo, this);
       if (written.text === null) report.add('names', undefined, { name });
-      else entries.push({ name: as, xml: textElement('definedName', encodeXString(written.text), { name: as }) });
+      else entries.push({ name: as, xml: textElement('definedName', encodeXString(written.text), { name: as }), sheet: owner ? index : null });
     }
     const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
     entries.sort((a, b) => order(foldCase(a.name), foldCase(b.name)));
-    return entries.map((e) => e.xml).join('');
+    return { xml: entries.map((e) => e.xml).join(''), sheets: entries.flatMap((e) => (e.sheet === undefined ? [] : [e.sheet])) };
   }
 }
 

@@ -4,7 +4,7 @@ import { formatStruct } from '../../engine/parser.js';
 import { DEFAULT_SLICER_SIZE, MAX_SLICER_COLUMNS, MIN_SLICER_SIZE, SLICERS } from '../../slicers/slicer.js';
 import { PIVOT_SLICERS, TABLE_SLICERS, USUAL_STYLE } from '../slicers.js';
 import { drawnAt } from './drawings.js';
-import type { BookReading, SheetPart, SheetReading } from './sheet.js';
+import { type BookReading, type SheetPart, type SheetReading, collect } from './sheet.js';
 import { tableByNumber } from './tables.js';
 import { type XmlAttributes, boolAttr, child, children, decodeXString, indexAttr, parseXml } from './xml.js';
 
@@ -52,7 +52,7 @@ export const SLICERS_PART: SheetPart = {
       const caches = await known;
       const slicers = children(parseXml(xml), 'slicer').map(({ attrs }): Found => ({ attrs, cache: caches.get(decodeXString(attrs.cache ?? '')) }));
       sheet.related.push(xml, ...new Set(slicers.flatMap((s) => s.cache?.xml ?? [])));
-      found.set(sheet, [...(found.get(sheet) ?? []), ...slicers]);
+      collect(found, sheet, slicers);
     }
   },
 

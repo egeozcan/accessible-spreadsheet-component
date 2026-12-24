@@ -26,8 +26,10 @@ const DYNAMIC = words(`
   TEXTSPLIT TOCOL TOROW TRIMRANGE UNIQUE VSTACK WRAPCOLS WRAPROWS XLOOKUP`);
 /** Older functions that can give several values. */
 const MANY = words('ANCHORARRAY COLUMN FREQUENCY GROWTH INDEX INDIRECT LINEST LOGEST MINVERSE MMULT MODE.MULT MUNIT OFFSET ROW TRANSPOSE TREND');
-/** Functions that have always calculated with whole arrays, without being asked to. */
-const ARRAY_ARGUMENTS = words('CORREL COVAR FREQUENCY INTERCEPT LOOKUP MDETERM MINVERSE MMULT MODE PEARSON PROB RSQ SLOPE STEYX SUMPRODUCT SUMX2MY2 SUMX2PY2 SUMXMY2 TRANSPOSE XMATCH');
+/** Functions that have always calculated with whole arrays in all their arguments, without being asked to. */
+const ARRAY_ARGUMENTS = words(`
+  CHISQ.TEST CHITEST CORREL COVAR COVARIANCE.P COVARIANCE.S F.TEST FREQUENCY FTEST INTERCEPT MDETERM MINVERSE MMULT MODE MODE.MULT MODE.SNGL PEARSON RSQ SLOPE STEYX SUMPRODUCT
+  SUMX2MY2 SUMX2PY2 SUMXMY2 TRANSPOSE`);
 const NO_ARGUMENTS = words('COLUMN FALSE NA NOW PI RAND RANDARRAY ROW SHEET SHEETS TODAY TRUE');
 
 /**
@@ -45,10 +47,24 @@ const SPECIAL: Readonly<Record<string, readonly Takes[]>> = {
   IFS: ['inherit'],
   CHOOSE: ['value', 'inherit'],
   SWITCH: ['value', 'inherit'],
-  INDEX: ['ref', 'value'],
+  // An expression too: `INDEX((A1:A9=1)*(B1:B9=2),0)` is how arrays are made where only it takes them
+  INDEX: ['array', 'value'],
   OFFSET: ['ref', 'value'],
   INDIRECT: ['value'],
   SINGLE: ['ref'],
+};
+
+/** Those that do so in some of their arguments; the last goes on. */
+const MIXED: Readonly<Record<string, readonly Takes[]>> = {
+  AGGREGATE: ['value', 'value', 'array', 'ref'],
+  FORECAST: ['value', 'array'],
+  'FORECAST.LINEAR': ['value', 'array'],
+  LOOKUP: ['value', 'array'],
+  PROB: ['array', 'array', 'value'],
+  'T.TEST': ['array', 'array', 'value'],
+  TTEST: ['array', 'array', 'value'],
+  XLOOKUP: ['value', 'array', 'array', 'ref', 'value'],
+  XMATCH: ['value', 'array', 'value'],
 };
 
 interface Signature {
@@ -74,13 +90,13 @@ function signatureOf(name: string): Signature | undefined {
       },
       () => 0
     );
-    for (const fn in SPECIAL) map.set(fn, { takes: SPECIAL[fn], rest: SPECIAL[fn].slice(-1) });
+    for (const [fn, takes] of [...Object.entries(SPECIAL), ...Object.entries(MIXED)]) map.set(fn, { takes, rest: takes.slice(-1), arity: map.get(fn)?.arity });
   }
   return signatures.get(name);
 }
 
 function argumentTakes(name: string, index: number): Takes {
-  if (DYNAMIC.has(name) || ARRAY_ARGUMENTS.has(name)) return 'array';
+  if ((DYNAMIC.has(name) && name !== 'XLOOKUP') || ARRAY_ARGUMENTS.has(name)) return 'array';
   const signature = signatureOf(name);
   if (!signature) return 'ref';
   const { takes, rest } = signature;
@@ -128,7 +144,7 @@ export class Analysis {
   constructor(
     readonly tokens: Token[],
     /** Whether a defined name stands for several cells */
-    private readonly _nameIsMany: (name: string) => boolean
+    private readonly _nameIsMany: (name: string, token: Token) => boolean
   ) {
     this.root = { from: 0, to: tokens.length - 1, operator: false };
     this._pair();
@@ -211,7 +227,7 @@ export class Analysis {
           this.variables.add(i);
           return [i + 1, false];
         }
-        return [i + 1, this._nameIsMany(token.value)];
+        return [i + 1, this._nameIsMany(token.value, token)];
       }
       case 'STRUCT':
         return [i + 1, severalCells(token)];
@@ -261,7 +277,9 @@ export class Analysis {
       scope = new Set([...outer, ...bound.map((s) => foldCase(tokens[s.from].value))]);
     }
     segments.forEach((s, at) => {
-      const takes = argumentTakes(name, at);
+      // Only the functions of AGGREGATE that take arrays (14 to 19) have a number after them
+      const nth = name === 'AGGREGATE' && at === 3 && /^1[4-9]$/.test(tokens[segments[0].from].value);
+      const takes = nth ? 'value' : argumentTakes(name, at);
       const passed = takes === 'inherit' ? here : here === 'array' ? 'array' : takes;
       this._walk(s, passed, shown && (takes === 'inherit' || takes === 'value'), scope);
     });

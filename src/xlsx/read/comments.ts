@@ -121,14 +121,13 @@ function readNoteText(node: XmlNode | undefined): { text: string; rich: boolean 
 }
 
 function readNotes(root: XmlNode, sheet: SheetReading, { saved }: BookComments, threaded: boolean, into: Collected): number {
-  const authors = children(child(root, 'authors'), 'author').map((a) => a.text);
+  const authors = children(child(root, 'authors'), 'author').map(({ text }) => ({ thread: text.startsWith(THREAD_AUTHOR), author: authorOf(text) }));
   let notes = 0;
   for (const node of children(child(root, 'commentList'), 'comment')) {
-    const by = authors[indexAttr(node.attrs.authorId) ?? -1] ?? '';
-    const ofThread = by.startsWith(THREAD_AUTHOR);
-    if (ofThread && threaded) continue;
+    const by = authors[indexAttr(node.attrs.authorId) ?? -1];
+    if (by?.thread && threaded) continue;
     const { text, rich } = readNoteText(child(node, 'text'));
-    const comment = into.add(parseCell(node.attrs.ref), { author: authorOf(ofThread ? '' : by), text, at: saved });
+    const comment = into.add(parseCell(node.attrs.ref), { author: !by || by.thread ? authorOf('') : by.author, text, at: saved });
     if (!comment) continue;
     notes++;
     sheet.add('notes', comment.cell);

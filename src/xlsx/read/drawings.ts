@@ -3,6 +3,7 @@ import { CHARTS, DEFAULT_CHART_SIZE, MAX_CHART_SIZE, MIN_CHART_SIZE } from '../.
 import type { ChartAnchor, SheetChart } from '../../types.js';
 import { emuToPixels } from '../units.js';
 import { type ChartContent, readChart } from './charts.js';
+import { relationById } from './package.js';
 import type { SheetPart, SheetReading } from './sheet.js';
 import { shownSizes } from './sizes.js';
 import { type XmlNode, alternative, child, decodeXString, descend, indexAttr, numberAttr, parseXml, relationAttr } from './xml.js';
@@ -78,7 +79,7 @@ async function readFrame(frame: XmlNode, anchor: XmlNode | null, relations: Awai
   }
   const { name, alt } = nameOf(frame);
   if (content?.name !== 'chart') return sheet.add('shapes', { name });
-  const target = relations.find((r) => r.id === relationAttr(content.attrs) && !r.external)?.target;
+  const target = relationById(relations, relationAttr(content.attrs))?.target;
   const xml = target === undefined ? null : await pkg.text(target);
   if (target !== undefined) for (const related of await pkg.relations(target)) if (!related.external) pkg.mark(related.target);
   if (xml === null) return sheet.add('charts', { name });

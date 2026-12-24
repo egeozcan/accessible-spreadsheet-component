@@ -53,8 +53,8 @@ export const RECALLED = ['charts', 'sparklines', 'conditionalFormats', 'merges',
 
 export interface Memo {
   calcLocale?: string;
-  /** The id of the sheet each defined name is relative to, by its name in the file */
-  names?: Record<string, string | null>;
+  /** The index of the sheet each defined name is relative to, in the order of the file */
+  names?: Array<number | null>;
   formats?: FormatMemo;
   /** By the sheet's name */
   sheets: Record<string, SheetMemo>;

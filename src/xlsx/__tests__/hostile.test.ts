@@ -1,7 +1,7 @@
 /** Files that are not what they should be: always an `XlsxError`, soon, and nothing else. */
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { XlsxError, readXlsx, writeXlsx } from '../../xlsx.js';
+import { type ReadXlsxOptions, XlsxError, readXlsx, writeXlsx } from '../../xlsx.js';
 import { encodeUtf8 } from '../platform.js';
 import type { WorkbookSheet } from '../../engine/workbook.js';
 import { type SmallFile, changed, pack, smallFile, unpack } from './files.js';
@@ -122,7 +122,7 @@ describe('files that want too much', () => {
   });
 
   it('cannot take long with names, strings and shared formulas', async () => {
-    const names = Array.from({ length: 5000 }, (_, i) => `<definedName name="n${i}" localSheetId="0">Sheet1!$A$1+n${i + 1}</definedName>`).join('');
+    const names = Array.from({ length: 5000 }, (_, i) => `<definedName name="name_${i}" localSheetId="0">Sheet1!$A$1+name_${i + 1}</definedName>`).join('');
     const formula = `<c r="A1"><f t="shared" si="0" ref="A1:A20000">${'SUM(B1,'.repeat(50)}1${')'.repeat(50)}</f></c>`;
     const rows = Array.from({ length: 20_000 }, (_, i) => `<row r="${i + 2}"><c r="A${i + 2}"><f t="shared" si="0"/></c></row>`).join('');
     const file = await smallFile({ sheets: [`<sheetData><row r="1">${formula}</row>${rows}</sheetData>`], workbook: `<definedNames>${names}</definedNames>`, strings: `<si><t>${'_x0041'.repeat(100_000)}</t></si>` });
@@ -178,6 +178,37 @@ describe('many small things on a sheet', () => {
       if (code) expect(codes, name).toContain(code);
     }
   }, 120_000);
+
+  it('take time as their number grows where there are many sheets, names or parts', async () => {
+    const list = (items: string) => `<Relationships>${items}</Relationships>`;
+    const bookOf = async (count: number, sheet: (i: number) => string, relation: (i: number) => string, more = '') =>
+      changed(await smallFile({ sheets: ['<sheetData/>'], workbook: more }), (name, text) =>
+        name === 'xl/workbook.xml' ? text.replace('<sheets>', `<sheets>${many(count, sheet)}`) : name === 'xl/_rels/workbook.xml.rels' ? text.replace('<Relationship ', `${many(count, relation)}<Relationship `) : text
+      );
+    const relation = (i: number, type: string) => `<Relationship Id="q${i}" Type="x/${type}" Target="worksheets/w${i}.xml"/>`;
+    const names = `<definedNames>${many(N, (i) => `<definedName name="name_${i}" localSheetId="${N}">Sheet1!A${i + 1}</definedName>`)}</definedNames>`;
+    const files: Array<[name: string, bytes: Uint8Array, code: string | null, options?: ReadXlsxOptions]> = [
+      ['sheets', await bookOf(2 * N, (i) => `<sheet name="${i}" r:id="q${i}"/>`, (i) => relation(i, 'worksheet')), 'too-large'],
+      ['sheets that are left out', await bookOf(2 * N, (i) => `<sheet name="${i}" state="hidden" r:id="q${i % 2 ? i : 0}"/>`, (i) => relation(i, 'worksheet')), null, { hiddenSheets: 'skip' }],
+      ['names beside sheets that are left out', await bookOf(N, (i) => `<sheet name="${i}" state="hidden" r:id="q0"/>`, (i) => relation(i, 'worksheet'), names), 'invalid-workbook', { hiddenSheets: 'skip' }],
+      [
+        'drawings',
+        await smallFile({
+          sheets: ['<sheetData/><drawing r:id="rId1"/>'],
+          related: [['drawing', 'xl/drawings/d.xml', `<wsDr>${many(N, (i) => `<oneCellAnchor><graphicFrame><graphic><graphicData><chart r:id="c${N - i}"/></graphicData></graphic></graphicFrame></oneCellAnchor>`)}</wsDr>`]],
+          parts: { 'xl/drawings/_rels/d.xml.rels': list(many(N, (i) => `<Relationship Id="c${i}" Type="x/chart" Target="no${i}.xml"/>`)) },
+        }),
+        null,
+      ],
+      ['lists of rules', await smallFile({ sheets: [`<sheetData/>${many(N, (i) => `<dataValidations><dataValidation type="list" sqref="A${i + 1}"><formula1>"a"</formula1></dataValidation></dataValidations>`)}`] }), null],
+      ['the author of notes', await smallFile({ sheets: ['<sheetData/>'], related: [['comments', 'xl/c.xml', `<comments><authors><author>${'_x0041_'.repeat(100_000)}</author></authors><commentList>${many(20_000, (i) => `<comment ref="A${i + 1}" authorId="0"><text><t>x</t></text></comment>`)}</commentList></comments>`]] }), null],
+    ];
+    for (const [name, bytes, code, options] of files) {
+      const started = Date.now();
+      expect(await codeOf(bytes, options), name).toBe(code);
+      expect(Date.now() - started, name).toBeLessThan(5000);
+    }
+  }, 300_000);
 
   it('are held by a file, however large they are', async () => {
     const values = 'x'.repeat(30_000);

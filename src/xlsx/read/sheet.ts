@@ -7,7 +7,7 @@ import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
 import type { SheetMemo } from '../memo.js';
 import { tooLarge } from '../errors.js';
-import type { PackageReader, Relation } from './package.js';
+import { type PackageReader, type Relation, relationById } from './package.js';
 import type { CellStyle, StyleReader } from './styles.js';
 import type { SharedText } from './strings.js';
 import type { BookNames } from './names.js';
@@ -32,6 +32,8 @@ export interface BookReading {
   readonly relations: readonly Relation[];
   /** Names of the tables read so far, folded */
   readonly tableNames: Set<string>;
+  /** Names of those that are in the file but not here, folded */
+  readonly goneTables: Set<string>;
   /** Cells read so far, in all sheets */
   cells: number;
 }
@@ -104,7 +106,7 @@ export class SheetReading {
   }
 
   relation(id: string | undefined): Relation | undefined {
-    return id === undefined ? undefined : this.relations.find((r) => r.id === id && !r.external);
+    return relationById(this.relations, id);
   }
 
   /** The sheet has to be this large at least. */
@@ -197,6 +199,13 @@ export class SheetReading {
     };
     return { rows: fit(memo?.rows, this.rows, DEFAULT_ROWS, book.limits.rows), cols: fit(memo?.cols, this.cols, DEFAULT_COLS, book.limits.cols) };
   }
+}
+
+/** Add to what a part found on a sheet: an element can be there over and over. */
+export function collect<T>(found: WeakMap<SheetReading, T[]>, sheet: SheetReading, items: readonly T[]): void {
+  const list = found.get(sheet) ?? [];
+  found.set(sheet, list);
+  for (const item of items) list.push(item);
 }
 
 const CELL = /^\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,6})$/;

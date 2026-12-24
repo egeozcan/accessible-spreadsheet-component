@@ -145,10 +145,10 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
   await part('xl/styles.xml', `${TYPES}.styles+xml`, 'styles', book.styles.xml());
   if (book.strings.size > 0) await part('xl/sharedStrings.xml', `${TYPES}.sharedStrings+xml`, 'sharedStrings', book.strings.xml());
   if (dynamic) await part('xl/metadata.xml', `${TYPES}.sheetMetadata+xml`, 'sheetMetadata', METADATA_XML);
-  if (workbook.names?.length) memo.names = Object.fromEntries(workbook.names.map(({ name, sheet }) => [names.nameFor(name) ?? name, sheet]));
+  const definedNames = names.write(report, ownNames);
+  if (definedNames.sheets.length > 0) memo.names = definedNames.sheets;
   memo.formats = book.styles.memo();
   await writeMemo(pkg, BOOK, memo);
-  const definedNames = names.xml(report, ownNames);
   const extensions = slicerCachesXml(book);
   await pkg.add(
     BOOK,
@@ -156,7 +156,7 @@ export async function writeBook(json: unknown, settings: WriteSettings, report: 
     `<workbook${attributes({ xmlns: NS.main, 'xmlns:r': NS.r })}><workbookPr/>` +
       (workbook.protection?.structure ? '<workbookProtection lockStructure="1"/>' : '') +
       `<bookViews>${element('workbookView', { activeTab: activeAt || undefined })}</bookViews><sheets>${sheets}</sheets>` +
-      (definedNames ? `<definedNames>${definedNames}</definedNames>` : '') +
+      (definedNames.xml ? `<definedNames>${definedNames.xml}</definedNames>` : '') +
       element('calcPr', { calcId: CALC_ID, fullCalcOnLoad: true }) +
       (extensions ? `<extLst>${extensions}</extLst>` : '') +
       '</workbook>'

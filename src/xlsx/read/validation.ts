@@ -3,7 +3,7 @@ import type { SelectionRange, SheetValidation, SheetValidationOperator, SheetVal
 import { parseDelimited } from '../../utils/delimited.js';
 import { shiftFormulaReferences } from '../../utils/references.js';
 import { MAX_LIST_VALUE, MAX_LIST_VALUES, MAX_VALIDATION_RANGES, VALIDATIONS, VALIDATION_OPERATORS, VALIDATION_TYPES, hasLimits, takesTwo } from '../../validation/rule.js';
-import { type SheetPart, type SheetReading, parseRanges } from './sheet.js';
+import { type SheetPart, type SheetReading, collect, parseRanges } from './sheet.js';
 import { firstCell } from '../rules.js';
 import { readRuleFormula } from './rules.js';
 import { type XmlAttributes, type XmlNode, boolAttr, child, children, decodeXString } from './xml.js';
@@ -116,7 +116,7 @@ export const VALIDATION: SheetPart = {
     const list = extension ? child(node, 'dataValidations') : node;
     const rules = children(list, 'dataValidation').map(fileRule);
     for (const { ranges } of rules) ranges.forEach((range) => sheet.claim(range));
-    found.set(sheet, [...(found.get(sheet) ?? []), ...rules]);
+    collect(found, sheet, rules);
   },
 
   finish(sheet) {
