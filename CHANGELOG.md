@@ -71,6 +71,7 @@ What your code may notice:
 - A chart moved with the keyboard, and a chart jumped to from far away, could end up outside the window or the visible part of the grid.
 - The find bar ran out of a window 320 px wide, and dialogs could draw their buttons over their fields in small ones.
 - `registerFunction()` left conditional formats as they were until something else was drawn.
+- Undoing deleted rows or columns, or a sort, left `#REF!` in a formula that the change broke when an equal formula had taken its place.
 - Inserting a column into a table showed an empty header until the workbook was loaded again.
 - A header typed into an unlocked cell of a protected sheet could not be undone, nor anything done before it.
 

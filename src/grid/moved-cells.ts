@@ -4,7 +4,7 @@
  */
 import { type CellCoord, type CellData, type GridData, cellKey, formatsEqual, keepsEmptyCell, parseKey } from '../types.js';
 import { cloneCell, sortedCell, storedCell } from '../utils/cells.js';
-import { type StructureChange, adjustFormulaForStructureChange, shiftIndex } from '../utils/references.js';
+import { type StructureChange, adjustFormulaForStructureChange } from '../utils/references.js';
 import { shiftFormula } from './formula-text.js';
 import type { SelectionSnapshot, StructureCellDelta } from './state-types.js';
 
@@ -70,6 +70,8 @@ export function incomingCells(oldData: GridData, incoming: GridData): { data: Gr
 export function structureCells(change: StructureChange, data: GridData, sheetName: string): StructureCellDelta[] {
   const { axis, kind, index, count } = change;
   const next: GridData = new Map();
+  /** What a deletion takes from the sheet: cells, and formulas that it rewrites */
+  const destroyed = new Set<string>();
   for (const [key, shown] of data) {
     // Spilled values don't move: their formula does, and spills again
     const cell = storedCell(shown);
@@ -82,10 +84,12 @@ export function structureCells(change: StructureChange, data: GridData, sheetNam
     } else if (p >= index + count) {
       moved = p - count;
     } else if (p >= index) {
-      continue; // deleted
+      destroyed.add(key);
+      continue;
     }
     const copy = cloneCell(cell);
     copy.rawValue = adjustFormulaForStructureChange(cell.rawValue, change, { formulaSheet: sheetName });
+    if (kind === 'delete' && copy.rawValue !== cell.rawValue) destroyed.add(key);
     next.set(axis === 'row' ? cellKey(moved, col) : cellKey(row, moved), copy);
   }
 
@@ -94,10 +98,8 @@ export function structureCells(change: StructureChange, data: GridData, sheetNam
     const before = storedCell(data.get(id));
     const after = next.get(id);
     if (!before && !after) continue;
-    // What a deletion destroys is recorded also where what moves there is equal: undo has to put it back
-    const { row, col } = parseKey(id);
-    const destroyed = kind === 'delete' && shiftIndex(axis === 'row' ? row : col, change) === null;
-    if (!destroyed && before && after && sameCell(before, after)) continue;
+    // Recorded also where what moves there is equal: undo has to put it back
+    if (!destroyed.has(id) && before && after && sameCell(before, after)) continue;
     cells.push({ id, before: before && cloneCell(before), after });
   }
   return cells;
@@ -142,6 +144,7 @@ export function sortCells(
   data: GridData
 ): StructureCellDelta[] {
   const cells: StructureCellDelta[] = [];
+  const to = new Map(order.map((src, i) => [src, targets[i]]));
   order.forEach((src, i) => {
     const target = targets[i];
     if (src === target) return;
@@ -157,7 +160,10 @@ export function sortCells(
       // Borders belong to the place, not to what is in it
       let after = sortedCell<CellData>(moved, before, () => ({ rawValue: '', displayValue: '', type: 'text' }));
       if (after && after.rawValue === '' && !keepsEmptyCell(after)) after = undefined;
-      if (before && after ? sameCell(before, after) : !before && !after) continue;
+      if (!before && !after) continue;
+      // Where an equal cell comes, only a formula whose references leave the sheet: undo has to put it back
+      const lost = () => before!.rawValue.startsWith('=') && shiftFormula(before!.rawValue, (to.get(target) ?? target) - target, 0).includes('#REF!');
+      if (before && after && sameCell(before, after) && !lost()) continue;
       cells.push({ id, before: before && cloneCell(before), after });
     }
   });
