@@ -791,6 +791,36 @@ describe('a dialog that is still being loaded', () => {
   });
 });
 
+describe('a dialog that is still being loaded while the sheet changes', () => {
+  const open = (g: Y11nSpreadsheet) => g.shadowRoot!.querySelector('y11n-size-dialog, y11n-chart-dialog');
+
+  it('does not open on another sheet, and says so', async () => {
+    const { w, a, b } = await pair();
+    await select(a, 1, 0);
+    let asked = a.openSizeDialog('row');
+    a.activateSheet('Other');
+    expect(await asked).toBe(false);
+    await a.updateComplete;
+    expect([open(a), said(a)]).toEqual([null, 'The dialog was not opened, because what it was for is no longer shown']);
+    // Nor when a co-editor deletes the sheet, or the workbook is replaced
+    asked = a.openSizeDialog('row');
+    b.removeSheet('Other');
+    await w.settle();
+    expect(await asked).toBe(false);
+    asked = a.openSizeDialog('row');
+    a.loadWorkbook(a.getWorkbook());
+    expect(await asked).toBe(false);
+    await a.updateComplete;
+    expect(open(a)).toBeNull();
+    // The next one opens, with its fields where they belong
+    expect(await a.openChartDialog()).toBe(true);
+    const d = await opened(a, 'y11n-chart-dialog');
+    await type(d, 'chart-source', 'A1:B2');
+    await rowAbove(w);
+    expect(field(d, 'chart-source').value).toBe('A2:B3');
+  });
+});
+
 describe('a card that a reload closes', () => {
   it('leaves the text alone that is typed in the formula bar', async () => {
     const { w, a } = await pair();

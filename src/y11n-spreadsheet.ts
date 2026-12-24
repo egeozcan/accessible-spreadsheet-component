@@ -2132,7 +2132,8 @@ export class Y11nSpreadsheet extends LitElement {
     const typedOn = options.preserveView && options.preserveEdit && typing && wb.sheets.find((s) => s.id === typing.sheet);
     const typed = typedOn && parseKey(typing.key).row < typedOn.rows && parseKey(typing.key).col < typedOn.cols ? typing : null;
     let lost = '';
-    if (typing && !typed) this._loseEdit((lost = this._cancelled(typing.key, this._tc('workbookReloaded'))));
+    // With nothing typed nothing is lost: whoever is in the formula bar stays there
+    if (typing && !typed && !typing.untouched) this._loseEdit((lost = this._cancelled(typing.key, this._tc('workbookReloaded'))));
     if (options.preserveView && this._dialogs.isOpen) lost = this._dialogs.lose(this._tc('workbookReloaded'));
     this._dialogs.closeAll({ objects: 'held' });
     this._fillPreview = null;

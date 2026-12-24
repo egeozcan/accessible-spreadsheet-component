@@ -411,6 +411,29 @@ describe('a reload while a change is on its way', () => {
     converged(w, INITIAL);
   });
 
+  it('leaves whoever is in the formula bar there when nothing was typed', async () => {
+    const w = await world(INITIAL, ['Ana']);
+    const { grid } = w.clients[0];
+    await select(grid, 6, 1);
+    const bar = grid.shadowRoot!.querySelector<HTMLElement>('y11n-formula-bar')!;
+    const field = bar.shadowRoot!.querySelector<HTMLTextAreaElement>('.formula-input')!;
+    for (const options of [{}, { preserveView: true }, { preserveView: true, preserveEdit: true }]) {
+      field.focus();
+      const before = said(w, 0);
+      grid.loadWorkbook(INITIAL, options);
+      await settled(grid);
+      expect([grid.shadowRoot!.activeElement, bar.shadowRoot!.activeElement, said(w, 0)]).toEqual([bar, field, before]);
+      // What is typed now is for the cell the bar shows
+      field.value = '55';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+      await settled(grid);
+      const { row, col } = 'preserveView' in options ? { row: 6, col: 1 } : { row: 0, col: 0 };
+      expect(raw(w, 0, `${row}:${col}`)).toBe('55');
+      await select(grid, 6, 1);
+    }
+  });
+
   it('puts back what the server has when a change made after the reload is refused', async () => {
     const w = await world(INITIAL, ['Ana', 'Bo']);
     const [a, b] = w.clients;
