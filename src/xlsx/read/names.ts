@@ -20,7 +20,7 @@ export function sheetNames(given: readonly string[], report: Report): string[] {
   for (const name of given) {
     if (sheetNameProblem(name, names) === null) names.push(name);
     else {
-      const clean = name.replace(/[:\\/?*[\]]/g, '_').trim().replace(/^'+|'+$/g, '').slice(0, MAX_SHEET_NAME_LENGTH - 4).trim();
+      const clean = name.slice(0, 1000).replace(/[:\\/?*[\]]/g, '_').trim().replace(/^'+|'+$/g, '').slice(0, MAX_SHEET_NAME_LENGTH - 4).trim();
       const free = freeSheetName(clean || 'Sheet', names);
       names.push(free);
       report.add('sheet-names', undefined, { name: name || free });

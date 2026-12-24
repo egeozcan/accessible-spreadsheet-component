@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ClipboardManager } from '../clipboard-manager.js';
+import { styleToFormat } from '../clipboard-format.js';
 import type { GridData, CellData, SelectionRange } from '../../types.js';
 
 function cell(rawValue: string, displayValue?: string): CellData {
@@ -273,14 +274,14 @@ describe('ClipboardManager', () => {
     });
   });
 
-  describe('_parseStyleToFormat (clipboard context)', () => {
+  describe('styleToFormat (clipboard context)', () => {
     it('returns undefined for empty string', () => {
-      expect((manager as any)._parseStyleToFormat('')).toBeUndefined();
+      expect(styleToFormat('')).toBeUndefined();
     });
 
     it('parses external Sheets-style CSS', () => {
       const style = 'font-weight: bold; color: rgb(255, 0, 0); background-color: #ffff00';
-      const fmt = (manager as any)._parseStyleToFormat(style);
+      const fmt = styleToFormat(style);
       expect(fmt?.bold).toBe(true);
       expect(fmt?.textColor).toBe('rgb(255, 0, 0)');
       expect(fmt?.backgroundColor).toBe('#ffff00');
