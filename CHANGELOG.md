@@ -75,6 +75,7 @@ What your code may notice:
 - `registerFunction()` left conditional formats as they were until something else was drawn.
 - `CUMIPMT` and `CUMPRINC` over a million periods took as many steps; they are calculated at once now. Differences are in the last digits.
 - `=SUM(A$1:A2)` or `=COUNTIF(A$1:A2, A2)` filled down thousands of rows recalculates many times faster.
+- `MATCH`, `XMATCH`, `VLOOKUP`, `HLOOKUP`, `XLOOKUP` and `LOOKUP`, repeated over the same long range, look values up in an index instead of going through the range for each: 50,000 lookups in 50,000 texts take about a second.
 - A function in an array inside a cell (`=MAP({1},LAMBDA(a,HSTACK(SUM,2)))`) ended the recalculation with an exception. It is shown as an error.
 - Undoing deleted rows or columns, or a sort, left `#REF!` in a formula that the change broke when an equal formula had taken its place.
 - Inserting a column into a table showed an empty header until the workbook was loaded again.

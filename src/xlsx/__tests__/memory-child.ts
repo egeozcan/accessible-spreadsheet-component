@@ -48,33 +48,37 @@ const { process } = globalThis as unknown as { process: Process };
 type Options = Pick<ReadXlsxOptions & WriteXlsxOptions, 'signal' | 'onProgress'>;
 type Result = { report: ReadonlyArray<{ code: string }>; bytes?: Uint8Array; workbook?: Workbook };
 
+/** Between which progress each computes: before writing, and at the end of reading, for filters */
+const COMPUTES = { read: [0.94, 1], write: [0.05, 0.3] } as const;
+type Kind = keyof typeof COMPUTES;
+
 /** How long others have to wait while something runs. */
-async function watched<T>(work: (onProgress: (done: number) => void) => Promise<T>): Promise<{ result: T; took: number; waited: number; computing: number }> {
+async function watched<T>(kind: Kind, work: (onProgress: (done: number) => void) => Promise<T>): Promise<{ result: T; took: number; waited: number; computing: number }> {
   const start = performance.now();
+  const [from, to] = COMPUTES[kind];
   let last = start;
   let done = 0;
   let waited = 0;
   let computing = 0;
   const turn = () => {
     const now = performance.now();
-    // Writing computes between these two
-    if (done >= 0.05 && done < 0.3) computing = Math.max(computing, now - last);
+    if (done >= from && done < to) computing = Math.max(computing, now - last);
     else waited = Math.max(waited, now - last);
     last = now;
   };
   const timer = setInterval(turn, 5);
-  const result = await work((to) => {
+  const result = await work((now) => {
     turn();
-    done = to;
+    done = now;
   });
   turn();
   clearInterval(timer);
   return { result, took: Math.round(performance.now() - start), waited: Math.round(waited), computing: Math.round(computing) };
 }
 
-async function run(work: (options: Options) => Promise<Result>, aborts: readonly number[]): Promise<{ outcome: Outcome; result?: Result }> {
+async function run(kind: Kind, work: (options: Options) => Promise<Result>, aborts: readonly number[]): Promise<{ outcome: Outcome; result?: Result }> {
   let result: Result | undefined;
-  const { result: said, ...times } = await watched((onProgress) =>
+  const { result: said, ...times } = await watched(kind, (onProgress) =>
     work({ onProgress }).then(
       (r) => {
         result = r;
@@ -104,10 +108,10 @@ async function run(work: (options: Options) => Promise<Result>, aborts: readonly
 const task = JSON.parse(process.argv[2]) as Task;
 const { readFileSync, writeSync } = process.getBuiltinModule('node:fs');
 const bytes = readFileSync(task.file);
-const { outcome, result } = await run((options) => readXlsx(bytes, { ...task.options, ...options }), task.aborts ?? []);
+const { outcome, result } = await run('read', (options) => readXlsx(bytes, { ...task.options, ...options }), task.aborts ?? []);
 const answer: Answer = { read: outcome };
 if (task.write && result?.workbook) {
   const { workbook } = result;
-  answer.write = (await run((options) => writeXlsx(workbook, { ...options, limits: task.options.limits }), task.aborts ?? [])).outcome;
+  answer.write = (await run('write', (options) => writeXlsx(workbook, { ...options, limits: task.options.limits }), task.aborts ?? [])).outcome;
 }
 writeSync(1, JSON.stringify(answer));
