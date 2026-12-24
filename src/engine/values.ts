@@ -15,7 +15,8 @@ import { ERROR_CODE_LIST, type Node } from './parser.js';
 export const ERROR_CODES: ReadonlySet<string> = new Set(ERROR_CODE_LIST);
 
 export function isErrorCode(v: unknown): v is string {
-  return typeof v === 'string' && ERROR_CODES.has(v);
+  // Looking up a long text means reading all of it
+  return typeof v === 'string' && v.length < 20 && v.startsWith('#') && ERROR_CODES.has(v);
 }
 
 /** Map a thrown value to a spreadsheet error code. */

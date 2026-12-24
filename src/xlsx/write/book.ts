@@ -76,7 +76,7 @@ async function write(json: unknown, settings: WriteSettings, report: Report, pac
   for (const name of own) custom.delete(name);
 
   const { budget } = pace;
-  const pkg = new PackageWriter(new ZipWriter({}, (bytes) => budget.spend(bytes)), pace);
+  const pkg = new PackageWriter(new ZipWriter({}, (bytes) => budget.spend(bytes), (others) => pace.wait(others)), pace);
   const names = await FileNames.of(workbook, known, custom, report, pace);
   // Where names are others in the file, what goes by the old ones would not fit it
   const renamed = names.renamed || workbook !== checked;

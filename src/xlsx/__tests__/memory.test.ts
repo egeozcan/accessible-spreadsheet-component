@@ -34,7 +34,7 @@ const HEAP = Math.round(150 + 850 * SCALE);
 /** Milliseconds in which each has to end, and an abort to be heard; generous, for a machine that does other things too */
 const TIME = Math.max(20_000, 180_000 * SCALE);
 const HEARD = 3000;
-const LIMITS = { ratio: 1e9, memory: DEFAULT_BUDGET.memory * SCALE, work: DEFAULT_BUDGET.work * SCALE };
+const LIMITS = { ratio: 1e9, memory: DEFAULT_BUDGET.memory * SCALE, work: DEFAULT_BUDGET.work * SCALE, time: Math.max(5000, DEFAULT_BUDGET.time * SCALE) };
 
 let folder = '';
 

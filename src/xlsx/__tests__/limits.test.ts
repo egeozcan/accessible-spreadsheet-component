@@ -33,6 +33,47 @@ describe('what a file may cost', () => {
     expect((await problem(writeXlsx(book({ '0:0': { rawValue: '=SEQUENCE(1900,99)' }, '0:99': { rawValue: '=LAMBDA(n,n)(SEQUENCE(1000,1000))' } }), { limits: { memory: 5e6 } }))).limit?.name).toBe('memory');
   });
 
+  describe('in time', () => {
+    const free = { ratio: 1e9, work: Infinity, memory: Infinity };
+    /** One step of the engine that takes many seconds, in which nobody else gets a turn */
+    const slow = book({ '0:0': { rawValue: '=REDUCE(0,SEQUENCE(9000000),LAMBDA(a,b,a+LEN(REPT("x",b/1000))))' } });
+    const long = () => smallFile({ sheets: [`<sheetData>${'<row><c><f>A1+1</f><v>1</v></c></row>'.repeat(200_000)}</sheetData>`] });
+
+    it('ends reading and writing wherever they are, and says so', async () => {
+      const file = await long();
+      for (const work of [() => readXlsx(file, { limits: { ...free, time: 100 } }), () => writeXlsx(slow, { limits: { ...free, time: 100 } })]) {
+        const start = performance.now();
+        const { code, limit, message } = await problem(work());
+        expect([code, limit, message]).toEqual(['too-large', { name: 'time', most: 100 }, 'This is too much to convert: it takes more than 0.1 seconds']);
+        expect(performance.now() - start).toBeLessThan(1600);
+      }
+      expect((await problem(writeXlsx(slow, { limits: { time: 100 }, locale: 'tr' }))).message).toBe('Bu, dönüştürmek için çok fazla: 0,1 saniyeden uzun sürüyor');
+    });
+
+    it('can be left to run on', async () => {
+      const file = await smallFile({ sheets: ['<sheetData><row><c><v>1</v></c></row></sheetData>'] });
+      for (const time of [0, Infinity]) {
+        const { workbook } = await readXlsx(file, { limits: { time } });
+        expect((await writeXlsx(workbook, { limits: { time } })).report).toEqual([]);
+      }
+    });
+
+    it('is the time it takes itself, not that of a file on its way or of others', async () => {
+      const bytes = await smallFile({ sheets: [`<sheetData>${'<row><c><v>1</v></c></row>'.repeat(10_000)}</sheetData>`] });
+      const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      const input = { arrayBuffer: () => wait(700).then(() => bytes.slice().buffer as ArrayBuffer) };
+      // Others take 30 ms of every turn
+      const busy = setInterval(() => { for (const end = performance.now() + 30; performance.now() < end; ); }, 1);
+      try {
+        const start = performance.now();
+        await readXlsx(input, { limits: { time: 650 } });
+        expect(performance.now() - start).toBeGreaterThan(700);
+      } finally {
+        clearInterval(busy);
+      }
+    });
+  });
+
   it('is what rules cost on all of their ranges, with their formulas', async () => {
     const formula = `<formula>${`A1&amp;"${'x'.repeat(250)}"&amp;`.repeat(30)}1</formula>`;
     const rule = (ranges: number) => `<conditionalFormatting sqref="${many(ranges, (i) => `B${2 * i + 1} `)}"><cfRule type="cellIs" operator="between" priority="1">${formula}${formula}</cfRule></conditionalFormatting>`;

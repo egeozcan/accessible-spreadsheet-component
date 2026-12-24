@@ -1,9 +1,10 @@
 /**
  * Long work in slices: gives others a turn every 20 ms, stops when asked to
- * or when it has taken too long, and says how far it is. Every loop over something a file or a workbook has
- * any number of goes through `each()`, or asks `step()`: that is where the
- * work is counted, where others get their turn and where the signal is
- * heard, so none of the three can be forgotten alone.
+ * or when it has taken too long, and says how far it is. Every loop over
+ * something a file or a workbook has any number of goes through `each()`, or
+ * asks `step()`: that is where the work is counted, where others get their
+ * turn, where the clock is looked at and where the signal is heard, so none
+ * of them can be forgotten alone.
  *
  * The time (`BudgetLimits.time`) is the second line behind the counts of
  * `Budget`: those are the same on every machine but only estimates, and
@@ -76,16 +77,16 @@ export class Pace {
   }
 
   async pause(): Promise<void> {
-    await this.wait(nextTurn());
+    await this.wait(nextTurn);
   }
 
-  /** Wait for something that others do: a turn of theirs, a file or a module that is loaded. */
-  async wait<T>(others: Promise<T>): Promise<T> {
+  /** Wait for something that others do, which starts now: a turn of theirs, a file or a module that is loaded, the runtime's own unpacking. */
+  async wait<T>(others: () => Promise<T>): Promise<T> {
     this.check();
     // Too late is too late, also when nobody has looked since
     void this.due;
     this._spent += Date.now() - this._since;
-    const result = await others;
+    const result = await others();
     this.check();
     this._since = Date.now();
     this._late = false;

@@ -158,7 +158,8 @@ export class ZipReader {
       bytes = packed;
     } else if (entry.method === 8) {
       const stream = this._options.native === false ? null : deflateRawStream('decompress');
-      bytes = stream ? await inflateNative(stream, packed, onSize) : await inflate(packed, onSize, pace);
+      const native = stream && (() => inflateNative(stream, packed, onSize));
+      bytes = await (native ? (pace?.wait(native) ?? native()) : inflate(packed, onSize, pace));
     } else throw damaged(`"${entry.name}" is packed in a way .xlsx files don't use`);
     if (bytes.length !== entry.unpacked || (await checksum(bytes, pace)) !== entry.crc) throw damaged(`"${entry.name}" is not what was written`);
     this._total += bytes.length;

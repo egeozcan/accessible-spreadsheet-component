@@ -5,6 +5,7 @@
  * texts and how deep it goes.
  */
 import fc from 'fast-check';
+import { FormulaEngine } from '../../engine.js';
 import type { SmallFile } from './files.js';
 
 /**
@@ -34,6 +35,12 @@ const chart = (content: string): SmallFile => ({
 });
 const relationships = (count: number, one: (i: number) => string) => root('Relationships', list(count, one).join(''));
 const BOLD = '<fonts><font/><font><b/></font></fonts><cellXfs><xf/><xf fontId="1"/></cellXfs>';
+/** Number formats that make a long text of any number */
+const LONG_FORMATS = ['0'.repeat(250), `0.${'0'.repeat(240)}`, `${'#,'.repeat(100)}0`, `0${'\\x'.repeat(120)}`, `${'0/'.repeat(100)}0`, `${'yyyy'.repeat(60)}`];
+const formatted = (codes: readonly string[]) => `<numFmts>${codes.map((code, i) => `<numFmt numFmtId="${164 + i}" formatCode="${code}"/>`).join('')}</numFmts><cellXfs>${codes.map((_, i) => `<xf numFmtId="${164 + i}"/>`).join('')}</cellXfs>`;
+/** Variables in each other: `LET(a0,1,LET(a1,1,...a0))` */
+const nested = (count: number, name = 'LET') => `${list(count, (i) => (name === 'LET' ? `LET(a${i},1,` : `LAMBDA(a${i},`)).join('')}a0${')'.repeat(count)}`;
+const same = (count: number, f: string) => `<sheetData>${list(count, (i) => `<row><c><f t="array" ref="A${i + 1}">${f}</f></c></row>`).join('')}</sheetData>`;
 const SHEET_RELATIONS = 'xl/worksheets/_rels/sheet1.xml.rels';
 
 export interface Case {
@@ -123,6 +130,19 @@ export const FILES: readonly Case[] = [
     ''
   ),
   one('cells: a million with nothing but a format', () => ({ sheets: list(4, () => `<sheetData>${`<row>${'<c s="1"/>'.repeat(100)}</row>`.repeat(scaled(2500))}</sheetData>`), styles: BOLD }), '', ''),
+  one('formats: long ones of many numbers', () => ({ sheets: [`<sheetData>${`<row>${'<c><v>1</v></c>'.repeat(100)}</row>`.repeat(scaled(2500))}</sheetData>`], styles: formatted(LONG_FORMATS) }), '', ''),
+  one(
+    'formats: long ones of filtered numbers',
+    () => {
+      const columns = list(10, (i) => `<filterColumn colId="${i}"><filters><filter val="1"/></filters></filterColumn>`).join('');
+      return { sheets: [`<sheetData>${`<row>${list(10, (i) => `<c><v>${i}</v></c>`).join('')}</row>`.repeat(scaled(25_000))}</sheetData><autoFilter ref="A1:J${scaled(25_000)}">${columns}</autoFilter>`], styles: formatted(LONG_FORMATS) };
+    },
+    '',
+    ''
+  ),
+  one('formulas: variables in each other', () => ({ sheets: [`<sheetData>${`<row><c><f>${nested(600)}</f></c></row>`.repeat(scaled(12_000))}</sheetData>`] }), ''),
+  one('formulas: interest of a million periods', () => ({ sheets: [same(scaled(15_000), 'CUMIPMT(0.01,1000000,1000,1,1000000,0)')] }), '', ''),
+  one('formulas: numbers as long texts', () => ({ sheets: [same(scaled(1500), 'SUM(LEN(TEXT(SEQUENCE(20000),REPT("0",250))))')] }), ''),
   ...(['comments', 'pivotTable', 'slicer', 'table'] as const).map((type) =>
     one(`relationships: of ${type}`, () => ({ sheets: [SHEET], parts: { [SHEET_RELATIONS]: relationships(scaled(400_000), (i) => `<Relationship Id="a${i}" Type="x/${type}" Target="${i}.xml"/>`) } }), type === 'pivotTable' ? 'pivot-tables' : '')
   ),
@@ -193,7 +213,19 @@ const FORMULAS: ReadonlyArray<(s: Sizes, i: number) => string> = [
   (_, i) => `A${i + 2}`,
   (_, i) => `INDIRECT("A"&${i + 2})`,
   () => 'a b c(',
+  ({ length }) => nested(length % 800),
+  ({ length }) => nested(length % 800, 'LAMBDA'),
+  ({ length }, i) => `TEXT(SEQUENCE(${(length * 7) % 30_000}),"${LONG_FORMATS[i % LONG_FORMATS.length]}")`,
+  (s, i) => extreme(s, i),
+  (s, i) => extreme({ ...s, depth: s.depth + 1 }, i),
 ];
+/** A built-in function with arguments that ask for much, each time others */
+const FUNCTIONS = new FormulaEngine().functionNames();
+const ARGUMENTS = ['0', '1', '2', '0.01', '1000000', '999999', '1E9', '1E15', '-1', '45000', '5E-324', '$A$1:$Z$9999', '$A$1:$A$20000', 'SEQUENCE(1000)', 'SEQUENCE(1000000)', 'REPT("a",32767)', '"*a*?b"', '"&gt;5"', 'TRUE', 'LAMBDA(a,b,a+b)', ''];
+function extreme({ n, m, length, depth }: Sizes, i: number): string {
+  const name = FUNCTIONS[(length + i * 7) % FUNCTIONS.length];
+  return `${name}(${list(1 + (depth % 6), (k) => ARGUMENTS[(n + m * (k + 1) + i * (k + 3) + k * k) % ARGUMENTS.length]).join()})`.replace(/&gt;/g, '>');
+}
 const formula = (s: Sizes, i: number): string => FORMULAS[s.form % FORMULAS.length](s, i).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 /** Many ranges, or few large ones, some over each other */
 const ranges = ({ m, form }: Sizes, i = 0): string => repeated(m, (k) => (form % 3 === 0 ? `${ref(2 * k + i)} ` : form % 3 === 1 ? `A${1 + k}:XFD${9999 - (k % 5000)} ` : `B${1 + k * 2}:C${1 + k * 2} `), LONGEST / 10).trim();
@@ -212,6 +244,16 @@ const PARTS: Readonly<Record<string, (s: Sizes) => Part>> = {
     const text = types[s.length % types.length] === ' t="s"';
     let i = 0;
     return { strings: '<si><t>x</t></si>', cells: repeated(s.n, () => `<row>${repeated(cols, () => `<c${types[s.length % types.length]}>${text ? '<v>0</v>' : kind(i++)}</c>`)}</row>`) };
+  },
+  formats: (s) => {
+    const codes = [...LONG_FORMATS, long(LONG_FORMATS[s.form % LONG_FORMATS.length], s.length % 5000), '0.0%', '[Red]#,##0.00;"none"'.replace(/"/g, '&quot;')];
+    const cols = 1 + (s.m % 200);
+    const columns = repeated(Math.min(cols, s.depth), (i) => `<filterColumn colId="${i}"><filters>${repeated(1 + (s.length % 50), (k) => `<filter val="${k}"/>`)}</filters></filterColumn>`);
+    return {
+      styles: formatted(codes),
+      cells: repeated(s.n, (i) => `<row r="${1 + i}"${s.form % 5 ? '' : ' hidden="1"'}>${repeated(cols, (c) => `<c s="${(c + s.form) % codes.length}">${s.form % 4 === 1 ? `<f>${ref(c)}+1</f>` : ''}<v>${s.form % 2 ? i : (i * c) / 7}</v></c>`)}</row>`),
+      sheet: s.form % 3 ? `<autoFilter ref="A1:${letters(cols - 1)}${s.n + 1}">${columns}</autoFilter>` : '',
+    };
   },
   texts: (s) => ({ cells: repeated(s.n, (i) => `<row r="${5000 + i}"><c t="inlineStr"><is>${repeated(1 + (s.m % 50), () => `<r><t>${long(['=x"', 'ab ', '_x0041_', '&lt;', '\n'][s.form % 5], s.length)}</t></r>`)}</is></c></row>`) }),
   strings: (s) => ({

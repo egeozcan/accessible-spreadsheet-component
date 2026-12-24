@@ -147,11 +147,11 @@ export async function readXlsx(input: ArrayBuffer | Uint8Array | BlobLike, optio
   return worded(options, async (l10n) => {
     const pace = new Pace(signal, onProgress, new Budget(limits));
     pace.check();
-    const data = 'arrayBuffer' in input ? await pace.wait(input.arrayBuffer()) : input;
+    const data = 'arrayBuffer' in input ? await pace.wait(() => input.arrayBuffer()) : input;
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     const report = new Report();
     const noAuthor = l10n.t(l10n.strings.noAuthor);
-    const { readBook } = await pace.wait(reading());
+    const { readBook } = await pace.wait(reading);
     const { workbook, activeSheet } = await readBook(bytes, { limits, unknownFunctions, functions, hiddenSheets, noAuthor }, report, pace);
     return { workbook, activeSheet, report: report.entries(l10n) };
   }, unreadable);
@@ -175,7 +175,7 @@ export async function writeXlsx(workbook: Workbook, options: WriteXlsxOptions = 
     const pace = new Pace(signal, onProgress, new Budget(limits));
     pace.check();
     const report = new Report();
-    const { writeBook } = await pace.wait(writing());
+    const { writeBook } = await pace.wait(writing);
     const bytes = await writeBook(workbook, { limits, activeSheet, keepDetails, functions, sheetCells, now }, report, pace);
     return { bytes, report: report.entries(l10n) };
   });

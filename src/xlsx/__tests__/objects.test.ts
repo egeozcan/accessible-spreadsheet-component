@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { type ReadXlsxOptions, type WriteXlsxOptions, readXlsx, writeXlsx } from '../../xlsx.js';
 import type { Workbook, WorkbookSheet } from '../../engine/workbook.js';
+import { HeadlessWorkbook } from '../../engine/headless.js';
 import { commentThreads } from '../../comments/comment.js';
 import { type SmallFile, changed, smallFile, unpack, withoutMemo } from './files.js';
 
@@ -77,6 +78,57 @@ describe('hidden rows with filters', () => {
     expect(sheet.filter!.columns).toEqual([{ col: 0, values: ['b', 'a', 'x'] }]);
     expect(sheet.hiddenRows).toEqual([[6, 6]]);
     expect(said).toEqual(['filter-criteria']);
+  });
+
+  describe('over formulas', () => {
+    // The rows from 5 on are late
+    const list = (value: (row: number) => string, formula: (row: number) => string, hidden = [2, 3, 4], values = ['late']) =>
+      `<sheetData>${[1, 2, 3, 4, 5, 6, 7].map((row) => `<row r="${row}"${hidden.includes(row) ? ' hidden="1"' : ''}><c r="A${row}" t="str">${row === 1 ? '<v>State</v>' : `${formula(row)}${value(row)}`}</c></row>`).join('')}</sheetData>` +
+      `<autoFilter ref="A1:A7"><filterColumn colId="0"><filters>${values.map((v) => `<filter val="${v}"/>`).join('')}</filters></filterColumn></autoFilter>`;
+    const LATE = 'IF(ROW()&gt;4,"late","ok")';
+    const plain = () => `<f>${LATE}</f>`;
+    const value = (row: number) => `<v>${row > 4 ? 'late' : 'ok'}</v>`;
+    /** How many rows the grid shows below the header, and how many of them are late */
+    const seen = (workbook: Workbook) => {
+      const cells = { ...workbook.sheets[0].cells, '0:5': { rawValue: '=SUBTOTAL(103,A2:A7)' }, '0:6': { rawValue: '=COUNTIFS(A2:A7,"late")' } };
+      const computed = HeadlessWorkbook.load({ ...workbook, sheets: [{ ...workbook.sheets[0], cells }] });
+      return ['F1', 'G1'].map((ref) => computed.cells(workbook.sheets[0].id).find((c) => c.ref === ref)!.display);
+    };
+
+    it.each([
+      ['with their values', list(value, plain)],
+      ['shared', list(value, (row) => `<f t="shared" si="0"${row === 2 ? ` ref="A2:A7">${LATE}</f>` : '/>'}`)],
+      ['of one that fills the cells below', list(value, (row) => (row === 2 ? '<f t="array" ref="A2:A7">IF(ROW(A2:A7)&gt;4,"late","ok")</f>' : ''))],
+      ['without values', list(() => '', plain)],
+      ['with 0 as the value of each, as XlsxWriter writes it', list(() => '<v>0</v>', plain).replace(/ t="str"(?=><f)/g, '')],
+      ['with 0 as the value, and no row hidden yet', list(() => '<v>0</v>', plain, []).replace(/ t="str"(?=><f)/g, '')],
+    ])('%s, are those it hides', async (_, xml) => {
+      const { workbook, sheet, said } = await read({ sheets: [xml] });
+      expect(sheet.filter!.columns).toEqual([{ col: 0, values: ['late'] }]);
+      // That an array fills cells by itself here is said, nothing about the filter
+      expect([sheet.hiddenRows, said.filter((s) => s !== 'array-formulas A2')]).toEqual([undefined, []]);
+      expect(seen(workbook)).toEqual(['3', '3']);
+      const again = await writeXlsx(workbook);
+      expect(again.report).toEqual([]);
+      const rows = [...(await unpack(again.bytes))['xl/worksheets/sheet1.xml'].matchAll(/<row r="(\d+)"[^>]*hidden="1"/g)].map((m) => Number(m[1]));
+      expect(rows).toEqual([2, 3, 4]);
+      expect((await readXlsx(again.bytes)).workbook).toEqual(workbook);
+    });
+
+    it('become the list of the values the file has, where its own is none', async () => {
+      const custom = list(value, plain).replace(/<filters>.*<\/filters>/, '<customFilters><customFilter val="l*"/></customFilters>');
+      const { sheet, said } = await read({ sheets: [custom] });
+      expect(sheet.filter!.columns).toEqual([{ col: 0, values: ['late'] }]);
+      expect([sheet.hiddenRows, said]).toEqual([undefined, ['filter-criteria']]);
+    });
+
+    it('of a number with a format, seen as it is shown', async () => {
+      const styles = '<numFmts><numFmt numFmtId="164" formatCode="0.0&quot; kg&quot;"/></numFmts><cellXfs><xf/><xf numFmtId="164"/></cellXfs>';
+      const xml = list((row) => `<v>${row}</v>`, () => '<f>ROW()</f>', [3, 4, 5, 6], ['2.0 kg', '7.0 kg']).replace(/ t="str"(?=><f)/g, ' s="1"');
+      const { sheet, said } = await read({ sheets: [xml], styles });
+      expect(sheet.filter!.columns).toEqual([{ col: 0, values: ['2.0 kg', '7.0 kg'] }]);
+      expect([sheet.hiddenRows, said]).toEqual([undefined, []]);
+    });
   });
 
   it('are those of the filter among its rows, in a file of ours too unless it has all details', async () => {
