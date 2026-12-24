@@ -60,9 +60,6 @@ export interface FormatStrings {
   applied: Message;
   bordersSet: Message;
   bordersRemoved: Message;
-  /** `{refusal}` of a protected sheet */
-  cannotFormat: Message;
-  cannotUnlock: Message;
 
   // ─── Dialog ───
   title: Message;
@@ -187,8 +184,6 @@ export const formatEn: FormatStrings = {
   applied: { one: 'Format applied to {count} cell', other: 'Format applied to {count} cells' },
   bordersSet: 'Borders set: {borders}',
   bordersRemoved: 'Borders removed',
-  cannotFormat: 'Cannot change formats',
-  cannotUnlock: 'Cannot lock or unlock cells',
 
   title: 'Format cells',
   tabs: 'Kinds of format',
@@ -327,8 +322,6 @@ export const formatTr: FormatStrings = {
   applied: 'Biçim {count} hücreye uygulandı',
   bordersSet: 'Kenarlıklar ayarlandı: {borders}',
   bordersRemoved: 'Kenarlıklar kaldırıldı',
-  cannotFormat: 'Biçimler değiştirilemiyor',
-  cannotUnlock: 'Hücrelerin kilidi değiştirilemiyor',
 
   title: 'Hücreleri biçimlendir',
   tabs: 'Biçim türleri',
