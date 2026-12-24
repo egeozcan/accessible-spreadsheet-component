@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Data validation stored in the workbook** (README: Data validation): lists, numbers, dates, times, text lengths and formulas, with input messages and three kinds of refusal; `addValidation()`, `updateValidation()`, `removeValidation()`, `clearValidation()`, `getValidations()`, `getInvalidCells()`, `goToInvalidCell()`, `openValidationDialog()`, the events `before-validation-change` and `validation-change`.
 - **Comments** (README: Comments) in threads: `currentUser`, `commentsInReadOnly`, `addComment()`, `replyToComment()`, `updateComment()`, `removeComment()`, `resolveComment()`, `getComments()`, `openComments()` (Shift+F2), `openAllComments()`, the events `before-comment-change` and `comment-change`, and `allowComments` in a sheet's protection.
 - **What-if analysis** (README: What-if analysis): goal seek (`goalSeek()`, `openGoalSeek()`), data tables (`=TABLE()`, `insertDataTable()`, `openDataTableDialog()`) and scenarios (`addScenario()`, `updateScenario()`, `removeScenario()`, `showScenario()`, `getScenarios()`, `openScenarioManager()`, the events `before-scenario-change` and `scenario-change`), in a Data menu (Alt+Shift+D, `openDataMenu()`).
-- **Excel files** (README: Excel files): the entry `y11n-spreadsheet/xlsx` with `readXlsx()` and `writeXlsx()`, which report what a file has that is not carried over.
+- **Excel files** (README: Excel files): the entry `y11n-spreadsheet/xlsx` with `readXlsx()` and `writeXlsx()`, which report what is not carried over. `keepDetails` stores what Excel has no place for in the file as well; read there what that means for files you pass on.
 - **A menu of commands on every cell** (README: Cell menu): right click, Shift+F10 or the Menu key.
 - Paste Special pastes validation rules or comments only. HTML copied to and pasted from other programs has borders, fonts, indents and Excel's number formats.
 - `HeadlessWorkbook`: `evaluateWith()`, `goalSeek()`, `validate()`, `hiddenRows()`, `numberFormat()`, `functionNames()`; rendered sheets have their row heights, column widths, hidden lines and merged ranges, rendered cells their borders and spans.
@@ -55,7 +55,6 @@ What your code may notice:
 - An unreadable or longer format code, a border or a font family that isn't one is refused by `parseWorkbook()`.
 - The bundle is larger, gzipped: `index.js` with everything it loads at once 391 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 191 kB (142 kB), `y11n-spreadsheet/chart` 72 kB (50 kB) and `standalone.js` 431 kB (315 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
 
-<!-- 2.4: xlsx private part: nothing to say here unless it differs from README: Excel files -->
 
 ## [2.3.0] - 2026-12-23
 

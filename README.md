@@ -1171,16 +1171,43 @@ const file = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedoc
 
 **What is not** is listed in `report`, for the person who chose the file. Each entry is `{ code, severity, sheet?, cells?, count, message }`: `severity` is `lost`, `changed` or `info`, `cells` the first hundred, and `message` a sentence in the language of `locale`. Among what a file loses here:
 
-- images, shapes, text boxes, form controls, macros, data connections and the data model; print setup, headers and footers; zoom and other view options; the document's title and author
-- links (their text stays), text with parts in different formats (it becomes plain), rotated and justified text, diagonal borders, gradients
+- images, shapes, text boxes, form controls, macros, data connections and the data model; print setup, headers and footers; zoom and other view options; the title and other properties of the document
+- links (their text stays), text with parts in different formats (it becomes plain), superscript, rotated and justified text, shrinking to fit, diagonal borders, gradients
 - formulas that read other files, which become their last values, and array formulas over a fixed range, which spill
-- pivot tables, which become their values, with their slicers, timelines, and groups of rows and columns
+- pivot tables, which become their values, with their slicers; timelines; the grouping of rows and columns; sheets without cells, such as chart sheets
 - passwords of protected sheets (what they protect is protected without one), and what the protection allows other than filtering and comments
 - names that belong to one sheet, which belong to the workbook, and hidden sheets, which are shown (`hiddenSheets: 'skip'` leaves them out)
 
-In the other direction, cells with several values become text, formulas with functions Excel doesn't have (`HAS`, `FLATTEN`, your own) become their values, pivot tables too, slicers on pivot tables are left out, and `meta` and the cells of local sheets are not written.
+In the other direction:
 
-<!-- 2.4: xlsx private part: what the converter keeps in the file for itself, and the final reports, go here -->
+- cells with several values become text, and formulas with functions Excel doesn't have (`HAS`, `FLATTEN`, your own) become their values
+- a pivot table is written as its `GROUPBY` or `PIVOTBY` formula, which needs a version of Excel that has these functions; its name, some of its number formats and slicers on it are lost
+- a chart, sparklines or a rule that goes by a table, a name or a formula refers to cells in the file, so it no longer grows with the table; labels of conditional formats are lost
+- defined names and tables whose names Excel refuses get another one: `R` becomes `_R`
+- `readOnly` cells are only locked where the sheet is protected, and `meta` and the cells of local sheets are not written
+
+Not reported: what a chart leaves to `'auto'` comes back as the choice that was made for it, and the author in a file's properties is not read.
+
+**Dates and widths.** Files that count days from 1904 are converted, but only numbers whose format shows a day are known to be dates. A number in a formula that may be one is left as it is and reported (`date-formulas`). Dates before 1 March 1900 show one day earlier than in Excel (`dates-1900`), which counts a 29 February 1900. In a file that gives no default column width, columns are 64 px wide, as in Excel.
+
+**What the file keeps for `readXlsx()`.** A file written here has a part of its own that Excel doesn't show, with what the format has no place for: ids, sheet sizes, kinds of things such as a pivot table's style, hidden rows, how comments are threaded and when they were edited, `calcLocale`, and one hash for each sheet. Nothing a person wrote is in it. Ids of objects are used only for a sheet nobody has changed since, which the hash tells.
+
+`keepDetails: true` also stores the objects of each sheet as they were (charts, sparklines, conditional formats, merged cells, validation rules, slicers, scenarios) and the names and formats of pivot tables, so that `readXlsx()` gives them back exactly. The report still says what Excel won't have. Two things to know before you use it:
+
+- **The texts in it stay in the file after someone deletes them in Excel**: titles, lists of allowed values, labels, scenarios. Anyone who looks inside the file can read them. Don't set it for files you pass on.
+- The objects come back only on a sheet whose parts are still byte for byte as they were written. A program that saves the file writes them anew, so this is for storing and moving files, not for a round trip through Excel. It has no effect when a name had to be changed (`renamed`).
+
+<details>
+<summary>All report codes</summary>
+
+`W` marks those only `writeXlsx()` gives, `RW` those of both functions; the others come from `readXlsx()`.
+
+| Severity | Codes |
+|----------|-------|
+| `lost` | `font-effects`, `hyperlinks`, `comments`, `validations` RW, `blank-cells`, `sheets-skipped`, `other-sheets`, `sheet-passwords`, `local-sheets` W, `names` RW, `tables`, `filters` RW, `conditional-formats` RW, `charts` RW, `sparklines` RW, `slicers` RW, `scenarios` RW, `images`, `shapes`, `controls`, `macros`, `queries`, `custom-data`, `unknown` |
+| `changed` | `number-formats` RW, `borders`, `font-family` RW, `font-size`, `fills`, `colors` RW, `alignment`, `rich-text`, `long-text` RW, `comment-details` RW, `merges` RW, `validation-details` RW, `hidden-formulas`, `rich-values`, `error-values` RW, `cell-lists` W, `read-only-cells` W, `unknown-functions`, `own-functions` W, `unsupported-formulas` RW, `external-links`, `data-tables` RW, `iteration`, `date-formulas`, `dates-1900` RW, `row-heights` RW, `hidden-rows`, `hidden-columns`, `column-styles`, `column-widths` RW, `outline`, `hidden-sheets`, `sheet-names`, `protection-options`, `name-scopes`, `renamed` W, `table-headers` RW, `filter-criteria`, `conditional-details` RW, `chart-details` RW, `sparkline-details`, `pivot-tables`, `pivot-details` W, `fixed-sources` W, `slicer-details` RW |
+| `info` | `notes`, `array-formulas`, `dates-1904`, `view-options`, `print-setup`, `protection-comments` W, `host-data` W, `table-styles`, `sort-state`, `scenario-details` RW, `properties` |
+</details>
 
 | Option | For | |
 |--------|-----|---|
@@ -1191,6 +1218,7 @@ In the other direction, cells with several values become text, formulas with fun
 | `unknownFunctions` | reading | `keep` (default) keeps formulas with functions this engine doesn't have, showing `#NAME?`; `values` takes the file's values for them |
 | `hiddenSheets` | reading | `include` (default) or `skip` |
 | `activeSheet` | writing | The sheet shown when the file is opened |
+| `keepDetails` | writing | `true` stores objects a second time, for reading the file back (see above). Default: `false` |
 | `sheetCells`, `now`, `deadline` | writing | As for `HeadlessWorkbook.load()`: the workbook is computed first, so that programs that don't calculate show its values |
 
 An `XlsxError` has a `code`: `not-a-zip`, `not-xlsx`, `xls`, `xlsb`, `encrypted`, `damaged`, `too-large` or `invalid-workbook`. The converter works in slices of 20 ms so that a page stays usable; unpacking one part of the file, checking the workbook and computing it are each one step. It needs no DOM: for files of many thousand cells use a worker, and on a server a worker with a timeout.
