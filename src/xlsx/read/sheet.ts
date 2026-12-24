@@ -77,10 +77,10 @@ export class SheetReading {
   readonly out: WorkbookSheet;
   /** Rows hidden in the file, by hand or by a filter: it doesn't say which */
   readonly hiddenRows = new Set<number>();
-  /** Those of them a filter hides */
-  readonly filteredRows = new Set<number>();
-  /** Whether to remember the values the file has for formulas: filters go by them, the sheet's own and those of tables */
+  /** Whether to remember the values the file has for formulas: filters may need them (`filter.ts`), the sheet's own and those of tables */
   keepsValues = false;
+  /** A formula fills more cells than its own */
+  spills = false;
   readonly values = new Map<string, string>();
   /** In a file that counts days from 1904 */
   readonly days: DayCells;

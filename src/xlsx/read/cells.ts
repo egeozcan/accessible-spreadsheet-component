@@ -147,6 +147,8 @@ class CellReader {
   private _keepValue(cell: CellElement, style: CellStyle, place: { row: number; col: number }): void {
     const sheet = this._sheet;
     if (!sheet.keepsValues || (cell.value === null && cell.inline === null)) return;
+    // One that is empty and no text is none: some programs write it for every formula
+    if (cell.value !== null && cell.value.text === '' && cell.attrs.t !== 'str') return;
     const value = this._value(cell, style, place, false);
     sheet.budget.spend(COST.item + 2 * value.length);
     sheet.values.set(`${place.row}:${place.col}`, value);
@@ -184,7 +186,10 @@ class CellReader {
     const single = range.start.row === range.end.row && range.start.col === range.end.col;
     const formula = sheet.formula(decodeXString(text), single && !dynamic ? 'cell' : 'array', row, col);
     if (formula === null) return null;
-    if (!single) this._cover(col, range);
+    if (!single) {
+      this._cover(col, range);
+      sheet.spills = true;
+    }
     if (!single && !dynamic) sheet.add('array-formulas', place);
     return formula;
   }

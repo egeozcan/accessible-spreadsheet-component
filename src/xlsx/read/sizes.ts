@@ -63,7 +63,7 @@ async function readColumns(sheet: SheetReading, cols: readonly XmlAttributes[], 
 }
 
 async function readRows(sheet: SheetReading, { heights, named }: Sizes, count: number): Promise<void> {
-  const { out, hiddenRows, filteredRows } = sheet;
+  const { out, hiddenRows } = sheet;
   const most = sheet.book.limits.cellsPerSheet;
   const rows: Record<string, number> = {};
   let kept = 0;
@@ -78,9 +78,10 @@ async function readRows(sheet: SheetReading, { heights, named }: Sizes, count: n
   if (kept > 0) out.rowHeights = rows;
   if (left > 0) sheet.add('row-heights', { count: left });
 
-  const byHand = linesOf([...hiddenRows].filter((row) => !filteredRows.has(row)).sort((a, b) => a - b));
+  // Those a filter hides are taken out again by `applyFilters()`
+  const own = linesOf([...hiddenRows].sort((a, b) => a - b));
   const others = named ? removeLines([[0, count - 1]], linesOf([...named].sort((a, b) => a - b))) : [];
-  const lines = fitLines(normalizeLines([...byHand, ...others]), count);
+  const lines = fitLines(normalizeLines([...own, ...others]), count);
   await sheet.book.pace.each(lines.splice(most), ([from, to]) => sheet.add('hidden-rows', { count: to - from + 1 }));
   if (lines.length > 0) out.hiddenRows = lines;
 }

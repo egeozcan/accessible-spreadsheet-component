@@ -85,6 +85,8 @@ const SEVERITY: Partial<Record<XlsxReportCode, XlsxSeverity>> = {
   'table-styles': 'info',
   'table-headers': 'changed',
   'filter-criteria': 'changed',
+  'filter-rows': 'changed',
+  'filter-values': 'changed',
   'sort-state': 'info',
   'conditional-details': 'changed',
   'chart-details': 'changed',

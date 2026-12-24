@@ -65,6 +65,8 @@ export const xlsxTr: XlsxStrings = {
     'table-headers': 'Dosya gerektirdiği için {count} tablo başlığı düz metne dönüştü',
     filters: '{count} filtre alınmadı',
     'filter-criteria': '{count} sütunun filtresi, gösterdiği değerlerin listesine dönüştü',
+    'filter-rows': 'Dosyanın gösterdiği {count} satır burada gizli, çünkü filtresi satırın buradaki değerini seçmiyor',
+    'filter-values': 'Hesaplanacak çok şey olduğu için {count} sütunun filtresi, dosyanın formüller için sakladığı değerlere göre uygulandı',
     'sort-state': 'Dosya hücrelerin nasıl sıralandığını hatırlıyor; hücreler oldukları gibi kalıyor',
     'conditional-formats': '{count} koşullu biçim alınmadı',
     'conditional-details': '{count} koşullu biçim basitleştirildi',

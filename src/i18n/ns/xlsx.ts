@@ -101,6 +101,8 @@ export interface XlsxReportStrings {
   filters: Message;
   /** Filters by colour, by comparison, … turned into a list of values */
   'filter-criteria': Message;
+  'filter-rows': Message;
+  'filter-values': Message;
   'sort-state': Message;
   'conditional-formats': Message;
   'conditional-details': Message;
@@ -236,6 +238,8 @@ export const xlsxEn: XlsxStrings = {
     'table-headers': { one: '{count} table heading became plain text, as the file needs it', other: '{count} table headings became plain text, as the file needs it' },
     filters: { one: '{count} filter was left out', other: '{count} filters were left out' },
     'filter-criteria': { one: 'The filter of {count} column became the list of values it shows', other: 'The filters of {count} columns became the lists of values they show' },
+    'filter-rows': { one: '{count} row the file shows is hidden here, as its filter does not select the value the row has here', other: '{count} rows the file shows are hidden here, as its filter does not select the values the rows have here' },
+    'filter-values': { one: 'The filter of {count} column went by the values the file has for formulas, as there is too much to compute', other: 'The filters of {count} columns went by the values the file has for formulas, as there is too much to compute' },
     'sort-state': 'The file remembers how the cells were sorted; they stay as they are',
     'conditional-formats': { one: '{count} conditional format was left out', other: '{count} conditional formats were left out' },
     'conditional-details': { one: '{count} conditional format was simplified', other: '{count} conditional formats were simplified' },

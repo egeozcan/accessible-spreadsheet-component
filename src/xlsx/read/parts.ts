@@ -19,7 +19,7 @@ import { SLICERS_PART } from './slicers.js';
 import { SCENARIOS_PART } from './scenarios.js';
 import { PIVOT_TABLES } from './pivot-tables.js';
 
-/** In the order they finish: filters explain hidden rows before `SIZES` takes the others; drawings need the sizes, slicers the drawings, protection what there is to protect. */
+/** In the order they finish: drawings need the sizes, slicers the drawings, protection what there is to protect. */
 export const READERS: readonly SheetPart[] = [
   VIEW, PIVOT_TABLES, TABLES_PART, COMMENTS_PART, FILTER, SIZES, MERGES_PART, SCENARIOS_PART, CONDITIONAL, VALIDATION, SPARKLINES_PART, DRAWINGS, SLICERS_PART, PROTECTION,
 ];

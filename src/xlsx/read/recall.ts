@@ -119,12 +119,13 @@ async function restore({ out, book }: SheetReading, kept: NonNullable<SheetMemo[
   });
 }
 
-/** What a memo has of a sheet. `unchanged` as `isUnchanged()` says, once everything is read. */
-export async function recall(sheet: SheetReading, memo: SheetMemo, unchanged: boolean): Promise<void> {
+/** What a memo has of a sheet. `unchanged` as `isUnchanged()` says, once everything is read. Whether it is all as it was. */
+export async function recall(sheet: SheetReading, memo: SheetMemo, unchanged: boolean): Promise<boolean> {
   const { out, book } = sheet;
   if (unchanged && isRecord(memo.kept?.sheet)) {
     await restore(sheet, memo.kept);
-    return book.report.forget(sheet.name, KNOWN_BETTER);
+    book.report.forget(sheet.name, KNOWN_BETTER);
+    return true;
   }
   const known: Record<string, unknown> = isRecord(memo.ids) ? memo.ids : {};
   recallPivots(sheet, known.pivots);
@@ -135,4 +136,5 @@ export async function recall(sheet: SheetReading, memo: SheetMemo, unchanged: bo
     if (book.pace.step(list?.length)) await book.pace.pause();
   }
   if (out.comments && Array.isArray(memo.comments)) out.comments = recallComments(out.comments, memo.comments, memo.id);
+  return false;
 }
