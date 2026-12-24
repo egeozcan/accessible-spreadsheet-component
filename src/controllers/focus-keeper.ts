@@ -12,15 +12,17 @@ const FIRST = 'input:not(:disabled), select, [tabindex="0"], button:not(:disable
 
 /**
  * Keeps the focus when a render takes away the element it was on, by
- * whomever the change was:
+ * whomever the change was. The view stays where it is, the page too:
  *
  * - on the active cell: merged cells are drawn in the place of their first
  *   visible cell, which is another one once a row or column of them is
- *   hidden, shown or filtered. The view stays where it is. There it goes too
- *   from anything else of the grid that is no longer drawn, a menu or the
- *   sheet tabs with the last but one sheet, and is then brought into view.
+ *   hidden, shown or filtered. There it goes too from the sheet tabs, which
+ *   go with the last but one sheet.
  * - in a dialog or popup that stays open: what the control was for is gone, a
  *   rule in the list of them or a comment.
+ *
+ * From a dialog, popup or menu that closes it is not its to move: what closes
+ * it knows where the focus goes, or that a press elsewhere takes it.
  */
 export class FocusKeeper implements ReactiveController {
   private _held: Element | null = null;
@@ -44,9 +46,9 @@ export class FocusKeeper implements ReactiveController {
     const held = this._held;
     const dialog = this._dialog;
     this._held = this._dialog = null;
-    if (dialog?.isConnected) return void this._keepIn(dialog);
+    if (dialog) return void (dialog.isConnected && this._keepIn(dialog));
     if (!held || held.isConnected || !this._host.isConnected) return;
-    if (isLost()) this._active()?.focus({ preventScroll: held.matches('.ls-cell') });
+    if (isLost()) this._active()?.focus({ preventScroll: true });
   }
 
   /** A dialog draws itself after the grid, and may have a place of its own for the focus. */
