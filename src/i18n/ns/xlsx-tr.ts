@@ -108,5 +108,6 @@ export const xlsxTr: XlsxStrings = {
     unpackedBytes: 'Bu dosya çok büyük: açıldığında {count} MB üzerinde yer kaplıyor',
     memory: 'Bu, dönüştürmek için çok fazla: {count} MB üzerinde bellek gerektirirdi',
     work: 'Bu, dönüştürmek için çok fazla: çok uzun sürerdi',
+    time: 'Bu, dönüştürmek için çok fazla: {count} saniyeden uzun sürüyor',
   },
 };

@@ -2,7 +2,9 @@
  * Computes the workbook to write. The engine keeps far more of a cell than
  * the file does, and running out of memory can't be caught: so the cells are
  * counted before, and what formulas take and do while it computes. It is one
- * step: `EvalLimitError` ends it, then or when a chart is read.
+ * step, in which nobody else gets a turn: `EvalLimitError` ends it, or
+ * `EvalTimeoutError` when the time of all of the work is over (`Pace`), then
+ * or when a chart is read.
  */
 import { type HeadlessLoadOptions, HeadlessWorkbook } from '../../engine/headless.js';
 import type { Workbook, WorkbookSheet } from '../../engine/workbook.js';
@@ -21,7 +23,7 @@ const TAKES = {
 const NO_LIMIT = 1e15;
 
 /**
- * The workbook computed, without the cells that have nothing but a format:
+ * A checked workbook computed, without the cells that have nothing but a format:
  * no formula can tell them from cells that aren't there.
  */
 export async function compute(workbook: Workbook, options: HeadlessLoadOptions, pace: Pace): Promise<HeadlessWorkbook> {
@@ -40,5 +42,9 @@ export async function compute(workbook: Workbook, options: HeadlessLoadOptions, 
     sheets.push({ ...sheet, cells });
   });
   await pace.pause();
-  return HeadlessWorkbook.load({ ...workbook, sheets }, { ...options, maxBytes: Math.min(NO_LIMIT, budget.left), maxSteps: budget.stepsLeft });
+  return HeadlessWorkbook.compute(
+    { ...workbook, sheets },
+    // The deadline is later by every pause there is until it is looked at
+    { ...options, maxBytes: Math.min(NO_LIMIT, budget.left), maxSteps: budget.stepsLeft, deadline: () => pace.deadline }
+  );
 }

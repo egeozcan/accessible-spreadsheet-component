@@ -16,7 +16,7 @@ const SOURCES = Object.fromEntries(
 
 /** First match wins. */
 const LAYERS: Array<[number, RegExp]> = [
-  [1, /^(types\.ts|locale\/|i18n\/|utils\/|formats\/|objects\/|engine\/(parser|values|calc-locale|arrays)\.ts|collab\/operation-types\.ts)/],
+  [1, /^(types\.ts|locale\/|i18n\/|utils\/|formats\/|objects\/|engine\/(parser|values|calc-locale|arrays|watch)\.ts|collab\/operation-types\.ts)/],
   [2, /^(tables|pivot|charts|merges|validation|comments|slicers|whatif|lines)\//],
   [3, /^sheet-objects\.ts/],
   [4, /^(engine|collab|xlsx)\//],

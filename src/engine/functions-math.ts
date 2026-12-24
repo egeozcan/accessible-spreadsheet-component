@@ -1,7 +1,8 @@
 /** Math and trigonometry built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
 import { ArgumentError, type Registrar, asArray, checkArraySize, numericArgs, power } from './functions.js';
-import { RangeReader, SKIP } from './arrays.js';
+import { RangeReader, SKIP, ascending } from './arrays.js';
 import { RangeValue, flattenDeep, isErrorCode, looseNumber, toBoolean, toNumber, toText } from './values.js';
+import { tick } from './watch.js';
 
 /** An optional numeric argument: omitted (undefined) means `fallback`. */
 const optional = (v: unknown, fallback: number): number => (v === undefined ? fallback : toNumber(v));
@@ -152,12 +153,16 @@ function checkMatrixWork(n: number, cubes = 1): void {
   if (n * n * n * cubes > MAX_MATRIX_WORK) throw new Error('#NUM!');
 }
 
+/** Operations of a matrix function that take as long as a step */
+const PER_STEP = 50;
+
 function determinant(m: number[][]): number {
   const n = m.length;
   checkMatrixWork(n);
   const a = m.map((row) => [...row]);
   let det = 1;
   for (let c = 0; c < n; c++) {
+    tick(((n - c) * (n - c)) / PER_STEP);
     let p = c;
     for (let r = c + 1; r < n; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
     if (a[p][c] === 0) return 0;
@@ -184,6 +189,7 @@ function inverse(m: number[][]): number[][] {
   if (scale === 0) throw new Error('#NUM!');
   const a = m.map((row, i) => [...row, ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
   for (let c = 0; c < n; c++) {
+    tick((2 * n * n) / PER_STEP);
     let p = c;
     for (let r = c + 1; r < n; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
     if (Math.abs(a[p][c]) <= 1e-12 * scale) throw new Error('#NUM!');
@@ -285,7 +291,7 @@ function summarize(fn: number, args: unknown[], ignoreErrors: boolean): unknown 
 
 function medianOf(nums: number[]): number {
   if (nums.length === 0) throw new Error('#NUM!');
-  const s = [...nums].sort((a, b) => a - b);
+  const s = ascending(nums);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
@@ -293,7 +299,10 @@ function medianOf(nums: number[]): number {
 /** Most frequent value (the first to reach the top count); no repeats is #N/A. */
 function modeOf(nums: number[]): number {
   const counts = new Map<number, number>();
-  for (const n of nums) counts.set(n, (counts.get(n) ?? 0) + 1);
+  for (const n of nums) {
+    tick();
+    counts.set(n, (counts.get(n) ?? 0) + 1);
+  }
   let top = 0;
   for (const c of counts.values()) top = Math.max(top, c);
   if (top < 2) throw new Error('#N/A');
@@ -305,7 +314,7 @@ function modeOf(nums: number[]): number {
  * (1-based) and needs k between 1/(n+1) and n/(n+1). Otherwise #NUM!.
  */
 function percentile(nums: number[], k: number, exclusive: boolean): number {
-  const s = [...nums].sort((a, b) => a - b);
+  const s = ascending(nums);
   const n = s.length;
   if (n === 0) throw new Error('#NUM!');
   let idx: number;
@@ -632,6 +641,7 @@ export function registerMathBuiltins(reg: Registrar): void {
       const values: unknown[] = [];
       for (let r = 0; r < A.rows; r++) {
         for (let c = 0; c < B.cols; c++) {
+          tick(A.cols / PER_STEP);
           let sum = 0;
           for (let k = 0; k < A.cols; k++) sum += left[r][k] * right[k][c];
           values.push(sum);
@@ -773,12 +783,12 @@ export function registerMathBuiltins(reg: Registrar): void {
         case 14: {
           const kk = Math.trunc(k);
           if (kk < 1 || kk > nums.length) throw new Error('#NUM!');
-          return [...nums].sort((a, b) => b - a)[kk - 1];
+          return ascending(nums)[nums.length - kk];
         }
         case 15: {
           const kk = Math.trunc(k);
           if (kk < 1 || kk > nums.length) throw new Error('#NUM!');
-          return [...nums].sort((a, b) => a - b)[kk - 1];
+          return ascending(nums)[kk - 1];
         }
         case 16:
           return percentile(nums, k, false);
@@ -805,6 +815,7 @@ export function registerMathBuiltins(reg: Registrar): void {
             try {
               return pick(kv);
             } catch (e) {
+              if (!isErrorCode((e as Error).message)) throw e;
               return (e as Error).message;
             }
           }),

@@ -153,6 +153,16 @@ export function hasTextFormat(cell: CellData): boolean {
   return cell.type === 'text' && format?.type === 'custom' && !!parseFormatCode(format.code ?? 'General')?.text;
 }
 
+/** Whether what a cell shows is not its `displayValue` as the engine wrote it, but made from it by a number format. */
+export function isFormatted(engine: FormulaEngine, key: string, cell: CellData, sheet?: string): boolean {
+  return cell.type === 'number' ? numberFormatOf(engine, key, cell, sheet) !== undefined : hasTextFormat(cell);
+}
+
+/** Steps it takes to show a value in a number format (`FormulaEngine.count()`): they go by the length of its code. */
+export function formatSteps(format: NumberFormatOptions | undefined): number {
+  return 10 + (format?.code?.length ?? 0) / 2;
+}
+
 /**
  * Write the display text of a number cell that has a number format (others
  * show what the engine wrote). Call after the engine computed the cell, and
@@ -181,6 +191,13 @@ export function prepareCells(
   data: Iterable<[string, CellData]> | undefined,
   opts?: DisplayOptions
 ): GridData {
+  const out = plainCells(engine, data);
+  for (const [key, cell] of out) applyDisplay(engine, key, cell, undefined, opts);
+  return out;
+}
+
+/** The same without number formats: for whoever doesn't show the cells, and makes the texts wanted from them (`displayText()`). */
+export function plainCells(engine: FormulaEngine, data: Iterable<[string, CellData]> | undefined): GridData {
   const out: GridData = new Map();
   if (!data) return out;
   for (const [key, cell] of data) {
@@ -198,7 +215,6 @@ export function prepareCells(
       const evaluated = engine.evaluate(copy.rawValue);
       copy.type = evaluated.type;
       copy.displayValue = evaluated.displayValue;
-      applyDisplay(engine, key, copy, undefined, opts);
     }
     out.set(key, copy);
   }

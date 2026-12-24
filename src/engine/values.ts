@@ -7,6 +7,7 @@
  * A scalar error is thrown as an `Error` whose message is the code; inside an
  * array it is stored as the code string.
  */
+import { CHARS_PER_STEP, tick } from './watch.js';
 import type { CellArray, CellArrayItem } from '../types.js';
 import { EN_US, type LocaleDefinition } from '../locale/locale.js';
 import { ERROR_CODE_LIST, type Node } from './parser.js';
@@ -14,7 +15,8 @@ import { ERROR_CODE_LIST, type Node } from './parser.js';
 export const ERROR_CODES: ReadonlySet<string> = new Set(ERROR_CODE_LIST);
 
 export function isErrorCode(v: unknown): v is string {
-  return typeof v === 'string' && ERROR_CODES.has(v);
+  // Looking up a long text means reading all of it
+  return typeof v === 'string' && v.length < 20 && v.startsWith('#') && ERROR_CODES.has(v);
 }
 
 /** Map a thrown value to a spreadsheet error code. */
@@ -319,11 +321,12 @@ export function flattenDeep(value: unknown, out: unknown[] = []): unknown[] {
 /**
  * Text shown for an array kept in one cell: items separated by `, `, rows
  * by `; `, nested arrays in braces. It is a display value, so numbers are
- * canonical whatever the calculation's locale.
+ * canonical whatever the calculation's locale. A function has no text, and
+ * showing a cell can't fail: it is the error it would be alone.
  */
 export function arrayToText(value: RangeValue): string {
   const item = (v: unknown): string =>
-    v instanceof RangeValue ? `{${arrayToText(v)}}` : typeof v === 'number' ? numberToText(v) : toText(v);
+    v instanceof RangeValue ? `{${arrayToText(v)}}` : typeof v === 'number' ? numberToText(v) : v instanceof LambdaValue ? functionError(v) : toText(v);
   const rows: string[] = [];
   for (let r = 0; r < value.rows; r++) {
     rows.push(value.getRow(r).map(item).join(', '));
@@ -338,7 +341,7 @@ export function toCellArray(value: RangeValue): CellArray {
     if (v instanceof RangeValue) return toCellArray(v);
     if (v === undefined || v === null) return null;
     if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') return v;
-    return String(v);
+    return v instanceof LambdaValue ? functionError(v) : String(v);
   });
   return { rows: value.rows, cols: value.cols, values };
 }
@@ -373,6 +376,7 @@ export function foldCase(s: string): string {
 
 /** A value's text folded for comparison in the calculation's locale (see `CalcConventions.fold`). */
 export function foldText(s: string): string {
+  tick(s.length / CHARS_PER_STEP);
   return current.fold(s);
 }
 

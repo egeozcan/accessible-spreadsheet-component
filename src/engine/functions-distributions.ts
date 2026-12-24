@@ -1,12 +1,15 @@
 /** Regression and probability-distribution built-ins (values only). */
 import { type Registrar } from './functions.js';
 import { flattenDeep, isErrorCode, toBoolean, toNumber } from './values.js';
+import { tick } from './watch.js';
 
 const SQRT_2PI = Math.sqrt(2 * Math.PI);
 const SQRT_2 = Math.SQRT2;
 const FPMIN = 1e-300;
 const EPS = 1e-15;
 const MAX_ITER = 100000;
+/** Steps that a round of a series takes */
+const ROUND = 0.2;
 
 /** Throws an Excel error code. */
 function fail(code = '#NUM!'): never {
@@ -63,12 +66,14 @@ function gammaSeries(a: number, x: number): number {
   let ap = a;
   let del = 1 / a;
   let sum = del;
-  for (let n = 0; n < MAX_ITER; n++) {
+  let n = 0;
+  for (; n < MAX_ITER; n++) {
     ap += 1;
     del *= x / ap;
     sum += del;
     if (Math.abs(del) < Math.abs(sum) * EPS) break;
   }
+  tick(n * ROUND);
   return sum * Math.exp(-x + a * Math.log(x) - lnGamma(a));
 }
 
@@ -78,7 +83,8 @@ function gammaContinued(a: number, x: number): number {
   let c = 1 / FPMIN;
   let d = 1 / b;
   let h = d;
-  for (let i = 1; i < MAX_ITER; i++) {
+  let i = 1;
+  for (; i < MAX_ITER; i++) {
     const an = -i * (i - a);
     b += 2;
     d = an * d + b;
@@ -90,6 +96,7 @@ function gammaContinued(a: number, x: number): number {
     h *= del;
     if (Math.abs(del - 1) < EPS) break;
   }
+  tick(i * ROUND);
   return Math.exp(-x + a * Math.log(x) - lnGamma(a)) * h;
 }
 
@@ -115,7 +122,8 @@ function betaContinued(x: number, a: number, b: number): number {
   if (Math.abs(d) < FPMIN) d = FPMIN;
   d = 1 / d;
   let h = d;
-  for (let m = 1; m < MAX_ITER; m++) {
+  let m = 1;
+  for (; m < MAX_ITER; m++) {
     const m2 = 2 * m;
     let aa = (m * (b - m) * x) / ((qam + m2) * (a + m2));
     d = 1 + aa * d;
@@ -134,6 +142,7 @@ function betaContinued(x: number, a: number, b: number): number {
     h *= del;
     if (Math.abs(del - 1) < EPS) break;
   }
+  tick(m * ROUND);
   return h;
 }
 
@@ -202,6 +211,7 @@ function lnChoose(n: number, k: number): number {
   // Huge counts: through log-gamma, so the work is bounded
   if (m > 100_000) return lnGamma(n + 1) - lnGamma(k + 1) - lnGamma(n - k + 1);
   let s = 0;
+  tick(m * ROUND);
   for (let i = 0; i < m; i++) s += Math.log(n - i) - Math.log(i + 1);
   return s;
 }
@@ -708,6 +718,7 @@ export function registerDistributionsBuiltins(reg: Registrar): void {
         let sum = 0;
         for (let i = from, k = 0; step === 1 ? i <= last : i >= last; i += step, k++) {
           if (k > 5_000_000) fail('#NUM!');
+          tick(ROUND);
           sum += term;
           // ratio of the next term (i + step) to this one
           term *=

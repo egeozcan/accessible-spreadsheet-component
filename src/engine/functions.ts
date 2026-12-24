@@ -31,7 +31,8 @@ import {
   toNumber,
   toText,
 } from './values.js';
-import { type Registrar, MAX_ARRAY_CELLS, asArray, checkArraySize } from './arrays.js';
+import { CHARS_PER_STEP, tick } from './watch.js';
+import { type Registrar, MAX_ARRAY_CELLS, asArray, ascending, checkArraySize } from './arrays.js';
 
 // Moved to arrays.ts; kept here so existing imports keep working
 export { type Registrar, MAX_ARRAY_CELLS, asArray, checkArraySize };
@@ -77,6 +78,7 @@ function lookupCompare(a: unknown, b: unknown): number {
 function approximateMatch(values: unknown[], lookup: unknown): number {
   let match = -1;
   for (let i = 0; i < values.length; i++) {
+    tick();
     const cmp = lookupCompare(values[i], lookup);
     if (isNaN(cmp)) continue;
     if (cmp > 0) break;
@@ -274,8 +276,10 @@ export function findSegment(seg: WildSegment, text: string[], start: number, lim
   if (seg.includes(null)) {
     // Segments with `?` are tried position by position; cap the work so one formula cannot stall the sheet
     if ((limit - start) * m > 10_000_000) throw new Error('#VALUE!');
-    for (let at = start; at + m <= limit; at++) if (segmentAt(seg, text, at)) return at;
-    return -1;
+    let at = start;
+    while (at + m <= limit && !segmentAt(seg, text, at)) at++;
+    tick(((at - start + 1) * m) / CHARS_PER_STEP);
+    return at + m <= limit ? at : -1;
   }
   const fail = new Array<number>(m).fill(0);
   for (let i = 1, k = 0; i < m; i++) {
@@ -283,12 +287,14 @@ export function findSegment(seg: WildSegment, text: string[], start: number, lim
     if (seg[i] === seg[k]) k++;
     fail[i] = k;
   }
-  for (let i = start, k = 0; i < limit; i++) {
+  let k = 0;
+  let i = start;
+  for (; i < limit && k < m; i++) {
     while (k > 0 && text[i] !== seg[k]) k = fail[k - 1];
     if (text[i] === seg[k]) k++;
-    if (k === m) return i - m + 1;
   }
-  return -1;
+  tick((i - start + m) / 10);
+  return k === m ? i - m : -1;
 }
 
 /**
@@ -304,6 +310,7 @@ export function wildcardMatches(tokens: WildcardToken[], value: string): boolean
   for (const seg of segments) needed += seg.length;
   if (value.length < needed && [...value].length < needed) return false;
   // One code point at a time, as the pattern is (folding the whole text would turn a final Σ into ς)
+  tick(value.length);
   const text = [...value].map(foldText);
   if (segments.length === 0) return tokens.length > 0 || text.length === 0; // only stars, or empty
   if (!leading && !trailing && segments.length === 1) {
@@ -354,20 +361,53 @@ const MAX_KEPT_CRITERIA = 16;
 /**
  * The values of a range by what a criterion of equality finds them with, for
  * `=COUNTIF(A$1:A$1500,A1)` filled down: without it, every formula goes
- * through the whole range.
+ * through the whole range. Ranges that grow from one start share one index
+ * (`=COUNTIF(A$1:A1,A1)` filled down), which holds the longest so far.
  */
 class CriteriaIndex {
   private readonly _byNumber = new Map<number, number[]>();
   /** All with that text, and those of them that read as no number */
   private readonly _byText = new Map<string, { all: number[]; words: number[] }>();
   private readonly _blank: number[] = [];
-  private readonly _kept = new Map<string, readonly number[]>();
+  /** What going through the first `length` values gave */
+  private readonly _kept = new Map<string, { length: number; found: number[] }>();
+  private _length = 0;
 
-  constructor(private readonly _values: readonly unknown[]) {
-    _values.forEach((value, i) => {
+  /** The positions among `values`, which are the first of those there were, or have them first. */
+  positions(values: readonly unknown[], criteria: string): readonly number[] {
+    const equal = this.equal(values, criteria);
+    if (equal) return equal;
+    let kept = this._kept.get(criteria);
+    if (!kept) {
+      if (this._kept.size >= MAX_KEPT_CRITERIA) this._kept.clear();
+      this._kept.set(criteria, (kept = { length: 0, found: [] }));
+    }
+    if (kept.length < values.length) {
+      // A new list: the one there was may be in use
+      const found = scan(values, criteria, kept.length);
+      kept.found = kept.found.length === 0 ? found : found.length === 0 ? kept.found : kept.found.concat(found);
+      kept.length = values.length;
+    }
+    return upTo(kept.found, values.length);
+  }
+
+  /** Those a criterion of equality matches; undefined for one of another kind, or with wildcards. */
+  equal(values: readonly unknown[], criteria: string): readonly number[] | undefined {
+    this._add(values);
+    const equal = this._equal(criteria);
+    return equal && upTo(equal, values.length);
+  }
+
+  private _add(values: readonly unknown[]): void {
+    const from = this._length;
+    if (values.length <= from) return;
+    this._length = values.length;
+    tick(4 * (values.length - from));
+    for (let i = from; i < values.length; i++) {
+      const value = values[i];
       if (value === undefined) {
         this._blank.push(i);
-        return;
+        continue;
       }
       const text = String(value);
       const number = typeof value === 'boolean' || text.trim() === '' ? NaN : looseNumber(value);
@@ -381,11 +421,10 @@ class CriteriaIndex {
       if (!same) this._byText.set(folded, (same = { all: [], words: [] }));
       same.all.push(i);
       if (isNaN(number)) same.words.push(i);
-    });
+    }
   }
 
-  /** The positions a criterion of equality matches; undefined for one of another kind, or with wildcards. */
-  equal(criteria: string): readonly number[] | undefined {
+  private _equal(criteria: string): readonly number[] | undefined {
     if (criteria === '=') return this._blank;
     if (/^[<>]/.test(criteria)) return undefined;
     const target = criteria.replace(/^=/, '');
@@ -396,45 +435,62 @@ class CriteriaIndex {
     if (!isNaN(number)) return merged(this._byNumber.get(number), text?.words);
     return criteria === '' ? merged(this._blank, text?.all) : (text?.all ?? []);
   }
+}
 
-  positions(criteria: string): readonly number[] {
-    const equal = this.equal(criteria) ?? this._kept.get(criteria);
-    if (equal) return equal;
-    const found = scan(this._values, criteria);
-    if (this._kept.size >= MAX_KEPT_CRITERIA) this._kept.clear();
-    this._kept.set(criteria, found);
-    return found;
+/** The positions below `length`, of a list in order. */
+function upTo(positions: readonly number[], length: number): readonly number[] {
+  if (positions.length === 0 || positions[positions.length - 1] < length) return positions;
+  let [low, high] = [0, positions.length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (positions[middle] < length) low = middle + 1;
+    else high = middle;
   }
+  tick(low / 10);
+  return positions.slice(0, low);
 }
 
 /** Two lists of positions as one, in order. */
 function merged(a: readonly number[] = [], b: readonly number[] = []): readonly number[] {
   if (a.length === 0 || b.length === 0) return a.length ? a : b;
-  return [...a, ...b].sort((x, y) => x - y);
+  return ascending([...a, ...b]);
 }
 
-function scan(values: readonly unknown[], criteria: string): number[] {
+function scan(values: readonly unknown[], criteria: string, from = 0): number[] {
   const found: number[] = [];
-  for (let i = 0; i < values.length; i++) if (cellMatchesCriteria(values[i], criteria)) found.push(i);
+  for (let i = from; i < values.length; i++) {
+    tick(2);
+    if (cellMatchesCriteria(values[i], criteria)) found.push(i);
+  }
   return found;
 }
 
-/** The ranges criteria were asked about: null after the first time, when an index isn't worth its making yet */
-const INDEXES = new WeakMap<readonly unknown[], CriteriaIndex | null>();
+/** The ranges criteria were asked about: with no index after the first time, when it isn't worth its making yet */
+const INDEXES = new WeakMap<readonly unknown[], { asked: boolean; index?: CriteriaIndex }>();
 /** A shorter range is gone through as fast as an index of it is made */
 const MIN_INDEXED = 32;
 
+/** Says that `values` starts with all of `first`, another range that is kept: they share an index. */
+export function growsFrom(first: readonly unknown[], values: readonly unknown[]): void {
+  let known = INDEXES.get(first);
+  if (!known) INDEXES.set(first, (known = { asked: false }));
+  INDEXES.set(values, known);
+}
+
 function indexOf(values: readonly unknown[]): CriteriaIndex | null {
   if (values.length < MIN_INDEXED) return null;
-  let index = INDEXES.get(values);
-  if (index === undefined) INDEXES.set(values, (index = null));
-  else if (index === null) INDEXES.set(values, (index = new CriteriaIndex(values)));
-  return index;
+  let known = INDEXES.get(values);
+  if (!known) INDEXES.set(values, (known = { asked: false }));
+  if (known.asked) return (known.index ??= new CriteriaIndex());
+  known.asked = true;
+  return null;
 }
 
 /** The positions of the values that match a criterion, in order. A list that is asked about must not be changed any more. */
 export function matching(values: readonly unknown[], criteria: string): readonly number[] {
-  return indexOf(values)?.positions(criteria) ?? scan(values, criteria);
+  const found = indexOf(values)?.positions(values, criteria) ?? scan(values, criteria);
+  tick(found.length);
+  return found;
 }
 
 /** The values of `other` placed on the shape of `range` from its top-left cell (blank outside `other`); `range` itself if there is no `other`. */
@@ -442,6 +498,8 @@ function alignedTo(range: unknown, other: unknown): unknown[] {
   if (other === undefined) return toValueList(range);
   const [rows, cols] = rangeShape(range);
   const source = asArray(other);
+  if (source.rows === rows && source.cols === cols) return source.values;
+  tick(rows * cols);
   const out: unknown[] = new Array(rows * cols);
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) out[r * cols + c] = r < source.rows && c < source.cols ? source.get(r, c) : undefined;
@@ -481,11 +539,14 @@ export function matchAllCriteria(pairs: unknown[], shapeOf: unknown): readonly n
   let first = -1;
   let found: readonly number[] | undefined;
   tests.forEach(({ values, criteria }, i) => {
-    const equal = indexOf(values)?.equal(criteria);
+    const equal = indexOf(values)?.equal(values, criteria);
     if (equal && (!found || equal.length < found.length)) [first, found] = [i, equal];
   });
   if (!found) [first, found] = [0, matching(tests[0].values, tests[0].criteria)];
-  return tests.reduce((left, { values, criteria }, i) => (i === first ? left : left.filter((at) => cellMatchesCriteria(values[at], criteria))), found);
+  return tests.reduce((left, { values, criteria }, i) => {
+    tick(2 * left.length);
+    return i === first ? left : left.filter((at) => cellMatchesCriteria(values[at], criteria));
+  }, found);
 }
 
 /**
@@ -626,6 +687,7 @@ function sortRank(v: unknown): number {
 }
 
 export function compareForSort(a: unknown, b: unknown, direction: number): number {
+  tick();
   const ra = sortRank(a);
   const rb = sortRank(b);
   // Blanks stay last in either direction
@@ -652,6 +714,7 @@ function intArg(v: unknown, fallback?: number): number {
 
 /** Key that is equal for values UNIQUE and HAS treat as the same. */
 function identityKey(v: unknown): string {
+  tick(2);
   if (v instanceof RangeValue) return 'a:' + v.rows + 'x' + v.cols + ':' + v.values.map(identityKey).join('\u0001');
   if (v === undefined || v === null) return 'b:';
   if (typeof v === 'number') return 'n:' + v;
@@ -661,12 +724,14 @@ function identityKey(v: unknown): string {
 
 /** Pick rows (or columns) of an array by index. */
 function pickRows(arr: RangeValue, indices: number[]): RangeValue {
+  checkArraySize(indices.length, arr.cols);
   const values: unknown[] = [];
   for (const r of indices) for (let c = 0; c < arr.cols; c++) values.push(arr.get(r, c));
   return new RangeValue(values, indices.length, arr.cols);
 }
 
 function pickCols(arr: RangeValue, indices: number[]): RangeValue {
+  checkArraySize(arr.rows, indices.length);
   const values: unknown[] = [];
   for (let r = 0; r < arr.rows; r++) for (const c of indices) values.push(arr.get(r, c));
   return new RangeValue(values, arr.rows, indices.length);
@@ -720,6 +785,7 @@ function flattenOnce(arr: RangeValue, pad: unknown): RangeValue {
     colStart.push(cols);
     cols += w;
   }
+  checkArraySize(rows, cols);
   const values = new Array<unknown>(rows * cols).fill(pad);
   for (let r = 0; r < arr.rows; r++) {
     for (let c = 0; c < arr.cols; c++) {
@@ -741,6 +807,7 @@ function stack(arrays: unknown[], vertical: boolean): RangeValue {
   if (parts.length === 0) throw new Error('#VALUE!');
   if (!vertical) return transpose(stack(parts.map(transpose), true));
   const cols = Math.max(...parts.map((p) => p.cols));
+  checkArraySize(parts.reduce((sum, p) => sum + p.rows, 0), cols);
   const values: unknown[] = [];
   let rows = 0;
   for (const p of parts) {
@@ -765,6 +832,11 @@ function takeIndices(size: number, count: number | undefined, drop: boolean): nu
   return count > 0 ? all.slice(0, count) : all.slice(Math.max(0, size + count));
 }
 
+/** Before looking for one text in another: at worst every character of one is compared with every one of the other. */
+export function tickSearch(text: string, wanted: string): void {
+  tick(text.length / CHARS_PER_STEP + (text.length * wanted.length) / 1000);
+}
+
 /** Split text at any of the delimiters. */
 function splitText(text: string, delimiters: string[], ignoreCase: boolean): string[] {
   const delims = delimiters.filter((d) => d !== '');
@@ -775,6 +847,7 @@ function splitText(text: string, delimiters: string[], ignoreCase: boolean): str
   let start = 0;
   let i = 0;
   while (i < text.length) {
+    tick(needles.length);
     const hit = needles.find((d) => hay.startsWith(d, i));
     if (hit !== undefined) {
       out.push(text.slice(start, i));
@@ -813,6 +886,7 @@ function textWithFormat(value: unknown, format: unknown): string {
   const conventions = calcConventions();
   const locale = conventions.canonical ? undefined : conventions.locale;
   const code = String(format ?? '');
+  tick(code.length);
   const stored = locale ? canonicalizeFormatCode(code, locale) : { code, problem: null };
   const parsed = stored.problem ? null : parseFormatCode(stored.code);
   if (number === null || Number.isNaN(number)) return parsed ? renderText(String(value), parsed).text : String(value);
@@ -894,7 +968,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   agg(
     'MEDIAN',
     (args) => {
-      const nums = numericArgs(args).sort((a, b) => a - b);
+      const nums = ascending(numericArgs(args));
       if (nums.length === 0) throw new Error('#NUM!');
       const mid = Math.floor(nums.length / 2);
       return nums.length % 2 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
@@ -1091,6 +1165,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
     let best = -1;
     for (let step = 0; step < keys.length; step++) {
+      tick();
       const i = search < 0 ? keys.length - 1 - step : step;
       const key = keys[i];
       if (lookupValue === undefined) {
@@ -1156,8 +1231,10 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     const isExact = exactMatch === false || exactMatch === 0;
 
     const firstCol = tableRange.getCol(0);
+    tick(firstCol.length / 8);
     if (isExact) {
       for (let r = 0; r < firstCol.length; r++) {
+        tick();
         if (looseEquals(firstCol[r], lookupValue)) {
           if (tooFar) throw new Error('#REF!');
           return tableRange.get(r, colIdx - 1);
@@ -1188,6 +1265,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     const firstRow = tableRange.getRow(0);
     if (isExact) {
       for (let c = 0; c < firstRow.length; c++) {
+        tick();
         if (looseEquals(firstRow[c], lookupValue)) {
           if (tooFar) throw new Error('#REF!');
           return tableRange.get(rowIdx - 1, c);
@@ -1219,6 +1297,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
     if (mt === 0) {
       for (let i = 0; i < arr.length; i++) {
+        tick();
         if (looseEquals(arr[i], lookupValue)) return i + 1;
       }
       throw new Error('#N/A');
@@ -1230,6 +1309,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     } else {
       // mt === -1: Smallest value >= lookupValue (data assumed sorted descending)
       let lastMatch = -1;
+      tick(arr.length);
       for (let i = 0; i < arr.length; i++) {
         if (lookupCompare(arr[i], lookupValue) >= 0) {
           lastMatch = i;
@@ -1244,12 +1324,14 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     if (isErrorCode(lookupValue)) throw new Error(lookupValue);
     // a blank lookup value stays blank: it matches blank entries only, never 0
     const keys = flattenDeep(lookupArray);
+    tick(keys.length / 4);
     const mode = intArg(matchMode, 0);
     if (mode !== 0 && mode !== -1 && mode !== 1 && mode !== 2) throw new Error('#VALUE!');
     const search = intArg(searchMode, 1);
     if (![1, -1, 2, -2].includes(search)) throw new Error('#VALUE!');
     let best = -1;
     for (let step = 0; step < keys.length; step++) {
+      tick();
       const i = search < 0 ? keys.length - 1 - step : step;
       const key = keys[i];
       if (lookupValue === undefined) {
@@ -1446,6 +1528,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
     // Excel: empty search string → return text unchanged
     if (old === '') return s;
+    tickSearch(s, old);
 
     if (instance !== undefined) {
       const nth = Math.trunc(looseNumber(instance));
@@ -1453,6 +1536,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
       let count = 0;
       let searchFrom = 0;
       while (searchFrom < s.length) {
+        tick(old.length / CHARS_PER_STEP);
         const idx = s.indexOf(old, searchFrom);
         if (idx === -1) break;
         count++;
@@ -1472,6 +1556,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     const searchStr = toText(search);
     const startNum = start !== undefined ? looseNumber(start) : 1;
     if (!(startNum >= 1) || startNum - 1 > s.length) throw new Error('#VALUE!');
+    tickSearch(s, searchStr);
     const idx = s.indexOf(searchStr, startNum - 1);
     if (idx === -1) throw new Error('#VALUE!');
     return idx + 1; // 1-indexed

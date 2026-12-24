@@ -3,14 +3,20 @@ import { type FileBytes, type ZipOptions, CENTRAL, END, LOCAL, U32, crc32, join 
 import { type BytesTransform, deflateRawStream, encodeUtf8 } from '../platform.js';
 import { tooLarge } from '../errors.js';
 
+type Wait = <T>(others: () => Promise<T>) => Promise<T>;
+
 /** Files to pack: always the same bytes for the same content. */
 export class ZipWriter {
   private readonly _files: Array<{ local: Uint8Array; data: readonly Uint8Array[]; central: Uint8Array }> = [];
 
-  /** @param _onKept - Told how many bytes are kept, whenever there are more */
+  /**
+   * @param _onKept - Told how many bytes are kept, whenever there are more
+   * @param _wait - Waits for the runtime to pack something (`Pace.wait()`)
+   */
   constructor(
     private readonly _options: ZipOptions = {},
-    private readonly _onKept: (bytes: number) => void = () => undefined
+    private readonly _onKept: (bytes: number) => void = () => undefined,
+    private readonly _wait: Wait = (others) => others()
   ) {}
 
   /**
@@ -37,7 +43,7 @@ export class ZipWriter {
       data.push(bytes);
       packed += bytes.length;
     };
-    if (stream) await pack(stream, counted(), keep);
+    if (stream) await pack(stream, counted(), keep, this._wait);
     else {
       // Bound: as above
       for await (const piece of counted()) keep(piece);
@@ -99,7 +105,7 @@ export class ZipWriter {
 }
 
 /** Send pieces through a stream as they are made, and give on what comes out. */
-async function pack(stream: BytesTransform, pieces: AsyncIterable<Uint8Array>, keep: (bytes: Uint8Array) => void): Promise<void> {
+async function pack(stream: BytesTransform, pieces: AsyncIterable<Uint8Array>, keep: (bytes: Uint8Array) => void, wait: Wait): Promise<void> {
   const writer = stream.writable.getWriter();
   const reader = stream.readable.getReader();
   const read = async (): Promise<void> => {
@@ -112,8 +118,8 @@ async function pack(stream: BytesTransform, pieces: AsyncIterable<Uint8Array>, k
   };
   const write = async (): Promise<void> => {
     // Bound: the pieces, which whoever makes them counts
-    for await (const piece of pieces) await writer.write(piece);
-    await writer.close();
+    for await (const piece of pieces) await wait(() => writer.write(piece));
+    await wait(() => writer.close());
   };
   try {
     await Promise.all([read(), write()]);

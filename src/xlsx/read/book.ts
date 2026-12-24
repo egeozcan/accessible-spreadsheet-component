@@ -252,6 +252,8 @@ class BookReader {
     reader.next();
     const { name }: { name: string } = reader;
     if (name !== 'worksheet') throw damaged(`"${sheet.name}" is not a worksheet`);
+    // The sheet's own filter comes after its cells
+    sheet.keepsValues ||= text.includes('filterColumn', text.lastIndexOf('</sheetData') + 1);
     const { elements, extensions } = this._claims;
     await this._each(reader, async () => {
       if (reader.name === 'sheetData') return readCells(reader, sheet, this._rowReaders);

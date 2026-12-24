@@ -136,6 +136,8 @@ export class Analysis {
   readonly findings: Finding[] = [];
   /** Tokens that name a variable of LET or LAMBDA */
   readonly variables = new Set<number>();
+  /** The names LET and LAMBDA gave around where we are, and how many times each: every one of them copied for each call in them would take the square of a long formula */
+  private readonly _scope = new Map<string, number>();
   /** Arrays with something else than constants */
   invalid = false;
 
@@ -146,7 +148,7 @@ export class Analysis {
   ) {
     this.root = { from: 0, to: tokens.length - 1, operator: false };
     this._pair();
-    this._walk(this.root, 'value', true, new Set());
+    this._walk(this.root, 'value', true);
   }
 
   private _pair(): void {
@@ -186,7 +188,7 @@ export class Analysis {
   }
 
   /** @param shown - Whether every value of an array here would reach the formula's result */
-  private _walk(segment: Segment, takes: Exclude<Takes, 'inherit'>, shown: boolean, scope: ReadonlySet<string>): void {
+  private _walk(segment: Segment, takes: Exclude<Takes, 'inherit'>, shown: boolean): void {
     const here = takes === 'ref' && segment.operator ? 'value' : takes;
     let i = segment.from;
     while (i < segment.to) {
@@ -197,7 +199,7 @@ export class Analysis {
       const from = i;
       let many = false;
       for (;;) {
-        const [next, several] = this._operand(i, here, shown, scope);
+        const [next, several] = this._operand(i, here, shown);
         i = next;
         many ||= several;
         if (this.tokens[i]?.type !== 'COLON' || i >= segment.to) break;
@@ -209,7 +211,7 @@ export class Analysis {
   }
 
   /** One operand at `i`: where the next token is, and whether it may be several values. */
-  private _operand(i: number, here: 'value' | 'ref' | 'array', shown: boolean, scope: ReadonlySet<string>): [number, boolean] {
+  private _operand(i: number, here: 'value' | 'ref' | 'array', shown: boolean): [number, boolean] {
     const { tokens } = this;
     const token = tokens[i];
     const next = tokens[i + 1]?.type;
@@ -221,7 +223,7 @@ export class Analysis {
       }
       case 'NAME': {
         if (next === 'STRUCT') return [i + 2, severalCells(tokens[i + 1])];
-        if (scope.has(foldCase(token.value))) {
+        if (this._scope.has(foldCase(token.value))) {
           this.variables.add(i);
           return [i + 1, false];
         }
@@ -237,13 +239,13 @@ export class Analysis {
       }
       case 'LPAREN': {
         const { close, segments } = this.brackets.get(i)!;
-        this._walk(segments[0], here, shown, scope);
-        return [this._invocations(close + 1, scope), false];
+        this._walk(segments[0], here, shown);
+        return [this._invocations(close + 1), false];
       }
       case 'FUNC': {
         const { close, segments } = this.brackets.get(i + 1)!;
-        const many = this._call(i, segments, here, shown, scope);
-        return [this._invocations(close + 1, scope), many];
+        const many = this._call(i, segments, here, shown);
+        return [this._invocations(close + 1), many];
       }
       default:
         return [i + 1, false];
@@ -251,31 +253,38 @@ export class Analysis {
   }
 
   /** `LAMBDA(x, x + 1)(2)`: the arguments of what was called */
-  private _invocations(i: number, scope: ReadonlySet<string>): number {
+  private _invocations(i: number): number {
     while (this.tokens[i]?.type === 'LPAREN') {
       const { close, segments } = this.brackets.get(i)!;
-      for (const s of segments) this._walk(s, 'array', false, scope);
+      for (const s of segments) this._walk(s, 'array', false);
       i = close + 1;
     }
     return i;
   }
 
-  private _call(i: number, segments: Segment[], here: 'value' | 'ref' | 'array', shown: boolean, outer: ReadonlySet<string>): boolean {
+  private _call(i: number, segments: Segment[], here: 'value' | 'ref' | 'array', shown: boolean): boolean {
     const { tokens } = this;
     const name = plainFunction(tokens[i].value);
-    let scope = outer;
-    if (scope.has(foldCase(tokens[i].value))) this.variables.add(i);
+    const bound: string[] = [];
+    if (this._scope.has(foldCase(tokens[i].value))) this.variables.add(i);
     if (name === 'LET' || name === 'LAMBDA') {
-      const bound = segments.slice(0, -1).filter((s, at) => s.to === s.from + 1 && tokens[s.from].type === 'NAME' && (name === 'LAMBDA' || at % 2 === 0));
-      scope = new Set([...outer, ...bound.map((s) => foldCase(tokens[s.from].value))]);
+      segments.slice(0, -1).forEach((s, at) => {
+        if (s.to === s.from + 1 && tokens[s.from].type === 'NAME' && (name === 'LAMBDA' || at % 2 === 0)) bound.push(foldCase(tokens[s.from].value));
+      });
     }
+    for (const variable of bound) this._scope.set(variable, (this._scope.get(variable) ?? 0) + 1);
     segments.forEach((s, at) => {
       // Only the functions of AGGREGATE that take arrays (14 to 19) have a number after them
       const nth = name === 'AGGREGATE' && at === 3 && /^1[4-9]$/.test(tokens[segments[0].from].value);
       const takes = nth ? 'value' : argumentTakes(name, at);
       const passed = takes === 'inherit' ? here : here === 'array' ? 'array' : takes;
-      this._walk(s, passed, shown && (takes === 'inherit' || takes === 'value'), scope);
+      this._walk(s, passed, shown && (takes === 'inherit' || takes === 'value'));
     });
+    for (const variable of bound) {
+      const others = this._scope.get(variable)! - 1;
+      if (others > 0) this._scope.set(variable, others);
+      else this._scope.delete(variable);
+    }
     if (name === 'LET' || name === 'LAMBDA') {
       this.findings.push({ from: i, to: i + 1, kind: 'dynamic', shown });
       return false;

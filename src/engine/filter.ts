@@ -15,21 +15,24 @@ export function arrayScalars(
 }
 
 /** Lists match any item. Other cells match the displayed text, including number formatting. */
-export function filterCellMatches(cell: CellData | undefined, values: Set<string>): boolean {
+export function filterCellMatches(cell: CellData | undefined, values: Set<string>, text = cell?.displayValue ?? ''): boolean {
   if (cell?.array) return arrayScalars(cell.array).some((item) => values.has(localArrayItemText(item, null)));
-  return values.has(cell?.displayValue ?? '');
+  return values.has(text);
 }
 
 /**
  * Work in time bounded by the rows plus the stored cells, even for a
  * whole-sheet filter with 16,384 criteria. Check a row only against the
  * criterion columns it has cells in. Every other column is blank there.
+ *
+ * @param textOf - What a cell shows, for cells whose `displayValue` is without their number format
  */
 export function filteredRows(
   data: GridData,
   rows: number,
   range: SelectionRange,
-  criteria: Map<number, Set<string>>
+  criteria: Map<number, Set<string>>,
+  textOf?: (key: string, cell: CellData) => string
 ): Set<number> {
   const hidden = new Set<number>();
   if (criteria.size > 0) {
@@ -59,7 +62,9 @@ export function filteredRows(
       for (const col of cols) {
         const values = criteria.get(col)!;
         if (!values.has('')) blankMisses--;
-        if (!filterCellMatches(data.get(cellKey(r, col)), values)) {
+        const key = cellKey(r, col);
+        const cell = data.get(key);
+        if (!filterCellMatches(cell, values, cell && textOf?.(key, cell))) {
           matches = false;
           break;
         }

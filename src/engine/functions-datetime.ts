@@ -1,8 +1,10 @@
 /** Date and time built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
+import { ascending } from './arrays.js';
 import { type Registrar } from './functions.js';
 import { dateSerialToDate, dateToSerial } from '../types.js';
 import type { LocaleDefinition } from '../locale/locale.js';
-import { calcConventions, flattenDeep, foldCase, isErrorCode, textNumber, toBoolean, toNumber, toText } from './values.js';
+import { RangeValue, calcConventions, flattenDeep, foldCase, isErrorCode, textNumber, toBoolean, toNumber, toText } from './values.js';
+import { tick } from './watch.js';
 
 /** 9999-12-31, the last serial Excel accepts. */
 const MAX_SERIAL = 2_958_465;
@@ -221,6 +223,7 @@ function weekendArg(v: unknown): boolean[] {
 /** The holidays argument (a value or a range) as a set of whole day serials. */
 function holidaySet(v: unknown): Set<number> {
   const days = new Set<number>();
+  if (v instanceof RangeValue) tick(5 * v.values.length);
   for (const x of flattenDeep(v)) {
     if (x === undefined || x === null) continue;
     days.add(Math.floor(serialArg(x)));
@@ -276,7 +279,7 @@ function workday(start: number, days: number, weekend: boolean[], holidays: Set<
   if (Math.abs(n) > MAX_SERIAL) throw new Error('#NUM!');
   const step = n > 0 ? 1 : -1;
   // Holidays on working days, ascending, so those passed are counted by bisection
-  const working = [...holidays].filter((h) => !weekend[ymdOf(h).wd]).sort((a, b) => a - b);
+  const working = ascending([...holidays].filter((h) => !weekend[ymdOf(h).wd]));
   const countThrough = (x: number): number => {
     let lo = 0;
     let hi = working.length;
@@ -360,6 +363,7 @@ function actualYearFrac(start: number, end: number): number {
   let denominator: number;
   if (end > oneYearLater) {
     let total = 0;
+    tick((b.y - a.y) / 10);
     for (let y = a.y; y <= b.y; y++) total += isLeap(y) ? 366 : 365;
     denominator = total / (b.y - a.y + 1);
   } else if (a.y === b.y) {

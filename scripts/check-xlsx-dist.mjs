@@ -20,7 +20,7 @@ import { gzipSync } from 'node:zlib';
  * Messages in another language than English are loaded beside it, 3 kB. The
  * writer has a table of what every function of Excel takes, 3 kB too.
  */
-const BUDGETS_KB = { read: 58, write: 50 };
+const BUDGETS_KB = { read: 59, write: 50 };
 
 const fail = (message) => {
   console.error(`check-xlsx-dist: ${message}`);

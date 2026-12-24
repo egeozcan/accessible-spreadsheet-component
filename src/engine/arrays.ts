@@ -5,6 +5,7 @@
  */
 import type { FormulaContext, NumberFormatOptions } from '../types.js';
 import { RangeValue } from './values.js';
+import { tick } from './watch.js';
 
 /**
  * Registers built-ins. `kinds` has one letter per argument, the last one
@@ -101,8 +102,16 @@ export function asArray(arg: unknown): RangeValue {
   return new RangeValue([arg], 1, 1);
 }
 
+/** Numbers in ascending order; the same way as `sort()` with a comparison, but many times faster. */
+export function ascending(numbers: readonly number[]): number[] {
+  tick(2 * numbers.length);
+  return Array.from(Float64Array.from(numbers).sort());
+}
+
 /** The most cells an array result may have; larger ones are #NUM!. Checked before allocating. */
 export const MAX_ARRAY_CELLS = 10_000_000;
 export function checkArraySize(rows: number, cols: number): void {
   if (!(rows * cols <= MAX_ARRAY_CELLS)) throw new Error('#NUM!');
+  // Whoever asks is about to fill it
+  tick(rows * cols);
 }

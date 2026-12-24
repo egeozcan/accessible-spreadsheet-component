@@ -6,6 +6,7 @@ import {
   compileWildcard,
   parseNumberText,
   findSegment,
+  tickSearch,
   wildcardSegments,
 } from './functions.js';
 import {
@@ -19,6 +20,7 @@ import {
   toNumber,
   toText,
 } from './values.js';
+import { tick } from './watch.js';
 
 /** Excel's longest cell text; ARRAYTOTEXT stops building past it. */
 const MAX_TEXT = 32767;
@@ -81,11 +83,13 @@ function search(findV: unknown, withinV: unknown, startV: unknown): number {
   if (from < 1 || from > Math.max(within.length, 1)) throw new Error('#VALUE!');
   const tokens = compileWildcard(find);
   if (!tokens) {
+    tickSearch(within, find);
     const at = foldText(within).indexOf(foldText(find), from - 1);
     if (at < 0) throw new Error('#VALUE!');
     return at + 1;
   }
   // One code point at a time, as the pattern is folded
+  tick(within.length);
   return wildcardSearch(tokens, [...within].map(foldText), from - 1) + 1;
 }
 
@@ -95,6 +99,7 @@ function find(findV: unknown, withinV: unknown, startV: unknown): number {
   const needle = textOf(findV);
   const from = startV === undefined ? 1 : Math.trunc(toNumber(startV));
   if (from < 1 || from > Math.max(within.length, 1)) throw new Error('#VALUE!');
+  tickSearch(within, needle);
   const idx = within.indexOf(needle, from - 1);
   if (idx === -1) throw new Error('#VALUE!');
   return idx + 1;
@@ -113,10 +118,12 @@ function replaceChars(oldV: unknown, startV: unknown, numV: unknown, newV: unkno
 function occurrences(text: string, delim: string, ignoreCase: boolean, matchEnd: boolean, fromEnd: boolean) {
   const found: Array<{ pos: number; len: number }> = [];
   if (delim === '') {
+    tick(text.length);
     for (let p = 0; p <= text.length; p++) found.push({ pos: p, len: 0 });
   } else {
     const hay = ignoreCase ? foldText(text) : text;
     const needle = ignoreCase ? foldText(delim) : delim;
+    tickSearch(hay, needle);
     for (let p = hay.indexOf(needle); p !== -1; p = hay.indexOf(needle, p + needle.length)) {
       found.push({ pos: p, len: needle.length });
     }
@@ -223,7 +230,9 @@ export function registerTextBuiltins(reg: Registrar): void {
     const { upper, lower } = calcConventions();
     let out = '';
     let inWord = false;
-    for (const ch of textOf(value)) {
+    const text = textOf(value);
+    tick(2 * text.length);
+    for (const ch of text) {
       const letter = /\p{L}/u.test(ch);
       out += letter ? (inWord ? lower(ch) : upper(ch)) : ch;
       inWord = letter;

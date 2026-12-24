@@ -73,6 +73,12 @@ class Builder {
   text = '';
   fill: { char: string; at: number } | undefined;
 
+  /** The text in one piece: put together from many it takes 30 bytes for each of them until it is read. */
+  whole(): string {
+    if (this.text.length > 50) this.text.charCodeAt(0);
+    return this.text;
+  }
+
   /** Adds what a token shows whatever the value is; false for one that shows part of it. */
   literal(token: FormatToken): boolean {
     switch (token.t) {
@@ -108,11 +114,11 @@ type DigitToken = Extract<FormatToken, { t: 'digit' }>;
 const digitsOf = (section: FormatSection, part: DigitToken['part']): DigitToken[] =>
   section.tokens.filter((t): t is DigitToken => t.t === 'digit' && t.part === part);
 
-/** Whole-number digits over their placeholders, from the right; the first one takes all that are left. */
-function placeWhole(digits: string, places: readonly DigitToken[], group = ''): Map<FormatToken, string> {
-  const out = new Map<FormatToken, string>();
-  places.forEach((token, i) => {
+/** Whole-number digits over their placeholders, from the right; the first one takes all that are left. Gives what each shows. */
+function placeWhole(digits: string, places: readonly DigitToken[], group = ''): string[] {
+  return places.map((token, i) => {
     const place = places.length - 1 - i;
+    if (i > 0 && place >= digits.length && !group) return BLANKS[token.char];
     let text = '';
     // The first placeholder also has the digits no placeholder is there for
     for (let p = i === 0 ? Math.max(place, digits.length - 1) : place; p >= place; p--) {
@@ -120,18 +126,17 @@ function placeWhole(digits: string, places: readonly DigitToken[], group = ''): 
       text += digit;
       if (group && p > 0 && p % 3 === 0 && digit !== '') text += digit === ' ' ? ' ' : group;
     }
-    out.set(token, text);
+    return text;
   });
-  return out;
 }
 
 /** Decimal digits over their placeholders; zeros at the end only where a `0` asks for them. */
-function placeFraction(digits: string, places: readonly DigitToken[]): Map<FormatToken, string> {
-  const out = new Map<FormatToken, string>();
+function placeFraction(digits: string, places: readonly DigitToken[]): string[] {
+  const out = new Array<string>(places.length).fill('');
   let trailing = true;
   for (let i = places.length - 1; i >= 0; i--) {
     if (digits[i] !== '0' || places[i].char === '0') trailing = false;
-    out.set(places[i], trailing ? BLANKS[places[i].char] : digits[i]);
+    out[i] = trailing ? BLANKS[places[i].char] : digits[i];
   }
   return out;
 }
@@ -155,18 +160,27 @@ function renderNumberSection(value: number, section: FormatSection, locale: Loca
     number = shifted(number, -exponent);
   }
   const rounded = roundDecimal(number, decimals.length);
-  const texts = new Map([
+  // In the order of their placeholders in the section
+  const texts = [
     ...placeWhole(rounded.whole, whole, section.group ? locale.number.group : ''),
     ...placeFraction(rounded.fraction, decimals),
-    ...placeWhole(exponent === 0 ? '' : String(Math.abs(exponent)), digitsOf(section, 'exp')),
-  ]);
-  for (const token of section.tokens) {
-    if (token.t === 'point') {
+    ...(section.kind === 'scientific' ? placeWhole(exponent === 0 ? '' : String(Math.abs(exponent)), digitsOf(section, 'exp')) : []),
+  ];
+  const { tokens } = section;
+  let next = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.t === 'digit') {
+      // Those beside each other at once: a code can have hundreds
+      const from = i;
+      while (tokens[i + 1]?.t === 'digit') i++;
+      out.text += texts.slice(next, (next += i + 1 - from)).join('');
+    } else if (token.t === 'point') {
       // Without a placeholder before it (.00), the whole part still shows
       if (whole.length === 0) out.text += rounded.whole;
       out.text += locale.number.decimal;
     } else if (token.t === 'exp') out.text += `E${exponent < 0 ? '-' : token.plus ? '+' : ''}`;
-    else if (!out.literal(token)) out.text += texts.get(token) ?? '';
+    else out.literal(token);
   }
 }
 
@@ -201,9 +215,10 @@ function renderFraction(value: number, section: FormatSection, locale: LocaleDef
   const wholeText = (n: number) => (n === 0 ? '' : roundDecimal(decimalOf(n), 0).whole);
   // 5 with "# ?/?" is "5" and blanks where the fraction would be
   const blank = whole.length > 0 && numerator === 0 && !over.some((t) => t.char === '0');
-  const texts = placeWhole(wholeText(units), whole, section.group ? locale.number.group : '');
-  if (blank && [...texts.values()].every((text) => text.trim() === '')) texts.set(whole[whole.length - 1], '0');
-  for (const [token, text] of placeWhole(numerator === 0 && !blank ? '0' : wholeText(numerator), over)) texts.set(token, text);
+  const shown = placeWhole(wholeText(units), whole, section.group ? locale.number.group : '');
+  if (blank && shown.every((text) => text.trim() === '')) shown[whole.length - 1] = '0';
+  const texts = new Map<FormatToken, string>(whole.map((token, i) => [token, shown[i]]));
+  placeWhole(numerator === 0 && !blank ? '0' : wholeText(numerator), over).forEach((text, i) => texts.set(over[i], text));
   // The denominator starts at the slash
   const bottom = String(denominator);
   const zeros = under.some((t) => t.char === '0') ? under.length : 0;
@@ -333,7 +348,7 @@ export function renderNumber(value: number, parsed: ParsedFormat, locale: Locale
       else out.literal(token);
     }
   }
-  const result: RenderedFormat = { text: out.text };
+  const result: RenderedFormat = { text: out.whole() };
   if (out.fill) result.fill = out.fill;
   if (value < 0 && out.text !== '' && !showsMinus(out.text)) result.negative = true;
   return withColor(section, result);
@@ -358,5 +373,5 @@ export function renderText(text: string, parsed: ParsedFormat): RenderedFormat {
     if (token.t === 'at') out.text += text;
     else out.literal(token);
   }
-  return withColor(section, { text: out.text, ...(out.fill ? { fill: out.fill } : {}) });
+  return withColor(section, { text: out.whole(), ...(out.fill ? { fill: out.fill } : {}) });
 }

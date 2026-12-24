@@ -40,15 +40,19 @@ export interface BudgetLimits {
   memory: number;
   /** Steps: a tag of XML, a few characters of a formula, … */
   work: number;
+  /** Milliseconds, on the machine it runs on (`Pace`); 0 or `Infinity` for no limit */
+  time: number;
 }
 
 /**
  * More than a workbook of a million cells takes, though not one of a million
  * formulas when it is written: the engine needs about 1 kB for each. With
- * this much counted a program with 1 GB of memory still has room, and work
- * ends within a minute or so: a step is something like 0.1 µs.
+ * this much counted a program with 1 GB of memory still has room.
+ *
+ * A step is something like 0.1 µs, so `work` is generous: some minutes. It
+ * ends what has no end; `time` is what there is to wait for.
  */
-export const DEFAULT_BUDGET: Readonly<BudgetLimits> = Object.freeze({ memory: 700e6, work: 4e8 });
+export const DEFAULT_BUDGET: Readonly<BudgetLimits> = Object.freeze({ memory: 700e6, work: 2e9, time: 60_000 });
 
 /** About how many bytes things take */
 export const COST = {
@@ -93,7 +97,7 @@ export class Budget {
   readonly limits: Readonly<BudgetLimits>;
 
   constructor(limits: Partial<BudgetLimits> = {}) {
-    this.limits = { memory: limits.memory ?? DEFAULT_BUDGET.memory, work: limits.work ?? DEFAULT_BUDGET.work };
+    this.limits = { memory: limits.memory ?? DEFAULT_BUDGET.memory, work: limits.work ?? DEFAULT_BUDGET.work, time: (limits.time ?? DEFAULT_BUDGET.time) || Infinity };
   }
 
   /** Count memory that is taken, and kept. */
