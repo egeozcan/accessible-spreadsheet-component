@@ -99,20 +99,6 @@ export interface FilterState {
   hidden: Set<number>;
 }
 
-/** State of the open filter menu. */
-export interface FilterMenuState {
-  col: number;
-  /** The column's distinct displayed values, in ascending sort order; `''` is (Blanks) */
-  values: string[];
-  /** Values that are checked */
-  checked: Set<string>;
-  search: string;
-  /** Index of the list item with the roving tab stop (0 = Select all) */
-  focus: number;
-  /** What each value shows the reader, where that differs from the value (a locale's numbers) */
-  labels?: Map<string, string>;
-}
-
 /**
  * One sheet of the workbook. For the sheet being shown only `id`, `uid`,
  * `name`, `protection` and `objects` are current: its data and view live in the
