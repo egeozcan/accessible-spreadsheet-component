@@ -161,7 +161,8 @@ export abstract class ModalDialog extends LitElement {
       margin: 0;
     }
 
-    input[aria-invalid='true'] {
+    input[aria-invalid='true'],
+    textarea[aria-invalid='true'] {
       border-color: var(--ls-validation-border, #d93025);
     }
 
@@ -244,7 +245,8 @@ export abstract class ModalDialog extends LitElement {
         outline-color: Highlight;
       }
 
-      input[aria-invalid='true'] {
+      input[aria-invalid='true'],
+      textarea[aria-invalid='true'] {
         border-width: 2px;
       }
     }
@@ -302,7 +304,7 @@ export abstract class ModalDialog extends LitElement {
     return html`<div class="field">
       <label for="${id}">${label}</label>
       ${lines
-        ? html`<textarea id="${id}" rows="${lines}" aria-describedby="${described}" ?readonly=${this.readOnly} .value="${value}" @input="${read('input')}" @change="${read('change')}"></textarea>`
+        ? html`<textarea id="${id}" rows="${lines}" aria-invalid="${error ? 'true' : 'false'}" aria-describedby="${described}" ?readonly=${this.readOnly} .value="${value}" @input="${read('input')}" @change="${read('change')}"></textarea>`
         : html`<input
             id="${id}"
             type="text"
@@ -359,13 +361,14 @@ export abstract class ModalDialog extends LitElement {
   }
 
   /** The dialog around its content; `title` is its heading and its name. */
-  protected _dialog(title: string, content: unknown): TemplateResult {
+  protected _dialog(title: string, content: unknown, { role = 'dialog', describedBy }: { role?: 'dialog' | 'alertdialog'; describedBy?: string } = {}): TemplateResult {
     return html`
       <div
         class="dialog"
-        role="dialog"
+        role="${role}"
         aria-modal="true"
         aria-labelledby="dialog-title"
+        aria-describedby="${describedBy ?? nothing}"
         lang="${this.l10n.explicit ? this.l10n.tag : nothing}"
         @keydown="${this._handleKeydown}"
       >

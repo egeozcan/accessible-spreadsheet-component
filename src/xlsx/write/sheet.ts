@@ -1,6 +1,8 @@
 /** What the parts of a workbook are written into: the file as a whole, and one worksheet of it. */
 import type { HeadlessWorkbook } from '../../engine/headless.js';
-import type { WorkbookSheet } from '../../engine/workbook.js';
+import type { Workbook, WorkbookSheet } from '../../engine/workbook.js';
+import type { ChartAnchor, SheetTable } from '../../types.js';
+import type { CommentMemo } from '../memo.js';
 import type { Report, ReportPlace, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
 import { type AttributeValues, element } from '../xml.js';
@@ -11,6 +13,9 @@ import type { StringWriter } from './strings.js';
 import type { FileNames } from './names.js';
 
 export interface BookWriting {
+  readonly workbook: Workbook;
+  /** Of the part of the workbook itself */
+  readonly path: string;
   readonly pkg: PackageWriter;
   readonly report: Report;
   readonly pace: Pace;
@@ -19,8 +24,16 @@ export interface BookWriting {
   readonly names: FileNames;
   /** The workbook computed */
   readonly computed: HeadlessWorkbook;
-  /** The next number for a table: unique in the file */
-  tables: number;
+  /** The tables of all sheets by their ids, with their numbers in the file */
+  readonly tables: ReadonlyMap<string, BookTable>;
+}
+
+export interface BookTable {
+  table: SheetTable;
+  sheet: WorkbookSheet;
+  number: number;
+  /** Whether a slicer filters it */
+  sliced: boolean;
 }
 
 /** The children of `<worksheet>` in the order they have to be in (ECMA-376 18.3.1.99, CT_Worksheet). */
@@ -32,13 +45,24 @@ export const WORKSHEET_ORDER = [
 ] as const;
 export type WorksheetElement = (typeof WORKSHEET_ORDER)[number];
 
+export interface DrawnSlicer {
+  name: string;
+  anchor: ChartAnchor;
+}
+
 export class SheetWriting {
   /** Attributes of rows, such as whether they are hidden */
   readonly rows = new Map<number, AttributeValues>();
   /** Names the sheet's parts need for themselves */
-  readonly ownNames: Array<{ name: string; text: string }> = [];
+  readonly ownNames: Array<{ name: string; text: string; /** Of the workbook, not of the sheet */ global?: true }> = [];
   /** The text of the parts related to this one, in the order they are read, for `SheetMemo.hash` */
   readonly related: string[] = [];
+  /** What the file doesn't say of each comment, in the order they are written */
+  readonly comments: CommentMemo[] = [];
+  /** Tables whose filter is only there because Excel wants one under a slicer */
+  readonly unfiltered: string[] = [];
+  /** Slicers written, to be drawn over the cells */
+  readonly slicers: DrawnSlicer[] = [];
   private readonly _elements = new Map<WorksheetElement, string>();
   private readonly _extensions: string[] = [];
 
@@ -62,8 +86,8 @@ export class SheetWriting {
   }
 
   /** Content of `<extLst>`, by the address that says what it is. */
-  extension(uri: string, xml: string): void {
-    this._extensions.push(`<ext uri="${uri}" xmlns:x14="${NS.x14}">${xml}</ext>`);
+  extension(uri: string, xml: string, namespaces = ''): void {
+    this._extensions.push(`<ext uri="${uri}" xmlns:x14="${NS.x14}"${namespaces}>${xml}</ext>`);
   }
 
   /** Relate the worksheet to another part. */

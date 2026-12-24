@@ -38,6 +38,45 @@ def strip(source, target):
             new.writestr(name, data)
 
 
+def a1(area):
+    start, end = area["start"], area["end"]
+    first, last = (f"{get_column_letter(p['col'] + 1)}{p['row'] + 1}" for p in (start, end))
+    return first if first == last else f"{first}:{last}"
+
+
+def inspect_extras(sheet, ws, same):
+    """Sizes, hidden rows and columns, merged cells, validation, comments and scenarios."""
+    name = sheet["name"]
+    same(f"{name} merged cells", sorted(a1(m["range"]) for m in sheet.get("merges", [])), sorted(str(r) for r in ws.merged_cells.ranges))
+    for row, height in sheet.get("rowHeights", {}).items():
+        same(f"{name} height {row}", height * 0.75, ws.row_dimensions[int(row) + 1].height)
+    if "defaultRowHeight" in sheet:
+        same(f"{name} default height", sheet["defaultRowHeight"] * 0.75, ws.sheet_format.defaultRowHeight)
+    for first, last in sheet.get("hiddenRows", []):
+        same(f"{name} hidden rows", True, all(ws.row_dimensions[r + 1].hidden for r in range(first, last + 1)))
+    for first, last in sheet.get("hiddenCols", []):
+        dimension = ws.column_dimensions[get_column_letter(first + 1)]
+        same(f"{name} hidden columns", (True, first + 1, last + 1), (dimension.hidden, dimension.min, dimension.max))
+    rules = ws.data_validations.dataValidation
+    same(f"{name} validation", len(sheet.get("validations", [])), len(rules))
+    for wanted, rule in zip(sheet.get("validations", []), rules):
+        where = f"{name} rule {wanted['id']}"
+        same(f"{where} cells", sorted(a1(r) for r in wanted["ranges"]), sorted(str(r) for r in rule.sqref.ranges))
+        same(f"{where} kind", (wanted["type"], wanted.get("operator")), (rule.type, rule.operator))
+        source = '"' + ",".join(wanted["values"]) + '"' if "values" in wanted else wanted["formula1"][1:]
+        same(f"{where} formula", source.replace("'", ""), rule.formula1.replace("'", ""))
+        same(f"{where} messages", (wanted.get("error", {}).get("text"), wanted.get("prompt", {}).get("text")), (rule.error, rule.prompt))
+    notes = {c.coordinate: c.comment.text for row in ws.iter_rows() for c in row if c.comment}
+    texts = {}
+    for comment in sheet.get("comments", []):
+        texts.setdefault(a1({"start": comment["cell"], "end": comment["cell"]}), []).append(comment["text"])
+    same(f"{name} comments", sorted(texts), sorted(notes))
+    for ref, parts in texts.items():
+        same(f"{name} comments at {ref}", True, all(part in notes[ref] for part in parts))
+    scenarios = ws.scenarios.scenario if ws.scenarios else []
+    same(f"{name} scenarios", [(s["name"], [c["value"] for c in s["cells"]]) for s in sheet.get("scenarios", [])], [(s.name, [c.val for c in s.inputCells]) for s in scenarios])
+
+
 def inspect(path, wanted_path):
     with open(wanted_path, encoding="utf-8") as file:
         wanted = json.load(file)
@@ -91,13 +130,14 @@ def inspect(path, wanted_path):
                 same(f"{where} number format", "General", cell.number_format)
         for col, width in sheet.get("colWidths", {}).items():
             same(f"{sheet['name']} width {col}", True, abs(ws.column_dimensions[get_column_letter(int(col) + 1)].width * 7 + 5 - width) < 8)
+        inspect_extras(sheet, ws, same)
         pane = ws.freeze_panes
         same(f"{sheet['name']} panes", f"{get_column_letter(sheet.get('frozenCols', 0) + 1)}{sheet.get('frozenRows', 0) + 1}" if sheet.get("frozenRows") or sheet.get("frozenCols") else None, pane)
         same(f"{sheet['name']} tables", sorted(t["name"] for t in sheet.get("tables", [])), sorted(ws.tables))
         same(f"{sheet['name']} rules", len(sheet.get("conditionalFormats", [])), sum(len(c.rules) for c in ws.conditional_formatting))
         same(f"{sheet['name']} protection", "protection" in sheet, bool(ws.protection.sheet))
         same(f"{sheet['name']} charts", len(sheet.get("charts", [])), len(ws._charts))
-    same("names", sorted(n["name"] for n in wanted["workbook"].get("names", [])), sorted(book.defined_names))
+    same("names", sorted(n["name"] for n in wanted["workbook"].get("names", [])), sorted(name for name in book.defined_names if not name.startswith("Slicer_")))
     if problems:
         sys.exit("openpyxl\n" + "\n".join(problems))
     print(f"openpyxl: {count} values and {styled} formats compared")

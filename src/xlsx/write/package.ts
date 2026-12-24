@@ -48,9 +48,9 @@ export class PackageWriter {
     return id;
   }
 
-  async add(path: string, contentType: string, xml: string): Promise<void> {
+  async add(path: string, contentType: string, xml: string, header = XML_HEADER): Promise<void> {
     this._types.set(path, contentType);
-    await this._zip.add(path, encodeUtf8(XML_HEADER + xml));
+    await this._zip.add(path, encodeUtf8(header + xml));
     if (this._pace.due) await this._pace.pause();
   }
 

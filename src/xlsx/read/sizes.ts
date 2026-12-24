@@ -1,58 +1,145 @@
-/** Reads widths of columns, and what rows and columns say about themselves. */
+/**
+ * Reads the sizes of rows and columns, and which are hidden. Only heights
+ * set by hand are heights here: the others follow from the cells, there and
+ * here.
+ */
 import { MAX_COLS } from '../../engine/parser.js';
+import { type LineRange, fitLines, linesOf, normalizeLines, removeLines } from '../../utils/line-ranges.js';
 import { DEFAULT_WIDTH } from '../sizes.js';
-import { widthToPixels } from '../units.js';
+import { GRID_COLUMN, GRID_ROW, pointsToPixels, widthToPixels } from '../units.js';
 import type { SheetPart, SheetReading } from './sheet.js';
 import { type XmlAttributes, boolAttr, children, indexAttr, numberAttr } from './xml.js';
 
-const isDefault = (width: number | undefined) => width !== undefined && Math.abs(width - DEFAULT_WIDTH) < 1e-4;
+const isDefault = (width: number) => Math.abs(width - DEFAULT_WIDTH) < 1e-4;
+/** A size as the grid can have it, in px */
+const size = (px: number) => Math.min(100_000, Math.max(1, px));
 
-/** Column elements that wait for the number of columns: one may be for all 16,384. */
-const waiting = new WeakMap<SheetReading, XmlAttributes[]>();
+interface Sizes {
+  /** Elements for columns, which wait for the number of columns: one may be for all 16,384 */
+  cols: XmlAttributes[];
+  heights: Map<number, number>;
+  /** The rows the file names, where it hides all others */
+  named: Set<number> | null;
+}
+
+const sizesOf = new WeakMap<SheetReading, Sizes>();
+
+function sizesFor(sheet: SheetReading): Sizes {
+  let sizes = sizesOf.get(sheet);
+  if (!sizes) sizesOf.set(sheet, (sizes = { cols: [], heights: new Map(), named: null }));
+  return sizes;
+}
 
 function wholeStyle(sheet: SheetReading, index: string | undefined): void {
   const style = index === undefined ? undefined : sheet.book.styles.cell(indexAttr(index));
   if (style && (style.format || style.unlocked || style.issues.length > 0)) sheet.add('column-styles');
 }
 
+function readColumns(sheet: SheetReading, cols: readonly XmlAttributes[], count: number): void {
+  const { out } = sheet;
+  const widths: Record<string, number> = {};
+  const hidden: LineRange[] = [];
+  let next = 0;
+  // Each column once, however many elements a file has for it
+  const sorted = cols.map((attrs) => ({ attrs, first: (indexAttr(attrs.min) ?? 1) - 1, last: (indexAttr(attrs.max) ?? 0) - 1 })).sort((a, b) => a.first - b.first);
+  for (const { attrs, first, last } of sorted) {
+    const from = Math.max(first, next);
+    const to = Math.min(last, count - 1);
+    next = Math.max(next, last + 1);
+    if (from > to) continue;
+    const width = numberAttr(attrs.width);
+    if (boolAttr(attrs.hidden) || width === 0) hidden.push([from, to]);
+    if (width === undefined || width <= 0) continue;
+    const px = size(widthToPixels(width));
+    if (out.defaultColWidth === undefined ? isDefault(width) : px === out.defaultColWidth && !boolAttr(attrs.customWidth)) continue;
+    for (let col = from; col <= to; col++) widths[col] = px;
+  }
+  if (Object.keys(widths).length > 0) out.colWidths = widths;
+  if (hidden.length > 0) out.hiddenCols = normalizeLines(hidden);
+}
+
+function readRows(sheet: SheetReading, { heights, named }: Sizes, count: number): void {
+  const { out, hiddenRows, filteredRows } = sheet;
+  const most = sheet.book.limits.cellsPerSheet;
+  const rows: Record<string, number> = {};
+  let kept = 0;
+  let left = 0;
+  for (const [row, px] of heights) {
+    if (row >= count || kept >= most) left++;
+    else {
+      rows[row] = px;
+      kept++;
+    }
+  }
+  if (kept > 0) out.rowHeights = rows;
+  if (left > 0) sheet.add('row-heights', { count: left });
+
+  const byHand = linesOf([...hiddenRows].filter((row) => !filteredRows.has(row)).sort((a, b) => a - b));
+  const others = named ? removeLines([[0, count - 1]], linesOf([...named].sort((a, b) => a - b))) : [];
+  const lines = fitLines(normalizeLines([...byHand, ...others]), count);
+  for (const [from, to] of lines.splice(most)) sheet.add('hidden-rows', { count: to - from + 1 });
+  if (lines.length > 0) out.hiddenRows = lines;
+}
+
 export const SIZES: SheetPart = {
   elements: ['sheetFormatPr', 'cols'],
 
   read(node, sheet) {
+    const sizes = sizesFor(sheet);
     if (node.name === 'sheetFormatPr') {
-      const width = numberAttr(node.attrs.defaultColWidth);
-      if ((width !== undefined && !isDefault(width)) || boolAttr(node.attrs.customHeight) || boolAttr(node.attrs.zeroHeight)) sheet.add('default-sizes');
+      const { defaultColWidth, defaultRowHeight, customHeight, zeroHeight } = node.attrs;
+      const width = numberAttr(defaultColWidth);
+      const height = numberAttr(defaultRowHeight);
+      if (width !== undefined && width > 0 && !isDefault(width)) sheet.out.defaultColWidth = size(widthToPixels(width));
+      if (boolAttr(customHeight) && height !== undefined && height > 0) sheet.out.defaultRowHeight = size(pointsToPixels(height));
+      if (boolAttr(zeroHeight)) sizes.named = new Set();
       return;
     }
-    const cols = children(node, 'col').map((c) => c.attrs);
-    waiting.set(sheet, cols);
-    for (const { min, max, hidden, style, outlineLevel } of cols) {
+    sizes.cols = children(node, 'col').map((c) => c.attrs);
+    for (const { min, max, style, outlineLevel } of sizes.cols) {
       const first = (indexAttr(min) ?? 1) - 1;
       const count = Math.min(indexAttr(max) ?? first + 1, MAX_COLS) - first;
       if (count < 1) continue;
-      if (boolAttr(hidden)) sheet.add('hidden-columns', { count });
       if (Number(outlineLevel ?? 0) > 0) sheet.add('outline', { count });
       wholeStyle(sheet, style);
     }
   },
 
   readRow(row, attrs, sheet) {
-    if (boolAttr(attrs.customHeight) && attrs.ht !== undefined) sheet.add('row-heights');
-    if (boolAttr(attrs.hidden)) sheet.hiddenRows.add(row);
-    if (Number(attrs.outlineLevel ?? 0) > 0) sheet.add('outline');
-    if (boolAttr(attrs.customFormat)) wholeStyle(sheet, attrs.s);
+    const { ht, customHeight, hidden, outlineLevel, customFormat, s } = attrs;
+    if (ht !== undefined || hidden !== undefined) {
+      const height = numberAttr(ht);
+      if (boolAttr(hidden) || height === 0) sheet.hiddenRows.add(row);
+      if (boolAttr(customHeight) && height !== undefined && height > 0) sizesFor(sheet).heights.set(row, size(pointsToPixels(height)));
+    }
+    sizesOf.get(sheet)?.named?.add(row);
+    if (Number(outlineLevel ?? 0) > 0) sheet.add('outline');
+    if (boolAttr(customFormat)) wholeStyle(sheet, s);
   },
 
   finish(sheet) {
-    if (sheet.hiddenRows.size > 0) sheet.add('hidden-rows', { count: sheet.hiddenRows.size });
-    const last = sheet.size().cols;
-    const widths: Record<string, number> = {};
-    for (const { min, max, width: given } of waiting.get(sheet) ?? []) {
-      const width = numberAttr(given);
-      if (width === undefined || width <= 0 || isDefault(width)) continue;
-      const px = Math.max(1, widthToPixels(width));
-      for (let col = (indexAttr(min) ?? 1) - 1; col < Math.min(indexAttr(max) ?? 0, last); col++) if (col >= 0) widths[col] = px;
-    }
-    if (Object.keys(widths).length > 0) sheet.out.colWidths = widths;
+    const { rows, cols } = sheet.size();
+    const sizes = sizesFor(sheet);
+    readColumns(sheet, sizes.cols, cols);
+    readRows(sheet, sizes, rows);
   },
 };
+
+/** How large a row or column is where it is shown, 0 where the file hides it: what lies over the cells is placed by it. */
+export function shownSizes(sheet: SheetReading): { width(col: number): number; height(row: number): number } {
+  const { out, hiddenRows } = sheet;
+  const { rows, cols } = sheet.size();
+  const flags = (count: number, lines: readonly LineRange[]) => {
+    const hidden = new Uint8Array(count);
+    for (const [from, to] of lines) hidden.fill(1, from, to + 1);
+    return hidden;
+  };
+  const noRow = flags(rows, out.hiddenRows ?? []);
+  for (const row of hiddenRows) if (row < rows) noRow[row] = 1;
+  const noCol = flags(cols, out.hiddenCols ?? []);
+  const { colWidths = {}, rowHeights = {}, defaultColWidth = GRID_COLUMN, defaultRowHeight = GRID_ROW } = out;
+  return {
+    width: (col) => (noCol[col] ? 0 : (colWidths[col] ?? defaultColWidth)),
+    height: (row) => (noRow[row] ? 0 : (rowHeights[row] ?? defaultRowHeight)),
+  };
+}

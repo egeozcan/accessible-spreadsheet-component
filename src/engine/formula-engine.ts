@@ -1327,14 +1327,27 @@ export class FormulaEngine {
   evaluateWith(overrides: readonly CellOverride[], target: readonly EngineCell[]): CellValue[];
   evaluateWith(overrides: readonly CellOverride[], target: EngineCell | readonly EngineCell[]): CellValue | CellValue[] {
     const many = Array.isArray(target) ? (target as readonly EngineCell[]) : null;
-    const at = ({ key, sheet }: EngineCell) => ({ sheet: this._sheet(sheet), ...parseKey(key) });
-    const targets = (many ?? [target as EngineCell]).map(at);
-    const replaced = overrides.map((given): Replacement => {
-      if ('rawValue' in given) return { ...at(given), cell: { rawValue: given.rawValue } };
-      return replacement(at(given), given.value ?? undefined);
-    });
-    const values = this._inPass('pure', () => this._valuesOver(this._newOverlay(null), replaced, targets).map(toCellValue), true);
+    const values = this.readWith(overrides, (valueOf) => (many ?? [target as EngineCell]).map(valueOf));
     return many ? values : values[0];
+  }
+
+  /**
+   * Compute something with cells that hold something else, without changing
+   * anything: what the validation of typed values needs, whose rules are
+   * formulas of their own. Within `read`, `evaluateArray()` and the function
+   * it is given see the workbook as it would be. `read` can be called more
+   * than once, so it only computes.
+   */
+  readWith<T>(overrides: readonly CellOverride[], read: (valueOf: (cell: EngineCell) => CellValue) => T): T {
+    const at = ({ key, sheet }: EngineCell) => ({ sheet: this._sheet(sheet), ...parseKey(key) });
+    const replaced = overrides.map((given): Replacement =>
+      'rawValue' in given ? { ...at(given), cell: { rawValue: given.rawValue } } : replacement(at(given), given.value ?? undefined)
+    );
+    const valueOf = (cell: EngineCell) => {
+      const { sheet, row, col } = at(cell);
+      return toCellValue(this._valueAt(sheet, row, col));
+    };
+    return this._inPass('pure', () => this._readOver(this._newOverlay(null), replaced, () => read(valueOf)), true);
   }
 
   /**
@@ -2268,6 +2281,11 @@ export class FormulaEngine {
     replacements: readonly Replacement[],
     targets: ReadonlyArray<{ sheet: EngineSheet; row: number; col: number }>
   ): unknown[] {
+    return this._readOver(overlay, replacements, () => targets.map(({ sheet, row, col }) => this._valueAt(sheet, row, col)));
+  }
+
+  /** What `read` gives with cells replaced. It is called again when it reached cells whose spills weren't known. */
+  private _readOver<T>(overlay: Overlay<Pass>, replacements: readonly Replacement[], read: () => T): T {
     const outer = this._pass!;
     const evaluating = this._evaluating;
     // Within another what-if evaluation (a data table that a goal seek goes through), on top of that
@@ -2287,7 +2305,7 @@ export class FormulaEngine {
         const settled = !overlay.known || this._settleSpills(overlay) || round >= MAX_OVERLAY_ROUNDS;
         if (!settled) continue;
         const { reach } = overlay;
-        const values = targets.map(({ sheet, row, col }) => this._valueAt(sheet, row, col));
+        const values = read();
         // Cells computed on the way (in the recalculation) can be affected too, and spill
         if (!overlay.known || this._reachOf(overlay) === reach || round >= MAX_OVERLAY_ROUNDS) return values;
       } finally {

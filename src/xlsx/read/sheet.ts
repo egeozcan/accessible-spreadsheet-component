@@ -28,6 +28,8 @@ export interface BookReading {
   readonly dynamic: ReadonlySet<number>;
   /** What to put where a formula uses functions there are none of */
   readonly unknownFunctions: 'keep' | 'values';
+  /** What the workbook itself is related to: caches of slicers, the people who wrote comments */
+  readonly relations: readonly Relation[];
   /** Names of the tables read so far, folded */
   readonly tableNames: Set<string>;
   /** Cells read so far, in all sheets */
@@ -58,8 +60,10 @@ const DEFAULT_COLS = 26;
 export class SheetReading {
   /** What is read so far. `rows` and `cols` are set at the end. */
   readonly out: WorkbookSheet;
-  /** Rows hidden in the file, without those a part has an explanation for */
+  /** Rows hidden in the file, by hand or by a filter: it doesn't say which */
   readonly hiddenRows = new Set<number>();
+  /** Those of them a filter hides */
+  readonly filteredRows = new Set<number>();
   /** Whether to remember the values the file has for formulas: filters go by them */
   keepsValues = false;
   readonly values = new Map<string, string>();

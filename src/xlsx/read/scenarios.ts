@@ -1,0 +1,46 @@
+/** Reads scenarios: named values for cells of the sheet. */
+import type { ScenarioCell, SheetScenario } from '../../types.js';
+import { MAX_SCENARIO_CELLS, MAX_SCENARIO_COMMENT, MAX_SCENARIO_NAME, SCENARIOS } from '../../whatif/scenarios.js';
+import { type SheetPart, type SheetReading, parseCell } from './sheet.js';
+import { boolAttr, children, decodeXString } from './xml.js';
+
+const found = new WeakMap<SheetReading, SheetScenario[]>();
+
+export const SCENARIOS_PART: SheetPart = {
+  elements: ['scenarios'],
+
+  read(node, sheet) {
+    const { limits } = sheet.book;
+    const most = Math.min(SCENARIOS.limit * 4, limits.objectsPerSheet);
+    const out: SheetScenario[] = [];
+    for (const scenario of children(node, 'scenario')) {
+      const { attrs } = scenario;
+      const name = decodeXString(attrs.name ?? '');
+      const comment = decodeXString(attrs.comment ?? '');
+      const inputs = children(scenario, 'inputCells');
+      const seen = new Set<string>();
+      const cells: ScenarioCell[] = [];
+      for (const { attrs: input } of inputs) {
+        const cell = parseCell(input.r);
+        if (!cell || seen.has(`${cell.row}:${cell.col}`) || boolAttr(input.deleted) || cell.row >= limits.rows || cell.col >= limits.cols || cells.length >= MAX_SCENARIO_CELLS) continue;
+        seen.add(`${cell.row}:${cell.col}`);
+        cells.push({ cell, value: decodeXString(input.val ?? '').slice(0, limits.formulaLength) });
+      }
+      const place = { ...cells[0]?.cell, name };
+      if (cells.length === 0 || name.trim() === '' || out.length >= most) {
+        sheet.add('scenarios', place);
+        continue;
+      }
+      // Who made it, and whether others may see or change it on a protected sheet
+      if (cells.length < inputs.length || attrs.user || boolAttr(attrs.hidden) || boolAttr(attrs.locked) || name.length > MAX_SCENARIO_NAME || comment.length > MAX_SCENARIO_COMMENT) sheet.add('scenario-details', place);
+      cells.forEach(({ cell }) => sheet.uses(cell.row, cell.col));
+      out.push({ id: `scenario${String(out.length + 1).padStart(4, '0')}`, name: name.slice(0, MAX_SCENARIO_NAME), ...(comment ? { comment: comment.slice(0, MAX_SCENARIO_COMMENT) } : {}), cells });
+    }
+    found.set(sheet, out);
+  },
+
+  finish(sheet) {
+    const out = found.get(sheet) ?? [];
+    if (out.length > 0) sheet.out.scenarios = out;
+  },
+};

@@ -28,8 +28,14 @@ export interface XlsxReportStrings {
   'long-text': Message;
   hyperlinks: Message;
   comments: Message;
+  /** Comments with something left out, such as formats or mentions */
+  'comment-details': Message;
+  /** Notes of the old kind, which have no time and may have no author */
+  notes: Message;
+  /** Those that overlap others or a table, or are too many */
   merges: Message;
   validations: Message;
+  'validation-details': Message;
   'hidden-formulas': Message;
   /** Pictures in cells, stocks and other linked data */
   'rich-values': Message;
@@ -56,7 +62,7 @@ export interface XlsxReportStrings {
   'hidden-rows': Message;
   'hidden-columns': Message;
   'column-styles': Message;
-  'default-sizes': Message;
+  'column-widths': Message;
   outline: Message;
   'hidden-sheets': Message;
   'sheets-skipped': Message;
@@ -67,6 +73,8 @@ export interface XlsxReportStrings {
   'print-setup': Message;
   'sheet-passwords': Message;
   'protection-options': Message;
+  /** Comments stay allowed on a protected sheet, and so does what Excel allows with them */
+  'protection-comments': Message;
   'local-sheets': Message;
   'host-data': Message;
 
@@ -79,8 +87,6 @@ export interface XlsxReportStrings {
   filters: Message;
   /** Filters by colour, by comparison, … turned into a list of values */
   'filter-criteria': Message;
-  /** More than one filter on a sheet */
-  'table-filters': Message;
   'sort-state': Message;
   'conditional-formats': Message;
   'conditional-details': Message;
@@ -90,7 +96,9 @@ export interface XlsxReportStrings {
   'sparkline-details': Message;
   'pivot-tables': Message;
   slicers: Message;
+  'slicer-details': Message;
   scenarios: Message;
+  'scenario-details': Message;
   images: Message;
   shapes: Message;
   controls: Message;
@@ -137,8 +145,11 @@ export const xlsxEn: XlsxStrings = {
     'long-text': { one: 'The text of {count} cell was cut, as it is too long', other: 'The texts of {count} cells were cut, as they are too long' },
     hyperlinks: { one: '{count} link was left out; its text is kept', other: '{count} links were left out; their text is kept' },
     comments: { one: '{count} comment or note was left out', other: '{count} comments and notes were left out' },
-    merges: { one: '{count} merged cell was split; its content is in the first cell', other: '{count} merged cells were split; their content is in the first cell of each' },
+    'comment-details': { one: '{count} comment was simplified: text formats, mentions and times of changes are left out, and a cell has one thread', other: '{count} comments were simplified: text formats, mentions and times of changes are left out, and a cell has one thread' },
+    notes: { one: '{count} note became a comment. Notes have no time of their own, so it has the time the file was last saved; without an author it says “Unknown”', other: '{count} notes became comments. Notes have no time of their own, so they have the time the file was last saved; those without an author say “Unknown”' },
+    merges: { one: '{count} merged cell was split, as it overlaps another one or a table, or is one too many', other: '{count} merged cells were split, as they overlap others or a table, or are too many' },
     validations: { one: '{count} data validation rule was left out', other: '{count} data validation rules were left out' },
+    'validation-details': { one: '{count} data validation rule was simplified: its messages, its list or how strict it is', other: '{count} data validation rules were simplified: their messages, their lists or how strict they are' },
     'hidden-formulas': { one: 'The formula of {count} cell, hidden in the file, can be seen', other: 'The formulas of {count} cells, hidden in the file, can be seen' },
     'rich-values': { one: '{count} cell holds a picture or linked data, of which only the text is kept', other: '{count} cells hold pictures or linked data, of which only the text is kept' },
     'error-values': { one: '{count} error became the nearest one there is', other: '{count} errors became the nearest one there is' },
@@ -153,11 +164,11 @@ export const xlsxEn: XlsxStrings = {
     'data-tables': { one: '{count} data table became its last values', other: '{count} data tables became their last values' },
     iteration: 'Iterative calculation is not available: formulas that refer to themselves show an error',
     'dates-1904': { one: 'The file counts days from 1904; {count} date was converted', other: 'The file counts days from 1904; {count} dates were converted' },
-    'row-heights': { one: 'The height of {count} row was left out', other: 'The heights of {count} rows were left out' },
+    'row-heights': { one: 'The height of {count} row could not be kept as it is', other: 'The heights of {count} rows could not be kept as they are' },
     'hidden-rows': { one: '{count} hidden row is shown', other: '{count} hidden rows are shown' },
     'hidden-columns': { one: '{count} hidden column is shown', other: '{count} hidden columns are shown' },
     'column-styles': { one: 'The format of {count} whole row or column applies only to the cells that were in the file', other: 'The formats of {count} whole rows or columns apply only to the cells that were in the file' },
-    'default-sizes': 'The default column width or row height of the sheet was left out',
+    'column-widths': { one: 'The width of {count} column became the largest there can be', other: 'The widths of {count} columns became the largest there can be' },
     outline: { one: '{count} grouped row or column is no longer grouped', other: '{count} grouped rows or columns are no longer grouped' },
     'hidden-sheets': { one: '{count} hidden sheet is shown: {names}', other: '{count} hidden sheets are shown: {names}' },
     'sheets-skipped': { one: '{count} hidden sheet was left out: {names}', other: '{count} hidden sheets were left out: {names}' },
@@ -166,7 +177,8 @@ export const xlsxEn: XlsxStrings = {
     'view-options': 'View options such as zoom, hidden gridlines or a split window were left out',
     'print-setup': 'Page setup, headers, footers and print areas were left out',
     'sheet-passwords': { one: '{count} password was left out: what it protects is protected without one', other: '{count} passwords were left out: what they protect is protected without one' },
-    'protection-options': 'Of what the protection of the sheet allows, only filtering is kept',
+    'protection-options': 'Of what the protection of the sheet allows, only filtering and comments are kept',
+    'protection-comments': 'In Excel, allowing comments on a protected sheet also allows changes to its charts and slicers',
     'local-sheets': { one: '{count} sheet has cells that are not stored with the workbook, and is empty in the file: {names}', other: '{count} sheets have cells that are not stored with the workbook, and are empty in the file: {names}' },
     'host-data': 'Data the application keeps with the workbook is not written into the file',
     names: { one: '{count} defined name was left out: {names}', other: '{count} defined names were left out: {names}' },
@@ -174,9 +186,8 @@ export const xlsxEn: XlsxStrings = {
     tables: { one: '{count} table became plain cells: {names}', other: '{count} tables became plain cells: {names}' },
     'table-styles': { one: '{count} table has the nearest style there is: {names}', other: '{count} tables have the nearest style there is: {names}' },
     'table-headers': { one: '{count} table heading became plain text, as the file needs it', other: '{count} table headings became plain text, as the file needs it' },
-    filters: 'A filter was left out',
+    filters: { one: '{count} filter was left out', other: '{count} filters were left out' },
     'filter-criteria': { one: 'The filter of {count} column became the list of values it shows', other: 'The filters of {count} columns became the lists of values they show' },
-    'table-filters': { one: 'The filter of {count} table was left out, as a sheet can have one filter: {names}', other: 'The filters of {count} tables were left out, as a sheet can have one filter: {names}' },
     'sort-state': 'The file remembers how the cells were sorted; they stay as they are',
     'conditional-formats': { one: '{count} conditional format was left out', other: '{count} conditional formats were left out' },
     'conditional-details': { one: '{count} conditional format was simplified', other: '{count} conditional formats were simplified' },
@@ -186,7 +197,9 @@ export const xlsxEn: XlsxStrings = {
     'sparkline-details': { one: '{count} group of sparklines was simplified', other: '{count} groups of sparklines were simplified' },
     'pivot-tables': { one: '{count} pivot table became its values: {names}', other: '{count} pivot tables became their values: {names}' },
     slicers: { one: '{count} slicer or timeline was left out', other: '{count} slicers and timelines were left out' },
-    scenarios: { one: '{count} scenario was left out', other: '{count} scenarios were left out' },
+    'slicer-details': { one: '{count} slicer was simplified: {names}', other: '{count} slicers were simplified: {names}' },
+    scenarios: { one: '{count} scenario was left out: {names}', other: '{count} scenarios were left out: {names}' },
+    'scenario-details': { one: '{count} scenario was simplified, such as who made it or whether it is hidden: {names}', other: '{count} scenarios were simplified, such as who made them or whether they are hidden: {names}' },
     images: { one: '{count} image was left out', other: '{count} images were left out' },
     shapes: { one: '{count} shape or text box was left out', other: '{count} shapes and text boxes were left out' },
     controls: { one: '{count} form control or embedded object was left out', other: '{count} form controls and embedded objects were left out' },
@@ -222,8 +235,11 @@ export const xlsxTr: XlsxStrings = {
     'long-text': '{count} hücrenin metni çok uzun olduğu için kısaltıldı',
     hyperlinks: '{count} bağlantı alınmadı; metinleri korundu',
     comments: '{count} açıklama veya not alınmadı',
-    merges: '{count} birleştirilmiş hücre ayrıldı; içerikleri ilk hücrededir',
+    'comment-details': '{count} açıklama basitleştirildi: metin biçimleri, bahsetmeler ve değişiklik zamanları alınmadı, ve bir hücrede tek yazışma var',
+    notes: '{count} not açıklamaya dönüştü. Notların kendi zamanı olmadığından dosyanın son kaydedildiği zamanı taşıyorlar; yazarı olmayanlarda “Unknown” yazar',
+    merges: '{count} birleştirilmiş hücre, başka biriyle veya bir tabloyla çakıştığı ya da sayısı çok fazla olduğu için ayrıldı',
     validations: '{count} veri doğrulama kuralı alınmadı',
+    'validation-details': '{count} veri doğrulama kuralı basitleştirildi: iletileri, listesi veya ne kadar katı olduğu',
     'hidden-formulas': 'Dosyada gizli olan {count} hücre formülü artık görülebilir',
     'rich-values': '{count} hücrede resim veya bağlı veri var; yalnızca metni korundu',
     'error-values': '{count} hata, bulunan en yakın hataya dönüştü',
@@ -238,11 +254,11 @@ export const xlsxTr: XlsxStrings = {
     'data-tables': '{count} veri tablosu son değerlerine dönüştü',
     iteration: 'Yinelemeli hesaplama yok: kendine başvuran formüller hata gösterir',
     'dates-1904': 'Dosya günleri 1904 yılından başlayarak sayıyor; {count} tarih dönüştürüldü',
-    'row-heights': '{count} satırın yüksekliği alınmadı',
+    'row-heights': '{count} satırın yüksekliği olduğu gibi korunamadı',
     'hidden-rows': '{count} gizli satır gösteriliyor',
     'hidden-columns': '{count} gizli sütun gösteriliyor',
     'column-styles': '{count} satır veya sütunun tamamına verilen biçim yalnızca dosyadaki hücrelere uygulandı',
-    'default-sizes': 'Sayfanın varsayılan sütun genişliği veya satır yüksekliği alınmadı',
+    'column-widths': '{count} sütunun genişliği, olabilecek en büyük genişliğe getirildi',
     outline: 'Gruplanmış {count} satır veya sütun artık gruplanmış değil',
     'hidden-sheets': '{count} gizli sayfa gösteriliyor: {names}',
     'sheets-skipped': '{count} gizli sayfa alınmadı: {names}',
@@ -251,7 +267,8 @@ export const xlsxTr: XlsxStrings = {
     'view-options': 'Yakınlaştırma, gizli kılavuz çizgileri veya bölünmüş pencere gibi görünüm seçenekleri alınmadı',
     'print-setup': 'Sayfa yapısı, üst ve alt bilgiler ve yazdırma alanları alınmadı',
     'sheet-passwords': '{count} parola alınmadı: korudukları bölümler parolasız korunuyor',
-    'protection-options': 'Sayfa korumasının izin verdiklerinden yalnızca filtreleme korundu',
+    'protection-options': 'Sayfa korumasının izin verdiklerinden yalnızca filtreleme ve açıklamalar korundu',
+    'protection-comments': "Excel'de korunan bir sayfada açıklamalara izin vermek, grafiklerin ve dilimleyicilerin değiştirilmesine de izin verir",
     'local-sheets': '{count} sayfanın hücreleri çalışma kitabıyla saklanmıyor ve sayfa dosyada boş: {names}',
     'host-data': 'Uygulamanın çalışma kitabıyla sakladığı veriler dosyaya yazılmadı',
     names: '{count} tanımlı ad alınmadı: {names}',
@@ -259,9 +276,8 @@ export const xlsxTr: XlsxStrings = {
     tables: '{count} tablo düz hücrelere dönüştü: {names}',
     'table-styles': '{count} tablo, bulunan en yakın stille gösteriliyor: {names}',
     'table-headers': 'Dosya gerektirdiği için {count} tablo başlığı düz metne dönüştü',
-    filters: 'Bir filtre alınmadı',
+    filters: '{count} filtre alınmadı',
     'filter-criteria': '{count} sütunun filtresi, gösterdiği değerlerin listesine dönüştü',
-    'table-filters': 'Bir sayfada tek filtre olabildiği için {count} tablonun filtresi alınmadı: {names}',
     'sort-state': 'Dosya hücrelerin nasıl sıralandığını hatırlıyor; hücreler oldukları gibi kalıyor',
     'conditional-formats': '{count} koşullu biçim alınmadı',
     'conditional-details': '{count} koşullu biçim basitleştirildi',
@@ -271,7 +287,9 @@ export const xlsxTr: XlsxStrings = {
     'sparkline-details': '{count} mini grafik grubu basitleştirildi',
     'pivot-tables': '{count} özet tablo değerlerine dönüştü: {names}',
     slicers: '{count} dilimleyici veya zaman çizelgesi alınmadı',
-    scenarios: '{count} senaryo alınmadı',
+    'slicer-details': '{count} dilimleyici basitleştirildi: {names}',
+    scenarios: '{count} senaryo alınmadı: {names}',
+    'scenario-details': '{count} senaryo basitleştirildi (örneğin kimin oluşturduğu veya gizli olup olmadığı alınmadı): {names}',
     images: '{count} resim alınmadı',
     shapes: '{count} şekil veya metin kutusu alınmadı',
     controls: '{count} form denetimi veya katıştırılmış nesne alınmadı',

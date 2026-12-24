@@ -22,6 +22,8 @@ export const SHORTCUTS = {
   hideRows: { keys: 'Ctrl+9', code: 'Digit9', ctrl: true },
   /** Shows the hidden rows among the selected ones, or beside them */
   unhideRows: { keys: 'Ctrl+Shift+9', code: 'Digit9', ctrl: true, shift: true },
+  /** Opens the comments of the active cell */
+  comments: { keys: 'Shift+F2', code: 'F2', shift: true },
 } as const satisfies Record<string, Shortcut>;
 
 /** The shortcuts that can be switched off, by id. */

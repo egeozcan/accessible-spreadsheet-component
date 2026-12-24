@@ -8,11 +8,13 @@ import { XlsxError, damaged, tooLarge } from '../errors.js';
 import type { Report, XlsxReportCode } from '../report.js';
 import type { Pace } from '../pace.js';
 import type { FormatMemo } from '../number-formats.js';
-import { type Memo, type SheetMemo, hashOf } from '../memo.js';
+import { type Memo, RECALLED, type SheetMemo, hashOf } from '../memo.js';
+import { sheetFilters, storeSheetFilters } from '../../engine/sheet-filters.js';
 import { type ZipLimits, ZipReader } from './zip.js';
 import { type Relation, PackageReader } from './package.js';
 import { type BookReading, type SheetPart, SheetReading } from './sheet.js';
 import { READERS } from './parts.js';
+import { recallComments } from './comments.js';
 import { readMemo, sheetMemo } from './memo.js';
 import { StyleReader } from './styles.js';
 import { Palette } from './colors.js';
@@ -108,6 +110,7 @@ class BookReader {
       date1904: boolAttr(child(root, 'workbookPr')?.attrs.date1904),
       dynamic: dynamicMetadata(await optional('sheetMetadata')),
       unknownFunctions: this._settings.unknownFunctions,
+      relations,
       tableNames: new Set(),
       cells: 0,
     };
@@ -153,7 +156,6 @@ class BookReader {
     if (definedNames.length > 0) workbook.names = definedNames;
     if (boolAttr(protection?.attrs.lockStructure)) workbook.protection = { structure: true };
     if (typeof memo?.calcLocale === 'string') workbook.calcLocale = memo.calcLocale;
-    uniqueTableIds(workbook);
     const active = all[indexAttr(child(child(root, 'bookViews'), 'workbookView')?.attrs.activeTab) ?? 0];
     pace.stage(0.9, 1);
     await pace.pause();
@@ -266,6 +268,12 @@ class BookReader {
   }
 }
 
+/** What is said of lists that the memo has as they were. */
+const KNOWN_BETTER: readonly XlsxReportCode[] = [
+  'charts', 'chart-details', 'sparklines', 'sparkline-details', 'conditional-formats', 'conditional-details', 'merges', 'validations', 'validation-details', 'comments', 'comment-details',
+  'slicers', 'slicer-details', 'scenarios', 'scenario-details', 'protection-options',
+];
+
 /** What of a sheet a memo has, when what the file has is still what was written with it. */
 function recall(sheet: SheetReading, memo: SheetMemo, trusted: boolean): void {
   const { out } = sheet;
@@ -278,25 +286,20 @@ function recall(sheet: SheetReading, memo: SheetMemo, trusted: boolean): void {
   });
   if (pivots.length > 0) out.pivots = pivots;
   if (!trusted) return;
-  if (Array.isArray(memo.charts)) out.charts = memo.charts;
-  if (Array.isArray(memo.sparklines)) out.sparklines = memo.sparklines;
-  if (Array.isArray(memo.conditionalFormats)) out.conditionalFormats = memo.conditionalFormats;
-  sheet.book.report.forget(sheet.name, ['charts', 'chart-details', 'sparklines', 'sparkline-details', 'conditional-formats', 'conditional-details']);
-}
-
-function uniqueTableIds({ sheets }: Workbook): void {
-  const taken = new Set<unknown>();
-  let n = 0;
-  for (const sheet of sheets) {
-    for (const table of sheet.tables ?? []) {
-      while (taken.has(table.id)) table.id = `table${++n}`;
-      taken.add(table.id);
-    }
+  for (const key of RECALLED) if (Array.isArray(memo[key])) (out as unknown as Record<string, unknown>)[key] = memo[key];
+  if (Array.isArray(memo.comments)) out.comments = recallComments(out.comments ?? [], memo.comments);
+  if (Array.isArray(memo.hiddenRows)) out.hiddenRows = memo.hiddenRows;
+  if (Array.isArray(memo.unfiltered)) {
+    const known = new Set<unknown>(memo.unfiltered);
+    storeSheetFilters(out, sheetFilters(out).filter((f) => f.columns.length > 0 || !known.has(f.table)));
   }
+  sheet.book.report.forget(sheet.name, KNOWN_BETTER);
 }
 
 const REPAIRS: Readonly<Record<string, XlsxReportCode>> = {
-  conditionalFormats: 'conditional-formats', tables: 'tables', charts: 'charts', sparklines: 'sparklines', pivots: 'pivot-tables', filter: 'filters', colWidths: 'default-sizes', protection: 'protection-options',
+  conditionalFormats: 'conditional-formats', tables: 'tables', charts: 'charts', sparklines: 'sparklines', pivots: 'pivot-tables', filter: 'filters', tableFilters: 'filters',
+  protection: 'protection-options', colWidths: 'column-widths', defaultColWidth: 'column-widths', rowHeights: 'row-heights', defaultRowHeight: 'row-heights', hiddenRows: 'hidden-rows', hiddenCols: 'hidden-columns',
+  merges: 'merges', validations: 'validations', comments: 'comments', slicers: 'slicers', scenarios: 'scenarios',
 };
 
 /** Take out what an error is about. Whether there was something to take out. */
@@ -331,9 +334,10 @@ function repair(workbook: Workbook, error: WorkbookError, report: Report): boole
   }
   if (workbook.names) workbook.names = workbook.names.filter((n) => n !== null);
   for (const sheet of workbook.sheets) {
-    for (const key of ['conditionalFormats', 'tables', 'charts', 'sparklines', 'pivots'] as const) {
-      const list = sheet[key] as unknown[] | undefined;
-      if (list?.includes(null)) (sheet as unknown as Record<string, unknown>)[key] = list.filter((item) => item !== null);
+    const holder = sheet as unknown as Record<string, unknown>;
+    for (const key in REPAIRS) {
+      const list = holder[key];
+      if (Array.isArray(list) && list.includes(null)) holder[key] = list.filter((item) => item !== null);
     }
   }
   return gone.size > 0;

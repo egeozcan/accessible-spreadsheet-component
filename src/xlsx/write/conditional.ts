@@ -4,14 +4,11 @@
  * form beside it, for programs that don't know the new one.
  */
 import { type ConditionalColorStop, type ConditionalDatePeriod, type ConditionalFormatCondition, type ConditionalFormatRule, type ConditionalIconSetName, type ConditionalOperand, type ConditionalTextOperator, type ConditionalThreshold, type SelectionRange, coordToRef } from '../../types.js';
-import { tokenizeFormula } from '../../engine/parser.js';
 import { ICON_SET_LABELS, rangeToA1 } from '../../utils/conditional-format.js';
-import { mapFormulaReferences } from '../../utils/references.js';
-import { foldCase } from '../../engine/values.js';
 import { type AttributeValues, element, escapeText } from '../xml.js';
 import { BAR, DRAWN, EXTENSION, NEGATIVE_BAR, PLAIN } from '../conditional.js';
 import type { SheetWriting } from './sheet.js';
-import { writeFormula } from './formulas.js';
+import { ruleWriter } from './rules.js';
 import { cssToHex } from './colors.js';
 import { encodeXString } from './xml.js';
 
@@ -82,34 +79,13 @@ interface WrittenRule {
 
 export function writeConditional(target: SheetWriting): void {
   const { sheet, book } = target;
-  const cells = book.computed.chartCells(sheet.id);
+  const ruleFormula = ruleWriter(target);
   const extended: string[] = [];
 
-  /** A rule's formula as the file can have it, where neither tables nor arrays are allowed; null when it can't. */
   const formulaText = (formula: string, written: WrittenRule): string | null => {
-    let plain = formula;
-    let tokens;
-    try {
-      tokens = tokenizeFormula(formula.slice(1));
-    } catch {
-      return null;
-    }
-    for (let i = tokens.length - 1; i >= 0; i--) {
-      if (tokens[i].type === 'LBRACE' || tokens[i].type === 'HASH') return null;
-      if (tokens[i].type !== 'STRUCT') continue;
-      const start = tokens[i - 1]?.type === 'NAME' ? tokens[i - 1].start : tokens[i].start;
-      const place = cells.referenceOf(`=${formula.slice(1 + start, 1 + tokens[i].end)}`);
-      if (!place) return null;
-      const range = rangeToA1(place).replace(/([A-Z]+)(\d+)/g, '$$$1$$$2');
-      plain = `${plain.slice(0, 1 + start)}'${place.sheet.replace(/'/g, "''")}'!${range}${plain.slice(1 + tokens[i].end)}`;
-    }
-    const local = mapFormulaReferences(plain, (ref, text) => {
-      if (ref.sheet === undefined) return null;
-      if (foldCase(ref.sheet) === foldCase(sheet.name)) return text.ref;
-      written.elsewhere = true;
-      return null;
-    });
-    return writeFormula(local, book.names, undefined, true).text;
+    const out = ruleFormula(formula);
+    if (out?.elsewhere) written.elsewhere = true;
+    return out && out.text;
   };
 
   const color = (css: string): string => {

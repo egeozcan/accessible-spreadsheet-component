@@ -1,0 +1,146 @@
+/**
+ * Writes data validation. Every rule goes into the part of the sheet that
+ * all programs read, also one that looks at another sheet: Excel 2010 and
+ * later, openpyxl and LibreOffice take it there.
+ */
+import type { CellCoord, SelectionRange, SheetValidation } from '../../types.js';
+import { parseFormula } from '../../engine/parser.js';
+import { isSingleCell } from '../../merges/merge.js';
+import { rangeWithout } from '../../objects/collection.js';
+import { RangeIndex } from '../../objects/range-index.js';
+import { rangeToA1 } from '../../utils/conditional-format.js';
+import { quoteDelimitedField } from '../../utils/delimited.js';
+import { shiftFormulaReferences } from '../../utils/references.js';
+import { type AttributeValues, element } from '../xml.js';
+import { LISTS, MAX_FORMULA, MAX_TEXT, MAX_TITLE } from '../validation.js';
+import type { SheetWriting } from './sheet.js';
+import { firstCell } from '../rules.js';
+import { ruleWriter } from './rules.js';
+import { encodeXString, textElement } from './xml.js';
+
+/** Functions a list may come from: they give cells, not values */
+const REFERENCES = new Set(['INDIRECT', 'OFFSET', 'INDEX', 'CHOOSE', 'IF', 'IFS', 'SWITCH', 'XLOOKUP']);
+
+/** Whether a list's formula stands for cells: Excel takes nothing else. */
+function givesCells(formula: string): boolean {
+  try {
+    const node = parseFormula(formula.slice(1));
+    const at = node.t === 'unary' && node.op === '#' ? node.x : node;
+    return ['ref', 'name', 'struct'].includes(at.t) || (at.t === 'bin' && at.op === ':') || (at.t === 'call' && REFERENCES.has(at.name));
+  } catch {
+    return false;
+  }
+}
+
+/** The cells of each rule that no rule before it has: Excel allows one for each cell, and the first is the one that counts. */
+function ownRanges(rules: readonly SheetValidation[]): SelectionRange[][] {
+  const all = rules.flatMap((rule) => rule.ranges);
+  const index = new RangeIndex(all, true);
+  let at = 0;
+  return rules.map(({ ranges }) => {
+    const own = ranges.flatMap((range) => {
+      const taken: SelectionRange[] = [];
+      index.forEachIn(range, (i) => void taken.push(all[i]));
+      const rest = taken.reduce((parts, cut) => parts.flatMap((part) => rangeWithout(part, cut)), [range]);
+      index.add(at++);
+      return rest;
+    });
+    return own;
+  });
+}
+
+/** Cut a range so that its first cell has a formula wherever any of it has: `has` tells where references stay on the sheet. */
+function workable(range: SelectionRange, has: (cell: CellCoord) => boolean): SelectionRange[] {
+  const { start, end } = range;
+  if (isSingleCell(range) || has(start) || !has(end)) return [range];
+  const [rows, cols] = [end.row - start.row, end.col - start.col];
+  const [row, col] = [start.row + (rows >> 1), start.col + (cols >> 1)];
+  const halves = rows > cols ? [{ start, end: { row, col: end.col } }, { start: { row: row + 1, col: start.col }, end }] : [{ start, end: { row: end.row, col } }, { start: { row: start.row, col: col + 1 }, end }];
+  return halves.flatMap((half) => workable(half, has));
+}
+
+export function writeValidations(target: SheetWriting): void {
+  const rules = target.sheet.validations ?? [];
+  if (rules.length === 0) return;
+  const write = ruleWriter(target);
+  const lists = ownRanges(rules);
+  let xml = '';
+  let count = 0;
+  const put = (attrs: AttributeValues, ranges: readonly SelectionRange[], content: string) => {
+    xml += element('dataValidation', { ...attrs, sqref: ranges.map(rangeToA1).join(' ') }, content);
+    count++;
+  };
+
+  rules.forEach((rule, i) => {
+    const ranges = lists[i];
+    const { type, operator, ignoreBlank, dropdown, prompt, error, values } = rule;
+    const first = rule.ranges[0].start;
+    const formulas = [rule.formula1, rule.formula2].filter((f): f is string => f !== undefined);
+    if (ranges.length === 0) return;
+    let simplified = false;
+    const cut = (text: string | undefined, max: number): string | undefined => {
+      if (text === undefined) return undefined;
+      if (text.length > max) simplified = true;
+      return encodeXString(text.slice(0, max));
+    };
+    const attrs: AttributeValues = {
+      type: type === 'any' ? undefined : type,
+      errorStyle: error && error.style !== 'stop' ? error.style : undefined,
+      operator,
+      allowBlank: ignoreBlank === false ? undefined : true,
+      showDropDown: dropdown === false || undefined,
+      showInputMessage: prompt ? true : undefined,
+      showErrorMessage: type === 'any' ? undefined : true,
+      errorTitle: cut(error?.title, MAX_TITLE),
+      error: cut(error?.text, MAX_TEXT),
+      promptTitle: cut(prompt?.title, MAX_TITLE),
+      prompt: cut(prompt?.text, MAX_TEXT),
+    };
+
+    if (values) {
+      const list = listXml(values);
+      if (!list) return target.add('validations', first);
+      if (list.changed) simplified = true;
+      put(attrs, ranges, list.xml);
+    } else {
+      if (type === 'list' && !givesCells(formulas[0])) return target.add('validations', first);
+      /** The formulas written for another cell; null when the file can't have them */
+      const at = (cell: CellCoord): string | null => {
+        let out = '';
+        for (const [n, formula] of formulas.entries()) {
+          const text = write(shiftFormulaReferences(formula, cell.row - first.row, cell.col - first.col), type === 'list')?.text;
+          if (text === undefined || text.length > MAX_FORMULA) return null;
+          out += textElement(`formula${n + 1}`, encodeXString(text));
+        }
+        return out;
+      };
+      // Files write formulas for the first cell of all ranges together. Where that is too far up or left for them, each range is a rule
+      const top = firstCell(ranges);
+      const has = (cell: CellCoord) => formulas.every((f) => f.includes('#REF!') || !shiftFormulaReferences(f, cell.row - first.row, cell.col - first.col).includes('#REF!'));
+      for (const [cell, part] of has(top) ? ([[top, ranges]] as const) : ranges.flatMap((r) => workable(r, has)).map((r) => [r.start, [r]] as const)) {
+        const content = at(cell);
+        if (content === null) return target.add('validations', first);
+        put(attrs, part, content);
+      }
+    }
+    if (simplified) target.add('validation-details', first);
+  });
+  if (count > 0) target.element('dataValidations', element('dataValidations', { count }, xml));
+}
+
+/** A list of values as the text it is in files; null when it is too long. */
+function listXml(values: readonly string[]): { xml: string; changed: boolean } | null {
+  const joined = values.join(',');
+  if (joined.length > MAX_FORMULA) return null;
+  const text = textElement('formula1', encodeXString(`"${joined.replace(/"/g, '""')}"`));
+  // Excel takes spaces around values and values without any text away
+  const changed = values.some((v) => v.trim() !== v || v === '');
+  if (!values.some((v) => v.includes(','))) return { xml: text, changed };
+  const quoted = textElement('x12ac:list', encodeXString(values.map((v) => quoteDelimitedField(v)).join(',')));
+  return {
+    xml:
+      `<mc:AlternateContent xmlns:x12ac="${LISTS}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">` +
+      `<mc:Choice Requires="x12ac">${quoted}</mc:Choice><mc:Fallback>${text}</mc:Fallback></mc:AlternateContent>`,
+    changed,
+  };
+}

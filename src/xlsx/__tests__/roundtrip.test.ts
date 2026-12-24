@@ -11,8 +11,8 @@ describe('write and read', () => {
   it('gives the workbook back', async () => {
     const workbook = parseWorkbook(richWorkbook());
     const written = await writeXlsx(workbook, { activeSheet: 'Other sheet' });
-    // The label of a rule has no place in the file but the part only we read
-    expect(said(written.report)).toEqual(['Main: conditional-details E2']);
+    // The label of a rule has no place in the file but the part only we read; who may comment may do more in Excel
+    expect(said(written.report)).toEqual(['Main: conditional-details E2', 'Extras: protection-comments']);
     const read = await readXlsx(written.bytes);
     expect(read.workbook).toEqual(workbook);
     expect(read.activeSheet).toBe('Other sheet');
@@ -27,9 +27,9 @@ describe('write and read', () => {
   it('reads what is in the parts every program knows', async () => {
     const workbook = parseWorkbook(richWorkbook());
     const { workbook: read, report } = await readXlsx(await withoutMemo((await writeXlsx(workbook)).bytes));
-    expect(said(report)).toEqual([]);
-    const [main, other] = read.sheets;
-    const [wantedMain, wantedOther] = workbook.sheets;
+    expect(said(report)).toEqual(['Extras: protection-options']);
+    const [main, other, extras] = read.sheets;
+    const [wantedMain, wantedOther, wantedExtras] = workbook.sheets;
     // A number as `1.23e+3` is something only we write
     const { '18:0': scientific, ...cells } = main.cells;
     const { '18:0': written, ...wantedCells } = wantedMain.cells;
@@ -44,6 +44,19 @@ describe('write and read', () => {
     // Without knowing of it, a pivot table is its formula, and its number formats are those of cells
     expect(other.pivots).toBeUndefined();
     expect(other.cells['11:1']).toEqual(wantedOther.cells['11:1']);
+
+    // What only the ids of the file and its size tell apart
+    const { rows, cols, ...wantedRest } = JSON.parse(
+      JSON.stringify(wantedExtras).replaceAll('"t-stock"', '"table2"').replaceAll('"t-sales"', '"table1"').replaceAll(/"m(\d)"/g, '"merge$1"').replaceAll(/"sl-(\d)"/g, '"slicer$1"').replaceAll(/"(?:v|sc-)(\d)"/g, (id) => (id.startsWith('"v') ? '"rule000' : '"scenario000') + id.slice(-2))
+    ) as typeof extras;
+    // Threads have ids made of ours where ours are no GUIDs; a column of another table is written as its cells
+    const ids = new Map(extras.comments!.map((c, i) => [c.id, wantedExtras.comments![i].id]));
+    expect(ids.size).toBe(4);
+    expect({ ...extras, comments: extras.comments!.map((c) => ({ ...c, id: ids.get(c.id), ...(c.parent ? { parent: ids.get(c.parent) } : {}) })) }).toEqual({
+      ...wantedRest, id: extras.id, rows: extras.rows, cols: extras.cols,
+      validations: wantedRest.validations!.map((v) => (v.formula1 === '=Stock[Item]' ? { ...v, formula1: '=$A$4:$A$9' } : v)),
+    });
+    expect([rows, cols]).toEqual([50, 14]);
 
     // Charts show the same, from the same cells; the points of a scatter chart have no names in files
     const drawn = (book: HeadlessWorkbook, id: string) => book.charts(id).map(({ chart, data }) => ({ type: chart.type, stacking: chart.stacking, title: chart.title, alt: chart.alt, axes: chart.axes, anchor: chart.anchor, series: data!.series, categories: chart.type === 'scatter' ? [] : data!.categories, x: data!.x }));

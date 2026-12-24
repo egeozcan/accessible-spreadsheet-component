@@ -8,10 +8,17 @@ import { VIEW } from './view.js';
 import { TABLES_PART } from './tables.js';
 import { FILTER } from './filter.js';
 import { SIZES } from './sizes.js';
+import { MERGES_PART } from './merges.js';
 import { PROTECTION } from './protection.js';
 import { CONDITIONAL } from './conditional.js';
+import { VALIDATION } from './validation.js';
 import { SPARKLINES_PART } from './sparklines.js';
 import { DRAWINGS } from './drawings.js';
+import { COMMENTS_PART } from './comments.js';
+import { SLICERS_PART } from './slicers.js';
+import { SCENARIOS_PART } from './scenarios.js';
 
-/** In the order they finish: a filter explains hidden rows before `SIZES` reports the others; drawings need the widths. */
-export const READERS: readonly SheetPart[] = [VIEW, TABLES_PART, FILTER, SIZES, PROTECTION, CONDITIONAL, SPARKLINES_PART, DRAWINGS];
+/** In the order they finish: filters explain hidden rows before `SIZES` takes the others; drawings need the sizes, slicers the drawings, protection what there is to protect. */
+export const READERS: readonly SheetPart[] = [
+  VIEW, TABLES_PART, COMMENTS_PART, FILTER, SIZES, MERGES_PART, SCENARIOS_PART, CONDITIONAL, VALIDATION, SPARKLINES_PART, DRAWINGS, SLICERS_PART, PROTECTION,
+];

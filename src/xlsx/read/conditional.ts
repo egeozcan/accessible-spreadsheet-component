@@ -3,14 +3,15 @@
  * extension of the file format (`x14`); data bars are in it and in their
  * old form too, each with a half of what they are.
  */
-import { type CellCoord, type ConditionalColorStop, type ConditionalDatePeriod, type ConditionalFormatCondition, type ConditionalFormatRule, type ConditionalIconSetName, type ConditionalOperand, type ConditionalTextOperator, type ConditionalThreshold, type SelectionRange, coordToRef } from '../../types.js';
-import { mapFormulaReferences, shiftFormulaReferences } from '../../utils/references.js';
-import { foldCase } from '../../engine/values.js';
+import { type ConditionalColorStop, type ConditionalDatePeriod, type ConditionalFormatCondition, type ConditionalFormatRule, type ConditionalIconSetName, type ConditionalOperand, type ConditionalTextOperator, type ConditionalThreshold, type SelectionRange, coordToRef } from '../../types.js';
+import { shiftFormulaReferences } from '../../utils/references.js';
 import { parseFormula } from '../../engine/parser.js';
 import { ICON_SET_LABELS, rangeToA1 } from '../../utils/conditional-format.js';
 import { BAR, DRAWN, EXTENSION, NEGATIVE_BAR, PLAIN } from '../conditional.js';
 import { type XmlNode, boolAttr, child, children, decodeXString, descend, indexAttr, numberAttr } from './xml.js';
 import { type SheetPart, type SheetReading, parseRanges } from './sheet.js';
+import { firstCell } from '../rules.js';
+import { readRuleFormula } from './rules.js';
 
 const COMPARISONS = new Set(['greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual', 'equal', 'notEqual', 'between', 'notBetween']);
 const PERIODS = new Set(['yesterday', 'today', 'tomorrow', 'last7Days', 'lastWeek', 'thisWeek', 'nextWeek', 'lastMonth', 'thisMonth', 'nextMonth']);
@@ -75,13 +76,9 @@ class RuleReader {
 
   /** A formula as a rule has it, or null when there can be none. */
   private _formula(text: string | undefined): string | null {
-    if (text === undefined) return null;
-    const { names } = this._sheet.book;
-    const read = names.read(decodeXString(text), { sheet: this._sheet.fileName, as: 'array' });
-    if (read.formula === null) return null;
-    if (read.unknown.length > 0) this.simplified = true;
-    // References to the rule's own sheet need no name
-    return mapFormulaReferences(read.formula, (ref, { ref: own }) => (ref.sheet !== undefined && foldCase(ref.sheet) === foldCase(this._sheet.name) ? own : null));
+    const read = readRuleFormula(this._sheet, text);
+    if (read?.unknown) this.simplified = true;
+    return read && read.formula;
   }
 
   private _formulas(): string[] {
@@ -276,8 +273,7 @@ export const CONDITIONAL: SheetPart = {
       const style = Object.fromEntries(Object.entries({ bold, italic, underline, strikethrough, textColor, backgroundColor }).filter(([, v]) => v !== undefined));
       if (reader.simplified || issues.length > 0 || Object.keys(rest).length > 0 || (inside.length > 1 && TOGETHER.has(condition.type))) sheet.add('conditional-details', inside[0].start);
       // Relative references are written for the first cell of all the ranges together
-      const first: CellCoord = { row: Math.min(...ranges.map((r) => r.start.row)), col: Math.min(...ranges.map((r) => r.start.col)) };
-      const written = condition.type === 'formula' && (numberAttr(node.attrs.stdDev) ?? 0) > 0 ? inside[0].start : first;
+      const written = condition.type === 'formula' && (numberAttr(node.attrs.stdDev) ?? 0) > 0 ? inside[0].start : firstCell(ranges);
       for (const range of inside) {
         const own: ConditionalFormatRule = { id: `cf${out.length + 1}`, range, condition: moved(condition, range.start.row - written.row, range.start.col - written.col) };
         if (Object.keys(style).length > 0) own.format = style;

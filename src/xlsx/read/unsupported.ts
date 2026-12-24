@@ -5,8 +5,8 @@
  * (`SheetPart.elements`, `extensions`, `relations`), and this is never asked.
  */
 import type { Report, XlsxReportCode } from '../report.js';
-import { type SheetReading, parseCell, parseRange } from './sheet.js';
-import { type XmlNode, boolAttr, child, children, descend, parseXml } from './xml.js';
+import { type SheetReading, parseRange } from './sheet.js';
+import { type XmlNode, boolAttr, child, descend, parseXml } from './xml.js';
 import type { PackageReader, Relation } from './package.js';
 
 type Children = 'children';
@@ -21,11 +21,8 @@ const ELEMENTS: Readonly<Record<string, XlsxReportCode | [XlsxReportCode, Childr
   legacyDrawing: null,
   legacyDrawingHF: 'print-setup',
   drawingHF: 'print-setup',
-  scenarios: ['scenarios', 'children'],
   sortState: 'sort-state',
   hyperlinks: ['hyperlinks', 'children'],
-  mergeCells: ['merges', 'children'],
-  dataValidations: ['validations', 'children'],
   printOptions: 'print-setup',
   pageSetup: 'print-setup',
   headerFooter: 'print-setup',
@@ -44,13 +41,10 @@ const ELEMENTS: Readonly<Record<string, XlsxReportCode | [XlsxReportCode, Childr
 /** The same for extensions, by their address. */
 const EXTENSIONS: Readonly<Record<string, XlsxReportCode | [XlsxReportCode, Children] | null>> = {
   '{78C0D931-6437-407D-A8EE-F0AAD7539E65}': ['conditional-formats', 'children'],
-  '{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}': ['validations', 'children'],
   '{05C60535-1F16-4FD2-B633-F4F36F0B64E0}': ['sparklines', 'children'],
   '{FC87AEE6-9EDD-4A0A-B7FB-166176984837}': 'protection-options',
   '{01252117-D84E-4E92-8308-4BE1C098FCBB}': null,
-  // Slicers and timelines: counted in their own parts
-  '{A8765BA9-456A-4DAB-B4F3-ACF838C121DE}': null,
-  '{3A4CF648-6AED-40F4-86FF-DC5316D8AED3}': null,
+  // Timelines: counted in their own parts
   '{7E03D99C-DC04-49D9-9315-930204A7B6E9}': null,
   // Of the workbook: settings of Excel itself, and caches of slicers and timelines
   '{140A7094-0E35-4892-8432-C4D2E57EDEB5}': null,
@@ -106,7 +100,7 @@ async function markTree(pkg: PackageReader, target: string, depth = 0): Promise<
 
 /** Parts that need no word of their own: what they belong to has been reported, or nothing is missing. */
 const QUIET = new Set([
-  'threadedComment', 'vmlDrawing', 'printerSettings', 'image', 'ctrlProp', 'oleObject', 'package', 'control', 'calcChain', 'externalLink', 'externalLinkPath', 'pivotCacheDefinition', 'person',
+  'vmlDrawing', 'printerSettings', 'image', 'ctrlProp', 'oleObject', 'package', 'control', 'calcChain', 'externalLink', 'externalLinkPath', 'pivotCacheDefinition', 'person',
   'slicerCache', 'timelineCache', 'thumbnail', 'extended-properties', 'vbaProjectSignature', 'vbaProjectSignatureAgile', 'vbaProjectSignatureV3', 'sheetMetadata', 'theme', 'styles', 'sharedStrings',
 ]);
 const REPORTED: Readonly<Record<string, XlsxReportCode>> = {
@@ -125,14 +119,11 @@ export async function leaveRelations(sheet: SheetReading, claimed: ReadonlySet<s
   for (const relation of sheet.relations) {
     const { type, target, external } = relation;
     if (external || claimed.has(type)) continue;
-    if (type === 'comments') {
-      const root = await pkg.xml(target);
-      for (const comment of children(child(root ?? undefined, 'commentList'), 'comment')) sheet.add('comments', parseCell(comment.attrs.ref) ?? {});
-    } else if (type === 'pivotTable') {
+    if (type === 'pivotTable') {
       const root = await pkg.xml(target);
       sheet.add('pivot-tables', { ...(parseRange(child(root ?? undefined, 'location')?.attrs.ref)?.start ?? {}), name: root?.attrs.name });
       await markTree(pkg, target);
-    } else if (type === 'slicer' || type === 'timeline') {
+    } else if (type === 'timeline') {
       const root = await pkg.xml(target);
       for (const item of root?.children ?? []) if (item.name !== 'extLst') sheet.add('slicers', { name: item.attrs.caption ?? item.attrs.name });
     } else await leaveRelation(relation, pkg, (code) => sheet.add(code));

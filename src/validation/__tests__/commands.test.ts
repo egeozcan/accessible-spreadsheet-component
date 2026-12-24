@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { type SelectionRange, type SheetValidation, refToCoord } from '../../types.js';
 import { oneSheet, run, workbookView } from '../../objects/__tests__/view.js';
-import { changeValidation, removeValidation, setValidation } from '../commands.js';
+import { asRanges, changeValidation, pasteValidations, removeRule, removeValidation, setValidation } from '../commands.js';
 
 const at = (ref: string): SelectionRange => {
   const [a, b = a] = ref.split(':');
@@ -43,5 +43,23 @@ describe('validation commands', () => {
     const command = setValidation(workbookView(two), 's', { ...rule('c', 'F1'), formula1: '=O!A1' });
     expect(run(two, command.follow!('s', insert)!).sheets[0].validations![2]).toMatchObject({ ranges: [at('F2')], formula1: '=O!A1' });
     expect(run(two, command.follow!('o', insert)!).sheets[0].validations![2]).toMatchObject({ ranges: [at('F1')], formula1: '=O!A2' });
+  });
+
+  it('remove a rule from all of its cells', () => {
+    expect(run(wb, removeRule('s', 'a')).sheets[0].validations!.map((r) => r.id)).toEqual(['b']);
+    expect(removeRule('s', 'z').plan(workbookView(wb))).toBeNull();
+  });
+
+  it('paste a rule of the sheet as more of its cells, and any other as a new one', () => {
+    const cell = refToCoord;
+    const pasted = run(wb, pasteValidations('s', [{ rule: wb.sheets[0].validations![0], cells: [cell('D1'), cell('D2'), cell('B9')], id: 'new' }], [cell('B2')]));
+    expect(pasted.sheets[0].validations).toEqual([{ ...rule('a', 'B1'), ranges: ['B1', 'B3:B9', 'D1:D2'].map(at) }]);
+    const other = run(wb, pasteValidations('s', [{ rule: rule('x', 'B2'), cells: [cell('C3'), cell('D3')], id: 'new' }]));
+    expect(other.sheets[0].validations![2]).toEqual({ ...rule('new', 'C3:D3'), formula1: '=B2' });
+    expect(pasteValidations('s', [], [cell('J9')]).plan(workbookView(wb))).toBeNull();
+  });
+
+  it('write cells as few rectangles', () => {
+    expect(asRanges(['B2', 'A1', 'B1', 'A2', 'D2', 'A4', 'D3'].map(refToCoord))).toEqual(['A1:B2', 'D2:D3', 'A4'].map(at));
   });
 });

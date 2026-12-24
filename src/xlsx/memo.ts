@@ -6,11 +6,24 @@
  * changed is read from the file. It is as untrusted as the rest: what comes
  * from it goes through `parseWorkbook()` too.
  */
-import type { ConditionalFormatRule, SheetChart, SheetPivot, SheetSparkline } from '../types.js';
+import type { CellCoord, ConditionalFormatRule, SheetChart, SheetMerge, SheetPivot, SheetScenario, SheetSlicer, SheetSparkline, SheetValidation } from '../types.js';
+import type { LineRange } from '../utils/line-ranges.js';
 import type { FormatMemo } from './number-formats.js';
 import { XML_HEADER } from './xml.js';
 
 export const NAMESPACE = 'urn:y11n-spreadsheet:workbook';
+
+/** What a file doesn't say of a comment, or says otherwise; the comments themselves are only where Excel deletes them too. */
+export interface CommentMemo {
+  id: string;
+  cell?: CellCoord;
+  at?: string;
+  edited?: string;
+  parent?: string | null;
+  resolved?: boolean;
+  /** Its author's id is the author's name */
+  named?: true;
+}
 
 export interface SheetMemo {
   id: string;
@@ -24,7 +37,19 @@ export interface SheetMemo {
   charts?: SheetChart[];
   sparklines?: SheetSparkline[];
   conditionalFormats?: ConditionalFormatRule[];
+  merges?: SheetMerge[];
+  validations?: SheetValidation[];
+  comments?: CommentMemo[];
+  slicers?: SheetSlicer[];
+  scenarios?: SheetScenario[];
+  /** Rows hidden by hand, on a sheet with filters: the file has them together with those of the filters */
+  hiddenRows?: LineRange[];
+  /** Ids of the tables that have a filter in the file but not here */
+  unfiltered?: string[];
 }
+
+/** The lists taken from the memo as they are, while the file is what was written with it. */
+export const RECALLED = ['charts', 'sparklines', 'conditionalFormats', 'merges', 'validations', 'slicers', 'scenarios'] as const;
 
 export interface Memo {
   calcLocale?: string;

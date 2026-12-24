@@ -67,9 +67,10 @@ export function editComment(sheetId: string, id: string, text: string, edited: s
 
 /** Resolve a thread or open it again: `id` is its first comment. */
 export function resolveThread(sheetId: string, id: string, resolved: boolean): Command {
-  return onComment(sheetId, id, (comment) => {
-    const { resolved: was, ...rest } = comment;
-    if (Boolean(was) === resolved) return null;
+  return onComment(sheetId, id, (comment, sheet) => {
+    const { resolved: was, parent, ...rest } = comment;
+    // Only a thread can be: a reply whose first comment is gone becomes one
+    if (Boolean(was) === resolved || (parent !== undefined && findObject(sheet.objects().comments, parent))) return null;
     return [set(sheetId, resolved ? { ...rest, resolved: true } : rest)];
   });
 }
@@ -77,96 +78,109 @@ export function resolveThread(sheetId: string, id: string, resolved: boolean): C
 /** Delete a comment; with the first one of a thread, its replies. */
 export function removeComment(sheetId: string, id: string): Command {
   return onComment(sheetId, id, (comment, sheet) => {
-    const replies = comment.parent === undefined ? sheet.objects().comments.filter((c) => c.parent === id) : [];
+    const replies = sheet.objects().comments.filter((c) => c.parent === id);
     return [comment, ...replies].map((c) => remove(sheetId, c.id));
   });
 }
 
 /** Every comment of the threads in a range. */
-export function commentsIn(sheet: SheetView, range: SelectionRange): SheetComment[] {
+export function commentsIn(sheet: SheetView, range: SelectionRange, among: (first: SheetComment) => boolean = () => true): SheetComment[] {
   return commentThreads(sheet.objects().comments)
-    .filter(({ cell }) => inRange(range, cell.row, cell.col))
+    .filter(({ first, cell }) => inRange(range, cell.row, cell.col) && among(first))
     .flatMap(({ first, replies }) => [first, ...replies]);
 }
 
-/** Delete the comments of the cells of a range. */
-export function removeComments(sheetId: string, range: SelectionRange): Command {
+/** Delete the threads of the cells of a range, or those of them that may be. */
+export function removeComments(sheetId: string, range: SelectionRange, mayRemove: (first: SheetComment) => boolean = () => true): Command {
   return {
     sheet: sheetId,
     plan(view) {
       const sheet = view.sheet(sheetId);
-      const ops = sheet ? commentsIn(sheet, range).map((c) => remove(sheetId, c.id)) : [];
+      const ops = sheet ? commentsIn(sheet, range, mayRemove).map((c) => remove(sheetId, c.id)) : [];
       return ops.length > 0 ? ops : null;
     },
     follow(sheet, change) {
       if (sheet !== sheetId) return this;
       const moved = moveRange(range, change);
-      return moved && removeComments(sheetId, moved);
+      return moved && removeComments(sheetId, moved, mayRemove);
     },
   };
 }
 
+/** A cell and where what is in it goes. */
+export interface CellPair {
+  from: CellCoord;
+  to: CellCoord;
+}
+
+const keyOf = ({ row, col }: CellCoord): string => `${row}:${col}`;
+
+/** Every comment of the threads in some cells. */
+function commentsOn(comments: readonly SheetComment[], cells: ReadonlySet<string>): SheetComment[] {
+  return commentThreads(comments)
+    .filter(({ cell }) => cells.has(keyOf(cell)))
+    .flatMap(({ first, replies }) => [first, ...replies]);
+}
+
 /**
- * Move the threads of a range with its cells, which were cut and pasted with
- * the top left one at `to.cell`; threads in the cells they are pasted over go.
+ * Move threads with the cells they are in, which were cut from one sheet and
+ * pasted into another or the same. `comments` are the sheet's when it was
+ * cut: threads are moved from where they are by now, with the replies they
+ * got since. Threads in the cells they are pasted over go.
  */
-export function moveComments(from: { sheet: string; range: SelectionRange }, to: { sheet: string; cell: CellCoord }): Command {
-  const { range } = from;
-  const rows = to.cell.row - range.start.row;
-  const cols = to.cell.col - range.start.col;
-  const target: SelectionRange = { start: to.cell, end: { row: range.end.row + rows, col: range.end.col + cols } };
+export function moveComments(from: string, to: string, comments: readonly SheetComment[], cells: readonly CellPair[]): Command {
+  const targets = new Map<string, CellCoord>();
+  for (const pair of cells) if (!targets.has(keyOf(pair.from))) targets.set(keyOf(pair.from), pair.to);
+  const places = new Map(commentThreads(comments).flatMap(({ first, cell }) => (targets.has(keyOf(cell)) ? [[first.id, targets.get(keyOf(cell))!]] : [])));
   return {
-    sheet: to.sheet,
+    sheet: to,
     plan(view) {
-      const source = view.sheet(from.sheet);
-      const sheet = view.sheet(to.sheet);
+      const source = view.sheet(from);
+      const sheet = view.sheet(to);
       if (!source || !sheet) return null;
-      const moving = commentsIn(source, range);
-      const same = from.sheet === to.sheet;
+      const same = from === to;
+      const moving = commentThreads(source.objects().comments)
+        .filter(({ first }) => places.has(first.id))
+        .flatMap(({ first, replies }) => [first, ...replies].map((c) => ({ ...c, cell: places.get(first.id)! })));
       const ids = new Set(moving.map((c) => c.id));
-      const over = commentsIn(sheet, target).filter((c) => !same || !ids.has(c.id));
+      const over = commentsOn(sheet.objects().comments, new Set(cells.map((c) => keyOf(c.to)))).filter((c) => !same || !ids.has(c.id));
       if (!same && isFull(sheet, moving.length - over.length)) return null;
-      const placed = moving.flatMap((c): SheetComment[] => {
-        const cell = { row: c.cell.row + rows, col: c.cell.col + cols };
-        return cell.row >= 0 && cell.col >= 0 && cell.row < sheet.rows && cell.col < sheet.cols ? [{ ...c, cell }] : [];
+      const placed = moving.filter(({ id, cell }) => {
+        const was = same && findObject(source.objects().comments, id)?.cell;
+        return cell.row < sheet.rows && cell.col < sheet.cols && !(was && was.row === cell.row && was.col === cell.col);
       });
-      const gone = same ? [] : moving.map((c) => remove(from.sheet, c.id));
-      const ops = [...gone, ...over.map((c) => remove(to.sheet, c.id)), ...placed.map((c) => set(to.sheet, c))];
-      return ops.length > 0 && (rows !== 0 || cols !== 0 || !same) ? ops : null;
+      const gone = same ? [] : moving.map((c) => remove(from, c.id));
+      const ops = [...gone, ...over.map((c) => remove(to, c.id)), ...placed.map((c) => set(to, c))];
+      return ops.length > 0 ? ops : null;
     },
   };
 }
 
 /**
- * Paste copied comments as new ones: `comments` as they were when they were
- * copied, once for each of `offsets` (a small range pasted into a large
- * one). Threads in `over`, the cells pasted into, go.
+ * Paste copied comments as new ones: `comments` are the sheet's when it was
+ * copied. Threads in the cells they are pasted into go; with `all`, those in
+ * every cell pasted into, also where the copied one had none.
  */
-export function copyComments(
-  sheetId: string,
-  comments: readonly SheetComment[],
-  offsets: ReadonlyArray<{ rows: number; cols: number }>,
-  over: SelectionRange | null,
-  newId: () => string
-): Command {
+export function copyComments(sheetId: string, comments: readonly SheetComment[], cells: readonly CellPair[], all: boolean, newId: () => string): Command {
+  const copied = new Map(cells.map(({ from }) => [keyOf(from), threadsAt(comments, from)]));
   return {
     sheet: sheetId,
     plan(view) {
       const sheet = view.sheet(sheetId);
       if (!sheet) return null;
-      const gone = over ? commentsIn(sheet, over) : [];
-      if (isFull(sheet, comments.length * offsets.length - gone.length)) return null;
+      const written = cells.filter(({ from, to }) => to.row < sheet.rows && to.col < sheet.cols && (all || copied.get(keyOf(from))!.length > 0));
+      const gone = commentsOn(sheet.objects().comments, new Set(written.map(({ to }) => keyOf(to))));
       const ops = gone.map((c) => remove(sheetId, c.id));
-      for (const { rows, cols } of offsets) {
-        const ids = new Map(comments.map((c) => [c.id, newId()]));
-        for (const { parent, ...comment } of comments) {
-          const cell = { row: comment.cell.row + rows, col: comment.cell.col + cols };
-          if (cell.row < 0 || cell.col < 0 || cell.row >= sheet.rows || cell.col >= sheet.cols) continue;
-          const thread = parent === undefined ? undefined : ids.get(parent);
-          ops.push(set(sheetId, { ...comment, id: ids.get(comment.id)!, cell, ...(thread ? { parent: thread } : {}) }));
+      let more = -gone.length;
+      for (const { from, to } of written) {
+        for (const { first, replies } of copied.get(keyOf(from))!) {
+          const { parent: _parent, ...start } = first;
+          const id = newId();
+          more += 1 + replies.length;
+          ops.push(set(sheetId, { ...start, id, cell: to }), ...replies.map((c) => set(sheetId, { ...c, id: newId(), cell: to, parent: id })));
         }
       }
-      return ops.length > 0 ? ops : null;
+      return ops.length === 0 || isFull(sheet, more) ? null : ops;
     },
   };
 }

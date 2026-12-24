@@ -2,7 +2,7 @@
 import { type TableTotal, totalOf } from '../../tables/totals.js';
 import { columnNames, headerText } from '../../tables/columns.js';
 import type { RenderedCell } from '../../engine/headless.js';
-import { dataRows } from '../../tables/table.js';
+import { dataRows, headerAndData } from '../../tables/table.js';
 import { rangeToA1 } from '../../utils/conditional-format.js';
 import { attributes, element } from '../xml.js';
 import { FILE_STYLES } from '../tables.js';
@@ -10,7 +10,8 @@ import type { SheetWriting } from './sheet.js';
 import { writeFormula } from './formulas.js';
 import { encodeXString, textElement } from './xml.js';
 import { NS } from './package.js';
-import { tableFilterXml } from './filter.js';
+import { type SheetFilter, sheetFilters } from '../../engine/sheet-filters.js';
+import { filterXml } from './filter.js';
 
 const FILE_TOTALS: Partial<Record<TableTotal, string>> = { countNumbers: 'countNums' };
 
@@ -34,6 +35,7 @@ export async function writeTables(target: SheetWriting): Promise<void> {
   const { sheet, book } = target;
   const { cells } = sheet;
   const headers = headerCells(sheet);
+  const filters = new Map(sheetFilters(sheet).map((f) => [f.table, f]));
   let parts = '';
   for (const table of sheet.tables ?? []) {
     const { start, end } = table.range;
@@ -63,7 +65,12 @@ export async function writeTables(target: SheetWriting): Promise<void> {
       columns += element('tableColumn', attrs, content);
     }
     const { style } = table;
-    const id = ++book.tables;
+    const { number: id, sliced } = book.tables.get(table.id)!;
+    let filter: Pick<SheetFilter, 'range' | 'columns'> | undefined = filters.get(table.id);
+    if (!filter && sliced) {
+      filter = { range: headerAndData(table), columns: [] };
+      target.unfiltered.push(table.id);
+    }
     const info = {
       name: FILE_STYLES[style.name],
       showFirstColumn: style.firstColumn,
@@ -73,7 +80,7 @@ export async function writeTables(target: SheetWriting): Promise<void> {
     };
     const xml =
       `<table${attributes({ xmlns: NS.main, id, name: table.name, displayName: table.name, ref: rangeToA1(table.range), totalsRowCount: table.totalsRow ? 1 : undefined, totalsRowShown: table.totalsRow ? undefined : false })}>` +
-      tableFilterXml(sheet, table) +
+      (filter ? filterXml(filter) : '') +
       element('tableColumns', { count: end.col - start.col + 1 }, columns) +
       element('tableStyleInfo', info) +
       '</table>';

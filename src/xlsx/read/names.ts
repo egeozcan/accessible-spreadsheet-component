@@ -3,6 +3,7 @@
  * one sheet; here they belong to the workbook, so one that is there twice
  * gets another name, in the formulas of its sheet too.
  */
+import { CACHE_NAME } from '../slicers.js';
 import { MAX_SHEET_NAME_LENGTH, freeSheetName, sheetNameProblem } from '../../utils/sheet-names.js';
 import { foldCase } from '../../engine/values.js';
 import { MAX_FORMULA_LENGTH, isValidName } from '../../engine/parser.js';
@@ -66,7 +67,7 @@ export class BookNames implements ReadNames {
       const sheet = indexAttr(attrs.localSheetId);
       if (/^_xlnm\.(Print_Area|Print_Titles)$/i.test(name)) this._report.add('print-setup', sheets[sheet ?? -1]?.as ?? undefined);
       // What Excel itself keeps under a hidden name
-      if (/^_xl/i.test(name)) continue;
+      if (/^_xl/i.test(name) || (CACHE_NAME.test(name) && text.trim() === '#N/A')) continue;
       if (boolAttr(attrs.vbProcedure) || boolAttr(attrs.xlm)) this._report.add('macros');
       else if (!isValidName(name) || name.length > 255 || (sheet !== undefined && !sheets[sheet])) this._report.add('names', undefined, { name });
       else if (sheet === undefined || sheets[sheet].as !== null) found.push({ name, sheet, text: decodeXString(text) });

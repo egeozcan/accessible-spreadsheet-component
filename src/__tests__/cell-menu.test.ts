@@ -71,7 +71,7 @@ describe('the menu of a cell', () => {
     expect(names(menu)).toEqual([
       'Cut', 'Copy', 'Paste', 'Paste special…',
       'Insert 3 rows above', 'Insert 3 rows below', 'Insert 2 columns left', 'Insert 2 columns right', 'Delete 3 rows', 'Delete 2 columns',
-      'Format cells…', 'Describe cell',
+      'Add comment…', 'Data validation…', 'Format cells…', 'Describe cell',
     ]);
     item(menu, 'insert-rows-above').click();
     await el.updateComplete;
@@ -145,7 +145,7 @@ describe('the menu of a cell', () => {
     expect(menu.label).toBe('Commands for A3:F3');
     expect(names(menu)).toEqual([
       'Row height…', 'Fit to content', 'Hide row', 'Unhide rows', 'Insert row above', 'Insert row below', 'Delete row',
-      'Cut', 'Copy', 'Paste', 'Paste special…', 'Format cells…', 'Describe cell',
+      'Cut', 'Copy', 'Paste', 'Paste special…', 'Add comment…', 'Data validation…', 'Format cells…', 'Describe cell',
     ]);
 
     const cols = await mount();
