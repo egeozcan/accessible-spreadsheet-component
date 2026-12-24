@@ -11,6 +11,7 @@ import type {
   SharedObjectKind,
   SheetChart,
   SheetPivot,
+  SheetScenario,
   SheetSparkline,
   SheetTable,
   SortDirection,
@@ -201,13 +202,13 @@ export interface RenameTableColumnOperation {
   to: string;
 }
 
-/** Add an object (pivot table, chart, sparklines) to a sheet, or replace the one with its id. */
+/** Add an object (pivot table, chart, sparklines, scenario) to a sheet, or replace the one with its id. */
 export interface SetObjectOperation {
   type: 'setObject';
   sheet: string;
   /** Which of the sheet's lists of objects */
   list: SharedObjectKind;
-  object: SheetPivot | SheetChart | SheetSparkline;
+  object: SheetPivot | SheetChart | SheetSparkline | SheetScenario;
 }
 
 export interface RemoveObjectOperation {
