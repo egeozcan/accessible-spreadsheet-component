@@ -1052,6 +1052,8 @@ export class Y11nSpreadsheet extends LitElement {
       if (other || !this._choicePicker.isCurrent) this._choicePicker.close(!other);
     }
     this._dialogs.checkContent();
+    // Whatever hid it: the grid's tab stop is a cell that is drawn
+    if (!this._isEditing && this._leaveHidden()) void this.updateComplete.then(() => this._dispatchSelectionChange());
     if (changedProps.has('functions')) {
       // On first render the old value is undefined and this.functions is the
       // default empty object.  Skip the setFunctions call in that case so we
@@ -4107,6 +4109,7 @@ export class Y11nSpreadsheet extends LitElement {
         composed: true,
       })
     );
+    this._leaveHidden();
     this._dispatchSelectionChange();
     this.requestUpdate();
     this.updateComplete.then(() => {
@@ -6907,11 +6910,12 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _restoreSelection(snapshot: SelectionSnapshot, beforeNotify?: () => void, focus = true): void {
     // One from outside, or the user's own from before: what is selected now stays
-    if (this._served?.follow) return void beforeNotify?.();
-    this._selection.setSelection(snapshot.anchor, snapshot.head, snapshot.active);
-    this._leaveHidden();
+    const stays = this._served?.follow;
+    if (!stays) this._selection.setSelection(snapshot.anchor, snapshot.head, snapshot.active);
+    const left = this._leaveHidden();
     beforeNotify?.();
-    this._dispatchSelectionChange();
+    if (!stays || left) this._dispatchSelectionChange();
+    if (stays) return;
     // A change made from outside (a toolbar, the page's own buttons) leaves the focus there
     if (focus) this._focusCellUnlessOutside();
   }
@@ -7908,10 +7912,10 @@ export class Y11nSpreadsheet extends LitElement {
       state.selection = next;
       return;
     }
-    if (JSON.stringify(next) === JSON.stringify(snapshot)) return;
-    this._selection.setSelection(next.anchor, next.head, next.active);
-    this._leaveHidden();
-    this._dispatchSelectionChange();
+    const same = JSON.stringify(next) === JSON.stringify(snapshot);
+    if (!same) this._selection.setSelection(next.anchor, next.head, next.active);
+    // What came to be where the selection still is can be hidden
+    if (this._leaveHidden() || !same) this._dispatchSelectionChange();
   }
 
   // ─── Sorting ────────────────────────────────────────

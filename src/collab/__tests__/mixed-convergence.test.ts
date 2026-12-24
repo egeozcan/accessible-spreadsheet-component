@@ -6,7 +6,8 @@
  * over several frames, cut cells waiting, dialogs open, reloads, refusals,
  * changes made by code and by listeners, and every kind of object on a sheet.
  * At the end every grid stores the same workbook, the server's log replayed;
- * nothing the server says commits what someone is typing; and what is asked
+ * nothing the server says commits what someone is typing; the active cell is
+ * always one that is shown, and the focus stays in the grid; and what is asked
  * for or written in a dialog reaches the cells it was opened for, or is said
  * to be lost.
  *
@@ -23,7 +24,7 @@ import type { Y11nSpreadsheet } from '../../y11n-spreadsheet.js';
 import { applyOperations } from '../apply.js';
 import type { Transaction } from '../operations.js';
 import type { SessionSnapshot } from '../session.js';
-import { type Client, type World, shared, world } from './harness.js';
+import { type Client, type World, focusProblems, shared, world } from './harness.js';
 
 declare const process: { env: Record<string, string | undefined> };
 
@@ -149,7 +150,13 @@ function turnTo(g: Y11nSpreadsheet): void {
     focused?.blur();
   }
   if (typing(g) !== null) (inner(g)._isEditing ? editor(g) : field(g)).focus();
+  // Its user is on the cells, or in what is open
+  else if (!inner(g)._dialogs.isOpen) g.focus();
+  else g.shadowRoot!.querySelector<AnyDialog>(Object.values(DIALOGS).join())?.focusInitial();
+  hadFocus = g.shadowRoot!.activeElement !== null;
 }
+/** Whether the focus was in the grid of whoever acts, before they do */
+let hadFocus = false;
 
 /** What is being typed in a grid, or null. */
 const typing = (g: Y11nSpreadsheet) => (inner(g)._isEditing ? inner(g)._editValue : bar(g).draft);
@@ -181,7 +188,7 @@ let hasSorted = false;
 let lostDrafts = new Set<Client>();
 
 const DIALOGS = { comment: 'y11n-comment-card', validation: 'y11n-validation-dialog', chart: 'y11n-chart-dialog' } as const;
-type AnyDialog = HTMLElement & { _set(changes: object): void; updateComplete: Promise<unknown> };
+type AnyDialog = HTMLElement & { _set(changes: object): void; focusInitial(): void; updateComplete: Promise<unknown> };
 const dialog = (g: Y11nSpreadsheet, about: Asked['about']) => g.shadowRoot!.querySelector<AnyDialog>(DIALOGS[about]);
 const openFor = (client: Client) => [...asked].reverse().find((a) => a.client === client && dialog(client.grid, a.about));
 
@@ -489,6 +496,10 @@ async function make(w: World, s: Step, id: () => string, lost: string[]): Promis
     if (said) throw error;
   }
   for (const c of w.clients) await c.grid.updateComplete;
+  // The keyboard is still somewhere: on a cell that is shown, and in the grid it was in
+  const lostIt = () => w.clients.flatMap(({ name, grid }) => focusProblems(grid, hadFocus && grid === acting).map((problem) => `${name}: ${problem}`));
+  for (let i = 0; i < 20 && lostIt().length > 0; i++) await new Promise((done) => setTimeout(done));
+  expect(lostIt(), `after ${s.t}`).toEqual([]);
   for (const c of w.clients) if (/is lost/.test(shownText(c.grid))) lostDrafts.add(c);
   // An edit ends only with its cell; what was typed is then not written anywhere
   for (const [c, text] of before) {
