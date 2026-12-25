@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.4.0] - 2026-12-24
+## [2.4.0] - 2026-12-25
 
 ### Added
 
@@ -61,7 +61,7 @@ What your code may notice:
 - What a workbook can't store is refused where it is set, and not only when the workbook is loaded (README: Saving and loading workbooks). 2.3 took these silently: `setCellFormat()` and `setRangeFormat()` with an `indent`, `fontSize` or `decimals` out of range, a color such as `var(--x)` or a cell outside the sheet; `setData()` and its siblings with texts over 32,767 or formulas over 32,768 characters, `fromCSV()` and `defineName()` with formulas over 8,192; `addSheet()`, `setSheetMeta()`, `setNames()`, `setFilter()`, `setColumnWidths()` and conditional formats outside the limits. They throw a `RangeError` now; the `data` property logs an error and keeps the previous cells. Users are told when a text is too long.
 - Renaming a sheet, a name, a table or a column is refused when it would make a formula longer than 8,192 characters, the most that can be entered. Formulas that inserted rows and columns or a sort make longer are kept: `parseWorkbook()` and `parseOperations()` accept up to 32,768 characters now (`formulaLength` of `DEFAULT_WORKBOOK_LIMITS`; it was 8,192).
 - An unreadable or longer format code, a border or a font family that isn't one is refused by `parseWorkbook()`.
-- The bundle is larger, gzipped: `index.js` with everything it loads at once 438 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 169 kB (142 kB) and `standalone.js` 486 kB (315 kB); `y11n-spreadsheet/chart` is smaller, 39 kB (50 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
+- The bundle is larger, gzipped: `index.js` with everything it loads at once 442 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 169 kB (142 kB) and `standalone.js` 490 kB (315 kB); `y11n-spreadsheet/chart` is smaller, 39 kB (50 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
 
 ### Fixed
 
