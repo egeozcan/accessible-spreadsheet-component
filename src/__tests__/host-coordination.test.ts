@@ -3,6 +3,7 @@
 // busy / settle(), commitEdit(), the sheet limit, and the bounds on what a
 // stored workbook can make the grid compute or render.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { filterCellMatches, filteredRows } from '../engine/filter.js';
 import type { CellData, GridData } from '../types.js';
 import type { Workbook } from '../engine/workbook.js';
 import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
@@ -48,11 +49,6 @@ type Internals = {
   _selection: { moveTo(row: number, col: number, extend?: boolean): void };
   _clipboardManager: { paste: (...a: unknown[]) => Promise<Array<{ id: string; value: string }>> };
   _handleSheetAdd(): void;
-  _evaluateFilter(
-    range: { start: { row: number; col: number }; end: { row: number; col: number } },
-    criteria: Map<number, Set<string>>
-  ): { hidden: Set<number> };
-  _rowMatches(row: number, criteria: Map<number, Set<string>>): boolean;
 };
 const internals = (el: Y11nSpreadsheet) => el as unknown as Internals;
 
@@ -439,10 +435,12 @@ describe('host coordination', () => {
         for (let c = 0; c < 6; c++) if (random() < 0.6) criteria.set(c, new Set(['a', 'b', 'c', ''].filter(() => random() < 0.5)));
         const top = Math.floor(random() * 5);
         const bottom = 20 + Math.floor(random() * 25);
-        const { hidden } = internals(el)._evaluateFilter({ start: { row: top, col: 0 }, end: { row: bottom, col: 5 } }, criteria);
+        const cells = el.getData();
+        const hidden = filteredRows(cells, el.rows, { start: { row: top, col: 0 }, end: { row: bottom, col: 5 } }, criteria);
+        const matches = (r: number) => [...criteria].every(([c, values]) => filterCellMatches(cells.get(`${r}:${c}`), values));
         const expected = new Set<number>();
         if (criteria.size > 0) {
-          for (let r = top + 1; r <= Math.min(bottom, 39); r++) if (!internals(el)._rowMatches(r, criteria)) expected.add(r);
+          for (let r = top + 1; r <= Math.min(bottom, 39); r++) if (!matches(r)) expected.add(r);
         }
         expect([...hidden].sort((a, b) => a - b)).toEqual([...expected].sort((a, b) => a - b));
       }
@@ -543,6 +541,28 @@ describe('host coordination', () => {
       await enterAt(el, 5, 2, 'x');
       expect(display(el, '1:0')).toBe('12502500');
       expect(display(el, '0:1')).toBe('25005000');
+    });
+
+    it('finishes an edit whose recalculation runs over it, with a spill that has to go and a range that was read', async () => {
+      const el = await createSpreadsheet();
+      let expire = false;
+      el.registerFunction('TICK', (_ctx, x) => ((expire = Number(x) > 1000), 0));
+      el.loadWorkbook(workbook([{ cells: {
+        '0:0': { rawValue: '1' }, '1:0': { rawValue: '3' }, '0:2': { rawValue: '=SUM(A1:A2)' }, '1:2': { rawValue: '=TICK(A1)+SUM(ABS(SEQUENCE(5000)))' }, '0:4': { rawValue: '=SEQUENCE(A2)+0*A1' }, '6:6': { rawValue: '=A1+1' },
+      } }]));
+      expect(display(el, '2:4')).toBe('3');
+      el.calcBudget = 50;
+      const sent = vi.fn();
+      el.addEventListener('operation', sent);
+      const real = Date.now.bind(Date);
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => (expire ? real() + 1e9 : real()));
+      await enterAt(el, 0, 0, '9000');
+      clock.mockRestore();
+      expect(['0:2', '1:2', '0:4', '6:6'].map((key) => display(el, key))).toEqual(['9003', '#BUSY!', '#BUSY!', '#BUSY!']);
+      expect(sent).toHaveBeenCalledTimes(1);
+      el.calcBudget = null;
+      await enterAt(el, 5, 2, 'x');
+      expect(['0:2', '1:2', '0:4', '2:4', '6:6'].map((key) => display(el, key))).toEqual(['9003', '12502500', '1', '3', '9001']);
     });
 
     it('what a timeout left does not carry over to the next workbook loaded', async () => {

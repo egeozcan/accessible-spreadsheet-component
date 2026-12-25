@@ -4,9 +4,9 @@
  * a formula keeps the way it was written.
  */
 import type { SelectionRange } from '../types.js';
-import { type Node, type StructRef, type Token, formatStruct, parseFormula, sheetPrefix, tokenizeFormula } from '../engine/parser.js';
+import { MAX_FORMULA_LENGTH, type Node, type StructRef, type Token, formatStruct, parseFormula, sheetPrefix, tokenizeFormula } from '../engine/parser.js';
 import { foldCase } from '../engine/values.js';
-import { boundNames, formatReference } from '../utils/references.js';
+import { boundNames, formatReference, renamedFormula } from '../utils/references.js';
 import { type TableShape, resolveStruct } from './structured-refs.js';
 
 /** One use of a table in a formula: `Sales[Amount]`, `Sales`, or `[@Amount]` inside it. */
@@ -62,16 +62,18 @@ function mapUses(formula: string, table: string, inside: boolean, replace: (use:
   return last === 0 ? formula : out + body.slice(last);
 }
 
-export function renameTableInFormula(formula: string, from: string, to: string): string {
-  return mapUses(formula, from, false, (use) =>
+/** Rename a table. As with every name, a formula that would get longer than `limit` is left as it is. */
+export function renameTableInFormula(formula: string, from: string, to: string, limit = MAX_FORMULA_LENGTH): string {
+  const renamed = mapUses(formula, from, false, (use) =>
     to + (use.structAt === undefined ? '' : formula.slice(1 + use.structAt, 1 + use.end))
   );
+  return renamedFormula(formula, renamed, limit);
 }
 
 /** Rename a column of a table; `inside` when the formula is in the table. */
-export function renameColumnInFormula(formula: string, table: string, from: string, to: string, inside: boolean): string {
+export function renameColumnInFormula(formula: string, table: string, from: string, to: string, inside: boolean, limit = MAX_FORMULA_LENGTH): string {
   const key = foldCase(from);
-  return mapUses(formula, table, inside, ({ struct, structAt, start }) => {
+  const renamed = mapUses(formula, table, inside, ({ struct, structAt, start }) => {
     if (!struct || struct.from === undefined) return null;
     const a = foldCase(struct.from) === key;
     const b = foldCase(struct.to!) === key;
@@ -79,6 +81,7 @@ export function renameColumnInFormula(formula: string, table: string, from: stri
     const next = { ...struct, from: a ? to : struct.from, to: b ? to : struct.to };
     return formula.slice(1 + start, 1 + structAt!) + formatStruct(next);
   });
+  return renamedFormula(formula, renamed, limit);
 }
 
 /** Write the table's name in front of the brackets a user typed without it, as it is stored. */
@@ -97,13 +100,14 @@ export interface FormulaCell {
 export function structsToReferences(
   formula: string,
   table: TableShape & { name: string; sheetName: string },
-  at: FormulaCell | null
+  at: FormulaCell | null,
+  limit = MAX_FORMULA_LENGTH
 ): string {
   const same = at !== null && foldCase(at.sheet) === foldCase(table.sheetName);
   const row = same && at.row !== undefined ? at.row : null;
   const { start, end } = table.range;
   const inside = row !== null && at!.col !== undefined && row >= start.row && row <= end.row && at!.col >= start.col && at!.col <= end.col;
-  return mapUses(formula, table.name, inside, ({ struct }) => {
+  const plain = mapUses(formula, table.name, inside, ({ struct }) => {
     const ref = struct ?? { items: [] };
     const cells = resolveStruct(ref, table, row);
     if (typeof cells === 'string') return cells;
@@ -111,6 +115,7 @@ export function structsToReferences(
     if (ref.items.includes('row')) return reference(cells, false);
     return sheetPrefix(table.sheetName) + reference(cells, true);
   });
+  return renamedFormula(formula, plain, limit);
 }
 
 function reference(range: SelectionRange, rowAbs: boolean): string {

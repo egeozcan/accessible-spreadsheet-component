@@ -8,6 +8,9 @@ import type { LocaleDefinition } from '../locale/locale.js';
 import type { ChartData } from './data.js';
 import { fitText, textWidth, tickTexts, valueText } from './format.js';
 import { type Scale, trendOf, valueScale } from './scale.js';
+import { isRound, seriesKind } from './series.js';
+
+export { isRound, seriesKind };
 
 /** How a chart is drawn: a stored chart without where its data is and where it stands. */
 export type ChartOptions = Pick<SheetChart, 'type'> &
@@ -85,19 +88,10 @@ export function markerPath({ x, y }: Point, look: number, r = 4): string {
   }
 }
 
-/** How a series is drawn. */
-export function seriesKind(options: ChartOptions, index: number, count: number): 'column' | 'line' | 'area' {
-  if (options.type === 'line' || options.type === 'area') return options.type;
-  if (options.type !== 'combo') return 'column';
-  return options.series?.[index]?.type ?? (index === count - 1 && count > 1 ? 'line' : 'column');
-}
-
 /** Name of a series: its own, or the one in the data. */
 export function seriesName(data: ChartData, options: ChartOptions, index: number): string {
   return options.series?.[index]?.name ?? data.series[index]?.name ?? '';
 }
-
-export const isRound = (type: SheetChart['type']) => type === 'pie' || type === 'doughnut';
 
 export function layoutChart(data: ChartData, options: ChartOptions, size: { width: number; height: number }, locale: LocaleDefinition | null = null): ChartGeometry {
   const width = Math.max(40, size.width);

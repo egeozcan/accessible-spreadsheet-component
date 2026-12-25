@@ -1,4 +1,68 @@
+import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
+
+/** Copy something in the page, outside of the grid, as another program would write it. */
+async function copyElsewhere(page: Page, html: string, text: string): Promise<void> {
+  await page.evaluate(
+    ([html, text]) => {
+      const input = document.createElement('input');
+      input.id = 'elsewhere';
+      input.addEventListener('copy', (e) => {
+        e.clipboardData!.setData('text/html', html);
+        e.clipboardData!.setData('text/plain', text);
+        e.preventDefault();
+      });
+      document.body.prepend(input);
+    },
+    [html, text]
+  );
+  await page.locator('#elsewhere').press('Control+c');
+  await page.locator('#elsewhere').evaluate((input) => input.remove());
+}
+
+test.describe('Without permission to read the clipboard', () => {
+  test('what was copied elsewhere is pasted, and not an older copy of the grid', async ({ spreadsheet, page }) => {
+    await spreadsheet.setData({ '0:0': { rawValue: 'mine', displayValue: 'mine', type: 'text' } });
+    await spreadsheet.clickCell(0, 0);
+    await spreadsheet.cell(0, 0).press('Control+c');
+    await spreadsheet.clickCell(2, 0);
+    await spreadsheet.cell(2, 0).press('Control+v');
+    await spreadsheet.waitForCellText(2, 0, 'mine');
+    await copyElsewhere(page, '<b>other</b>', 'other');
+    await spreadsheet.clickCell(3, 0);
+    await spreadsheet.cell(3, 0).press('Control+v');
+    await spreadsheet.waitForCellText(3, 0, 'other');
+  });
+
+  // The parser of Chromium follows each level, and has no end to it but that of the page
+  for (const [what, before, unit] of [
+    ['a style element', '<style>', '.a{'],
+    ['a style element that is not closed', '<table><tr><td>x</table><style>', '.a{'],
+    ['a style element in a drawing', '<svg><style>', '.a{'],
+    ['the style of a cell', '<table><tr><td style="', '--a:{('],
+    ['a style attribute', '<div style="', 'a:({['],
+    ['the condition of a link', '<link rel="stylesheet" href="data:," media="', '(not '],
+    ['the sizes of a picture', '<img srcset="data:, 1w" sizes="', 'calc('],
+  ]) {
+    test(`rules nested thousands deep in ${what} do no harm`, async ({ spreadsheet, page }) => {
+      const nested = before + unit.repeat(100_000);
+      const end = before.endsWith('="') ? '">' : what.endsWith('closed') ? '' : '</style>';
+      await copyElsewhere(page, `${nested}${end}<table><tr><td>pasted</table>`, 'plain');
+      await spreadsheet.clickCell(3, 0);
+      await spreadsheet.cell(3, 0).press('Control+v');
+      await expect(spreadsheet.cell(3, 0)).not.toHaveText('');
+      expect(await page.evaluate(() => 1 + 1)).toBe(2);
+    });
+  }
+
+  test('the class rules of a style element are read', async ({ spreadsheet, page }) => {
+    await copyElsewhere(page, '<style>.b{font-weight:700}</style><table><tr><td class="b">bold</table>', 'bold');
+    await spreadsheet.clickCell(3, 0);
+    await spreadsheet.cell(3, 0).press('Control+v');
+    await spreadsheet.waitForCellText(3, 0, 'bold');
+    expect(await page.evaluate(() => document.querySelector('y11n-spreadsheet')!.getCellFormat('3:0'))).toEqual({ bold: true });
+  });
+});
 
 test.describe('Clipboard Operations', () => {
   test.use({
@@ -46,7 +110,9 @@ test.describe('Clipboard Operations', () => {
 
     await spreadsheet.waitForCellText(10, 3, 'Right');
     expect(await spreadsheet.getCellText(10, 1)).toBe('Title');
-    expect(await spreadsheet.getCellText(10, 2)).toBe('');
+    // The cells are merged here too: the one under the title is not there
+    await expect(spreadsheet.cell(10, 1)).toHaveAttribute('aria-colspan', '2');
+    await expect(spreadsheet.cell(10, 2)).toHaveCount(0);
     expect(await spreadsheet.getCellText(11, 3)).toBe('4');
   });
 

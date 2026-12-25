@@ -8,6 +8,7 @@ import type { ArrayLayout, LayoutGroup } from './arrays.js';
 import { checkArraySize } from './arrays.js';
 import { compareForSort } from './functions.js';
 import { RangeValue, foldText, isErrorCode, toBoolean, toNumber, toText } from './values.js';
+import { room, tick } from './watch.js';
 
 export interface AggregateFunction {
   /** What its column is called: `SUM`, or the label given for it */
@@ -67,6 +68,10 @@ interface Axis {
   totalLabel: string;
 }
 
+/** About how many bytes the notes about a row and a group take */
+const ROW = 60;
+const GROUP = 700;
+
 const fail = (code = '#VALUE!'): never => {
   throw new Error(code);
 };
@@ -83,9 +88,14 @@ function buildTree(fields: RangeValue, rows: number[], check: () => void): { roo
   const root: Group = { labels: [], parent: null, children: [], rows };
   const leaf = new Map<number, Group>();
   const byKey = new Map<Group, Map<string, Group>>([[root, new Map()]]);
+  let groups = 0;
   rows.forEach((row, n) => {
-    if (n % 1000 === 0) check();
+    if (n % 1000 === 0) {
+      check();
+      room(ROW * rows.length + GROUP * groups);
+    }
     let group = root;
+    tick(3 * fields.cols);
     for (let level = 0; level < fields.cols; level++) {
       const value = fields.get(row, level);
       const children = byKey.get(group)!;
@@ -96,6 +106,7 @@ function buildTree(fields: RangeValue, rows: number[], check: () => void): { roo
         children.set(key, child);
         byKey.set(child, new Map());
         group.children.push(child);
+        groups++;
       }
       child.rows.push(row);
       group = child;
@@ -241,7 +252,10 @@ export function computeGroups(request: GroupRequest): RangeValue {
     : Array.from({ length: Math.max(n, m) }, (_, i) => ({ column: n === 1 ? 0 : i, fn: functions[m === 1 ? 0 : i] as AggregateFunction | null }));
 
   // Values of a set of rows, as the functions get them
-  const pick = (of: number[], column: number) => RangeValue.column(of.map((row) => values.get(row, column)));
+  const pick = (of: number[], column: number) => {
+    tick(of.length);
+    return RangeValue.column(of.map((row) => values.get(row, column)));
+  };
   const everything = across.map(() => undefined as RangeValue | undefined);
   const call = (fn: AggregateFunction, column: number, subset: number[], total: () => RangeValue) => {
     check();
@@ -284,6 +298,7 @@ export function computeGroups(request: GroupRequest): RangeValue {
     if (known) return known;
     const by = new Map<Group, number[]>();
     if (colAxis) {
+      tick(rowGroup.rows.length * (colAxis.depth + 1));
       for (const row of rowGroup.rows) {
         for (let g: Group | null = colAxis.leaf.get(row)!; g; g = g.parent) {
           const list = by.get(g);

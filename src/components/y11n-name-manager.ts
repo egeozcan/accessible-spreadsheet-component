@@ -9,6 +9,8 @@ import { parseFormula } from '../engine/parser.js';
 import { DEFAULT_LOCALIZATION, type Localization, type MessageParams } from '../i18n/messages.js';
 import type { NameManagerStrings } from '../i18n/ns/nameManager.js';
 import { canonicalizeFormula, localizeFormula } from '../utils/formula-locale.js';
+import { type Follows, type MoveText, followTyped } from './follow.js';
+import { showWhole } from './modal.js';
 
 /** Detail for the name manager's `name-save` event: a new name, or a changed one. */
 export interface NameSaveDetail {
@@ -81,7 +83,7 @@ function sameName(a: string, b: string): boolean {
  * @fires name-close - The dialog was dismissed
  */
 @customElement('y11n-name-manager')
-export class Y11nNameManager extends LitElement {
+export class Y11nNameManager extends LitElement implements Follows {
   /** All defined names */
   @property({ attribute: false }) names: DefinedName[] = [];
   /** Sheet names, for the "sheet" choice of a name (what references without a sheet name point to) */
@@ -687,6 +689,13 @@ export class Y11nNameManager extends LitElement {
 
   // ─── Form ──────────────────────────────────────────────
 
+  follow(move: MoveText): void {
+    const { _draft: draft } = this;
+    if (!draft) return;
+    const { refersTo, sheet } = draft;
+    followTyped(this.shadowRoot!, () => this.updateComplete, () => this._set({ refersTo: move(refersTo, 'formula', { sheet }), sheet: move(sheet, 'sheet') }));
+  }
+
   private _set(changes: Partial<Draft>): void {
     if (this._draft) this._draft = { ...this._draft, ...changes };
   }
@@ -819,6 +828,7 @@ export class Y11nNameManager extends LitElement {
         aria-label="${this._t('title')}"
         lang="${this.l10n.explicit ? this.l10n.tag : nothing}"
         @keydown="${this._handleKeydown}"
+        @focusin="${showWhole}"
       >
         ${draft ? this._renderForm(draft) : this._renderList()}
         <div class="status ${draft ? 'offscreen' : ''}" id="name-status" role="status">${this.status}</div>

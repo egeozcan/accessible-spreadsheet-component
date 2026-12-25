@@ -11,6 +11,7 @@ import {
   type ConditionalFormatRule,
   type GridData,
   type SelectionRange,
+  type SheetTable,
   cellKey,
   formatsEqual,
   keepsEmptyCell,
@@ -18,15 +19,14 @@ import {
 } from '../types.js';
 import type { CellWrite } from '../collab/operation-types.js';
 import type { Localization } from '../i18n/messages.js';
-import { cloneCell, storedCell } from '../utils/cells.js';
+import { cloneCell, formatWithoutBorders, storedCell, writtenFormat } from '../utils/cells.js';
 import { adjustRulesForStructureChange, conditionalRulesEqual } from '../utils/conditional-format.js';
-import { jsonClone } from '../utils/json.js';
+import { jsonClone, jsonEqual } from '../utils/json.js';
 import { type StructureChange, adjustFormulaForStructureChange, shiftIndex } from '../utils/references.js';
-import { filterAfterStructureChange } from '../utils/structure.js';
+import { type FilterList, moveFilters } from './filters.js';
 import type {
   CellDelta,
   CommandBatch,
-  FilterState,
   SelectionSnapshot,
   StructureCellDelta,
   WidthDelta,
@@ -37,11 +37,18 @@ export interface StaleSummary {
   who?: string;
 }
 
-/** Formats equal, an empty format counting as none. */
-function sameFormat(a: CellFormat | undefined, b: CellFormat | undefined): boolean {
-  const x = a && Object.keys(a).length > 0 ? a : undefined;
-  const y = b && Object.keys(b).length > 0 ? b : undefined;
-  return formatsEqual(x, y);
+/** Formats equal but for their borders, which are a field of their own; an empty format counts as none. */
+const sameButBorders = (a: CellFormat | undefined, b: CellFormat | undefined): boolean =>
+  formatsEqual(formatWithoutBorders(a), formatWithoutBorders(b));
+
+const sameBorders = (a: CellFormat | undefined, b: CellFormat | undefined): boolean => jsonEqual(a?.borders ?? null, b?.borders ?? null);
+
+/** The parts of a cell's format that differ from `before` in `after`, as a write; empty when none does. */
+export function formatWrite(before: CellFormat | undefined, after: CellFormat | undefined): Pick<CellWrite, 'format' | 'borders'> {
+  const write: Pick<CellWrite, 'format' | 'borders'> = {};
+  if (!sameButBorders(before, after)) write.format = jsonClone(formatWithoutBorders(after) ?? null);
+  if (!sameBorders(before, after)) write.borders = jsonClone(after?.borders ?? null);
+  return write;
 }
 
 /**
@@ -59,6 +66,7 @@ export function staleCheckedBatch(
 ): { batch: CommandBatch | null; stale: StaleSummary } {
   const expect = step === 'undo' ? 'after' : 'before';
   const expectFormat = step === 'undo' ? 'formatAfter' : 'formatBefore';
+  const nextFormat = step === 'undo' ? 'formatBefore' : 'formatAfter';
   const stale: StaleSummary = { cells: 0 };
   const noteStale = (key: string) => {
     stale.cells++;
@@ -68,19 +76,23 @@ export function staleCheckedBatch(
   for (const delta of batch.deltas) {
     const cell = data.get(delta.id);
     const writesValue = delta.before !== delta.after;
-    const writesFormat = 'formatAfter' in delta || 'formatBefore' in delta;
     const valueFresh = !writesValue || (cell?.rawValue ?? '') === delta[expect];
-    const formatFresh = !writesFormat || sameFormat(cell?.format, delta[expectFormat]);
-    if (!valueFresh || !formatFresh) noteStale(delta.id);
+    // The borders and the rest of the format, each on its own
+    const write = formatWrite(delta[expectFormat], delta[nextFormat]);
+    const formatStale = write.format !== undefined && !sameButBorders(cell?.format, delta[expectFormat]);
+    const bordersStale = write.borders !== undefined && !sameBorders(cell?.format, delta[expectFormat]);
+    if (!valueFresh || formatStale || bordersStale) noteStale(delta.id);
+    if (formatStale) delete write.format;
+    if (bordersStale) delete write.borders;
     const keepValue = writesValue && valueFresh;
-    const keepFormat = writesFormat && formatFresh;
+    const keepFormat = write.format !== undefined || write.borders !== undefined;
     if (!keepValue && !keepFormat) continue;
     const kept: CellDelta = keepValue
       ? { id: delta.id, before: delta.before, after: delta.after }
       : { id: delta.id, before: cell?.rawValue ?? '', after: cell?.rawValue ?? '' };
     if (keepFormat) {
-      if ('formatBefore' in delta) kept.formatBefore = delta.formatBefore;
-      if ('formatAfter' in delta) kept.formatAfter = delta.formatAfter;
+      kept[expectFormat] = cell?.format;
+      kept[nextFormat] = writtenFormat(cell?.format, write);
     }
     deltas.push(kept);
   }
@@ -133,13 +145,16 @@ export function formatStaleMessage(
  * Put back, in a fresh structure or sort batch (`cells`), the cells an earlier
  * change replaced (`recorded`), each field only where the cell still holds what
  * the change left. Appends the resulting cell writes to `writes`.
+ *
+ * @param bordersStay - The change was a sort, which leaves borders in place
  */
 export function restoreOverCells(
   cells: StructureCellDelta[],
   recorded: StructureCellDelta[],
   data: GridData,
   writes: CellWrite[],
-  now: (row: number, col: number, before: CellData) => { key: string; raw: string } | null
+  now: (row: number, col: number, before: CellData) => { key: string; raw: string } | null,
+  bordersStay = false
 ): void {
   const byId = new Map(cells.map((c) => [c.id, c]));
   for (const delta of recorded) {
@@ -149,8 +164,9 @@ export function restoreOverCells(
     const where = now(row, col, before);
     const current = where ? storedCell(data.get(where.key)) : undefined;
     const restoreValue = !where || (current?.rawValue ?? '') === where.raw;
-    const restoreFormat = !where || sameFormat(current?.format, before.format);
-    if (!restoreValue && !restoreFormat) continue;
+    const restoreFormat = !where || sameButBorders(current?.format, before.format);
+    const restoreBorders = !where || (!bordersStay && sameBorders(current?.format, before.format));
+    if (!restoreValue && !restoreFormat && !restoreBorders) continue;
     let entry = byId.get(delta.id);
     if (!entry) {
       const here = storedCell(data.get(delta.id));
@@ -163,16 +179,17 @@ export function restoreOverCells(
     } else {
       next = base ? cloneCell(base) : { rawValue: '', displayValue: '', type: 'text' };
       if (restoreValue) next.rawValue = before.rawValue;
-      if (restoreFormat) {
-        if (before.format && Object.keys(before.format).length > 0) next.format = { ...before.format };
-        else delete next.format;
-      }
+      const format = writtenFormat(next.format, {
+        format: restoreFormat ? (formatWithoutBorders(before.format) ?? null) : undefined,
+        borders: restoreBorders ? (before.format?.borders ?? null) : undefined,
+      });
+      if (format) next.format = format;
+      else delete next.format;
       if (next.rawValue === '' && !keepsEmptyCell(next)) next = undefined;
     }
-    const write: CellWrite = { key: delta.id };
+    const write: CellWrite = { key: delta.id, ...formatWrite(base?.format, next?.format) };
     if ((base?.rawValue ?? '') !== (next?.rawValue ?? '')) write.value = next?.rawValue ?? '';
-    if (!sameFormat(base?.format, next?.format)) write.format = next?.format ? jsonClone(next.format) : null;
-    if (write.value === undefined && write.format === undefined) continue;
+    if (Object.keys(write).length === 1) continue;
     entry.after = next;
     if (!byId.has(delta.id)) {
       byId.set(delta.id, entry);
@@ -182,15 +199,37 @@ export function restoreOverCells(
   }
 }
 
+/** A change of rows or columns, or a sort, that the history moves over. */
+export type HistoryChange = { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } };
+
+/** What a batch of such a change does. */
+export function changeOf({ structure, sort }: CommandBatch): HistoryChange {
+  return structure ? { change: structure.change } : { sort: { ...sort!, range: sort!.detail.range } };
+}
+
+/** The order of the sort that takes another one back: each row's content goes back where it came from. */
+export function orderBack(order: readonly number[], targets: readonly number[]): number[] {
+  const back = new Map(order.map((src, i) => [src, targets[i]]));
+  return targets.map((t) => back.get(t)!);
+}
+
+/** The change that takes another one back. */
+export function oppositeOf(over: HistoryChange): HistoryChange {
+  if ('change' in over) return { change: { ...over.change, kind: over.change.kind === 'insert' ? 'delete' : 'insert' } };
+  const { targets, order, range } = over.sort;
+  return { sort: { targets, order: orderBack(order, targets), range } };
+}
+
 /** A cell, width or rule batch of the changed sheet, moved with its cells (null when nothing is left). */
 export function transformBatchOverRemote(
   batch: CommandBatch,
   sheetName: string,
   sheetRows: number,
   sheetCols: number,
-  over: { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } },
+  over: HistoryChange,
   rulesBefore: readonly ConditionalFormatRule[],
   rulesAfter: readonly ConditionalFormatRule[],
+  tables: { before: readonly SheetTable[]; after: readonly SheetTable[] },
   shiftFormula: (raw: string, dRow: number, dCol: number) => string
 ): CommandBatch | null {
   const out: CommandBatch = { ...batch };
@@ -198,12 +237,23 @@ export function transformBatchOverRemote(
     const to = new Map<number, number>();
     over.sort.order.forEach((src, i) => to.set(src, over.sort.targets[i]));
     const { start, end } = over.sort.range;
-    out.deltas = batch.deltas.map((d) => {
+    out.deltas = batch.deltas.flatMap((d) => {
       const { row, col } = parseKey(d.id);
       const target = col >= start.col && col <= end.col ? to.get(row) : undefined;
       if (target === undefined || target === row) return d;
       const shift = (raw: string) => shiftFormula(raw, target - row, 0);
-      return { ...d, id: cellKey(target, col), before: shift(d.before), after: shift(d.after) };
+      const moved: CellDelta = { id: cellKey(target, col), before: shift(d.before), after: shift(d.after) };
+      if (!sameButBorders(d.formatBefore, d.formatAfter)) {
+        moved.formatBefore = formatWithoutBorders(d.formatBefore);
+        moved.formatAfter = formatWithoutBorders(d.formatAfter);
+      }
+      const parts = moved.before !== moved.after || 'formatAfter' in moved ? [moved] : [];
+      if (!sameBorders(d.formatBefore, d.formatAfter)) {
+        // The borders stay where they are
+        const borders = (format: CellFormat | undefined) => (format?.borders ? { borders: format.borders } : undefined);
+        parts.push({ id: d.id, before: '', after: '', formatBefore: borders(d.formatBefore), formatAfter: borders(d.formatAfter) });
+      }
+      return parts;
     });
     return out;
   }
@@ -230,7 +280,7 @@ export function transformBatchOverRemote(
     out.conditional = { before: move(batch.conditional.before), after: move(batch.conditional.after) };
   }
   if (batch.filter) {
-    const move = (f: FilterState | null) => (f ? filterAfterStructureChange(f, change) : null);
+    const move = (filters: FilterList) => moveFilters(filters, change, tables.before, tables.after);
     out.filter = { before: move(batch.filter.before), after: move(batch.filter.after) };
   }
   const at = (c: CellCoord): CellCoord => {

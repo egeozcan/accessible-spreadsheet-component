@@ -8,11 +8,11 @@
  * library, `src/__tests__/engine-entry.test.ts` walks its imports, and
  * `scripts/check-engine-dist.mjs` loads the built file in plain Node.
  */
-export { FormulaEngine, EvalTimeoutError, RangeValue, RefValue, LambdaValue, isValidName } from './engine/formula-engine.js';
-export type { FormulaEngineOptions, EngineSheetInput } from './engine/formula-engine.js';
+export { FormulaEngine, EvalTimeoutError, EvalLimitError, RangeValue, RefValue, LambdaValue, isValidName } from './engine/formula-engine.js';
+export type { CellOverride, EngineCell, FormulaEngineOptions, EngineSheetInput, RowSet } from './engine/formula-engine.js';
 export { HeadlessWorkbook, renderWorkbook } from './engine/headless.js';
-export type { HeadlessLoadOptions, HeadlessFunction, RenderedCell, RenderedChart, RenderedSheet, SheetCellsInput } from './engine/headless.js';
-export { displayText, plainNumber } from './engine/display.js';
+export type { HeadlessCell, HeadlessGoal, HeadlessLoadOptions, HeadlessFunction, HeadlessOverride, InvalidCell, RenderedCell, RenderedChart, RenderedRow, RenderedSheet, SheetCellsInput } from './engine/headless.js';
+export { displayCell, displayText, plainNumber } from './engine/display.js';
 export type { DisplayOptions } from './engine/display.js';
 export { parseWorkbook, migrateWorkbook, WorkbookError, WORKBOOK_VERSION, DEFAULT_WORKBOOK_LIMITS } from './engine/workbook.js';
 export type {
@@ -22,12 +22,24 @@ export type {
   WorkbookName,
   WorkbookLimits,
   WorkbookProblem,
+  WorkbookVersion,
 } from './engine/workbook.js';
+export { sheetFilters } from './engine/sheet-filters.js';
+export type { SheetFilter } from './engine/sheet-filters.js';
+export { effectiveMerges } from './merges/merge.js';
+export { ruleAt } from './validation/rule.js';
+export { commentThreads, threadsAt } from './comments/comment.js';
+export type { CommentThread } from './comments/comment.js';
+export type { LineRange } from './utils/line-ranges.js';
 export { literalCell } from './utils/literal.js';
 export type { LiteralCell, LiteralValue } from './utils/literal.js';
 export { parseFormula, tokenizeFormula, sheetPrefix } from './engine/parser.js';
 export { foldCase } from './engine/values.js';
 export { isPivotFormula } from './pivot/formula.js';
+export { goalSeek, goalSeekAsync } from './whatif/goal-seek.js';
+export type { GoalSeekDriver, GoalSeekProblem, GoalSeekResult, GoalSeekStep } from './whatif/goal-seek.js';
+export { scenarioSummary } from './whatif/scenarios.js';
+export type { ScenarioSummaryLabels, ScenarioSummaryOptions, ScenarioSummaryRow } from './whatif/scenarios.js';
 export type { ChartData, ChartSeriesData } from './charts/data.js';
 export { PIVOT_SUMMARIES } from './pivot/model.js';
 export type {
@@ -86,6 +98,13 @@ export type {
   PresenceChangeDetail,
   NumberFormatType,
   NumberFormatOptions,
+  CellBorders,
+  BorderEdge,
+  BorderSide,
+  BorderStyle,
+  OverflowNumbers,
+  RangeBorderChange,
+  RangeEdge,
   DataChangeOperation,
   CellEditStartDetail,
   ProposedChange,
@@ -99,9 +118,12 @@ export type {
   SortOptions,
   SortDetail,
   ColumnResizeDetail,
+  RowResizeDetail,
+  VisibilityChangeDetail,
   FreezeChangeDetail,
   FilterColumn,
   FilterInfo,
+  FilterTarget,
   FilterChangeDetail,
   ConditionalFormatRule,
   ConditionalFormatRuleInput,
@@ -132,13 +154,41 @@ export type {
   ChartAnchor,
   ChartSeriesOptions,
   SheetSparkline,
+  SheetScenario,
+  ScenarioCell,
+  SheetMerge,
+  BeforeMergeChangeDetail,
+  MergedRange,
+  SheetValidation,
+  SheetValidationOperator,
+  SheetValidationType,
+  BeforeCommentChangeDetail,
+  BeforeValidationChangeDetail,
+  SheetComment,
+  SheetSlicer,
   AddChartOptions,
   ChartChanges,
   AddSparklinesOptions,
   BeforeChartChangeDetail,
+  AddSlicerOptions,
+  SlicerChanges,
+  BeforeSlicerChangeDetail,
+  BeforeScenarioChangeDetail,
   SharedObjectKind,
 } from './types.js';
 export { cellKey, parseKey, colToLetter, letterToCol, refToCoord, coordToRef, formatsEqual, formatNumber, formatGeneral, dateToSerial, dateSerialToDate } from './types.js';
+export { MAX_FORMAT_CODE_LENGTH, formatCodeProblem, parseFormatCode } from './formats/code.js';
+export type { FormatCodeProblem, FormatCodeReason, FormatSection, FormatToken, ParsedFormat, SectionKind } from './formats/code.js';
+export { renderNumber, renderText } from './formats/render.js';
+export type { RenderedFormat } from './formats/render.js';
+export { formatCodeOf, numberFormatKind, optionsForCode } from './formats/options.js';
+export type { NumberFormatKind } from './formats/options.js';
+export { builtinFormatCode, builtinFormatId } from './formats/builtin.js';
+export { canonicalizeFormatCode, localizeFormatCode } from './formats/localize.js';
+export { BORDER_SIDES, BORDER_STYLES, borderPreset, edgeBetween, mergeBorders } from './formats/borders.js';
+export type { BorderChange, BorderPreset } from './formats/borders.js';
+export { mergeFormat } from './formats/merge.js';
+export type { CellFormatChange, SelectionFormatChange } from './formats/merge.js';
 export { parseDelimited, serializeDelimited, quoteDelimitedField } from './utils/delimited.js';
 export {
   adjustFormulaForStructureChange,
@@ -159,7 +209,7 @@ export type { SortValue, TextOrder } from './utils/sort.js';
 export { parseInput, parseLocalInput, canonicalLiteral } from './utils/input-parse.js';
 export type { ParsedInput, LocalParsedInput } from './utils/input-parse.js';
 export { resolveLocale, defineLocale, EN_US, TR_TR, CANONICAL_FORMULA_SYNTAX } from './locale/locale.js';
-export type { LocaleDefinition, FormulaSyntax, CurrencyPlacement } from './locale/locale.js';
+export type { LocaleDefinition, FormatCodeWords, FormulaSyntax, CurrencyPlacement } from './locale/locale.js';
 export { localizeFormula, canonicalizeFormula } from './utils/formula-locale.js';
 export type { FormulaTextProblem } from './utils/formula-locale.js';
 export { seriesFor } from './utils/series.js';
@@ -195,6 +245,9 @@ export type {
   CellWrite,
   SetCellsOperation,
   SetColumnWidthsOperation,
+  SetRowHeightsOperation,
+  SetHiddenOperation,
+  SetDefaultSizesOperation,
   SetFrozenOperation,
   SetConditionalFormatsOperation,
   SetSheetMetaOperation,

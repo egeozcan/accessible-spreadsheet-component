@@ -317,8 +317,8 @@ describe('host validation rules', () => {
   });
 
   it('checks the stored length of choice labels including escaped quotes and the literal wrapper', () => {
-    const { formulaLength, rawValueLength } = DEFAULT_WORKBOOK_LIMITS;
-    const label = '="' + 'x'.repeat(formulaLength - 6);
+    const { rawValueLength } = DEFAULT_WORKBOOK_LIMITS;
+    const label = '="' + 'x'.repeat(8192 - 6);
     const set = (value: string) => {
       el.validationRules = [{ sheet, range: range(), type: 'list', values: [value] }];
     };

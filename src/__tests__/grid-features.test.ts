@@ -391,7 +391,7 @@ describe('grid features', () => {
       await el.updateComplete;
       const cell = el.shadowRoot!.querySelector('[data-row="0"][data-col="0"]') as HTMLElement;
       expect(cell.style.alignItems).toBe('flex-start');
-      expect(cell.style.whiteSpace).toBe('normal');
+      expect(cell.style.whiteSpace).toBe('pre-line');
     });
 
     it('renders the date number format', async () => {

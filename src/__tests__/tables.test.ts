@@ -168,6 +168,81 @@ describe('tables in the grid', () => {
       expect(shown(el, '9:0')).toBe('30');
     });
 
+    it('brings a filtered table back with its filter, also beside one on a plain range', async () => {
+      const { el, id } = await salesTable();
+      el.setFilter(range(0, 0, 3, 2), [{ col: 0, values: ['South'] }]);
+      el.setFilter(range(5, 0, 7, 1), [{ col: 1, values: [''] }]);
+      const before = [el.getFilters(), el.getWorkbook()];
+      expect(before[0]).toHaveLength(2);
+      el.removeTable(id);
+      expect(el.getFilters()).toHaveLength(1);
+      el.undo();
+      expect([el.getFilters(), el.getWorkbook()]).toEqual(before);
+      el.redo();
+      expect(el.getFilters()).toHaveLength(1);
+      // A co-editor's column before it: the filter is on the column it was on
+      el.applyRemote({ id: 'b:1', ops: [{ type: 'structure', sheet: el.getWorkbook().sheets[0].id, axis: 'col', kind: 'insert', index: 0, count: 1 }], sequenced: true, source: 'user', applied: true });
+      el.undo();
+      expect(el.getFilters().find((f) => f.table)).toMatchObject({ range: range(0, 1, 3, 3), columns: [{ col: 1, values: ['South'] }] });
+      // Without the other one, it stays on the range meanwhile
+      el.removeFilter({ table: null });
+      el.removeTable(id);
+      expect(el.getFilters()).toMatchObject([{ columns: [{ col: 1, values: ['South'] }] }]);
+      el.undo();
+      expect(el.getFilters()).toMatchObject([{ table: id }]);
+    });
+
+    it('shows the header an inserted column gets', async () => {
+      const { el } = await salesTable();
+      const header = () => [raw(el, '0:1'), el.getData().get('0:1')?.displayValue, el.toCSV().split('\n')[0].trim(), cellEl(el, '0:1')?.textContent];
+      const inserted = ['Column2', 'Column2', 'Region,Column2,Amount,Double'];
+      el.insertColumns(1);
+      await el.updateComplete;
+      expect(header().slice(0, 3)).toEqual(inserted);
+      expect(header()[3]).toContain('Column2');
+      el.undo();
+      expect(header()[1]).toBe('Amount');
+      el.redo();
+      expect(header().slice(0, 3)).toEqual(inserted);
+      el.undo();
+      el.applyRemote({ id: 'b:1', ops: [{ type: 'structure', sheet: el.getWorkbook().sheets[0].id, axis: 'col', kind: 'insert', index: 1, count: 1 }], sequenced: true, source: 'user', applied: true });
+      expect(header().slice(0, 3)).toEqual(inserted);
+    });
+
+    it('undoes and redoes a header typed on a protected sheet, with the formulas that followed it', async () => {
+      // One typed without the brackets a rename writes: undo puts it back as it was
+      const { el } = await salesTable({ ...SALES, '9:0': '=SUM( Sales[Amount] )' });
+      el.defineName('Total', '=SUM( Sales[Amount] )');
+      el.addConditionalFormat({ range: range(1, 1, 3, 1), condition: { type: 'formula', formula: '=B2>AVERAGE( Sales[Amount] )' }, format: { bold: true } });
+      const before = el.getWorkbook();
+      el.setCellsUnlocked(range(0, 1, 1, 1), true);
+      el.setSheetProtection('Sheet1', {});
+      await type(el, 1, 1, '11');
+      await type(el, 0, 1, 'Net');
+      expect([raw(el, '0:1'), raw(el, '8:0')]).toEqual(['Net', '=SUM(Sales[Net])']);
+      expect(el.isCommandAllowed('undo')).toBe(true);
+      expect(el.undo()).toBe(true);
+      const { conditionalFormats } = el.getWorkbook().sheets[0];
+      expect([raw(el, '0:1'), raw(el, '8:0'), raw(el, '9:0')]).toEqual(['Amount', '=SUM(Sales[Amount])', '=SUM( Sales[Amount] )']);
+      expect([el.getNames()[0].refersTo, conditionalFormats]).toEqual(['=SUM( Sales[Amount] )', before.sheets[0].conditionalFormats]);
+      expect(el.redo()).toBe(true);
+      expect(raw(el, '0:1')).toBe('Net');
+      expect([el.undo(), el.undo()]).toEqual([true, true]);
+      expect(raw(el, '1:1')).toBe('10');
+      expect(el.canUndo).toBe(false);
+    });
+
+    it('does not undo the name of a column whose header is locked by now', async () => {
+      const { el } = await salesTable();
+      el.setCellsUnlocked(range(0, 1, 0, 1), true);
+      el.setSheetProtection('Sheet1', {});
+      await type(el, 0, 1, 'Net');
+      el.setCellsUnlocked(range(0, 1, 0, 1), false);
+      expect(el.isCommandAllowed('undo')).toBe(false);
+      expect(el.undo()).toBe(false);
+      expect(raw(el, '0:1')).toBe('Net');
+    });
+
     it('lets the host veto and rewrite a header, and respects protection and validation', async () => {
       const { el } = await salesTable();
       const veto = (e: Event) => e.preventDefault();
@@ -211,12 +286,36 @@ describe('tables in the grid', () => {
       expect(before.sheets).toHaveLength(1);
     });
 
+    it('moves merged cells below it down for a row or totals, and does not grow into them', async () => {
+      const { el } = await salesTable();
+      el.mergeCells(range(4, 0, 5, 1));
+      const offered = vi.fn();
+      el.addEventListener('before-table-change', offered);
+      await type(el, 4, 0, 'Note');
+      expect([el.getTables()[0].range.end.row, offered.mock.calls.length]).toEqual([3, 0]);
+      await go(el, 3, 2);
+      expect(el.addTableRow()).toBe(true);
+      await el.updateComplete;
+      expect(said(el)).toBe('Row 5 inserted for Sales; the cells below moved down, beside the table too');
+      expect(el.getTables()[0].range).toEqual(range(0, 0, 4, 2));
+      expect(el.getMergedRanges()).toEqual([range(5, 0, 6, 1)]);
+      expect(raw(el, '5:0')).toBe('Note');
+      expect((el as unknown as Internals)._selection.activeCell).toEqual({ row: 4, col: 0 });
+      await type(el, 5, 0, '');
+      await go(el, 1, 0);
+      await press(el, 'F10', { shiftKey: true });
+      ((await openMenu(el)).shadowRoot!.querySelector('[data-id="table-totals"]') as HTMLElement).click();
+      await el.updateComplete;
+      expect(el.getTables()[0]).toMatchObject({ totalsRow: true, range: range(0, 0, 5, 2) });
+      expect(el.getMergedRanges()).toEqual([range(6, 0, 7, 1)]);
+    });
+
     it('turns totals on by moving what is below down, and off again', async () => {
       const { el } = await salesTable({ ...SALES, '4:0': 'Note' });
       await go(el, 1, 0);
       expect(await press(el, 'F10', { shiftKey: true })).toBe(true);
       const menu = await openMenu(el);
-      expect([...menu.shadowRoot!.querySelectorAll('.item')].map((i) => i.textContent!.trim())).toEqual([
+      expect([...menu.shadowRoot!.querySelectorAll('[role="group"] .item')].map((i) => i.textContent!.trim())).toEqual([
         'Add row', 'Totals row', 'Filter buttons', 'Table options…', 'Convert to range',
       ]);
       (menu.shadowRoot!.querySelector('[data-id="table-totals"]') as HTMLElement).click();

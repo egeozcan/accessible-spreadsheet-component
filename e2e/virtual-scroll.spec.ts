@@ -1,4 +1,4 @@
-import { test, expect } from './fixtures';
+import { test, expect, type SpreadsheetPage } from './fixtures';
 
 test.describe('Virtual Scrolling', () => {
   test('only renders a subset of rows (not all 50)', async ({ spreadsheet }) => {
@@ -9,6 +9,25 @@ test.describe('Virtual Scrolling', () => {
     // Exact count depends on viewport, but should be less than 51
     expect(totalRenderedRows).toBeLessThan(51);
     expect(totalRenderedRows).toBeGreaterThan(1); // at least header + some rows
+  });
+
+  test('fills a grid larger than usual, and one that is made larger', async ({ spreadsheet, page }) => {
+    await page.setViewportSize({ width: 2400, height: 1500 });
+    for (const height of [900, 1300]) {
+      await page.evaluate((px) => {
+        document.querySelector<HTMLElement>('y11n-spreadsheet')!.style.cssText = `display: block; width: 2300px; height: ${px}px`;
+      }, height);
+      await expect
+        .poll(() =>
+          spreadsheet.grid.evaluate((grid) => {
+            const cells = [...grid.querySelectorAll('[data-row][data-col]')].map((cell) => cell.getBoundingClientRect());
+            const view = grid.getBoundingClientRect();
+            const most = (sizes: number[]) => Math.max(...sizes);
+            return [most(cells.map((c) => c.bottom)) >= view.bottom, most(cells.map((c) => c.right)) >= view.right, view.height > 700];
+          })
+        )
+        .toEqual([true, true, true]);
+    }
   });
 
   test('scrolling reveals new rows', async ({ spreadsheet }) => {
@@ -260,4 +279,251 @@ test.describe('Cell sizes in non-px units', () => {
     await spreadsheet.cell(0, 0).press('PageDown');
     await expect(spreadsheet.cell(pageRows, 0)).toHaveClass(/active-cell/);
   });
+});
+
+test.describe('Going to a cell far away', () => {
+  type Host = any;
+  /** Whether the active cell is in view as a whole, and what the first row in view is cut by. */
+  const shown = (s: SpreadsheetPage) =>
+    s.host.evaluate(async (el: Host) => {
+      // Until the grid has settled where it is
+      await new Promise((done) => setTimeout(done, 150));
+      const { row, col } = el.getSelection().activeCell;
+      const box = (selector: string) => el.shadowRoot.querySelector(selector)!.getBoundingClientRect();
+      const [cell, grid, corner] = [box(`[data-row="${row}"][data-col="${col}"]`), box('.ls-grid'), box('.ls-corner, [role="columnheader"]')];
+      const inside = cell.top >= corner.bottom - 1 && cell.bottom <= grid.bottom + 1 && cell.left >= corner.right - 1 && cell.right <= grid.right + 1;
+      return `${row}:${col} ${inside ? 'in view' : `at ${cell.left - grid.left}, ${cell.top - grid.top}`}`;
+    });
+
+  test.beforeEach(async ({ spreadsheet, page }) => {
+    await spreadsheet.host.evaluate((el: Host) => {
+      el.rows = 1000;
+      el.cols = 200;
+      el.setData(new Map([['499:1', { rawValue: '5', displayValue: '5', type: 'number' }], ['499:100', { rawValue: 'far', displayValue: 'far', type: 'text' }]]));
+      el.addSheet('Other', { activate: false, rows: 20, cols: 5 });
+      el.addComment({ row: 499, col: 1 }, 'here');
+      el.addValidation({ ranges: [{ start: { row: 499, col: 1 }, end: { row: 499, col: 1 } }], type: 'whole', operator: 'greaterThan', formula1: '=10' });
+      el.collaborators = [{ id: 'ana', name: 'Ana', sheet: el.getSheetId('Sheet1'), activeCell: '499:100' }];
+      document.body.insertAdjacentHTML('afterbegin', '<button id="go">Go</button>');
+    });
+    await spreadsheet.clickCell(2, 2);
+    await expect(spreadsheet.cell(2, 2)).toBeFocused();
+    await page.waitForTimeout(50);
+  });
+
+  const calls: Array<[name: string, call: (el: Host) => void, cell: string]> = [
+    ['goTo()', (el) => el.goTo('B500'), '499:1'],
+    ['goTo() a column', (el) => el.goTo('CW3'), '2:100'],
+    ['goTo() the end', (el) => el.goTo('GR1000'), '999:199'],
+    ['goToCollaborator()', (el) => el.goToCollaborator('ana'), '499:100'],
+    ['goToInvalidCell()', (el) => el.goToInvalidCell(), '499:1'],
+    ['goTo() from another sheet', (el) => (el.activeSheet = 'Other') && el.updateComplete.then(() => el.goTo('Sheet1!CW500')), '499:100'],
+  ];
+  for (const [name, call, cell] of calls) {
+    test(`with ${name}, from a button of the page and with the focus in the grid`, async ({ spreadsheet, page }) => {
+      await spreadsheet.host.evaluate(call);
+      expect(await shown(spreadsheet)).toBe(`${cell} in view`);
+      await spreadsheet.host.evaluate((el: Host) => el.goTo('Sheet1!C3'));
+      expect(await shown(spreadsheet)).toBe('2:2 in view');
+      await spreadsheet.host.evaluate((el: Host, source) => (document.querySelector<HTMLElement>('#go')!.onclick = () => new Function('el', `return (${source})(el)`)(el)), call.toString());
+      await page.locator('#go').click();
+      expect(await shown(spreadsheet)).toBe(`${cell} in view`);
+      await expect(page.locator('#go')).toBeFocused();
+    });
+  }
+
+  test('with the keyboard, and back with undo and the sheet tabs', async ({ spreadsheet, page }) => {
+    await page.keyboard.type('x');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Control+End');
+    expect(await shown(spreadsheet)).toBe('999:199 in view');
+    await page.keyboard.press('Control+PageDown');
+    await expect(spreadsheet.cell(0, 0)).toBeFocused();
+    await page.keyboard.press('Control+PageUp');
+    expect(await shown(spreadsheet)).toBe('999:199 in view');
+    await page.keyboard.press('Control+z');
+    expect(await shown(spreadsheet)).toBe('2:2 in view');
+    await page.keyboard.press('Control+f');
+    await page.keyboard.type('far');
+    await page.keyboard.press('Enter');
+    expect(await shown(spreadsheet)).toBe('499:100 in view');
+    await page.keyboard.press('Escape');
+    expect(await shown(spreadsheet)).toBe('499:100 in view');
+    for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowUp');
+    for (let i = 0; i < 30; i++) await page.keyboard.press('ArrowDown');
+    expect(await shown(spreadsheet)).toBe('525:100 in view');
+  });
+
+  test('with undo from a button of the page', async ({ spreadsheet, page }) => {
+    await page.keyboard.type('x');
+    await page.keyboard.press('Enter');
+    await spreadsheet.host.evaluate((el: Host) => {
+      el.goTo('CW500');
+      document.querySelector<HTMLElement>('#go')!.onclick = () => el.undo();
+    });
+    await page.locator('#go').click();
+    expect(await shown(spreadsheet)).toBe('2:2 in view');
+    await expect(page.locator('#go')).toBeFocused();
+  });
+
+  test('from the Name Box, the name manager and the list of comments', async ({ spreadsheet, page }) => {
+    await spreadsheet.host.evaluate((el: Host) => el.defineName('far', '=Sheet1!$CW$500'));
+    const back = async () => {
+      await spreadsheet.host.evaluate((el: Host) => el.goTo('C3'));
+      expect(await shown(spreadsheet)).toBe('2:2 in view');
+    };
+    const box = page.getByLabel('Name box').first();
+    await box.fill('far');
+    await box.press('Enter');
+    expect(await shown(spreadsheet)).toBe('499:100 in view');
+    await back();
+    await spreadsheet.host.evaluate((el: Host) => el.openNameManager());
+    await page.getByRole('dialog').getByRole('button', { name: /^Go to/ }).first().click();
+    expect(await shown(spreadsheet)).toBe('499:100 in view');
+    await back();
+    await spreadsheet.host.evaluate((el: Host) => void el.openAllComments());
+    await page.getByRole('dialog').getByRole('button', { name: /B500/ }).first().click();
+    expect(await shown(spreadsheet)).toBe('499:1 in view');
+  });
+
+  test('and to a chart, without going back to the active cell', async ({ spreadsheet, page }) => {
+    await spreadsheet.host.evaluate((el: Host) => {
+      el.addChart({ type: 'column', source: 'B499:B501', cell: { row: 700, col: 60 }, width: 300, height: 200 });
+      el.focus();
+    });
+    await page.keyboard.press('Alt+Shift+J');
+    const chart = page.locator('y11n-chart');
+    await expect(chart).toBeInViewport({ ratio: 0.9 });
+    await page.waitForTimeout(150);
+    await expect(chart).toBeInViewport({ ratio: 0.9 });
+    expect(await spreadsheet.host.evaluate((el: Host) => el.shadowRoot.activeElement?.localName)).toBe('y11n-chart');
+  });
+
+  test('puts its row where rows stop', async ({ spreadsheet }) => {
+    // Not one of whole rows
+    await spreadsheet.host.evaluate((el: HTMLElement) => (el.style.height = '409px'));
+    for (const cell of ['B500', 'B520', 'B480']) {
+      await spreadsheet.host.evaluate((el: Host, to) => el.goTo(to), cell);
+      expect(await shown(spreadsheet)).toBe(`${Number(cell.slice(1)) - 1}:1 in view`);
+      expect(await spreadsheet.grid.evaluate((grid) => grid.scrollTop % grid.querySelector('.ls-cell')!.getBoundingClientRect().height)).toBe(0);
+    }
+  });
+});
+
+/** A panel of tabs that is hidden: the grid has no size there, and scrolls nowhere. */
+test.describe('In a panel that is hidden for a while', () => {
+  type Host = any;
+  const settled = (page: SpreadsheetPage['page']) => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => setTimeout(done))))));
+
+  /** Row numbers in view, below the header row, without a blank place among them. */
+  const inView = (s: SpreadsheetPage) =>
+    s.grid.evaluate((grid) => {
+      const { top, bottom } = grid.getBoundingClientRect();
+      const boxes = [...grid.querySelectorAll<HTMLElement>('.ls-row-header')].map((el) => ({ row: Number(el.textContent), box: el.getBoundingClientRect() }));
+      return boxes.filter(({ box }) => box.bottom > top + 30 && box.top < bottom - 2).map(({ row }) => row).sort((a, b) => a - b);
+    });
+  const position = (s: SpreadsheetPage) => s.grid.evaluate((grid) => [grid.scrollTop, ((grid.getRootNode() as ShadowRoot).host as Host)._scrollTop]);
+  const show = (s: SpreadsheetPage, shown: boolean) => s.host.evaluate((el, on) => void ((el.parentElement as HTMLElement).style.display = on ? '' : 'none'), shown);
+
+  for (const rows of ['alike', 'of several heights']) {
+    const load = async (spreadsheet: SpreadsheetPage) => {
+      await spreadsheet.host.evaluate((el: Host) => {
+        el.loadWorkbook({
+          format: 'y11n-workbook',
+          version: 1,
+          sheets: [
+            { id: 'm', name: 'Main', rows: 600, cols: 8, cells: Object.fromEntries(Array.from({ length: 600 }, (_, i) => [`${i}:0`, { rawValue: `r${i}` }])) },
+            { id: 'o', name: 'Other', rows: 20, cols: 5, cells: {} },
+          ],
+        });
+      });
+    };
+
+    const start = async (s: SpreadsheetPage) => {
+      await load(s);
+      if (rows !== 'alike') {
+        await s.host.evaluate((el: Host) => {
+          el.setRangeFormat({ start: { row: 0, col: 3 }, end: { row: 599, col: 3 } }, { wrap: true });
+          el.fromCSV(Array.from({ length: 80 }, () => 'some long text that wraps over several lines of a cell\n\n\n\n').join('\n'), { start: { row: 5, col: 3 } });
+          el.setRowHeights({ 3: 60 });
+        });
+      }
+      await s.cell(3, 1).click();
+      // With the wheel: rows snap to those that are drawn
+      for (let i = 0; i < 6; i++) {
+        await s.page.mouse.wheel(0, 700);
+        await settled(s.page);
+      }
+      await s.page.waitForTimeout(300);
+      const middle = await inView(s);
+      await s.cell(middle[4], 1).click();
+      await settled(s.page);
+      const before = { rows: await inView(s), top: (await position(s))[0] };
+      expect(before.top).toBeGreaterThan(2000);
+      expect(before.rows.length).toBeGreaterThan(5);
+      return before;
+    };
+
+    const quiet: Record<string, (el: Host) => void> = {
+      nothing: () => undefined,
+      'the workbook is loaded again': (el) => void el.loadWorkbook(el.getWorkbook(), { preserveView: true }),
+      'a cell in view is formatted': (el) => void el.setCellFormat('2:2', { bold: true }),
+      'another sheet is shown and this one again': (el) => {
+        el.activeSheet = 'Other';
+        el.activeSheet = 'Main';
+      },
+    };
+    for (const [what, run] of Object.entries(quiet)) {
+      test(`it is where it was, with rows ${rows}, when ${what}`, async ({ spreadsheet, page }) => {
+        const before = await start(spreadsheet);
+        await show(spreadsheet, false);
+        await settled(page);
+        await spreadsheet.host.evaluate(run);
+        await settled(page);
+        await show(spreadsheet, true);
+        // Rows above are fitted to their text again after a load: then the content is the same, or the position but for a few of them
+        const near = rows === 'alike' ? 2 : 200;
+        const stays = async () => {
+          const [top] = await position(spreadsheet);
+          const now = await inView(spreadsheet);
+          return now.length > 5 && (Math.abs(top - before.top) < near || (rows !== 'alike' && now[0] === before.rows[0]));
+        };
+        await expect.poll(stays).toBe(true);
+        await settled(page);
+        expect(await stays()).toBe(true);
+        const [top, known] = await position(spreadsheet);
+        expect(known).toBe(top);
+        // Rows still snap, and the wheel goes on from here
+        expect(await spreadsheet.grid.evaluate((grid) => grid.style.scrollSnapType)).toBe('');
+      });
+    }
+
+    for (const how of ['hidden', 'out of the document']) {
+      test(`the cell gone to while it was ${how} is in view, with rows ${rows}`, async ({ spreadsheet, page }) => {
+        await start(spreadsheet);
+        await spreadsheet.host.evaluate((el: Host, out) => {
+          const panel = ((window as any).panel = el.parentElement);
+          (window as any).home = panel.parentElement;
+          if (out) panel.remove();
+          else panel.style.display = 'none';
+          (window as any).sheet = el;
+        }, how !== 'hidden');
+        await settled(page);
+        await page.evaluate(() => (window as any).sheet.goTo('B300'));
+        await settled(page);
+        await page.evaluate(() => {
+          const { panel, home } = window as any;
+          panel.style.display = '';
+          if (!panel.isConnected) home.append(panel);
+        });
+        await expect.poll(() => inView(spreadsheet)).toContain(300);
+        const box = (await spreadsheet.cell(299, 1).boundingBox())!;
+        const grid = (await spreadsheet.grid.boundingBox())!;
+        expect(box.y).toBeGreaterThanOrEqual(grid.y);
+        expect(box.y + box.height).toBeLessThanOrEqual(grid.y + grid.height + 1);
+        const [top, known] = await position(spreadsheet);
+        expect(known).toBe(top);
+      });
+    }
+  }
 });

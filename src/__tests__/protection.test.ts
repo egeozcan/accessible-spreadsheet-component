@@ -517,21 +517,21 @@ describe('sheet protection', () => {
       const allowed = () => TOOLBAR_ITEMS.filter((item) => sheet.isCommandAllowed(item));
       expect(allowed()).toEqual(TOOLBAR_ITEMS.filter((item) => item !== 'redo'));
       sheet.readOnly = true;
-      expect(allowed()).toEqual(['copy', 'autoFit', 'filter', 'reapplyFilter', 'freeze', 'find', 'names']);
+      expect(allowed()).toEqual(['copy', 'autoFit', 'filter', 'reapplyFilter', 'whatIf', 'comments', 'freeze', 'find', 'names']);
     });
 
     it('on a protected sheet, allows writing to the selection only where it has an unlocked cell', async () => {
       sheet = await protectedSheet();
       const allowed = () => TOOLBAR_ITEMS.filter((item) => sheet.isCommandAllowed(item));
       // A pivot table can go on a sheet of its own
-      const viewing = ['copy', 'autoFit', 'filter', 'reapplyFilter', 'pivotTable', 'freeze', 'find', 'names'];
+      const viewing = ['copy', 'autoFit', 'filter', 'reapplyFilter', 'whatIf', 'pivotTable', 'comments', 'freeze', 'find', 'names'];
       await go(sheet, 'A1:A2');
       expect(allowed()).toEqual(viewing);
       await go(sheet, 'A1:B1');
       const writing = allowed().filter((item) => !viewing.includes(item));
       expect(writing).toEqual([
-        'cut', 'paste', 'pasteSpecial', 'bold', 'italic', 'underline', 'strikethrough', 'fontSize', 'textColor',
-        'backgroundColor', 'textAlign', 'verticalAlign', 'wrap', 'numberFormat', 'decreaseDecimals',
+        'cut', 'paste', 'pasteSpecial', 'bold', 'italic', 'underline', 'strikethrough', 'fontFamily', 'fontSize', 'textColor',
+        'backgroundColor', 'borders', 'textAlign', 'verticalAlign', 'wrap', 'numberFormat', 'decreaseDecimals',
         'increaseDecimals', 'clearFormat', 'sortAscending', 'sortDescending', 'list', 'autoSum',
       ]);
       expect(sheet.isCommandAllowed('insertRowAbove')).toBe(false);
@@ -564,7 +564,7 @@ describe('sheet protection', () => {
           [...toolbar.shadowRoot!.querySelectorAll<HTMLElement>('[data-item]')]
             .filter((el) => !el.matches(':disabled'))
             .map((el) => el.getAttribute('aria-label'));
-        expect(enabled()).toEqual(['Copy', 'Fit column width', 'Filter', 'Pivot table', 'Freeze panes', 'Find', 'Name manager']);
+        expect(enabled()).toEqual(['Copy', 'Fit column width', 'Filter', 'What-if analysis', 'Pivot table', 'Comments', 'Freeze panes', 'Find', 'Name manager']);
         sheet.setSheetProtection('Sheet1', { allowFilter: false });
         await new Promise((resolve) => setTimeout(resolve));
         await toolbar.updateComplete;

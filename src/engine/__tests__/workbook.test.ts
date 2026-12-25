@@ -131,10 +131,10 @@ describe('parseWorkbook', () => {
       ['an unknown number format', (wb) => (wb.sheets[0].cells['0:0'].format = { numberFormat: { type: 'roman' } }), 'sheets[0].cells["0:0"].format.numberFormat.type'],
       ['a long currency symbol', (wb) => (wb.sheets[0].cells['0:0'].format = { numberFormat: { type: 'currency', currencySymbol: 'x'.repeat(9) } }), 'sheets[0].cells["0:0"].format.numberFormat.currencySymbol'],
       ['a long date pattern', (wb) => (wb.sheets[0].cells['0:0'].format = { numberFormat: { type: 'date', datePattern: 'Y'.repeat(65) } }), 'sheets[0].cells["0:0"].format.numberFormat.datePattern'],
-      ['a tiny font', (wb) => (wb.sheets[0].cells['0:0'].format = { fontSize: 1 }), 'sheets[0].cells["0:0"].format.fontSize'],
+      ['a tiny font', (wb) => (wb.sheets[0].cells['0:0'].format = { fontSize: 0.5 }), 'sheets[0].cells["0:0"].format.fontSize'],
       ['an oversized raw value', (wb) => (wb.sheets[0].cells['0:0'].rawValue = 'x'.repeat(32_768)), 'sheets[0].cells["0:0"].rawValue'],
-      ['an oversized formula', (wb) => (wb.sheets[0].cells['0:0'].rawValue = '=' + '1+'.repeat(4096) + '1'), 'sheets[0].cells["0:0"].rawValue'],
-      ['an oversized name formula', (wb) => (wb.names = [{ name: 'k', refersTo: '=' + 'x'.repeat(9000), sheet: null }]), 'names[0].refersTo'],
+      ['an oversized formula', (wb) => (wb.sheets[0].cells['0:0'].rawValue = '=' + '1+'.repeat(16_384) + '1'), 'sheets[0].cells["0:0"].rawValue'],
+      ['an oversized name formula', (wb) => (wb.names = [{ name: 'k', refersTo: '=' + 'x'.repeat(33_000), sheet: null }]), 'names[0].refersTo'],
       ['a cell that is not an object', (wb) => (wb.sheets[0].cells['0:0'] = 'x'), 'sheets[0].cells["0:0"]'],
       ['readOnly that is not true', (wb) => (wb.sheets[0].cells['0:0'].readOnly = 'yes'), 'sheets[0].cells["0:0"].readOnly'],
       ['a frozen count past the sheet', (wb) => (wb.sheets[0].frozenRows = 11), 'sheets[0].frozenRows'],
@@ -148,11 +148,11 @@ describe('parseWorkbook', () => {
       ['a rule outside the sheet', (wb) => (wb.sheets[0].conditionalFormats = [{ id: 'r', range: { start: { row: 0, col: 0 }, end: { row: 99, col: 0 } }, condition: { type: 'blanks' } }]), 'sheets[0].conditionalFormats[0].range'],
       ['a rule with a url() colour', (wb) => (wb.sheets[0].conditionalFormats = [{ id: 'r', range: { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } }, condition: { type: 'blanks' }, format: { backgroundColor: 'url(x)' } }]), 'sheets[0].conditionalFormats[0].format.backgroundColor'],
       ['a data bar with a url() colour', (wb) => (wb.sheets[0].conditionalFormats = [{ id: 'r', range: { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } }, condition: { type: 'dataBar', color: 'url(x)' } }]), 'sheets[0].conditionalFormats[0].condition.color'],
-      ['a rule with an oversized formula', (wb) => (wb.sheets[0].conditionalFormats = [{ id: 'r', range: { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } }, condition: { type: 'formula', formula: '=' + 'A1+'.repeat(3000) + '1' } }]), 'sheets[0].conditionalFormats[0]'],
+      ['a rule with an oversized formula', (wb) => (wb.sheets[0].conditionalFormats = [{ id: 'r', range: { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } }, condition: { type: 'formula', formula: '=' + 'A1+'.repeat(11_000) + '1' } }]), 'sheets[0].conditionalFormats[0]'],
       ['meta that is a list', (wb) => (wb.meta = [1]), 'meta'],
       ['oversized meta', (wb) => (wb.sheets[0].meta = { blob: 'x'.repeat(70_000) }), 'sheets[0].meta'],
       ['meta with a cycle', (wb) => ((wb.meta = { a: {} }), (wb.meta.a.self = wb.meta)), 'meta'],
-      ['an unknown version', (wb) => (wb.version = 3), 'version'],
+      ['an unknown version', (wb) => (wb.version = 4), 'version'],
       ['version zero', (wb) => (wb.version = 0), 'version'],
       ['a version given as text', (wb) => (wb.version = '1'), 'version'],
     ])('refuses %s', (_label, edit, path) => {
@@ -199,6 +199,6 @@ describe('migrateWorkbook', () => {
   it('returns a version 1 workbook as it is and refuses newer ones', () => {
     const wb = minimal();
     expect(migrateWorkbook(wb)).toBe(wb);
-    expect(() => migrateWorkbook({ ...wb, version: 3 })).toThrow(/newer than this release reads/);
+    expect(() => migrateWorkbook({ ...wb, version: 4 })).toThrow(/newer than this release reads/);
   });
 });

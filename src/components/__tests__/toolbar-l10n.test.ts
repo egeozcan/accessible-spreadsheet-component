@@ -2,7 +2,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Y11nToolbar } from '../y11n-toolbar.js';
 import type { FormatActionDetail } from '../y11n-toolbar.js';
-import { pseudoStrings } from '../../i18n/pseudo.js';
+import { FONTS } from '../format/pickers.js';
+import { pseudoStrings } from '../../i18n/__tests__/pseudo.js';
 
 describe('Y11nToolbar localisation', () => {
   let toolbar: Y11nToolbar;
@@ -59,7 +60,7 @@ describe('Y11nToolbar localisation', () => {
     expect(byItem('textAlign-center').getAttribute('aria-label')).toBe('Ortala');
     expect(byItem('undo').closest('[role="group"]')!.getAttribute('aria-label')).toBe('Geçmiş');
     const options = [...(byItem('numberFormat') as HTMLSelectElement).options].map((o) => o.textContent);
-    expect(options).toEqual(['Genel', 'Sayı', 'Para birimi', 'Yüzde', 'Bilimsel', 'Tarih']);
+    expect(options).toEqual(['Genel', 'Sayı', 'Para birimi', 'Yüzde', 'Bilimsel', 'Tarih', 'Diğer biçimler…']);
     expect(chooseFormat('currency')).toEqual({ type: 'currency', decimals: 2, currencySymbol: '₺' });
     expect(chooseFormat('date')).toEqual({ type: 'date', datePattern: 'DD.MM.YYYY' });
 
@@ -117,8 +118,8 @@ describe('Y11nToolbar localisation', () => {
     toolbar.frozen = true;
     await toolbar.updateComplete;
 
-    // Data, not messages: the AutoSum sign and the font sizes
-    const isData = (text: string) => text === 'Σ' || /^\d+$/.test(text);
+    // Data, not messages: the AutoSum sign, the fonts and their sizes
+    const isData = (text: string) => text === 'Σ' || /^\d+$/.test(text) || FONTS.includes(text);
     const unwrapped = new Set<string>();
     const check = (text: string | null, where: string) => {
       const t = (text ?? '').trim();

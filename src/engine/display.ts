@@ -8,6 +8,8 @@
 import { type CellArray, type CellArrayItem, type CellData, type GridData, type NumberFormatOptions, type SheetPivot, cellKey, formatNumber } from '../types.js';
 import { type LocaleDefinition, resolveLocale } from '../locale/locale.js';
 import { cloneCell, storedCell } from '../utils/cells.js';
+import { parseFormatCode } from '../formats/code.js';
+import { type RenderedFormat, renderNumber, renderText } from '../formats/render.js';
 import type { FormulaEngine } from './formula-engine.js';
 
 /**
@@ -102,12 +104,35 @@ export function setPivotFormats(engine: FormulaEngine, pivots: readonly SheetPiv
 }
 
 /**
- * The text a cell shows, given its type as the engine resolved it: a number
- * in the cell's number format (or as plain text without one); anything else
- * as its display value.
+ * What a cell shows, given its type as the engine resolved it: a number in
+ * the cell's number format (or as plain text without one), text through the
+ * text section of a custom format, anything else as its display value. With
+ * the color, filling character and unsaid minus of a custom format's code.
  *
  * @param sheet - The cell's sheet (default: the engine's active sheet)
  */
+export function displayCell(
+  engine: FormulaEngine,
+  key: string,
+  cell: CellData,
+  sheet?: string,
+  opts?: DisplayOptions
+): RenderedFormat {
+  const locale = localeOf(opts);
+  const format = numberFormatOf(engine, key, cell, sheet);
+  const code = format?.type === 'custom' ? parseFormatCode(format.code ?? 'General') : null;
+  if (cell.type !== 'number') {
+    // Several values in one cell: their numbers are written in the locale too
+    const text = locale && cell.array && !writesCanonically(locale) ? localArrayText(cell.array, locale) : cell.displayValue;
+    return code && cell.type === 'text' && text !== '' ? renderText(text, code) : { text };
+  }
+  if (code) return renderNumber(plainNumber(engine, key, cell, sheet), code, locale ?? undefined);
+  if (format) return { text: formatNumber(plainNumber(engine, key, cell, sheet), format, locale ?? undefined) };
+  const text = engine.resultFor(key, cell.rawValue, sheet).displayValue;
+  return { text: locale ? localGeneral(text, locale) : text };
+}
+
+/** The text a cell shows (see `displayCell()`). */
 export function displayText(
   engine: FormulaEngine,
   key: string,
@@ -115,15 +140,27 @@ export function displayText(
   sheet?: string,
   opts?: DisplayOptions
 ): string {
-  const locale = localeOf(opts);
-  if (cell.type !== 'number') {
-    // Several values in one cell: their numbers are written in the locale too
-    return locale && cell.array && !writesCanonically(locale) ? localArrayText(cell.array, locale) : cell.displayValue;
-  }
-  const format = numberFormatOf(engine, key, cell, sheet);
-  if (format) return formatNumber(plainNumber(engine, key, cell, sheet), format, locale ?? undefined);
-  const text = engine.resultFor(key, cell.rawValue, sheet).displayValue;
-  return locale ? localGeneral(text, locale) : text;
+  return displayCell(engine, key, cell, sheet, opts).text;
+}
+
+/**
+ * Whether a cell shows something else than its `displayValue` also without a
+ * locale: text through a custom format's text section. `displayValue` stays
+ * the text itself, which is what sorting, filtering and formulas go by.
+ */
+export function hasTextFormat(cell: CellData): boolean {
+  const format = cell.format?.numberFormat;
+  return cell.type === 'text' && format?.type === 'custom' && !!parseFormatCode(format.code ?? 'General')?.text;
+}
+
+/** Whether what a cell shows is not its `displayValue` as the engine wrote it, but made from it by a number format. */
+export function isFormatted(engine: FormulaEngine, key: string, cell: CellData, sheet?: string): boolean {
+  return cell.type === 'number' ? numberFormatOf(engine, key, cell, sheet) !== undefined : hasTextFormat(cell);
+}
+
+/** Steps it takes to show a value in a number format (`FormulaEngine.count()`): they go by the length of its code. */
+export function formatSteps(format: NumberFormatOptions | undefined): number {
+  return 10 + (format?.code?.length ?? 0) / 2;
 }
 
 /**
@@ -154,6 +191,13 @@ export function prepareCells(
   data: Iterable<[string, CellData]> | undefined,
   opts?: DisplayOptions
 ): GridData {
+  const out = plainCells(engine, data);
+  for (const [key, cell] of out) applyDisplay(engine, key, cell, undefined, opts);
+  return out;
+}
+
+/** The same without number formats: for whoever doesn't show the cells, and makes the texts wanted from them (`displayText()`). */
+export function plainCells(engine: FormulaEngine, data: Iterable<[string, CellData]> | undefined): GridData {
   const out: GridData = new Map();
   if (!data) return out;
   for (const [key, cell] of data) {
@@ -171,7 +215,6 @@ export function prepareCells(
       const evaluated = engine.evaluate(copy.rawValue);
       copy.type = evaluated.type;
       copy.displayValue = evaluated.displayValue;
-      applyDisplay(engine, key, copy, undefined, opts);
     }
     out.set(key, copy);
   }

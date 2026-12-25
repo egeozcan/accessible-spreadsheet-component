@@ -11,7 +11,9 @@ import {
   type RefEnd,
   type RefInfo,
   MAX_COLS,
+  MAX_FORMULA_LENGTH,
   MAX_ROWS,
+  MAX_STORED_FORMULA_LENGTH,
   functionKey,
   parseFormula,
   sheetPrefix,
@@ -46,7 +48,7 @@ export interface ReferenceScope {
  * Replace every reference in a formula, leaving everything else (including
  * string literals) exactly as written. `replace` receives the parsed
  * reference and its source text split into the sheet prefix (`"Sheet2!"`,
- * or `""`) and the reference itself, and returns the replacement for the
+ * or `""`) and the reference itself, and where in the formula it starts, and returns the replacement for the
  * whole reference including the prefix, or `null` to keep the original.
  * A formula that doesn't tokenize is returned unchanged.
  *
@@ -54,7 +56,7 @@ export interface ReferenceScope {
  */
 export function mapFormulaReferences(
   formula: string,
-  replace: (ref: RefInfo, text: { sheet: string; ref: string }) => string | null
+  replace: (ref: RefInfo, text: { sheet: string; ref: string }, start: number) => string | null
 ): string {
   if (!formula.startsWith('=')) return formula;
   const body = formula.slice(1);
@@ -72,12 +74,21 @@ export function mapFormulaReferences(
     const replacement = replace(token.ref, {
       sheet: body.slice(token.start, refStart),
       ref: body.slice(refStart, token.end),
-    });
+    }, token.start + 1);
     if (replacement === null) continue;
     out += body.slice(last, token.start) + replacement;
     last = token.end;
   }
   return last === 0 ? formula : out + body.slice(last);
+}
+
+/**
+ * A formula after a new name was written into it, or as it was when that
+ * makes it longer than can be entered: it then uses a name that is gone, and
+ * shows an error. Everyone who applies the rename gets the same.
+ */
+export function renamedFormula(formula: string, renamed: string, limit: number): string {
+  return renamed.length > limit && renamed.length > formula.length ? formula : renamed;
 }
 
 /** The names a formula binds itself, with LET and LAMBDA (case folded). */
@@ -158,7 +169,8 @@ export function renameIsCaptured(
  * when it binds the old or the new name itself (`=LET(sales, ...)`), since
  * those uses are the formula's own variable. A call is only rewritten when
  * `isFunction` says no function of that name exists (`SUM(` stays `SUM(`
- * even when a name `Sum` is renamed).
+ * even when a name `Sum` is renamed). So is one that would get longer than
+ * `limit`.
  *
  * @param formula - The raw cell value; non-formulas are returned unchanged
  * @param isFunction - Whether a function name (as `functionKey` gives it) is a function, built-in or custom
@@ -167,7 +179,8 @@ export function renameNameInFormula(
   formula: string,
   oldName: string,
   newName: string,
-  isFunction: (name: string) => boolean = () => false
+  isFunction: (name: string) => boolean = () => false,
+  limit = MAX_FORMULA_LENGTH
 ): string {
   if (!formula.startsWith('=')) return formula;
   const body = formula.slice(1);
@@ -191,7 +204,7 @@ export function renameNameInFormula(
     out += body.slice(last, token.start) + newName;
     last = token.end;
   }
-  return last === 0 ? formula : out + body.slice(last);
+  return last === 0 ? formula : renamedFormula(formula, out + body.slice(last), limit);
 }
 
 function formatEnd(end: RefEnd): string {
@@ -203,6 +216,15 @@ function formatEnd(end: RefEnd): string {
 /** The text of a reference (without any sheet prefix). */
 export function formatReference(ref: RefInfo): string {
   return ref.kind === 'cell' ? formatEnd(ref.start) : `${formatEnd(ref.start)}:${formatEnd(ref.end)}`;
+}
+
+/**
+ * A formula whose references moved, or an error when it is too long to be
+ * stored. No formula a user entered gets there, only one that came from code
+ * or a file and was longer already.
+ */
+function movedFormula(formula: string): string {
+  return formula.length > MAX_STORED_FORMULA_LENGTH && formula.startsWith('=') ? '=#REF!' : formula;
 }
 
 /**
@@ -218,7 +240,28 @@ export function formatReference(ref: RefInfo): string {
  * @returns The shifted formula
  */
 export function shiftFormulaReferences(formula: string, rowOffset: number, colOffset: number): string {
-  if (!formula.startsWith('=')) return formula;
+  return movedFormula(mapFormulaReferences(formula, (ref, text) => shiftReference(ref, text.sheet, rowOffset, colOffset)));
+}
+
+/** `shiftFormulaReferences()` for many places: the formula is taken apart only once. */
+export function formulaShifter(formula: string): (rowOffset: number, colOffset: number) => string {
+  const refs: Array<{ ref: RefInfo; sheet: string }> = [];
+  /** What is around the references */
+  const texts: string[] = [];
+  let last = 0;
+  mapFormulaReferences(formula, (ref, text, start) => {
+    // The text before a reference starts after `=` for the first one
+    texts.push(formula.slice(last, start));
+    refs.push({ ref, sheet: text.sheet });
+    last = start + text.sheet.length + text.ref.length;
+    return null;
+  });
+  const end = formula.slice(last);
+  return (rowOffset, colOffset) => movedFormula(refs.map(({ ref, sheet }, i) => texts[i] + shiftReference(ref, sheet, rowOffset, colOffset)).join('') + end);
+}
+
+/** A reference moved by an offset, as text. */
+function shiftReference(ref: RefInfo, sheet: string, rowOffset: number, colOffset: number): string {
   const shift = (end: RefEnd): RefEnd => ({
     ...end,
     row: end.row < 0 || end.rowAbs ? end.row : end.row + rowOffset,
@@ -228,12 +271,10 @@ export function shiftFormulaReferences(formula: string, rowOffset: number, colOf
   const valid = (before: RefEnd, after: RefEnd) =>
     (before.row < 0 || (after.row >= 0 && after.row < MAX_ROWS)) &&
     (before.col < 0 || (after.col >= 0 && after.col < MAX_COLS));
-  return mapFormulaReferences(formula, (ref, text) => {
-    const start = shift(ref.start);
-    const end = shift(ref.end);
-    if (!valid(ref.start, start) || !valid(ref.end, end)) return '#REF!';
-    return text.sheet + formatReference({ ...ref, start, end });
-  });
+  const start = shift(ref.start);
+  const end = shift(ref.end);
+  if (!valid(ref.start, start) || !valid(ref.end, end)) return '#REF!';
+  return sheet + formatReference({ ...ref, start, end });
 }
 
 /**
@@ -282,7 +323,7 @@ export function adjustFormulaForStructureChange(
   const changed = scope.changedSheet ?? scope.formulaSheet;
   const target = changed === undefined ? undefined : foldCase(changed);
 
-  return mapFormulaReferences(formula, (ref, text) => {
+  const moved = mapFormulaReferences(formula, (ref, text) => {
     const refSheet = ref.sheet !== undefined ? foldCase(ref.sheet) : own;
     if (refSheet !== target) return null;
     // A whole-column reference has no rows to move (and vice versa)
@@ -316,17 +357,20 @@ export function adjustFormulaForStructureChange(
     const end = { ...ref.end, [key]: loIsStart ? newHi : newLo };
     return text.sheet + formatReference({ ...ref, start, end });
   });
+  return movedFormula(moved);
 }
 
 /**
  * Rewrite the sheet name of every reference to `oldName` in a formula, as
  * when that sheet is renamed. References to other sheets, unqualified ones
- * and string literals are left alone.
+ * and string literals are left alone, and so is a formula that would get
+ * longer than `limit`.
  */
-export function renameSheetInFormula(formula: string, oldName: string, newName: string): string {
+export function renameSheetInFormula(formula: string, oldName: string, newName: string, limit = MAX_FORMULA_LENGTH): string {
   if (!formula.startsWith('=')) return formula;
   const lower = foldCase(oldName);
-  return mapFormulaReferences(formula, (ref, text) =>
+  const renamed = mapFormulaReferences(formula, (ref, text) =>
     ref.sheet !== undefined && foldCase(ref.sheet) === lower ? sheetPrefix(newName) + text.ref : null
   );
+  return renamedFormula(formula, renamed, limit);
 }

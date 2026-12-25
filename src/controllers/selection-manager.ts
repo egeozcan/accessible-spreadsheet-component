@@ -1,5 +1,7 @@
 import { type ReactiveController, type ReactiveControllerHost } from 'lit';
 import { type CellCoord, type SelectionRange } from '../types.js';
+import { type MergeIndex, NO_MERGES } from '../merges/merge.js';
+import { type Direction, extendPoint, rangeBetween, stepPoint } from '../merges/navigate.js';
 
 /**
  * SelectionManager - Reactive Controller for managing grid selection state.
@@ -7,7 +9,11 @@ import { type CellCoord, type SelectionRange } from '../types.js';
  * Implements anchor/head selection model:
  * - anchor: where the selection started
  * - head: where the selection currently extends to
- * - range: the normalized bounding box
+ * - range: the normalized bounding box, grown so that it cuts no merged cell
+ *
+ * Anchor, head and active cell are kept as the user reached them: on a merge,
+ * also as a cell it covers, so that moving on keeps the row or column. What
+ * is asked for (`activeCell`) is the cell the merge is shown as.
  */
 export class SelectionManager implements ReactiveController {
   host: ReactiveControllerHost;
@@ -25,6 +31,9 @@ export class SelectionManager implements ReactiveController {
    */
   private _active: CellCoord | null = null;
 
+  /** How often something was selected: tells whether it was chosen anew, the same cells included */
+  times = 0;
+
   /** Whether a drag selection is in progress */
   private _isDragging = false;
 
@@ -32,19 +41,27 @@ export class SelectionManager implements ReactiveController {
   private _maxRows: number;
   private _maxCols: number;
 
-  /** Whether a row is hidden (filtered out); keyboard moves step over hidden rows */
+  /** Whether a row or column is hidden; keyboard moves step over those */
   private _isRowHidden: (row: number) => boolean;
+  private _isColHidden: (col: number) => boolean;
+  private _merges: () => MergeIndex;
+  /** The last range that was grown over merges */
+  private _grown: { merges: MergeIndex; from: SelectionRange; range: SelectionRange } | null = null;
 
   constructor(
     host: ReactiveControllerHost,
     maxRows: number,
     maxCols: number,
-    isRowHidden: (row: number) => boolean = () => false
+    isRowHidden: (row: number) => boolean = () => false,
+    isColHidden: (col: number) => boolean = () => false,
+    merges: () => MergeIndex = () => NO_MERGES
   ) {
     this.host = host;
     this._maxRows = maxRows;
     this._maxCols = maxCols;
     this._isRowHidden = isRowHidden;
+    this._isColHidden = isColHidden;
+    this._merges = merges;
     host.addController(this);
   }
 
@@ -67,16 +84,24 @@ export class SelectionManager implements ReactiveController {
 
   /** Get the normalized selection range (top-left to bottom-right) */
   get range(): SelectionRange {
-    return {
-      start: {
-        row: Math.min(this.anchor.row, this.head.row),
-        col: Math.min(this.anchor.col, this.head.col),
-      },
-      end: {
-        row: Math.max(this.anchor.row, this.head.row),
-        col: Math.max(this.anchor.col, this.head.col),
-      },
-    };
+    const between = rangeBetween(this.anchor, this.head);
+    const merges = this._merges();
+    // Whole rows and columns stay what they are, as in Excel, or a merged title would keep its columns together
+    if (merges.size === 0 || this._isWhole(between)) return between;
+    const last = this._grown;
+    if (last?.merges !== merges || !same(last.from.start, between.start) || !same(last.from.end, between.end)) {
+      this._grown = { merges, from: between, range: merges.growRange(between) };
+    }
+    const { start, end } = this._grown!.range;
+    return { start: { ...start }, end: { ...end } };
+  }
+
+  /** Whether a range is made of whole rows or columns. */
+  private _isWhole({ start, end }: SelectionRange): boolean {
+    return (
+      (this._maxRows > 1 && start.row === 0 && end.row === this._maxRows - 1) ||
+      (this._maxCols > 1 && start.col === 0 && end.col === this._maxCols - 1)
+    );
   }
 
   /** The active-cell override, or `null` when the active cell follows the head. */
@@ -84,9 +109,14 @@ export class SelectionManager implements ReactiveController {
     return this._active ? { ...this._active } : null;
   }
 
-  /** Get the currently active cell (the head, unless rows/columns were selected) */
+  /** Get the currently active cell (the head, unless rows/columns were selected), as it is shown */
   get activeCell(): CellCoord {
-    return { ...(this._active ?? this.head) };
+    return { ...this._merges().displayOf(this.point) };
+  }
+
+  /** The active cell as it was reached: on a merge, this may be a cell it covers. */
+  get point(): CellCoord {
+    return this._active ?? this.head;
   }
 
   /** Check if a cell is within the current selection */
@@ -97,7 +127,7 @@ export class SelectionManager implements ReactiveController {
 
   /** Check if a cell is the active cell (head) */
   isCellActive(row: number, col: number): boolean {
-    const active = this._active ?? this.head;
+    const active = this._merges().displayOf(this.point);
     return row === active.row && col === active.col;
   }
 
@@ -111,6 +141,7 @@ export class SelectionManager implements ReactiveController {
    * @param extend - If true (Shift+click), keeps the anchor and moves the head
    */
   startSelection(row: number, col: number, extend = false): void {
+    this.times++;
     this._active = null;
     if (extend) {
       // Shift+click: keep anchor, move head
@@ -132,6 +163,7 @@ export class SelectionManager implements ReactiveController {
    */
   extendSelection(row: number, col: number): void {
     if (!this._isDragging) return;
+    this.times++;
     this.head = this.clamp({ row, col });
     this.host.requestUpdate();
   }
@@ -155,13 +187,10 @@ export class SelectionManager implements ReactiveController {
    * @param extend - If true, keeps the anchor and extends the selection (Shift+arrow)
    */
   move(dRow: number, dCol: number, extend = false): void {
+    this.times++;
     // Extending grows the range from its head; plain moves start from the
     // active cell, which can differ from the head after a row/column select.
-    const base = extend ? this.head : this.activeCell;
-    const newHead = this.clamp({
-      row: this.stepRows(base.row, dRow),
-      col: base.col + dCol,
-    });
+    const newHead = this.stepFrom(extend ? this.head : this.point, dRow, dCol, extend);
 
     this.head = newHead;
     if (!extend) {
@@ -179,6 +208,7 @@ export class SelectionManager implements ReactiveController {
    * @param extend - If true, keeps the anchor and extends the selection
    */
   moveTo(row: number, col: number, extend = false): void {
+    this.times++;
     const clamped = this.clamp({ row, col });
     this.head = clamped;
     if (!extend) {
@@ -196,6 +226,7 @@ export class SelectionManager implements ReactiveController {
    * @param active - Active-cell override; omit or pass `null` for the head
    */
   setSelection(anchor: CellCoord, head: CellCoord, active?: CellCoord | null): void {
+    this.times++;
     this.anchor = this.clamp(anchor);
     this.head = this.clamp(head);
     this._active = active ? this.clamp(active) : null;
@@ -205,6 +236,7 @@ export class SelectionManager implements ReactiveController {
 
   /** Select all cells */
   selectAll(): void {
+    this.times++;
     this._active = null;
     this.anchor = { row: 0, col: 0 };
     this.head = { row: this._maxRows - 1, col: this._maxCols - 1 };
@@ -220,6 +252,7 @@ export class SelectionManager implements ReactiveController {
    * @param active - Cell to keep active; defaults to the current active row in `toCol`
    */
   selectColumns(fromCol: number, toCol: number, active?: CellCoord): void {
+    this.times++;
     const nextActive = active ?? { row: this.activeCell.row, col: toCol };
     this.anchor = this.clamp({ row: 0, col: fromCol });
     this.head = this.clamp({ row: this._maxRows - 1, col: toCol });
@@ -237,6 +270,7 @@ export class SelectionManager implements ReactiveController {
    * @param active - Cell to keep active; defaults to the current active column in `toRow`
    */
   selectRows(fromRow: number, toRow: number, active?: CellCoord): void {
+    this.times++;
     const nextActive = active ?? { row: toRow, col: this.activeCell.col };
     this.anchor = this.clamp({ row: fromRow, col: 0 });
     this.head = this.clamp({ row: toRow, col: this._maxCols - 1 });
@@ -247,6 +281,7 @@ export class SelectionManager implements ReactiveController {
 
   /** Clear selection (collapse to active cell) */
   clearSelection(): void {
+    this.times++;
     const active = this.activeCell;
     this._active = null;
     this.anchor = { ...active };
@@ -256,6 +291,26 @@ export class SelectionManager implements ReactiveController {
 
   // ─── Helpers ────────────────────────────────────────
 
+  /** Where a move from a cell goes, over hidden lines and merged cells; with `extend`, as the end of the selection. */
+  stepFrom(from: CellCoord, dRow: number, dCol: number, extend = false): CellCoord {
+    return this._stepOverMerge(from, dRow, dCol, extend) ?? this.clamp({ row: this.stepRows(from.row, dRow), col: this.stepCols(from.col, dCol) });
+  }
+
+  /** Where a move along one axis goes when merged cells are on its way; null where it is a plain one. */
+  private _stepOverMerge(from: CellCoord, dRow: number, dCol: number, extend: boolean): CellCoord | null {
+    const merges = this._merges();
+    if (merges.size === 0 || (dRow === 0) === (dCol === 0)) return null;
+    const direction: Direction = dRow > 0 ? 'down' : dRow < 0 ? 'up' : dCol > 0 ? 'right' : 'left';
+    if (Math.abs(dRow + dCol) > 1) {
+      // A page, which may end in the merge it started from
+      const to = { row: this.stepRows(from.row, dRow), col: this.stepCols(from.col, dCol) };
+      const merge = merges.mergeAt(from);
+      return merge && merges.mergeAt(to)?.id === merge.id ? stepPoint(merges, from, direction) ?? from : to;
+    }
+    if (!extend) return stepPoint(merges, from, direction) ?? from;
+    return this._isWhole(rangeBetween(this.anchor, from)) ? null : extendPoint(merges, this.anchor, from, direction) ?? from;
+  }
+
   /**
    * The row `delta` visible rows away from `from`, skipping hidden rows.
    * Stops at the last visible row before the grid edge.
@@ -264,15 +319,12 @@ export class SelectionManager implements ReactiveController {
    * @param delta - Number of visible rows to move (negative moves up)
    */
   stepRows(from: number, delta: number): number {
-    const dir = Math.sign(delta);
-    let row = Math.max(0, Math.min(from, this._maxRows - 1));
-    for (let remaining = Math.abs(delta); remaining > 0; remaining--) {
-      let next = row + dir;
-      while (next >= 0 && next < this._maxRows && this._isRowHidden(next)) next += dir;
-      if (next < 0 || next >= this._maxRows) break;
-      row = next;
-    }
-    return row;
+    return step(from, delta, this._maxRows, this._isRowHidden);
+  }
+
+  /** The same for columns. */
+  stepCols(from: number, delta: number): number {
+    return step(from, delta, this._maxCols, this._isColHidden);
   }
 
   /** Preserve an active cell inside the selection while extending it. */
@@ -284,6 +336,11 @@ export class SelectionManager implements ReactiveController {
     // is filtered out. Keep focus on the visible row and leave the range intact.
     if (extend && this._isRowHidden(this.head.row) && this.isCellSelected(row, this.head.col)) {
       this._active = { row, col: this.head.col };
+      return;
+    }
+    // The same with its last column hidden
+    if (extend && this._isColHidden(this.head.col) && this.isCellSelected(this.head.row, col)) {
+      this._active = { row: this.head.row, col };
       return;
     }
     this._active = null;
@@ -301,6 +358,23 @@ export class SelectionManager implements ReactiveController {
       col: Math.max(0, Math.min(coord.col, this._maxCols - 1)),
     };
   }
+}
+
+function same(a: CellCoord, b: CellCoord): boolean {
+  return a.row === b.row && a.col === b.col;
+}
+
+/** `delta` visible lines from a line of `count`, or as far as there are some. */
+function step(from: number, delta: number, count: number, isHidden: (line: number) => boolean): number {
+  const dir = Math.sign(delta);
+  let line = Math.max(0, Math.min(from, count - 1));
+  for (let remaining = Math.abs(delta); remaining > 0; remaining--) {
+    let next = line + dir;
+    while (next >= 0 && next < count && isHidden(next)) next += dir;
+    if (next < 0 || next >= count) break;
+    line = next;
+  }
+  return line;
 }
 
 /**

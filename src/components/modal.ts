@@ -6,6 +6,7 @@ import { LitElement, css, html, nothing } from 'lit';
 import type { CSSResultGroup, PropertyValues, TemplateResult } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import { DEFAULT_LOCALIZATION, type Localization } from '../i18n/messages.js';
+import { type Follows, type MoveText, followTyped } from './follow.js';
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]';
 
@@ -28,6 +29,19 @@ export function trapTab(e: KeyboardEvent, root: ShadowRoot | HTMLElement, select
   }
 }
 
+/** Scroll until what is used with the keyboard can be seen whole, in the dialog and in the window. */
+export function bringIntoView(focused: EventTarget | null | undefined): void {
+  if (focused instanceof HTMLElement && focused.matches(':focus-visible')) focused.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+}
+
+/** For `focusin`: browsers bring in only the line of a text field the caret is in. */
+export const showWhole = (e: FocusEvent): void => bringIntoView(e.composedPath()[0]);
+
+/** Whether what had the focus (`before` it was drawn again) can't have it any more: it is gone, or disabled. */
+export function lostControl(before: Element | null | undefined): boolean {
+  return !!before && (!before.isConnected || before.matches(':disabled'));
+}
+
 /** Why a dialog's changes were not made, with the id of the field to correct when there is one. A new object for each attempt. */
 export interface FormProblem {
   text: string;
@@ -35,7 +49,7 @@ export interface FormProblem {
 }
 
 /** A modal dialog over the grid. Holds no document state: it is given what to show and fires what was chosen. */
-export abstract class ModalDialog extends LitElement {
+export abstract class ModalDialog extends LitElement implements Follows {
   /** Language of the dialog */
   @property({ attribute: false }) l10n: Localization = DEFAULT_LOCALIZATION;
   /** It can be looked at, not used */
@@ -82,6 +96,12 @@ export abstract class ModalDialog extends LitElement {
       min-height: 0;
       padding: 12px;
       overflow: auto;
+    }
+
+    /* It scrolls: a part with less room than it needs is drawn over the next one */
+    .dialog > *,
+    form > * {
+      flex-shrink: 0;
     }
 
     h2 {
@@ -161,7 +181,8 @@ export abstract class ModalDialog extends LitElement {
       margin: 0;
     }
 
-    input[aria-invalid='true'] {
+    input[aria-invalid='true'],
+    textarea[aria-invalid='true'] {
       border-color: var(--ls-validation-border, #d93025);
     }
 
@@ -244,7 +265,8 @@ export abstract class ModalDialog extends LitElement {
         outline-color: Highlight;
       }
 
-      input[aria-invalid='true'] {
+      input[aria-invalid='true'],
+      textarea[aria-invalid='true'] {
         border-width: 2px;
       }
     }
@@ -258,7 +280,16 @@ export abstract class ModalDialog extends LitElement {
     (on || first)?.focus();
   }
 
+  /** What has the focus while it is drawn again */
+  private _focused: Element | null | undefined;
+
+  protected update(changed: PropertyValues): void {
+    this._focused = this.shadowRoot?.activeElement;
+    super.update(changed);
+  }
+
   protected updated(changed: PropertyValues): void {
+    if (changed.has('readOnly') && lostControl(this._focused)) this.focusInitial();
     if (!changed.has('problem')) return;
     this._repeated = '';
     const { problem } = this;
@@ -274,6 +305,17 @@ export abstract class ModalDialog extends LitElement {
       }, 100);
     }
   }
+
+  /** Rows, columns or a sheet's name changed while it is open. */
+  follow(move: MoveText): void {
+    followTyped(this.shadowRoot!, () => this.updateComplete, () => this._follow(move), this._readsLate);
+  }
+
+  /** Whether fields with references are read when they are left */
+  protected readonly _readsLate: boolean = false;
+
+  /** Rewrite the references in what was typed, also in fields that are not shown now. */
+  protected _follow(_move: MoveText): void {}
 
   /** What is wrong with a field. */
   protected _fault(id: string): string | undefined {
@@ -292,7 +334,7 @@ export abstract class ModalDialog extends LitElement {
     label: string,
     value: string,
     set: (value: string) => void,
-    { hint, error = this._fault(id), number, lines, when = 'input' }: { hint?: string; error?: string; number?: boolean; lines?: number; when?: 'input' | 'change' } = {}
+    { hint, error = this._fault(id), number, lines, list, when = 'input' }: { hint?: string; error?: string; number?: boolean; lines?: number; list?: readonly string[]; when?: 'input' | 'change' } = {}
   ): TemplateResult {
     const described = [error && `${id}-error`, hint && `${id}-hint`].filter(Boolean).join(' ') || nothing;
     const read = (on: string) => (e: Event) => {
@@ -302,11 +344,12 @@ export abstract class ModalDialog extends LitElement {
     return html`<div class="field">
       <label for="${id}">${label}</label>
       ${lines
-        ? html`<textarea id="${id}" rows="${lines}" aria-describedby="${described}" ?readonly=${this.readOnly} .value="${value}" @input="${read('input')}" @change="${read('change')}"></textarea>`
+        ? html`<textarea id="${id}" rows="${lines}" aria-invalid="${error ? 'true' : 'false'}" aria-describedby="${described}" ?readonly=${this.readOnly} .value="${value}" @input="${read('input')}" @change="${read('change')}"></textarea>`
         : html`<input
             id="${id}"
             type="text"
             inputmode="${number ? 'decimal' : nothing}"
+            list="${list ? `${id}-list` : nothing}"
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
@@ -317,6 +360,7 @@ export abstract class ModalDialog extends LitElement {
             @input="${read('input')}"
             @change="${read('change')}"
           />`}
+      ${list ? html`<datalist id="${id}-list">${list.map((text) => html`<option value="${text}"></option>`)}</datalist>` : nothing}
       ${error ? html`<span id="${id}-error" class="status">${error}</span>` : nothing}
       ${hint ? html`<span class="hint" id="${id}-hint">${hint}</span>` : nothing}
     </div>`;
@@ -357,15 +401,17 @@ export abstract class ModalDialog extends LitElement {
   }
 
   /** The dialog around its content; `title` is its heading and its name. */
-  protected _dialog(title: string, content: unknown): TemplateResult {
+  protected _dialog(title: string, content: unknown, { role = 'dialog', describedBy }: { role?: 'dialog' | 'alertdialog'; describedBy?: string } = {}): TemplateResult {
     return html`
       <div
         class="dialog"
-        role="dialog"
+        role="${role}"
         aria-modal="true"
         aria-labelledby="dialog-title"
+        aria-describedby="${describedBy ?? nothing}"
         lang="${this.l10n.explicit ? this.l10n.tag : nothing}"
         @keydown="${this._handleKeydown}"
+        @focusin="${showWhole}"
       >
         <h2 id="dialog-title">${title}</h2>
         ${content}

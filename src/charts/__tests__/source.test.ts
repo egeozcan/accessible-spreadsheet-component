@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { HeadlessWorkbook } from '../../engine/headless.js';
 import type { Workbook, WorkbookSheet } from '../../engine/workbook.js';
 import type { SheetChart } from '../../types.js';
-import { rangeWithout } from '../commands.js';
+import { rangeWithout } from '../../objects/collection.js';
 
 const rest = { seriesIn: 'auto', headers: 'auto', legend: 'auto', dataLabels: false, anchor: { row: 0, col: 5, dx: 0, dy: 0, width: 480, height: 288 } } as const;
 const chart = (source: string, more: Partial<SheetChart> = {}): SheetChart => ({ id: 'c', type: 'column', source, ...rest, ...more });

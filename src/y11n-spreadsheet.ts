@@ -1,4 +1,4 @@
-import { LitElement, html, css, nothing, svg } from 'lit';
+import { LitElement, html, nothing } from 'lit';
 import { customElement, property, state, query } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -21,6 +21,7 @@ import {
   type CellEditStartDetail,
   type ProposedChange,
   type BeforeChangeDetail,
+  type BorderEdge,
   type CellValidator,
   type ValidationRule,
   type ValidationErrorDetail,
@@ -33,6 +34,9 @@ import {
   type FreezeChangeDetail,
   type FilterColumn,
   type FilterInfo,
+  type FilterTarget,
+  type SheetTable,
+  type MergedRange,
   type FilterChangeDetail,
   type NumberFormatOptions,
   type ConditionalFormatChangeDetail,
@@ -40,9 +44,7 @@ import {
   type ConditionalFormatResult,
   type ConditionalFormatRule,
   type ConditionalFormatRuleInput,
-  type ConditionalFormatStyle,
   type CellArray,
-  type CellArrayItem,
   type ListConversionDetail,
   type AddSheetOptions,
   type SheetInfo,
@@ -64,19 +66,25 @@ import {
   type Collaborator,
   type PresenceChangeDetail,
   type ObjectsChangeDetail,
+  type OverflowNumbers,
   type AddChartOptions,
+  type AddSlicerOptions,
   type AddSparklinesOptions,
   type AddTableOptions,
   type ChartChanges,
   type SheetChart,
+  type SheetComment,
+  type SheetScenario,
+  type SheetSlicer,
+  type SheetValidation,
   type SheetSparkline,
+  type SlicerChanges,
   type TableChanges,
   type TableInfo,
   type PivotTarget,
   cellKey,
   colToLetter,
   coordToRef,
-  dateToSerial,
   formatNumber,
   formatsEqual,
   keepsEmptyCell,
@@ -85,6 +93,7 @@ import {
   refToCoord,
 } from './types.js';
 import { SelectionManager, findDataEdge } from './controllers/selection-manager.js';
+import { todaySerial } from './utils/date-serial.js';
 import { parseDelimited, serializeDelimited } from './utils/delimited.js';
 import { literalFor } from './utils/literal.js';
 import {
@@ -95,17 +104,18 @@ import {
   type StructureChange,
 } from './utils/references.js';
 import { currentRegion } from './utils/current-region.js';
-import { compareSortValues, sortValueOf, type SortValue } from './utils/sort.js';
-import { canonicalLiteral, parseInput, parseLocalInput } from './utils/input-parse.js';
+import { sortValueOf, type SortValue } from './utils/sort.js';
+import { canonicalLiteral } from './utils/input-parse.js';
 import { canonicalizeFormula, localizeFormula } from './utils/formula-locale.js';
 import { type LocaleDefinition, resolveLocale } from './locale/locale.js';
 import { type Localization, type MessageParams, resolveLocalization } from './i18n/messages.js';
 import type { CollabStrings, GridStrings, SpreadsheetStringsOverride } from './i18n/strings.js';
-import { arrayToFormula, listItemsOf, listToFormula, listToText, looksLikeList, parseListText } from './utils/list.js';
-import { formatSeriesNumber, seriesFor } from './utils/series.js';
+import { arrayToFormula, listConversion, listItemsOf } from './utils/list.js';
+import { formatSeriesNumber } from './utils/series.js';
 import { EvalTimeoutError, FormulaEngine, isValidName, renameSheetInFormula } from './engine/formula-engine.js';
-import { arrayScalars, filterCellMatches, filteredRows } from './engine/filter.js';
-import { applyDisplay, displayText, localArrayItemText, localArrayText, numberFormatOf, plainNumber, prepareCells, setPivotFormats } from './engine/display.js';
+import { filteredRows } from './engine/filter.js';
+import { sheetFilters } from './engine/sheet-filters.js';
+import { applyDisplay, displayText, numberFormatOf, plainNumber, prepareCells, setPivotFormats } from './engine/display.js';
 import {
   type Workbook,
   type WorkbookCell,
@@ -118,12 +128,12 @@ import {
   parseWorkbook,
 } from './engine/workbook.js';
 import { hasOwn } from './utils/json.js';
-import { sheetPrefix } from './engine/parser.js';
+import { MAX_FORMULA_LENGTH, sheetPrefix } from './engine/parser.js';
 import { engineChartCells } from './engine/chart-cells.js';
 import { foldCase } from './engine/values.js';
 import { freeSheetName, nextSheetName, validateSheetName } from './utils/sheet-names.js';
 import { randomUuid } from './utils/ids.js';
-import { cloneCell, hasContent, sheetSizeFor, storedCell } from './utils/cells.js';
+import { cloneCell, hasContent, keysOf, sheetSizeFor, storedCell, writtenFormat } from './utils/cells.js';
 import { ClipboardManager, computedLiteral } from './controllers/clipboard-manager.js';
 import {
   ConditionalFormatEvaluator,
@@ -134,20 +144,20 @@ import {
   conditionalRulesEqual,
   describeCondition,
   mapRuleFormulas,
+  moveRule,
   normalizeConditionalRule,
   rangeToA1,
 } from './utils/conditional-format.js';
-import { filterAfterStructureChange, frozenAfterStructureChange, widthsAfterStructureChange } from './utils/structure.js';
+import { frozenAfterStructureChange, widthsAfterStructureChange } from './utils/structure.js';
 import {
   type AddSheetOperation,
   type CellWrite,
-  type MoveSheetOperation,
-  type RemoveSheetOperation,
-  type RenameSheetOperation,
   type SortOperation,
+  type StructureOperation,
   type Operation,
   type RemoveNameOperation,
   type RenameNameOperation,
+  type RenameSheetOperation,
   type SetCellsOperation,
   type SetNameOperation,
   type Transaction,
@@ -156,12 +166,12 @@ import {
   parseOperations,
 } from './collab/operations.js';
 import { applyOperations } from './collab/apply.js';
-import { diffNames, diffObjects, diffWorkbooks } from './collab/diff.js';
+import { diffObjects, diffWorkbooks } from './collab/diff.js';
 import { jsonClone } from './utils/json.js';
 import {
   type CellDelta,
+  type CellUpdate,
   type CommandBatch,
-  type FilterMenuState,
   type FilterState,
   type SelectionSnapshot,
   type SheetState,
@@ -171,8 +181,96 @@ import {
   type WidthDelta,
   newSheetState,
 } from './grid/state-types.js';
+import { FilterCommands, type FilterHost } from './grid/filter-commands.js';
+import { type FilterList, asCriteria, filterAt, filterChanges, filterDetail, filterHeaderAt, filterInfo, filterOf, followTables, hiddenByFilters, lostFilters, moveLostFilters, moveFilters, sameFilters, stepFilters } from './grid/filters.js';
+import { type SheetLines, fittedLines, lineChanges, movedLines, restoreLines, sameWidths, storedLines, writtenLines } from './grid/sheet-lines.js';
+import { addLines, effectiveLines, hasLine, lineSet, linesOf } from './utils/line-ranges.js';
+import { LinesExtension } from './grid/extensions/lines.js';
+import { type Axis, type LineCommand, MAX_SIZED_ROWS, lineSize } from './lines/commands.js';
+import { gridStyles } from './grid/styles.js';
+import { AxisLayout, type AxisLines, AxisMemo } from './grid/axis-layout.js';
+import {
+  BUFFER,
+  type Pane,
+  canFreeze,
+  frozenSize,
+  gridTemplateColumns,
+  isLineInView,
+  layoutWithGaps,
+  linesInView,
+  pageStep,
+  pageWithin,
+  placeOf,
+  notePlace,
+  popupStyle,
+  scrollAfterResize,
+  scrollToShow,
+  stickyLeft,
+  stickyTop,
+} from './grid/window.js';
+import { conditionalIconStyles } from './components/conditional-icons.js';
+import { remoteStructureText, selectionText, structureOperation, structureRefusal, structureText } from './grid/announcements.js';
+import { describeArray } from './grid/array-text.js';
+import type { BorderPreset } from './formats/borders.js';
+import type { CellFormatChange } from './formats/merge.js';
+import type { FormatTab } from './components/y11n-format-dialog.js';
+import { type CellMenu, type CellMenuCommands, buildCellMenu, cellMenuLabel, oneSection, targetOf } from './grid/cell-menu.js';
+import { type CommentOptions, CommentsExtension } from './grid/extensions/comments.js';
+import { FormatCommands, type FormatHost, customCodes } from './grid/format-commands.js';
+import { type CellFormatHost, FormatExtension } from './grid/extensions/format.js';
+import { incomingCells, remapSelection, sortCells, structureCells } from './grid/moved-cells.js';
+import { SHORTCUTS, shortcutOf, shortcutsAttribute } from './grid/shortcuts.js';
+import { CellProbe } from './controllers/cell-probe.js';
+import { type FitSheet, RowFitter } from './controllers/row-fitter.js';
+import { LineResizer } from './controllers/line-resizer.js';
+import { type Growth, canMoveLine, growField, insertText, isComposing, isEnterInput, isLineBreakKey, pasteLine } from './controllers/text-field.js';
+import { lineBreaks, onOneLine, saidLines } from './utils/line-breaks.js';
+import { type BorderGrid, borderGrid, edgesOf } from './grid/cell-borders.js';
+import { MergeMemo, linesToRender, mergedEdges, mergedInRow, mergedStyles } from './grid/merged-layout.js';
+import { type MergeIndex, type MergedCell, sortBlocker } from './merges/merge.js';
+import { type CopiedMerge, copiedMerges } from './merges/writes.js';
+import { type MergeKind, MergesExtension, mergeStyles } from './grid/extensions/merges.js';
+import { rangeBetween } from './merges/navigate.js';
+import { CellTexts, type TextHost, drawnText, saidApart, textClasses } from './grid/cell-text.js';
+import { fitWidths } from './grid/fit-widths.js';
+import { cellRoom, cellStyles, conditionalClasses, conditionalGraphics, conditionalHidesValue } from './grid/cell-look.js';
+import {
+  type FillSheet,
+  fillDownTarget,
+  fillTargetFor,
+  filledMerges,
+  planAutoFill,
+  planAutoSum,
+  planFill,
+  seedLines,
+} from './grid/fill.js';
+import { cycleReference, isReferencePosition, shiftFormula } from './grid/formula-text.js';
+import { ARRAY_ICON, CHEVRON_ICON, FUNNEL_ICON, LIST_ICON } from './grid/icons.js';
+import { type ChoiceHost, ChoicePicker } from './grid/parts/choice-picker.js';
+import { ConditionalFormatManager, type ConditionalFormatsHost, type RulesOutcome } from './grid/parts/conditional-formats.js';
+import { type ColumnValues, FilterMenu, type FilterMenuHost, distinctValues } from './grid/parts/filter-menu.js';
+import { FindBar, type FindHost } from './grid/parts/find-bar.js';
+import { type NamesHost, NamesPart } from './grid/parts/names.js';
+import { PasteSpecial, type PasteSpecialHost, type PasteSpecialOptions } from './grid/parts/paste-special.js';
+import { ValuesCard, type ValuesCardHost } from './grid/parts/values-card.js';
+import { type SelectionSummary, summarizeSelection } from './grid/selection-summary.js';
+import { type InputCell, currentTimeText, editText, readTyped, todayText } from './grid/typed-input.js';
 import { serializeWorkbookNames, serializeWorkbookSheet } from './grid/workbook-codec.js';
-import { type ChoiceRule, type InputRule, choiceInput, numberInstruction, prepareRules, ruleError } from './grid/validation.js';
+import { LostEdit } from './grid/lost-edit.js';
+import { type OpenText, moveOpenText } from './grid/open-text.js';
+import { type Place, type PlaceChange, movedText, sortedRange } from './grid/held-places.js';
+import type { MoveText } from './components/follow.js';
+import { type DialogsHost, GridDialogs } from './grid/dialogs.js';
+import { cellOps, nameOps } from './grid/ops.js';
+import { sendsFirst } from './grid/sends-first.js';
+import { Progressive } from './grid/progressive.js';
+import { ScrollPlace, type ScrolledGrid } from './grid/scroll-place.js';
+import { type Intent, type Later, type Proposal, followColumn, followRename, inTurn, intentAction, intentOperations, moveIntent, sheetTarget, stepsAfter, stillMeant, waitingIntents } from './grid/proposals.js';
+import { type Cells, Chosen } from './grid/chosen.js';
+import { clipToData, copiedSort, looksLikeHeader, rangeAround, sortText, sortedOrder } from './grid/sorting.js';
+import { InputCheck, choiceInput, lengthProblem, problemText } from './grid/validation.js';
+import { growsTooLong } from './grid/formula-growth.js';
+import { checkCells, checkedRange, checkedWidths, checkEdge, checkFilterValues, checkFormat, checkKey, checkMeta, checkNames, checkRule, checkRuleCount, checkSheet, checkText, checkWrites, isStorableData, isTooLong, objectProblem, sheetSize, tooManyRules } from './grid/storable.js';
 import {
   type PresenceCache,
   buildPresenceCache,
@@ -183,7 +281,6 @@ import {
 import {
   type CommandRun,
   type CommandSource,
-  followRun,
   historyCommand,
   needsServer,
   restoreObjects,
@@ -191,12 +288,22 @@ import {
   withoutNewer,
   writtenCells,
 } from './grid/commands.js';
-import { type HostDialog, type HostViewport, type MenuEntry, type ObjectsHost, type Step, type UserEdit, combineExtensions } from './grid/objects-host.js';
-import type { SheetView } from './objects/command.js';
+import {
+  type DataMenuSection, type HostViewport, type InputProblem, type ObjectsHost, type PastedCells, type Step, type UserEdit, combineExtensions,
+} from './grid/objects-host.js';
+import { CopiedCells, PendingCut } from './grid/copied-cells.js';
+import { protectedSheetOf } from './grid/protection.js';
+import type { Command, SheetView } from './objects/command.js';
 import type { PivotModel } from './pivot/model.js';
+import { FloatingLayer, floatingStyles } from './controllers/floating-layer.js';
+import { FocusKeeper } from './controllers/focus-keeper.js';
 import { ChartsExtension, chartStyles } from './grid/extensions/charts.js';
+import { SlicersExtension, slicerStyles } from './grid/extensions/slicers.js';
 import { PivotsExtension, type PivotInfo, pivotStyles } from './grid/extensions/pivots.js';
 import { TablesExtension, tableStyles } from './grid/extensions/tables.js';
+import { type InvalidCell, type ValidationChanges, ValidationExtension, type ValidationInput } from './grid/extensions/validation.js';
+import { type GoalSeekOptions, type ScenarioChanges, type ScenarioInput, WhatIfExtension } from './grid/extensions/whatif.js';
+import type { GoalSeekResult } from './whatif/goal-seek.js';
 import { createWorkbookView } from './grid/workbook-view.js';
 import type { WorkbookView } from './objects/command.js';
 import {
@@ -205,28 +312,31 @@ import {
   invertOperations,
   isTableOperation,
   rewriteBatch,
-  writtenFields,
 } from './collab/batch.js';
-import type { RemoveObjectOperation, SetObjectOperation, TableOperation } from './collab/operation-types.js';
-import { findObject, withObject, withoutObject } from './objects/collection.js';
+import type { TableOperation } from './collab/operation-types.js';
+import { type ObjectOperation, eachRun, objectsAfterRun } from './collab/object-runs.js';
+import { findObject, inRange, sameRange } from './objects/collection.js';
 import {
   NO_OBJECTS,
-  type ObjectKey,
-  type SheetObject,
   type SheetObjects,
+  OBJECT_EVENTS,
   OBJECT_KEYS,
   adjustSheetObjects,
   fitSheetObjects,
   mapSheetObjectFormulas,
-  objectKind,
   objectsOf,
+  permuteSheetObjects,
   withList,
 } from './sheet-objects.js';
-import { type FormulaRewrite, applyTableOperation, filterOnTable, formulaRewrite, insertedHeaders, tableSheet, usesNamesOf } from './tables/operations.js';
+import { type FormulaRewrite, applyTableOperation, formulaRewrite, insertedHeaders, tableSheet, usesNamesOf } from './tables/operations.js';
 import type { FormulaCell } from './tables/rewrite.js';
 import {
+  type HistoryChange,
   type StaleSummary,
+  changeOf,
   formatStaleMessage,
+  oppositeOf,
+  orderBack,
   restoreOverCells,
   rewriteBatchFormulas,
   staleCheckedBatch,
@@ -234,101 +344,17 @@ import {
 } from './grid/collab-history.js';
 import './components/y11n-formula-bar.js';
 import type { FormulaBarMode, NameBoxCommitDetail, Y11nFormulaBar } from './components/y11n-formula-bar.js';
-import './components/y11n-conditional-format-dialog.js';
-import type {
-  ConditionalFormatMoveDetail,
-  ConditionalFormatSaveDetail,
-  Y11nConditionalFormatDialog,
-} from './components/y11n-conditional-format-dialog.js';
-import { conditionalIcon, conditionalIconStyles } from './components/conditional-icons.js';
 import './components/y11n-sheet-tabs.js';
 import type { Y11nSheetTabs } from './components/y11n-sheet-tabs.js';
-import './components/y11n-name-manager.js';
-import type { NameGoDetail, NameRemoveDetail, NameSaveDetail, Y11nNameManager } from './components/y11n-name-manager.js';
+import type { NameSaveDetail } from './components/y11n-name-manager.js';
 import type { ToolbarAction, ToolbarItem } from './components/y11n-toolbar.js';
+
+export type { PasteMode, PasteSpecialOptions } from './grid/parts/paste-special.js';
 
 type ChangeSource = NonNullable<DataChangeDetail['source']>;
 
-/**
- * Lay out a sorted list of rendered indices across `total` slots, emitting
- * a spacer for every run of unrendered slots so the CSS grid keeps its geometry.
- */
-function layoutWithGaps<T>(
-  indices: number[],
-  total: number,
-  item: (index: number) => T,
-  gap: (start: number, size: number) => T
-): T[] {
-  const out: T[] = [];
-  let next = 0;
-  for (const i of indices) {
-    if (i > next) out.push(gap(next, i - next));
-    out.push(item(i));
-    next = i + 1;
-  }
-  if (total > next) out.push(gap(next, total - next));
-  return out;
-}
-
-/** Index of the first element of a sorted array that is >= `value` (its length if none). */
-function lowerBound(sorted: ArrayLike<number>, value: number): number {
-  let lo = 0;
-  let hi = sorted.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (sorted[mid] < value) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-/** Contiguous `[start, end)` indices plus any `extras` outside that window, sorted. */
-function windowWithExtras(start: number, end: number, extras: number[]): number[] {
-  const out: number[] = [];
-  for (let i = start; i < end; i++) out.push(i);
-  for (const e of extras) {
-    if ((e < start || e >= end) && !out.includes(e)) out.push(e);
-  }
-  return out.sort((a, b) => a - b);
-}
-
-/** The text of one value of a cell that holds several, as shown in the values popup and the filter menu. */
-function arrayItemText(item: CellArrayItem): string {
-  if (item === null) return '';
-  if (typeof item === 'object') return `{${arrayText(item)}}`;
-  return typeof item === 'boolean' ? (item ? 'TRUE' : 'FALSE') : String(item);
-}
-
-function arrayText(array: CellArray): string {
-  const rows: string[] = [];
-  for (let r = 0; r < array.rows; r++) {
-    rows.push(array.values.slice(r * array.cols, (r + 1) * array.cols).map(arrayItemText).join(', '));
-  }
-  return array.cols === 1 ? rows.join(', ') : rows.join('; ');
-}
-
-/** "list of 3 items" / "array of 2 rows and 3 columns", for announcements. */
-function describeArray(array: CellArray, l10n: Localization): string {
-  const strings = l10n.strings.grid;
-  if (array.cols === 1 || array.rows === 1) {
-    return l10n.t(strings.arrayList, { count: array.rows * array.cols });
-  }
-  return l10n.t(strings.arrayTable, { rows: array.rows, cols: array.cols });
-}
-
-/** The refusal message for inserting or deleting rows or columns. */
-function structureRefusal(kind: 'insert' | 'delete', axis: 'row' | 'col'): keyof GridStrings {
-  if (kind === 'insert') return axis === 'row' ? 'cannotInsertRows' : 'cannotInsertColumns';
-  return axis === 'row' ? 'cannotDeleteRows' : 'cannotDeleteColumns';
-}
-
-/** Icons of a cell that holds several values: a list, and a grid for a 2D array. */
-const LIST_ICON = svg`<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M1 2.5h1.5M4.5 2.5H11M1 6h1.5M4.5 6H11M1 9.5h1.5M4.5 9.5H11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`;
-const ARRAY_ICON = svg`<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M1.5 1.5h9v9h-9zM1.5 6h9M6 1.5v9" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>`;
-
-/** Filter button icons: a dropdown chevron, and a funnel for a filtered column. */
-const CHEVRON_ICON = svg`<svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`;
-const FUNNEL_ICON = svg`<svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M1 1.5h8L6 5.2V9L4 8V5.2z" fill="currentColor"/></svg>`;
+/** Whether a press is for the context menu: the right button, or on a Mac a click with Control. */
+const opensMenu = (e: PointerEvent): boolean => e.button === 2 || (e.button === 0 && e.ctrlKey && /mac/i.test(navigator.platform));
 
 const ARROW_DELTAS: Record<string, [number, number]> = {
   ArrowUp: [-1, 0],
@@ -336,43 +362,6 @@ const ARROW_DELTAS: Record<string, [number, number]> = {
   ArrowLeft: [0, -1],
   ArrowRight: [0, 1],
 };
-
-/**
- * A cell write for `_buildCellBatch`. `format: undefined` leaves the cell's
- * format alone, `null` clears it, and an object replaces it.
- */
-/** What a paste brings over: everything, only values (no formulas or formats), or only formats. */
-export type PasteMode = 'all' | 'values' | 'formats';
-
-/** Options for `paste()`. */
-export interface PasteSpecialOptions {
-  /** Default: 'all' */
-  mode?: PasteMode;
-  /** Swap rows and columns. Default: false */
-  transpose?: boolean;
-}
-
-/** What the status bar shows for the selection (`_selectionSummary()`). */
-interface SelectionSummary {
-  count: number;
-  /** Formatted sum of the number cells; undefined when there are none */
-  sum?: string;
-  average?: string;
-}
-
-/** Order cell keys in reading order (row, then column). */
-function compareKeys(a: string, b: string): number {
-  const pa = parseKey(a);
-  const pb = parseKey(b);
-  return pa.row - pb.row || pa.col - pb.col;
-}
-
-/** Two sets of custom column widths are the same. */
-function sameWidths(a: ReadonlyMap<number, number>, b: ReadonlyMap<number, number>): boolean {
-  if (a.size !== b.size) return false;
-  for (const [col, width] of a) if (b.get(col) !== width) return false;
-  return true;
-}
 
 /** What applying one remote transaction carries along (`applyRemote()`). */
 interface RemoteContext {
@@ -384,79 +373,44 @@ interface RemoteContext {
   quiet?: boolean;
 }
 
-/**
- * A sequenced user action in collaborative mode: what it means to do, so it
- * can be proposed again on the workbook as it is when the server refused it.
- * `stale` marks one that can no longer be made.
- */
-type Intent = { stale?: boolean } & (
-  | { kind: 'structure'; sheet: number; change: StructureChange; done?: () => void }
-  | { kind: 'sort'; sheet: number; spec: Omit<SortDetail, 'source'>; targets: number[]; order: number[]; recompute?: boolean }
-  | { kind: 'history'; step: 'undo' | 'redo'; batch: CommandBatch }
-  | { kind: 'sheet'; op: AddSheetOperation | RemoveSheetOperation | RenameSheetOperation | MoveSheetOperation; done?(): void }
-  | { kind: 'names'; ops: Operation[] }
-  | { kind: 'command'; run: CommandRun }
-);
-
-/** What an intent is called in announcements about it. */
-function intentAction(intent: Intent): keyof CollabStrings {
-  switch (intent.kind) {
-    case 'structure':
-      return 'actionStructure';
-    case 'sort':
-      return 'actionSort';
-    case 'history':
-      return intent.step === 'undo' ? 'actionUndo' : 'actionRedo';
-    case 'sheet':
-      return 'actionSheet';
-    case 'names':
-      return 'actionNames';
-    case 'command':
-      return intent.run.source === 'undo' ? 'actionUndo' : intent.run.source === 'redo' ? 'actionRedo' : 'actionObject';
-  }
+/** A change from outside while it is applied (see `_applyServed()`). */
+interface Served {
+  typing: OpenText | null;
+  /** The user's own, which waited for the server */
+  own: boolean;
+  /** Whether the selection stays with its cells rather than in its place */
+  follow: boolean;
+  /** Not made by the server: what it changes goes out */
+  sends: boolean;
+  /** The number of the action it confirms, which its batch gets */
+  confirms?: number;
+  author?: string;
+  /** Why the edit that was open ended */
+  ended: string;
 }
 
-/**
- * A row/column change the user asked for, moved over one a co-editor made
- * first, as the user meant it: an insertion stays above the same content, a
- * deletion deletes the rows that are left of those it named. Null when it no
- * longer can be made (the rows are gone, or rows were inserted among them).
- */
-export function transformStructureChange(mine: StructureChange, over: StructureChange): StructureChange | null {
-  if (mine.axis !== over.axis) return { ...mine };
-  const overEnd = over.index + over.count;
-  if (mine.kind === 'insert') {
-    if (over.kind === 'insert') return over.index <= mine.index ? { ...mine, index: mine.index + over.count } : { ...mine };
-    if (mine.index >= overEnd) return { ...mine, index: mine.index - over.count };
-    if (mine.index > over.index) return { ...mine, index: over.index };
-    return { ...mine };
-  }
-  const end = mine.index + mine.count;
-  if (over.kind === 'insert') {
-    if (over.index <= mine.index) return { ...mine, index: mine.index + over.count };
-    if (over.index >= end) return { ...mine };
-    return null;
-  }
-  const overlap = Math.max(0, Math.min(end, overEnd) - Math.max(mine.index, over.index));
-  const count = mine.count - overlap;
-  if (count <= 0) return null;
-  const index = mine.index < over.index ? mine.index : mine.index >= overEnd ? mine.index - over.count : over.index;
-  return { ...mine, index, count };
+/** What a row or column change is asked for with. */
+interface StructureOptions {
+  /** An insertion below or right of its cells, not before them */
+  after?: boolean;
+  /** It is for the rows or columns it names, not for the selection */
+  named?: boolean;
+  done?(): void;
 }
 
-interface CellUpdate {
-  id: string;
-  value: string;
-  format?: CellFormat | null;
+interface ServedOptions extends Partial<Pick<Served, 'own' | 'follow' | 'author' | 'sends' | 'confirms'>> {
+  /** Runs once it is made and told */
+  done?(): void;
 }
 
-/** Options for `toCSV()`. */
 /** Options for `loadWorkbook()`. */
 export interface LoadWorkbookOptions {
   /** Cells by sheet id that replace the stored ones: a local sheet's cells, which are never stored. A sheet grows to hold them */
   sheetCells?: Record<string, GridData | Record<string, WorkbookCell>>;
   /** Keep the shown sheet, and each sheet's selection and scroll position, where the sheet still exists */
   preserveView?: boolean;
+  /** With `preserveView`, keep what is being typed where its cell still exists (for the same workbook with its rows and columns in place). `false`: say that it is lost */
+  preserveEdit?: boolean;
   /** Keep the undo history of sheets that still exist (for a host reloading the same workbook) */
   preserveHistory?: boolean;
   /** Bounds for the check (`parseWorkbook()`) */
@@ -469,6 +423,7 @@ export interface GetWorkbookOptions {
   omitCells?: string[];
 }
 
+/** Options for `toCSV()`. */
 export interface CSVExportOptions {
   /** Range to export. Default: from A1 to the last row/column that has content. */
   range?: SelectionRange;
@@ -515,40 +470,6 @@ export class CSVOverflowError extends RangeError {
   }
 }
 
-const STRUCTURE_OPERATIONS: Record<string, DataChangeOperation> = {
-  'insert:row': 'insert-rows',
-  'delete:row': 'delete-rows',
-  'insert:col': 'insert-columns',
-  'delete:col': 'delete-columns',
-};
-
-/** What canonical raw text reads as a plain number (`1.5`, `-.5`, `1e3`). */
-const CANONICAL_NUMBER_TEXT = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
-
-/**
- * Today's date as `YYYY-MM-DD` (or a locale's typed pattern, tr
- * `DD.MM.YYYY`), which typed input reads back as a date (Ctrl+;).
- */
-function todayText(locale?: LocaleDefinition | null): string {
-  const d = new Date();
-  if (locale) return formatNumber(todaySerial(), { type: 'date', datePattern: locale.date.pattern });
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-/** Today's date as a date serial number, for conditional-format date rules. */
-function todaySerial(): number {
-  const d = new Date();
-  return dateToSerial(d.getFullYear(), d.getMonth(), d.getDate());
-}
-
-/** The current time as `HH:mm`, which typed input reads back as a time (Ctrl+Shift+;). */
-function currentTimeText(): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 /**
  * `<y11n-spreadsheet>` -- An accessible spreadsheet web component.
  *
@@ -564,6 +485,7 @@ function currentTimeText(): string {
  * @fires selection-change - When the selected range changes
  * @fires history-change - When undo or redo becomes available or stops being available
  * @fires data-change - On bulk updates (paste, cut, clear, undo/redo)
+ * @fires before-format-change - Before a user changes the format of cells (cancelable)
  * @fires format-change - When cell formatting is modified
  * @fires cell-edit-start - Before the inline editor or a validation picker opens (cancelable)
  * @fires before-change - Before a user edit, paste, cut, clear or fill is applied (cancelable)
@@ -577,10 +499,15 @@ function currentTimeText(): string {
  * @fires freeze-change - After the frozen rows/columns change (not when the properties are set directly)
  * @fires before-conditional-format-change - Before a user changes the conditional-format rules (cancelable)
  * @fires conditional-format-change - After the conditional-format rules change (also on undo/redo)
+ * @fires before-validation-change - Before a user sets or removes stored validation rules (cancelable)
+ * @fires before-comment-change - Before a user adds, changes, resolves or deletes comments (cancelable)
+ * @fires comment-change - After the comments of a sheet change, by anyone (`source: 'remote'` for co-editors)
+ * @fires validation-change - After the stored validation rules of a sheet change (also on undo/redo)
  * @fires locale-change - After the `locale` or `strings` property changed
  * @fires presence-change - When the sheet shown, the active cell, the selection or whether a cell is edited changes
  *
  * @csspart editor - The inline cell editor input element
+ * @csspart lost-edit-note - The note that what is typed is ignored, after a co-editor's change ended an edit
  * @csspart validation-message - The message shown under the editor when a value is rejected
  */
 @customElement('y11n-spreadsheet')
@@ -619,6 +546,25 @@ export class Y11nSpreadsheet extends LitElement {
     this._dispatchProtectionChange({ kind: 'structure', sheet: null, protection: null });
   }
   private _structureProtected = false;
+  /**
+   * A number too wide for its column is rounded, or shown as `####` where
+   * that could be misread (`fit`, the default), or cut off (`clip`). What is
+   * said, copied, found and filtered is the whole number either way.
+   */
+  @property({ type: String, attribute: 'overflow-numbers' }) overflowNumbers: OverflowNumbers = 'fit';
+  /**
+   * Which cells have a menu (right click, Shift+F10, the Menu key): `all`,
+   * the default, or `objects` for those of tables and pivot tables only,
+   * with the browser's own menu on the others. A `contextmenu` event that a
+   * listener has prevented opens neither.
+   */
+  @property({ type: String, attribute: 'cell-menu' }) cellMenu: 'all' | 'objects' = 'all';
+  /** Who comments here: written with new comments. One's own comments can be edited and deleted. `id` is the host's for the person */
+  @property({ attribute: false }) currentUser: SheetComment['author'] | null = null;
+  /** Let users comment in a read-only grid */
+  @property({ type: Boolean, attribute: 'comments-in-read-only' }) commentsInReadOnly = false;
+  /** Ids of keyboard shortcuts the grid leaves alone: `formatCells` (Ctrl+1), `hideRows` (Ctrl+9), `unhideRows` (Ctrl+Shift+9), `comments` (Shift+F2), `dataMenu` (Alt+Shift+D), `lineBreak` (Alt+Enter while editing). In the attribute, separated by spaces. */
+  @property({ attribute: 'disabled-shortcuts', converter: shortcutsAttribute }) disabledShortcuts: readonly string[] = [];
   /** Accessible label for the grid. Default: 'Spreadsheet' */
   @property({ type: String, attribute: 'grid-label' }) gridLabel = 'Spreadsheet';
   /** Zero-based row containing column headings for Alt+Shift+H. */
@@ -642,17 +588,16 @@ export class Y11nSpreadsheet extends LitElement {
     return this._validationRules;
   }
   set validationRules(rules: readonly ValidationRule[]) {
-    this._inputRules = prepareRules(rules);
+    const lists = this._input.setRules(rules);
     this._validationRules = rules;
-    this._clipboardManager.readLabel = this._inputRules.some(rule => rule.type === 'list')
+    this._clipboardManager.readLabel = lists
       ? (key, text) => {
-          const rule = this._ruleFor(key);
+          const rule = this._input.ruleAt(parseKey(key));
           return rule?.type === 'list' ? choiceInput(rule, text) : undefined;
         }
       : null;
   }
   private _validationRules: readonly ValidationRule[] = [];
-  private _inputRules: readonly InputRule[] = [];
   /**
    * Number of rows at the top that stay in view while scrolling. At least
    * one row always scrolls. Default: 0
@@ -701,8 +646,22 @@ export class Y11nSpreadsheet extends LitElement {
    * server accepted them; another sequenced action waits behind one that is
    * proposed. Cell edits, formats, widths, frozen panes and rules still apply
    * at once. Programmatic calls always apply at once (`applied: true`).
+   * Turned off, what still waits is made at once and emitted as applied.
    */
-  @property({ type: Boolean, reflect: true }) collaborative = false;
+  @property({ type: Boolean, reflect: true })
+  get collaborative(): boolean {
+    return this._collaborative;
+  }
+  set collaborative(value: boolean) {
+    this._collaborative = value;
+    // Nobody may answer the proposal any more: it is made as any other change is now, and what waits behind it after it
+    const proposal = value ? null : this._proposal;
+    if (!proposal) return;
+    this._proposal = null;
+    this._emitProposal(proposal.intent);
+    this._nextProposal();
+  }
+  private _collaborative = false;
   /**
    * Where co-editors are: each gets an outline and a name tag on their
    * active cell when their sheet is shown, read to screen readers on landing
@@ -718,6 +677,14 @@ export class Y11nSpreadsheet extends LitElement {
    * Set `.autoExpandTables=${false}` to turn both off.
    */
   @property({ attribute: false }) autoExpandTables = true;
+
+  /**
+   * Whether rows without a height of their own are as tall as the wrapped
+   * and large text in them needs. Each reader's own (their fonts and text
+   * spacing count), so nothing about it is stored or sent. With
+   * `auto-fit-rows="false"` every row has the default height.
+   */
+  @property({ attribute: 'auto-fit-rows', converter: { fromAttribute: (value) => value !== 'false' } }) autoFitRows = true;
 
   // ─── Internal State ─────────────────────────────────
 
@@ -736,33 +703,10 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Validation message for the value in the editor, shown below it */
   @state() private _validationMessage = '';
-  @state() private _choicePicker: { key: string; rule: ChoiceRule; revision: number } | null = null;
-
-  /** Find bar state */
-  @state() private _findOpen = false;
-  @state() private _findQuery = '';
-  @state() private _findStatus = '';
 
   /** Cells a fill-handle drag would fill, for the drag preview */
   @state() private _fillPreview: SelectionRange | null = null;
 
-  /** The open filter menu, if any */
-  @state() private _filterMenu: FilterMenuState | null = null;
-  /** The open Paste Special dialog's choices, or null when it is closed */
-  @state() private _pasteSpecial: Required<PasteSpecialOptions> | null = null;
-  /** Whether the name manager is open */
-  @state() private _nameManagerOpen = false;
-  /** Outcome of the last change made in the name manager, announced inside it */
-  @state() private _nameManagerStatus = '';
-  private _nameManagerCleanup: (() => void) | null = null;
-  /** Whether the conditional-format rule manager is open */
-  @state() private _cfManagerOpen = false;
-  /** Outcome of the last change made in the rule manager, announced inside it */
-  @state() private _cfManagerStatus = '';
-
-  /** The open values popup of a cell that holds several values: its cell, and the path into nested arrays */
-  @state() private _arrayCard: { key: string; path: number[] } | null = null;
-  private _arrayCardCleanup: (() => void) | null = null;
   /** Whether the text in the editor is a list's items (so committing it writes a list) */
   private _editListMode = false;
   /**
@@ -773,8 +717,6 @@ export class Y11nSpreadsheet extends LitElement {
   private _editSheetId = 1;
   /** Set while a reference is being picked with the pointer, so the editor losing focus doesn't commit */
   private _refPickPointer = false;
-  /** The ranges of the defined names that refer to cells, for the Name Box; null until needed */
-  private _nameRanges: Array<{ name: string; sheet: string; start: CellCoord; end: CellCoord }> | null = null;
   /** The spill range the active cell is part of, outlined while it is active */
   private _activeSpill: SelectionRange | null = null;
 
@@ -784,19 +726,27 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── DOM Refs ───────────────────────────────────────
 
-  @query('#editor') private _editor!: HTMLInputElement;
-  @query('#find-input') private _findInput?: HTMLInputElement;
+  @query('#editor') private _editor!: HTMLTextAreaElement;
+  private _editorGrowth: Growth = { extra: 0, up: 0 };
   @query('.ls-grid') private _grid!: HTMLDivElement;
 
   // ─── Controllers / Managers ─────────────────────────
 
-  private _selection = new SelectionManager(this, this.rows, this.cols, (row) => this._isRowHidden(row));
+  private _selection = new SelectionManager(this, this.rows, this.cols, (row) => this._isRowHidden(row), (col) => this._colAxis.isHidden(col), () => this._merges);
+  /** While a cell is edited `updated()` focuses the editor */
+  protected readonly _focusKeeper = new FocusKeeper(this, () => (this._isEditing ? null : this._activeCellElement));
   private _formulaEngine = new FormulaEngine({
-    filteredRows: (name) => this._hiddenRowsOf(name),
+    filteredRows: (name) => this._filteredRowsOf(name),
+    hiddenRows: (name) => {
+      const state = this._findSheet(name);
+      if (!state || state.hiddenRows.length === 0) return undefined;
+      const lines = effectiveLines(state.hiddenRows, this._sheetRows(state));
+      return { has: (row) => hasLine(lines, row) };
+    },
   });
   private _clipboardManager = new ClipboardManager();
   /** Only formulas actually cleared by the last cut can move on the next paste. */
-  private _pendingCut: { formulas: Set<string>; mutations: number; claimed: boolean } | null = null;
+  private _pendingCut: PendingCut | null = null;
 
   /** Internal data store - we keep a separate mutable copy */
   private _internalData: GridData = new Map();
@@ -821,22 +771,22 @@ export class Y11nSpreadsheet extends LitElement {
   /** Who last wrote a cell remotely, by sheet id and key: named when an undo finds it changed */
   private _remoteWriters = new Map<number, Map<string, string>>();
   /** The proposal waiting for the server (collaborative mode), and the sequenced actions queued behind it */
-  private _proposal: { id: string; intent: Intent } | null = null;
+  private _proposal: Proposal | null = null;
   private _intents: Intent[] = [];
-  /** Set while a confirmed proposal is applied: its own emission was the proposal, so it is not sent again */
-  private _swallowEmit = false;
+  /** While a transaction or a confirmation from outside is applied (see `_applyServed()`) */
+  private _served: Served | null = null;
   /** The inverse each recent applied transaction was emitted with, by id (`rejectTransaction()`) */
   private _inverses = new Map<string, Operation[]>();
 
   /** Track which cell started editing for commit logic */
   private _editingCellKey: string | null = null;
 
+  /** How many batches have been recorded: numbers them (`CommandBatch.n`) */
+  private _recorded = 0;
   private _undoStack: CommandBatch[] = [];
   private _redoStack: CommandBatch[] = [];
   /** What the last `history-change` reported: undo and redo available */
   private _historyReported = '00:0';
-  /** What had the focus, outside the grid, when a dialog was opened (see `_returnFocus`) */
-  private _dialogOpener: HTMLElement | null = null;
   /** True while an edit is being committed because the focus is moving to a control outside the grid */
   private _focusLeaving = false;
   private readonly _maxHistory = 100;
@@ -851,6 +801,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Whether an async paste operation is currently in progress */
   private _pasteInProgress = false;
+  private _progressive: Progressive | null = null;
 
   /** A formula bar commit made while a large paste was applied, applied when it is done */
   private _barCommitAfterPaste: { value: string; cellRef: string } | null = null;
@@ -910,34 +861,39 @@ export class Y11nSpreadsheet extends LitElement {
   /** Column widths set by the user or API, in px; other columns use `_cellSize.width` */
   private _colWidths = new Map<number, number>();
   /** Live widths while a header border is dragged, before the resize is committed */
-  private _resizePreview: { cols: number[]; width: number } | null = null;
-  /** Bumped whenever a column width (or preview) changes, to invalidate `_colLayout` */
+  private _resizePreview: { axis: Axis; lines: AxisLines['preview'] } | null = null;
+  /** Px the grid has to be scrolled by with the next render, so that what is in view stays where it is */
+  private _scrollShift = { top: 0, left: 0 };
+  /** Bumped whenever a column width changes (`_colWidths` is changed in place), for `_colAxis` */
   private _colWidthsRevision = 0;
-  /** Cached left offsets of every column (`cols + 1` entries), see `_colOffsets()` */
-  private _colLayout: { key: string; offsets: Float64Array } | null = null;
-  private _measureCanvas: CanvasRenderingContext2D | null | undefined;
+  private readonly _rowMemo = new AxisMemo();
+  private readonly _colMemo = new AxisMemo();
+  private readonly _dataRowMemo = new AxisMemo();
+  private readonly _dataColMemo = new AxisMemo();
+  private readonly _probe = new CellProbe(
+    () => this.renderRoot?.querySelector<HTMLElement>('.ls-cell-probe') ?? null,
+    () => {
+      this._fitter.reset();
+      queueMicrotask(() => this.requestUpdate()); // Not within the drawing it is measured in
+    }
+  );
+  /** Heights of the rows with wrapped or large text, as they are on this screen */
+  private readonly _fitter = new RowFitter(() => this.renderRoot?.querySelector<HTMLElement>('.ls-cell-probe') ?? null);
+  private readonly _texts: CellTexts = new CellTexts(this._createTextHost());
 
-  /** The filter, if any (see `FilterState`) */
-  private _filter: FilterState | null = null;
-  /** Bumped whenever the filter changes, to invalidate `_rowLayout` and stale async work */
+  /** Bumped whenever a filter changes, so stale async work can tell */
   private _filterRevision = 0;
   /** Bumped when any sheet's values or formats may have changed */
   private _contentRevision = 0;
-  /** Cached ascending list of the rows not hidden by the filter, see `_visibleRowList()` */
-  private _rowLayout: { key: string; visible: Int32Array | null } | null = null;
-  /** Removes the filter menu's outside-click listener */
-  private _filterMenuCleanup: (() => void) | null = null;
-  private _pasteSpecialCleanup: (() => void) | null = null;
 
   /**
    * Conditional-format rules in priority order. Treated as immutable like
-   * `_filter`: every change builds a new array, so undo can hold on to old ones.
+   * the filters: every change builds a new array, so undo can hold on to old ones.
    */
   private _cfRules: readonly ConditionalFormatRule[] = [];
   /** Bumped whenever the rules change, to detect a reentrant change during `before-conditional-format-change` */
   private _cfRevision = 0;
   private _cfNextId = 1;
-  private _cfManagerCleanup: (() => void) | null = null;
   /** Works out what the rules give each cell, reading values the way sorting does */
   private _cf = new ConditionalFormatEvaluator({
     valueAt: (row, col) => this._cfValue(cellKey(row, col)),
@@ -982,6 +938,8 @@ export class Y11nSpreadsheet extends LitElement {
     },
     today: todaySerial,
   });
+  /** Computes for many cells one by one what reads the same ranges; a new one with every change (`_contentChanged()`) */
+  private _reading = this._formulaEngine.reader();
   /** When conditional-format formulas stop being evaluated in this render (`calcBudget`); null: no limit */
   private _cfDeadline: number | null = null;
   /** Set when a conditional-format formula ran out of the budget in this render */
@@ -989,10 +947,11 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** A conditional-format formula's value, or null when this render's `calcBudget` ran out (the rule does not apply) */
   private _cfEvaluate(formula: string, at?: CellCoord) {
-    if (this._cfDeadline === null) return this._formulaEngine.evaluateCommitted(formula, undefined, at);
+    const evaluate = () => this._reading(() => this._formulaEngine.evaluateCommitted(formula, undefined, at));
+    if (this._cfDeadline === null) return evaluate();
     this._formulaEngine.setDeadline(this._cfDeadline);
     try {
-      return this._formulaEngine.evaluateCommitted(formula, undefined, at);
+      return evaluate();
     } catch (e) {
       if (!(e instanceof EvalTimeoutError)) throw e;
       // What the rules gave the cells left is not their answer: forgotten after this render
@@ -1009,18 +968,12 @@ export class Y11nSpreadsheet extends LitElement {
     return this.calcBudget !== null && Number.isFinite(budget) && budget > 0 ? budget : null;
   }
 
-  /** Most rows / columns the values popup shows of one array */
-  private static readonly ARRAY_CARD_MAX_ROWS = 200;
-  private static readonly ARRAY_CARD_MAX_COLS = 20;
-  /** Most values the filter menu lists at once; the search box narrows the rest */
-  private static readonly FILTER_MENU_MAX_VALUES = 500;
-
-  private static readonly MIN_COL_WIDTH = 20;
-  private static readonly MAX_COL_WIDTH = 2000;
   /** Alt+Shift+Left/Right step, in px */
   private static readonly COL_RESIZE_STEP = 8;
   /** The `_cellSize` object the last render used */
   private _renderedCellSize = this._cellSize;
+  /** How many rows and columns the last render drew */
+  private _renderedLines = { rows: 0, cols: 0 };
   private _cellSizeObserver: ResizeObserver | null = null;
   private _viewObserver: ResizeObserver | null = null;
 
@@ -1029,20 +982,19 @@ export class Y11nSpreadsheet extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     // Re-attach after a move in the DOM; the first attach happens in firstUpdated
-    if (this.hasUpdated) this._observeCellSize();
+    if (!this.hasUpdated) return;
+    this._observeCellSize();
+    this._probe.connect();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this._cellSizeObserver?.disconnect();
     this._viewObserver?.disconnect();
-    this._closeChoicePicker(false);
-    this._closeFilterMenu(false);
-    this._closePasteSpecial(false);
-    this.closeConditionalFormatManager(false);
-    this._closeObjectDialog(false);
-    this.closeCellValues(false);
-    this.closeNameManager(false);
+    this._place.left();
+    this._probe.disconnect();
+    this._choicePicker.close(false);
+    this._dialogs.closeAll();
     if (this._remoteTimer !== null) clearTimeout(this._remoteTimer);
     this._remoteTimer = null;
   }
@@ -1052,7 +1004,8 @@ export class Y11nSpreadsheet extends LitElement {
     // (scrolling, editor placement) already use the real size. The re-render
     // with it is left to the ResizeObserver's initial callback: requesting an
     // update from firstUpdated trips Lit's change-in-update warning.
-    this._measureCellSize();
+    this._probe.connect(() => this._measureCellSize());
+    if (this._fitter.unmet) this.updateComplete.then(() => this.requestUpdate());
     if (!this._observeCellSize() && this._cellSize !== this._renderedCellSize) this.requestUpdate();
   }
 
@@ -1068,14 +1021,12 @@ export class Y11nSpreadsheet extends LitElement {
     }
     let resized = false;
     if (changedProps.has('rows') || changedProps.has('cols')) {
-      this.rows = Math.max(1, Math.round(this.rows));
-      this.cols = Math.max(1, Math.round(this.cols));
+      this.rows = sheetSize(this.rows, 'rows');
+      this.cols = sheetSize(this.cols, 'cols');
       this._selection.setBounds(this.rows, this.cols);
       resized = this._syncEngineSize();
     }
-    if (changedProps.has('data') && this.data !== this._lastSyncedDataRef) {
-      this._syncData();
-    }
+    this._syncPendingData();
     if (resized) {
       // The size bounds spills and whole-column references, also for formulas on other sheets
       this._recalcAll();
@@ -1085,13 +1036,13 @@ export class Y11nSpreadsheet extends LitElement {
       this._exitRefMode();
       this._cancelEdit();
     }
-    if (this._choicePicker) {
-      if (this._arrayCard || this._filterMenu || this._pasteSpecial || this._cfManagerOpen || this._nameManagerOpen) {
-        this._closeChoicePicker(false);
-      } else if (!this._choiceCurrent()) {
-        this._closeChoicePicker(true);
-      }
+    if (this._choicePicker.isOpen) {
+      const other = [this._valuesCard, this._filterMenu, this._pasteSpecial, this._cfManager, this._names].some((part) => part.isOpen);
+      if (other || !this._choicePicker.isCurrent) this._choicePicker.close(!other);
     }
+    this._dialogs.checkContent();
+    // Whatever hid it: the grid's tab stop is a cell that is drawn
+    if (!this._isEditing && this._leaveHidden(true)) void this.updateComplete.then(() => this._dispatchSelectionChange());
     if (changedProps.has('functions')) {
       // On first render the old value is undefined and this.functions is the
       // default empty object.  Skip the setFunctions call in that case so we
@@ -1102,6 +1053,10 @@ export class Y11nSpreadsheet extends LitElement {
         this._recalcAll();
       }
     }
+    // Conditional formats evaluate formulas for the cells about to be drawn: within the budget
+    const budget = this._budgetMs;
+    this._cfDeadline = budget === null ? null : Date.now() + budget;
+    this._fitRows();
   }
 
   // ─── Public API Methods ─────────────────────────────
@@ -1125,6 +1080,7 @@ export class Y11nSpreadsheet extends LitElement {
    * @param data - The new sparse grid data map
    */
   setData(data: GridData): void {
+    checkCells(data, 'setData', this._activeState.local);
     this.data = data;
     this._syncData();
     this.requestUpdate();
@@ -1140,6 +1096,7 @@ export class Y11nSpreadsheet extends LitElement {
   registerFunction(name: string, fn: FormulaFunction, options?: FormulaFunctionOptions): void {
     this._formulaEngine.registerFunction(name, fn, options);
     this._recalcAll();
+    this.requestUpdate();
   }
 
   /**
@@ -1216,11 +1173,8 @@ export class Y11nSpreadsheet extends LitElement {
         if (row < this.rows && col < this.cols) {
           if (options.literal) {
             value = literalFor(value, 'text');
-            const limit = value.startsWith('=') ? DEFAULT_WORKBOOK_LIMITS.formulaLength : DEFAULT_WORKBOOK_LIMITS.rawValueLength;
-            if (value.length > limit) {
-              throw new RangeError(`fromCSV cannot store the literal at ${coordToRef({ row, col })} within ${limit} characters`);
-            }
           }
+          checkText(value, 'fromCSV', cellKey(row, col));
           updates.push({ id: cellKey(row, col), value });
         }
       });
@@ -1340,41 +1294,49 @@ export class Y11nSpreadsheet extends LitElement {
   sortSelection(direction: SortDirection = 'ascending'): boolean {
     if (this.readOnly || this._pasteInProgress || !this._readyForCommand()) return false;
 
-    const active = this._selection.activeCell;
-    const selected = this._selection.range;
-    const single = selected.start.row === selected.end.row && selected.start.col === selected.end.col;
-    const region = single ? this._extensions.dataRegion(active) : null;
-    if (region) return this._sortRange({ range: region, keys: [{ col: active.col, direction }], hasHeader: true }, 'user');
-    const filterRange = this._filter?.range;
-    if (
-      single &&
-      filterRange &&
-      active.row >= filterRange.start.row &&
-      active.row <= filterRange.end.row &&
-      active.col >= filterRange.start.col &&
-      active.col <= filterRange.end.col
-    ) {
-      // Inside a filter: sort its table, below its header row
-      return this._sortRange({ range: filterRange, keys: [{ col: active.col, direction }], hasHeader: true }, 'user');
-    }
-    let range = single ? this._currentRegion(active.row, active.col) : this._clipToData(selected, active);
+    return this._sortCells({ range: this._selection.range, active: this._selection.activeCell }, direction);
+  }
+
+  /**
+   * Sort what cells are in: their table, their filter or the block of data
+   * around them. With `seen`, it was asked for while another change waited:
+   * all the user saw in that block then is sorted, with a blank line in it by
+   * now too, below the header they saw.
+   */
+  private _sortCells(cells: Cells, direction: SortDirection, seen?: { block: Place; header: Place | null } | null): boolean {
+    const { range: selected, active } = cells;
+    const keys = [{ col: active.col, direction }];
+    const single = this._isOneCell(selected);
+    // Inside a table or a filter: all of that, below its header row
+    const table = single ? this._extensions.dataRegion(active) ?? filterAt(this._activeState.filters, active.row, active.col)?.range : null;
+    let range = table ?? (single ? this._currentRegion(active.row, active.col) : clipToData(selected, active, this._internalData));
     // Sorting one column of a wider table would split its records apart, so
     // sort the whole table instead (Excel's default when it asks)
-    if (range && range.start.col === range.end.col) {
+    if (range && !table && range.start.col === range.end.col) {
       // Grow from the column's first filled cell: the active cell may be below the data
       let row = range.start.row;
       while (row < range.end.row && !this._isCellFilled(row, range.start.col)) row++;
       const region = this._currentRegion(row, range.start.col);
       if (region && region.start.col < region.end.col) range = region;
     }
+    let hasHeader = !!table || (!!range && looksLikeHeader(range, this._internalData));
+    if (this._proposal) {
+      const hold = (cells: SelectionRange) => this._dialogs.hold(cells, { sorted: true, returns: true });
+      const saw = range && { block: hold(range), header: hasHeader ? hold({ start: range.start, end: range.start }) : null };
+      return this._later({ action: 'actionSort', run: (now) => this._sortCells(now, direction, saw) });
+    }
+    if (range && !table && seen && !seen.block.gone && inRange(seen.block.range, active.row, active.col)) {
+      const around = rangeAround(range, seen.block.range);
+      const { header } = seen;
+      // A blank line in it can leave the header a gap, too
+      if (!sameRange(around, range)) hasHeader = looksLikeHeader(around, this._internalData) || (!!header && !header.gone && header.cell.row === around.start.row);
+      range = around;
+    }
     if (!range) {
       this._modeAnnouncement = this._t('nothingToSort');
       return false;
     }
-    return this._sortRange(
-      { range, keys: [{ col: active.col, direction }], hasHeader: this._looksLikeHeader(range) },
-      'user'
-    );
+    return this._sortRange({ range, keys, hasHeader }, 'user');
   }
 
   // ─── Column Widths API ───────────────────────────────
@@ -1423,17 +1385,126 @@ export class Y11nSpreadsheet extends LitElement {
    * @param widths - Widths in px keyed by column index
    */
   setColumnWidths(widths: Record<number, number | null>): void {
-    const changes = Object.entries(widths).map(([key, width]) => {
-      const col = Number(key);
-      if (!Number.isInteger(col) || col < 0 || col >= this.cols) {
-        throw new RangeError(`setColumnWidths: column ${key} is outside the grid (${this.cols} columns)`);
-      }
-      if (width !== null && !(typeof width === 'number' && Number.isFinite(width) && width > 0)) {
-        throw new RangeError(`setColumnWidths: the width of column ${key} must be a positive number or null`);
-      }
-      return { col, width };
-    });
-    this._resizeColumns(changes, 'programmatic');
+    this._resizeColumns(checkedWidths(widths, this.cols, 'setColumnWidths'), 'programmatic');
+  }
+
+  /** The height of a row in px; 0 when it is hidden. */
+  getRowHeight(row: number): number {
+    return this._rowAxis.size(row);
+  }
+
+  /**
+   * The row heights set by hand, keyed by 0-based row index. Pass the result
+   * to `setRowHeights()` to restore a saved layout.
+   */
+  getRowHeights(): Record<number, number> {
+    return Object.fromEntries([...this._activeState.rowHeights].filter(([row]) => row < this.rows).sort((a, b) => a[0] - b[0]));
+  }
+
+  /**
+   * Set the height of a row in px, or `null` to let it fit its content
+   * again. Heights are rounded and clamped to 12–2000px. Undoable; fires
+   * `row-resize`.
+   *
+   * @param row - 0-based row index
+   */
+  setRowHeight(row: number, height: number | null): boolean {
+    return this.setRowHeights({ [row]: height });
+  }
+
+  /**
+   * Set several row heights at once (one undo step), keyed by 0-based row
+   * index. Throws a RangeError for a row outside the grid or a height that
+   * isn't a positive number or null.
+   *
+   * @returns Whether anything changed
+   */
+  setRowHeights(heights: Record<number, number | null>): boolean {
+    return this._lines.setRowHeights(heights);
+  }
+
+  /**
+   * Take the heights set by hand away from rows, so that they fit their
+   * content again: `count` rows from `index`, or all of the sheet. Undoable;
+   * fires `row-resize`.
+   *
+   * @returns Whether anything changed
+   */
+  fitRowsToContent(index?: number, count = 1): boolean {
+    return this._lines.fitRows(index ?? 0, index === undefined ? this.rows : count);
+  }
+
+  /** The size in px of rows and columns without one of their own. */
+  getDefaultSizes(): { rowHeight: number; colWidth: number } {
+    const { height, width } = this._lineSize;
+    return { rowHeight: height, colWidth: width };
+  }
+
+  /**
+   * Set the size of the rows or columns of the sheet that have none of their
+   * own, in px; `null` for that of the style sheet (`--ls-cell-height`,
+   * `--ls-cell-width`). Undoable; fires `row-resize` or `column-resize`.
+   *
+   * @returns Whether anything changed
+   */
+  setDefaultSizes(sizes: { rowHeight?: number | null; colWidth?: number | null }): boolean {
+    return this._lines.setDefaultSizes(sizes);
+  }
+
+  /**
+   * Hide rows, beside those a filter hides. Undoable; fires
+   * `visibility-change`.
+   *
+   * @param index - 0-based index of the first one
+   * @returns Whether anything changed; false too when no row would be left to see
+   */
+  hideRows(index: number, count = 1): boolean {
+    return this._lines.changeHidden('hideRows', 'row', 'hide', index, count);
+  }
+
+  /** Show rows that were hidden by hand: `count` rows from `index`, or all of the sheet. */
+  unhideRows(index?: number, count = 1): boolean {
+    return this._lines.changeHidden('unhideRows', 'row', 'unhide', index ?? 0, index === undefined ? this.rows : count);
+  }
+
+  /** Hide columns. As `hideRows()`. */
+  hideColumns(index: number, count = 1): boolean {
+    return this._lines.changeHidden('hideColumns', 'col', 'hide', index, count);
+  }
+
+  /** Show columns that were hidden: `count` columns from `index`, or all of the sheet. */
+  unhideColumns(index?: number, count = 1): boolean {
+    return this._lines.changeHidden('unhideColumns', 'col', 'unhide', index ?? 0, index === undefined ? this.cols : count);
+  }
+
+  /** Hide the selected rows as the user does (Ctrl+9): checked, announced, and `before-visibility-change` can refuse. */
+  hideSelectedRows(): boolean {
+    return this._lines.hideSelected('row');
+  }
+
+  /** Show the hidden rows among the selected ones, or right beside them, as the user does (Ctrl+Shift+9). */
+  unhideSelectedRows(): boolean {
+    return this._lines.unhideSelected('row');
+  }
+
+  /** Hide the selected columns as the user does from the menu. */
+  hideSelectedColumns(): boolean {
+    return this._lines.hideSelected('col');
+  }
+
+  /** Show the hidden columns among the selected ones, or right beside them, as the user does. */
+  unhideSelectedColumns(): boolean {
+    return this._lines.unhideSelected('col');
+  }
+
+  /** Open the dialog for the height of the selected rows (`'row'`) or the width of the selected columns (`'col'`). */
+  openSizeDialog(axis: Axis): Promise<boolean> {
+    return this._lines.openDialog(axis);
+  }
+
+  /** Whether a column is hidden. */
+  isColumnHidden(col: number): boolean {
+    return this._colAxis.isHidden(col);
   }
 
   /**
@@ -1508,9 +1579,13 @@ export class Y11nSpreadsheet extends LitElement {
    * Filter `range`: its first row is the header row (never hidden), and each
    * row below it stays visible only if, in every column of `columns`, it
    * displays one of that column's `values` (`''` matches blank cells).
-   * Values are compared as displayed, number formats included. Replaces any
-   * existing filter; with no `columns`, adds filter buttons without hiding
-   * rows. Rows don't re-filter as cells are edited: call `reapplyFilter()`.
+   * Values are compared as displayed, number formats included. With no
+   * `columns`, adds filter buttons without hiding rows. Rows don't re-filter
+   * as cells are edited: call `reapplyFilter()`.
+   *
+   * A sheet can have a filter on each of its tables and one on a plain
+   * range. On exactly the header and data of a table, this sets the table's;
+   * elsewhere it replaces the one on a plain range.
    *
    * One undoable step; fires `filter-change` (not `before-filter`). Throws a
    * RangeError for a range outside the grid or a column outside the range.
@@ -1526,21 +1601,23 @@ export class Y11nSpreadsheet extends LitElement {
         throw new RangeError(`setFilter: column ${column?.col} is outside the range`);
       }
       criteria.set(column.col, new Set(Array.from(column.values ?? [], String)));
+      checkFilterValues(criteria.get(column.col)!, 'setFilter');
     }
     this._syncPendingData();
-    this._commitFilter(this._evaluateFilter(normalized, criteria), 'programmatic');
+    this._filterCommands.set(this._filterCommands.on(normalized, criteria));
   }
 
   /**
-   * Set (or, with `null`, clear) one column's criteria in the current filter
-   * and re-filter the rows. See `setFilter()`. Throws if there is no filter
-   * or `col` is outside its range.
+   * Set (or, with `null`, clear) one column's criteria in a filter and
+   * re-filter the rows. See `setFilter()`. Throws if there is no filter or
+   * `col` is outside its range.
    *
    * @param col - 0-based column inside the filter range
    * @param values - Displayed values to keep (`''` keeps blanks), or null for all
+   * @param target - Which filter, on a sheet with several (`{ table: 'Sales' }`)
    */
-  setColumnFilter(col: number, values: string[] | null): void {
-    const filter = this._filter;
+  setColumnFilter(col: number, values: string[] | null, target?: FilterTarget): void {
+    const filter = this._filterCommands.require('setColumnFilter', target);
     if (!filter) throw new RangeError('setColumnFilter: there is no filter; call setFilter() first');
     if (!Number.isInteger(col) || col < filter.range.start.col || col > filter.range.end.col) {
       throw new RangeError(`setColumnFilter: column ${col} is outside the filter range`);
@@ -1548,30 +1625,50 @@ export class Y11nSpreadsheet extends LitElement {
     const criteria = new Map(filter.criteria);
     if (values === null) criteria.delete(col);
     else criteria.set(col, new Set(Array.from(values, String)));
+    checkFilterValues(criteria.get(col), 'setColumnFilter');
     this._syncPendingData();
-    this._commitFilter(this._evaluateFilter(filter.range, criteria), 'programmatic');
-  }
-
-  /** Re-filter the rows with the current criteria (after cells were edited). Undoable. */
-  reapplyFilter(): void {
-    const filter = this._filter;
-    if (!filter) return;
-    this._syncPendingData();
-    this._commitFilter(this._evaluateFilter(filter.range, filter.criteria), 'programmatic');
-  }
-
-  /** Remove the filter, showing every row. Undoable; fires `filter-change`. */
-  removeFilter(): void {
-    this._commitFilter(null, 'programmatic');
-  }
-
-  /** The current filter, or null. */
-  getFilter(): FilterInfo | null {
-    return this._filter ? this._filterInfo(this._filter) : null;
+    this._filterCommands.setCriteria(filter, criteria);
   }
 
   /**
-   * Whether the filter hides a row.
+   * Re-filter the rows with the current criteria (after cells were edited). Undoable.
+   *
+   * @param target - Which filter, on a sheet with several
+   */
+  reapplyFilter(target?: FilterTarget): void {
+    const filter = this._filterCommands.require('reapplyFilter', target);
+    if (!filter) return;
+    this._syncPendingData();
+    this._filterCommands.setCriteria(filter, filter.criteria);
+  }
+
+  /**
+   * Remove a filter, showing every row it hides. Undoable; fires `filter-change`.
+   *
+   * @param target - Which filter, on a sheet with several
+   */
+  removeFilter(target?: FilterTarget): void {
+    this._filterCommands.remove(this._filterCommands.require('removeFilter', target));
+  }
+
+  /**
+   * The current filter, or null. On a sheet with several, the one the active
+   * cell is in, or null when it is in none; `getFilters()` lists them all.
+   *
+   * @param target - Which filter (`{ table: 'Sales' }`)
+   */
+  getFilter(target?: FilterTarget): FilterInfo | null {
+    const filter = this._filterCommands.find('getFilter', target);
+    return filter ? filterInfo(filter) : null;
+  }
+
+  /** Every filter of the sheet shown: the one on a plain range first, then those of tables. */
+  getFilters(): FilterInfo[] {
+    return this._activeState.filters.map(filterInfo);
+  }
+
+  /**
+   * Whether a row is hidden, by a filter or by hand.
    *
    * @param row - 0-based row index
    */
@@ -1580,45 +1677,30 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /**
-   * Reapply the filter as a user action, as Ctrl+Alt+L does, to back a
+   * Reapply the filters as a user action, as Ctrl+Alt+L does, to back a
    * button: unlike `reapplyFilter()` it takes in rows added under the table,
    * fires the cancelable `before-filter`, and announces how many rows are
    * shown. Allowed in read-only mode.
+   *
+   * @param target - Only one of them, on a sheet with several
    */
-  reapplyFilterAsUser(): void {
-    if (!this._readyForCommand()) return;
-    this._reapplyUserFilter();
+  reapplyFilterAsUser(target?: FilterTarget): void {
+    if (this._readyForCommand()) this._filterCommands.reapply(target);
   }
 
   /**
    * Add or remove a filter as the user would with Ctrl+Shift+L: removes the
    * filter if there is one, otherwise filters the selection, or the block of
    * data around the active cell when a single cell is selected, using its
-   * first row as the header. Allowed in read-only mode, fires the cancelable
+   * first row as the header. In a table it is the table's own filter that is
+   * added or removed. Allowed in read-only mode, fires the cancelable
    * `before-filter`, and announces the outcome. Use this to back a "Filter" button.
    *
+   * @param target - Only this table's filter (`{ table: 'Sales' }`)
    * @returns Whether the filter was added or removed
    */
-  toggleFilter(): boolean {
-    if (this._pasteInProgress || !this._readyForCommand()) return false;
-    if (this._filter) {
-      return this._announceFilterCommit(this._commitFilter(null, 'user'), this._t('filterRemoved'));
-    }
-    const active = this._selection.activeCell;
-    const selected = this._selection.range;
-    const single = selected.start.row === selected.end.row && selected.start.col === selected.end.col;
-    const range = single
-      ? (this._extensions.dataRegion(active) ?? this._currentRegion(active.row, active.col))
-      : this._clipToData(selected, active);
-    if (!range) {
-      this._modeAnnouncement = this._t('nothingToFilter');
-      return false;
-    }
-    const ref = `${coordToRef(range.start)}:${coordToRef(range.end)}`;
-    return this._announceFilterCommit(
-      this._commitFilter(this._evaluateFilter(range, new Map()), 'user'),
-      this._t('filterAdded', { range: ref })
-    );
+  toggleFilter(target?: FilterTarget): boolean {
+    return !this._pasteInProgress && this._readyForCommand() && this._filterCommands.toggle(target);
   }
 
   /**
@@ -1627,11 +1709,15 @@ export class Y11nSpreadsheet extends LitElement {
    * header and focusing the menu's search box.
    *
    * @param col - 0-based column inside the filter range
+   * @param target - Which filter, on a sheet with several
    * @returns Whether the menu opened (false without a filter or outside its columns)
    */
-  async openFilterMenu(col?: number): Promise<boolean> {
-    const filter = this._filter;
-    if (!filter) return false;
+  async openFilterMenu(col?: number, target?: FilterTarget): Promise<boolean> {
+    const filter = this._filterCommands.find('openFilterMenu', target);
+    if (!filter) {
+      if (this._activeState.filters.length > 1) this._modeAnnouncement = this._t('whichFilter');
+      return false;
+    }
     const c = col ?? this._selection.activeCell.col;
     if (c < filter.range.start.col || c > filter.range.end.col) return false;
     if (this._refuseFilter()) return false;
@@ -1645,29 +1731,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     this._ensureCellVisible(headerRow, c);
     this.closeConditionalFormatManager(false);
-    const { values, labels } = this._filterMenuValues(c);
-    this._filterMenu = {
-      col: c,
-      values,
-      labels,
-      checked: this._checkedForCriteria(values, filter.criteria.get(c)),
-      search: '',
-      focus: 0,
-    };
-    if (!this._filterMenuCleanup) {
-      // Clicking anywhere outside the menu closes it, like a native dropdown.
-      // Bubble phase, so the menu's own filter button can toggle it closed.
-      const onPointerDown = (e: PointerEvent) => {
-        const menuEl = this.renderRoot.querySelector('.ls-filter-menu');
-        if (menuEl && e.composedPath().includes(menuEl)) return;
-        this._closeFilterMenu(false);
-      };
-      document.addEventListener('pointerdown', onPointerDown);
-      this._filterMenuCleanup = () => document.removeEventListener('pointerdown', onPointerDown);
-    }
-    this._modeAnnouncement = '';
-    await this.updateComplete;
-    this.renderRoot.querySelector<HTMLInputElement>('#filter-search')?.focus();
+    await this._filterMenu.open(filter, c);
     return true;
   }
 
@@ -1733,19 +1797,7 @@ export class Y11nSpreadsheet extends LitElement {
     const sheetName = name ?? nextSheetName(this.sheets);
     const problem = validateSheetName(sheetName, this.sheets);
     if (problem) throw new RangeError(`addSheet: ${problem}`);
-    const id = options.id;
-    if (id !== undefined && (typeof id !== 'string' || id === '')) {
-      throw new TypeError('addSheet: id must be a non-empty string');
-    }
-    if (id !== undefined && this._sheets.some((s) => s.uid === id)) {
-      throw new RangeError(`addSheet: there is already a sheet with the id "${id}"`);
-    }
-    if (options.meta !== undefined && (typeof options.meta !== 'object' || options.meta === null || Array.isArray(options.meta))) {
-      throw new TypeError('addSheet: meta must be an object');
-    }
-    if (this._sheets.length >= DEFAULT_WORKBOOK_LIMITS.sheets) {
-      throw new RangeError(`addSheet: a workbook holds at most ${DEFAULT_WORKBOOK_LIMITS.sheets} sheets`);
-    }
+    checkSheet(options, { rows: this.rows, cols: this.cols }, this._sheets.map((state) => state.uid), 'addSheet');
     return this._addSheet(sheetName, options, 'programmatic');
   }
 
@@ -1773,6 +1825,7 @@ export class Y11nSpreadsheet extends LitElement {
     const state = this._requireSheet(name, 'renameSheet');
     const problem = validateSheetName(newName, this.sheets.filter((n) => n !== state.name));
     if (problem) throw new RangeError(`renameSheet: ${problem}`);
+    this._refuseUnstorable({ type: 'renameSheet', sheet: state.uid, name: newName }, 'programmatic', 'renameSheet');
     this._renameSheet(state, newName, 'programmatic');
   }
 
@@ -1806,6 +1859,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   setSheetData(name: string, data: GridData): void {
     const state = this._requireSheet(name, 'setSheetData');
+    checkCells(data, 'setSheetData', state.local);
     if (state.id === this._activeSheetId) {
       this.setData(data);
       return;
@@ -1825,7 +1879,7 @@ export class Y11nSpreadsheet extends LitElement {
    * every cell is locked except those marked `unlocked` (`setCellsUnlocked()`),
    * and users cannot insert or delete rows or columns or change conditional
    * formats; they can still select, copy, filter (unless `allowFilter` is
-   * false), freeze panes and resize columns. Not undoable: the sheet's undo
+   * false), comment (with `allowComments`), freeze panes and resize columns. Not undoable: the sheet's undo
    * history is dropped. Fires `protection-change`. Programmatic calls are not
    * restricted, and there is no password: a host that must enforce it does
    * so on its server.
@@ -1842,9 +1896,10 @@ export class Y11nSpreadsheet extends LitElement {
     state.protection =
       protection === null
         ? null
-        : protection.allowFilter === undefined
-          ? {}
-          : { allowFilter: protection.allowFilter !== false };
+        : {
+            ...(protection.allowFilter === undefined ? {} : { allowFilter: protection.allowFilter !== false }),
+            ...(protection.allowComments ? { allowComments: true } : {}),
+          };
     this._dropHistoryOf(state.id);
     this._afterProtectionChange(state);
     this._dispatchProtectionChange({ kind: 'sheet', sheet: state.name, protection: state.protection });
@@ -1872,6 +1927,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   setCellsUnlocked(range: SelectionRange, unlocked: boolean, sheet?: string): void {
     const state = sheet === undefined ? this._activeState : this._requireSheet(sheet, 'setCellsUnlocked');
+    this.flush();
     const active = state.id === this._activeSheetId;
     if (active) this._syncPendingData();
     const { start, end } = active
@@ -1915,6 +1971,7 @@ export class Y11nSpreadsheet extends LitElement {
   setSheetsData(sheets: Record<string, GridData>): void {
     this._syncPendingData();
     const targets = Object.entries(sheets).map(([name, data]) => [this._requireSheet(name, 'setSheetsData'), data] as const);
+    for (const [{ local }, data] of targets) checkCells(data, 'setSheetsData', local);
     for (const [state, data] of targets) {
       const prepared = this._prepareSheetData(data);
       if (state.id === this._activeSheetId) {
@@ -1974,6 +2031,17 @@ export class Y11nSpreadsheet extends LitElement {
       // A listener of an event fired by that update may also have started more
       if (rendered && this._pending.size === 0) return;
     }
+  }
+
+  /**
+   * Finish a large paste, fill or clear that is being applied over several
+   * frames now, so that its events fire before this returns. A clipboard
+   * that is still being read is not waited for (`settle()` does). For what
+   * must come after it: `CollabSession` calls this before it applies what
+   * the server says.
+   */
+  flush(): void {
+    this._progressive?.finish();
   }
 
   /**
@@ -2047,7 +2115,7 @@ export class Y11nSpreadsheet extends LitElement {
   /**
    * Replace the whole workbook with a saved one (`getWorkbook()`, or JSON
    * from anywhere: it is checked with `parseWorkbook()` first). An edit or
-   * dialog that is open is cancelled. Formulas are computed once, filters
+   * dialog that is open is cancelled (but see `preserveEdit`). Formulas are computed once, filters
    * hide their rows again, and the first sheet is shown. Fires `workbook-load`.
    *
    * @param workbook - The workbook, as data or parsed JSON
@@ -2064,20 +2132,14 @@ export class Y11nSpreadsheet extends LitElement {
     }
     if (this._pasteInProgress) return false;
     this._syncPendingData();
-    if (this._isEditing) {
-      // Discarded without moving the focus: the load may come from a control outside the grid
-      this._refMode = false;
-      this._isEditing = false;
-      this._editingCellKey = null;
-      this._editListMode = false;
-      this._validationMessage = '';
-    }
-    this._closeFilterMenu(false);
-    this._closePasteSpecial(false);
-    this.closeConditionalFormatManager(false);
-    this._closeObjectDialog('held');
-    this.closeCellValues(false);
-    this.closeNameManager(false);
+    const typing = this._openText();
+    const typedOn = options.preserveView && options.preserveEdit && typing && wb.sheets.find((s) => s.id === typing.sheet);
+    const typed = typedOn && parseKey(typing.key).row < typedOn.rows && parseKey(typing.key).col < typedOn.cols ? typing : null;
+    let lost = '';
+    // With nothing typed nothing is lost: whoever is in the formula bar stays there
+    if (typing && !typed && !typing.untouched) this._loseEdit((lost = this._cancelled(typing.key, this._tc('workbookReloaded'))));
+    if (options.preserveView && this._dialogs.isOpen) lost = this._dialogs.lose(this._tc('workbookReloaded'));
+    this._dialogs.closeAll({ focus: 'held' });
     this._fillPreview = null;
     this._stashSheet(this._activeState);
     // The workbook's calculation locale, before anything is computed
@@ -2096,6 +2158,7 @@ export class Y11nSpreadsheet extends LitElement {
       state.frozenRows = sheet.frozenRows ?? 0;
       state.frozenCols = sheet.frozenCols ?? 0;
       for (const [col, width] of Object.entries(sheet.colWidths ?? {})) state.colWidths.set(Number(col), this._clampWidth(width));
+      Object.assign(state, storedLines(sheet));
       state.cfRules = sheet.conditionalFormats ?? [];
       state.objects = objectsOf(sheet);
       state.local = !!sheet.local;
@@ -2119,12 +2182,14 @@ export class Y11nSpreadsheet extends LitElement {
 
     for (const s of states) {
       this._formulaEngine.setTables(s.objects.tables, s.name);
+      this._formulaEngine.setMerges(s.objects.merges, s.name);
       setPivotFormats(this._formulaEngine, s.objects.pivots, s.name, []);
     }
 
     const active = (options.preserveView && states.find((s) => s.uid === shownUid)) || states[0];
     this._sheets = states;
     this._activeSheetId = active.id;
+    this._dialogs.fit((id) => states.find((s) => s.uid === id), () => this._tc('workbookReloaded'));
     this._workbookMeta = wb.meta;
     this.structureProtected = wb.protection?.structure === true;
     const kept = new Set(states.map((s) => s.id));
@@ -2132,11 +2197,15 @@ export class Y11nSpreadsheet extends LitElement {
     this._redoStack = options.preserveHistory ? this._redoStack.filter((b) => b.sheetId === undefined || kept.has(b.sheetId)) : [];
     // A proposal made on the workbook that was replaced no longer fits it
     if (this._proposal || this._intents.length > 0) {
-      const intent = this._proposal?.intent ?? this._intents[0];
+      const discarded = this._notMade(this._proposal?.intent ?? this._intents[0], 'proposalDiscarded');
       this._proposal = null;
       this._intents = [];
-      this._modeAnnouncement = this._tc('proposalDiscarded', { action: this._tc(intentAction(intent)) });
+      lost = lost ? `${lost}. ${discarded}` : discarded;
+      this._modeAnnouncement = this._lostEdit.said(lost);
     }
+    // What else a session says is lost with it is said with it
+    this._lostOnLoad = lost;
+    void this.updateComplete.then(() => (this._lostOnLoad = ''));
     this._loadSheet(active);
     this._lastSyncedDataRef = this.data;
     this._bumpGeneration();
@@ -2145,25 +2214,22 @@ export class Y11nSpreadsheet extends LitElement {
       // Evaluate all saved filters against the same snapshot of formatted values.
       const filtered: string[] = [];
       wb.sheets.forEach((sheet, i) => {
-        if (!sheet.filter) return;
         const state = states[i];
-        const criteria = new Map(sheet.filter.columns.map((c) => [c.col, new Set(c.values)]));
-        const filter = this._evaluateFilter(sheet.filter.range, criteria, state.data, state.rows);
-        this._setSheetFilter(state, filter);
-        if (filter.hidden.size) filtered.push(state.name);
+        state.filters = sheetFilters(sheet).map(({ table, range, columns }): FilterState => {
+          const criteria = asCriteria(columns);
+          return { table, range, criteria, hidden: filteredRows(state.data, state.rows, range, criteria) };
+        });
+        if (hiddenByFilters(state.filters)) filtered.push(state.name);
       });
       this._filterRevision++;
-      const cell = this._selection.activeCell;
-      if (this._isRowHidden(cell.row)) {
-        const visible = { row: this._nearestVisibleRow(cell.row), col: cell.col };
-        this._selection.setSelection(visible, visible, null);
-      }
+      this._leaveHidden();
       this._summaryCache = null;
       return filtered;
     });
 
-    const bar = this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar');
-    bar?.resetDraft();
+    const bar = this._formulaBar;
+    if (typed && !typed.untouched && !this._isEditing) bar?.keepDraft(typed.text, this.updateComplete);
+    else bar?.resetDraft();
     bar?.resetNameBox();
     this.dispatchEvent(
       new CustomEvent<WorkbookLoadDetail>('workbook-load', {
@@ -2175,9 +2241,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._dispatchSelectionChange();
     this.requestUpdate();
     this.updateComplete.then(() => {
-      if (this._activeSheetId !== active.id || !this._grid) return;
-      this._grid.scrollTop = active.scrollTop;
-      this._grid.scrollLeft = active.scrollLeft;
+      if (this._activeSheetId === active.id) this._place.to(active.scrollTop, active.scrollLeft);
     });
     return true;
   }
@@ -2189,7 +2253,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** A sheet as `getWorkbook()` stores it (call `_stashSheet()` for the shown sheet first). */
   private _workbookSheet(state: SheetState, omitCells: boolean): WorkbookSheet {
-    return serializeWorkbookSheet(state, omitCells, (filter) => this._filterInfo(filter));
+    return serializeWorkbookSheet(state, omitCells);
   }
 
   // ─── Collaboration API ───────────────────────────────
@@ -2282,7 +2346,7 @@ export class Y11nSpreadsheet extends LitElement {
       return;
     }
     this._syncPendingData();
-    const { data: next, changedKeys } = this._incomingCells(state.data, data);
+    const { data: next, changedKeys } = incomingCells(state.data, data);
     const full = state.data.size === 0;
     state.data = next;
     const { rows, cols } = sheetSizeFor(next, state, size);
@@ -2333,9 +2397,7 @@ export class Y11nSpreadsheet extends LitElement {
   setSheetMeta(sheet: string, meta: Record<string, unknown> | null): void {
     const state = this._sheets.find((s) => s.uid === sheet) ?? this._findSheet(sheet);
     if (!state) throw new RangeError(`setSheetMeta: there is no sheet "${sheet}"`);
-    if (meta !== null && (typeof meta !== 'object' || Array.isArray(meta))) {
-      throw new TypeError('setSheetMeta: meta must be an object or null');
-    }
+    checkMeta(meta, 'setSheetMeta', true);
     const before = state.meta;
     const next = meta === null ? undefined : jsonClone(meta);
     if (JSON.stringify(before) === JSON.stringify(next)) return;
@@ -2360,6 +2422,8 @@ export class Y11nSpreadsheet extends LitElement {
   setSheetLocal(sheet: string, local: boolean): void {
     const state = this._sheets.find((s) => s.uid === sheet) ?? this._findSheet(sheet);
     if (!state) throw new RangeError(`setSheetLocal: there is no sheet "${sheet}"`);
+    // Shared cells are stored
+    checkCells(this._sheetCells(state), 'setSheetLocal', local);
     state.local = local;
   }
 
@@ -2413,28 +2477,14 @@ export class Y11nSpreadsheet extends LitElement {
    * at. Accounts for scroll position, custom column widths and filtered rows.
    */
   getViewport(): ViewportRange {
-    const cellHeight = this._cellSize.height;
-    const cellWidth = this._cellSize.width;
-    const gridEl = this._grid;
-    const bodyHeight = gridEl?.clientHeight
-      ? Math.max(cellHeight, gridEl.clientHeight - cellHeight)
-      : cellHeight * Y11nSpreadsheet.INITIAL_VIEW_ROWS;
-    const viewWidth = gridEl?.clientWidth || cellWidth * Y11nSpreadsheet.INITIAL_VIEW_COLS;
-
-    const visible = this._visibleRowList();
-    const rowCount = visible ? visible.length : this.rows;
-    const maxRowIdx = Math.max(0, rowCount - 1);
-    const startVis = Math.max(0, Math.min(maxRowIdx, Math.floor(this._scrollTop / cellHeight)));
-    const endVis = Math.max(
-      startVis,
-      Math.min(maxRowIdx, Math.ceil((this._scrollTop + bodyHeight) / cellHeight) - 1)
+    const rows = this._rowPane;
+    const cols = this._colPane;
+    const { first: startRow, last: endRow } = linesInView(
+      rows,
+      rows.view ? Math.max(rows.header, rows.view - rows.header) : rows.initial
     );
-    const startRow = visible ? (visible[startVis] ?? 0) : startVis;
-    const endRow = visible ? (visible[endVis] ?? startRow) : endVis;
-
-    const maxCol = Math.max(0, this.cols - 1);
-    const startCol = Math.max(0, Math.min(maxCol, this._colAt(this._scrollLeft)));
-    const endCol = Math.max(startCol, Math.min(maxCol, this._colAt(this._scrollLeft + Math.max(0, viewWidth - 1))));
+    const startCol = cols.axis.at(cols.scroll);
+    const endCol = cols.axis.at(cols.scroll + Math.max(0, (cols.view || cols.initial) - 1));
 
     return {
       sheetId: this._activeState.uid,
@@ -2478,24 +2528,24 @@ export class Y11nSpreadsheet extends LitElement {
   confirmTransaction(id: string): boolean {
     const proposal = this._proposal;
     if (!proposal || proposal.id !== id) return false;
-    const newer = this._writtenSince;
-    this._writtenSince = null;
+    this.flush();
     this._proposal = null;
-    this._prepareProposal(proposal.intent);
-    if (proposal.intent.kind === 'command') {
-      const { run } = proposal.intent;
-      this._applyCommand(run, withoutNewer(run.sent!, newer ?? new Set(), this._view), false);
-      this._nextProposal();
-      this.requestUpdate();
-      return true;
-    }
-    // Its operations went out with the proposal: the emission applying it makes is not sent again
-    this._swallowEmit = true;
-    try {
-      this._applyProposal(proposal.intent);
-    } finally {
-      this._swallowEmit = false;
-    }
+    const { intent } = proposal;
+    // What the server did, and not what would be sent now: only what was written here since comes after it
+    const ops = withoutNewer(proposal.ops, proposal.newer, this._view, this._sheetNames);
+    const { batch, step } = intent.kind === 'history' ? intent : intent.kind === 'command' ? { batch: intent.run.batch, step: intent.run.source } : { batch: undefined, step: '' };
+    let done: (() => void) | void;
+    this._make(
+      intent,
+      () => {
+        this._prepareProposal(intent);
+        const apply = () => (done = this._applyProposal(intent, ops));
+        if (intent.kind === 'history') apply();
+        else this._keepingCut(ops, apply);
+      },
+      () => batch && { sheet: batch.sheetId, at: step === 'undo' ? batch.selectionBefore : batch.selectionAfter },
+      { confirms: intent.n, done: () => done?.() }
+    );
     this._nextProposal();
     this.requestUpdate();
     return true;
@@ -2524,18 +2574,14 @@ export class Y11nSpreadsheet extends LitElement {
    * @returns Whether the grid knew the transaction
    */
   rejectTransaction(id: string | string[], options: RejectTransactionOptions = {}): boolean {
+    this.flush();
     const reason = options.reason ?? 'denied';
     const ids = Array.isArray(id) ? id : [id];
     const proposal = this._proposal;
     if (proposal && ids.includes(proposal.id)) {
       this._proposal = null;
-      this._writtenSince = null;
-      if (reason === 'stale') {
-        this._emitProposal(proposal.intent);
-      } else {
-        const action = this._tc(intentAction(proposal.intent));
-        this._modeAnnouncement = this._tc(reason === 'gave-up' ? 'proposalGivenUp' : 'proposalDenied', { action });
-      }
+      if (reason === 'stale') this._emitProposal(proposal.intent);
+      else this._notMade(proposal.intent, reason === 'gave-up' ? 'proposalGivenUp' : 'proposalDenied');
       this._nextProposal();
       return true;
     }
@@ -2568,11 +2614,17 @@ export class Y11nSpreadsheet extends LitElement {
    * reloaded from the server.
    */
   announceCollaboration(notice: 'dropped', count: number): void {
-    if (notice === 'dropped' && count > 0) this._modeAnnouncement = this._tc('changesDropped', { count });
+    if (notice !== 'dropped' || count <= 0) return;
+    const dropped = this._tc('changesDropped', { count });
+    this._modeAnnouncement = this._lostEdit.said(this._lostOnLoad ? `${dropped}. ${this._lostOnLoad}` : dropped);
   }
 
   /** Propose a sequenced user action, or queue it behind the proposal waiting. */
   private _propose(intent: Intent): boolean {
+    // What is asked for again keeps its place and its cells
+    const by = this._proposal ? null : this._asking;
+    intent.n ??= by?.n ?? ++this._recorded;
+    intent.cells ??= by?.cells ?? this._chosenCells();
     if (this._proposal) {
       this._intents.push(intent);
       return true;
@@ -2582,24 +2634,118 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Emit an intent as a proposal (`applied: false`), made on the workbook as it is now. False when it no longer fits. */
   private _emitProposal(intent: Intent): boolean {
+    if (intent.kind === 'step') return this._stepInTurn(intent);
+    if (intent.kind === 'again') return this._askAgain(intent);
     const ops = this._proposalOps(intent);
     if (!ops) {
-      if (intent.kind === 'command' && intent.run.command.automatic) return false;
-      this._modeAnnouncement = this._tc('proposalDiscarded', { action: this._tc(intentAction(intent)) });
+      if (intent.kind !== 'command' || !intent.run.command.automatic) this._notMade(intent, 'proposalDiscarded');
       return false;
     }
     const id = `${this._clientId}:${++this._transactionCount}`;
-    this._proposal = { id, intent };
-    this._writtenSince = intent.kind === 'command' ? new Set() : null;
+    this._proposal = { id, intent, ops: jsonClone(ops), newer: [] };
     const transaction: Transaction = {
       id,
       ops,
       sequenced: true,
       source: intent.kind === 'history' ? intent.step : intent.kind === 'command' ? intent.run.source : 'user',
-      applied: false,
+      applied: !this.collaborative,
     };
     this.dispatchEvent(new CustomEvent<OperationDetail>('operation', { detail: { transaction }, bubbles: true, composed: true }));
+    if (transaction.applied) this.confirmTransaction(id);
     return true;
+  }
+
+  /** Say that an action was not made, and with it what was asked for after it that was meant for what it would have left. */
+  private _notMade(intent: Intent, why: 'proposalDiscarded' | 'proposalDenied' | 'proposalGivenUp' | 'proposalCellsGone', reason = ''): string {
+    const message = this._tc(why, { action: this._tc(intentAction(intent)), reason });
+    const left = stillMeant(this._intents, intent);
+    const dropped = this._intents.filter((i) => !left.includes(i));
+    this._modeAnnouncement = dropped.length === 0 ? message : this._tc(dropped.every((i) => i.kind === 'step') ? 'stepsDropped' : 'actionsDropped', { message });
+    this._intents = left;
+    return this._modeAnnouncement;
+  }
+
+  /** The action whose turn it is while it is asked for again */
+  private _asking: Intent | null = null;
+  /** What was selected for the last action that waits */
+  private _chosen: Chosen | null = null;
+
+  /** What is selected, in common with the action that waits last when nothing was selected since that was asked for. */
+  private _chosenCells(at?: SelectionRange): Chosen {
+    const cells: Cells = at ? { range: at, active: at.start } : { range: this._selection.range, active: this._selection.activeCell };
+    const sheet = this._activeState.uid;
+    const { times } = this._selection;
+    if (!at && this._chosen && waitingIntents(this._proposal, this._intents).some((i) => i.cells === this._chosen) && this._chosen.are(cells, sheet, times)) return this._chosen;
+    const chosen = new Chosen(cells, { rows: this.rows, cols: this.cols }, (range) => this._dialogs.hold(range, { sorted: !at, returns: true }, sheet), times);
+    if (!at) this._chosen = chosen;
+    return chosen;
+  }
+
+  /** A row or column change or a sort that is asked for while another change waits: it is asked for again when its turn comes. `at`: the cells it is for, if not those selected. */
+  private _later(later: Later, at?: SelectionRange): boolean {
+    this._modeAnnouncement = this._tc('stepWaits', { action: this._tc(later.action) });
+    return this._propose({ kind: 'again', ...later, cells: this._chosenCells(at) });
+  }
+
+  /** Its turn has come: the action is made on its cells, where they are now, unless they are gone. */
+  private _askAgain(intent: Extract<Intent, { kind: 'again' }>): boolean {
+    const cells = intent.cells!;
+    const state = this._sheets.find((s) => s.uid === cells.sheet);
+    const { times } = this._selection;
+    const gone = cells.gone || (intent.action === 'actionSort' ? cells.columnGone : '');
+    const isMeant = state && !gone && !(intent.deletes && cells.unseen);
+    // The user can be typing on another sheet by now
+    if (!isMeant || !(this._isShown(state) || (!this._openText() && !this._dialogs.isOpen && this._activateSheet(state, 'user')))) {
+      this._notMade(intent, gone ? 'proposalCellsGone' : 'proposalDiscarded', gone);
+      return false;
+    }
+    this._asking = intent;
+    const late = this._late;
+    this._late = true;
+    try {
+      return intent.run(cells.in(this));
+    } finally {
+      this._asking = null;
+      this._late = late;
+      // Its sheet can have been shown for it: nobody selected anything
+      this._selection.times = times;
+    }
+  }
+
+  /** An undo or redo whose turn has come: made as what the server said is, since the user may be doing something else by now. */
+  private _stepInTurn(intent: Extract<Intent, { kind: 'step' }>): boolean {
+    const batch = this._nextStep(intent.step, intent.n);
+    let made = false;
+    this._asking = intent;
+    this._make(
+      intent,
+      () => (made = this._step(intent.step, intent.n)),
+      () => (made && !this._proposal && batch ? { sheet: batch.sheetId, at: intent.step === 'undo' ? batch.selectionBefore : batch.selectionAfter } : undefined),
+      { sends: true }
+    );
+    this._asking = null;
+    return made;
+  }
+
+  /**
+   * Make what waited. Other actions that wait for the same selection are for
+   * what is selected after it: `selects()`, or the same place.
+   */
+  private _make(intent: Intent, work: () => void, selects: () => { sheet?: number; at: SelectionSnapshot } | undefined, options: ServedOptions): void {
+    const cells = intent.cells!;
+    const find = () => this._sheets.find((s) => s.uid === cells.sheet);
+    const before = find();
+    const was = before && cells.in(this._sheetSize(before));
+    // The selection stays with its cells when it is another by now: it was not made for this change
+    const { range, activeCell: active, times } = this._selection;
+    const follows = this._applyServed(work, { ...options, own: true, follow: !cells.are({ range, active }, this._activeState.uid, times) });
+    const state = find();
+    if (!was || !state) return;
+    const to = selects();
+    if (!follows && this._isShown(state)) {
+      cells.moveTo({ range: this._selection.range, active: this._selection.activeCell });
+      cells.times = this._selection.times;
+    } else cells.moveTo(to?.sheet === state.id ? { range: rangeBetween(to.at.anchor, to.at.head), active: to.at.active ?? to.at.head } : was);
   }
 
   /** The next queued sequenced action, once nothing waits. */
@@ -2609,221 +2755,117 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** What a proposal sends: its operations on the workbook as it is now, or null when it no longer fits. */
   private _proposalOps(intent: Intent): Operation[] | null {
-    if (intent.stale) return null;
-    switch (intent.kind) {
-      case 'structure': {
-        const state = this._sheets.find((s) => s.id === intent.sheet);
-        if (!state) return null;
-        const { axis, kind, index, count } = intent.change;
-        const size = axis === 'row' ? this._sheetRows(state) : this._sheetCols(state);
-        if (kind === 'insert' ? index > size : index + count > size) return null;
-        if (kind === 'delete' && count >= size) return null;
-        return [{ type: 'structure', sheet: state.uid, axis, kind, index, count }];
-      }
-      case 'sort': {
-        const state = this._sheets.find((s) => s.id === intent.sheet);
-        if (!state) return null;
-        const { range, keys, hasHeader } = intent.spec;
-        if (range.end.row >= this._sheetRows(state) || range.end.col >= this._sheetCols(state)) return null;
-        if (intent.recompute) {
-          // The rows moved: sort again what is there now (only on the sheet shown, whose filter is known)
-          if (!this._isShown(state)) return null;
-          const first = range.start.row + (hasHeader ? 1 : 0);
-          intent.targets = this._visibleRowsBetween(first, range.end.row);
-          intent.order = this._computeSortOrder(intent.targets, keys);
-          intent.recompute = false;
-          if (intent.order.every((src, i) => src === intent.targets[i])) return null;
-        }
-        return [
-          {
-            type: 'sort',
-            sheet: state.uid,
-            range: { start: { ...range.start }, end: { ...range.end } },
-            keys: keys.map((k) => ({ ...k })),
-            hasHeader,
-            targets: [...intent.targets],
-            order: [...intent.order],
-          },
-        ];
-      }
-      case 'history': {
-        if (!this._sheets.some((s) => s.id === intent.batch.sheetId)) return null;
-        return this._structuralStep(intent.batch, intent.step).ops;
-      }
-      case 'sheet': {
-        const op = intent.op;
-        const state = this._sheets.find((s) => s.uid === op.sheet);
-        switch (op.type) {
-          case 'addSheet':
-            return state || validateSheetName(op.name, this.sheets) ? null : [{ ...op }];
-          case 'removeSheet':
-            return state && this._sheets.length > 1 ? [{ ...op }] : null;
-          case 'renameSheet':
-            if (!state || state.name === op.name) return null;
-            return validateSheetName(op.name, this.sheets.filter((n) => n !== state.name)) ? null : [{ ...op }];
-          case 'moveSheet':
-            return state ? [{ ...op }] : null;
-        }
-        return null;
-      }
-      case 'names':
-        return intent.ops.map((op) => ({ ...op }));
-      case 'command': {
-        const ops = this._planCommand(intent.run);
-        if (ops) intent.run.sent = ops;
-        return ops;
-      }
-    }
+    return intentOperations(intent, {
+      sheets: this._sheets,
+      size: (state) => this._sheetSize(state),
+      // Only on the sheet shown, whose filter is known
+      order: (state, { range, keys, hasHeader }) => {
+        if (!this._isShown(state)) return null;
+        const targets = this._rowAxis.visibleBetween(range.start.row + (hasHeader ? 1 : 0), range.end.row);
+        return { targets, order: this._computeSortOrder(targets, keys) };
+      },
+      step: (batch, step) => this._structuralStep(batch, step).ops,
+      plan: (run) => this._planCommand(run),
+      isName: (name) => this._formulaEngine.getNames().some((n) => foldCase(n.name) === foldCase(name)),
+    });
   }
 
-  /** Before a confirmed proposal is applied: show its sheet, and end an edit it would disturb. */
+  /** Before a confirmed proposal is applied: show its sheet, unless the user is typing or in a dialog on another by now. Who left the sheet after a row, column or sort stays where they went: the next key is for the cell they see. */
   private _prepareProposal(intent: Intent): void {
-    this._syncPendingData();
-    const sheetId = intent.kind === 'command' ? this._sheets.find((s) => s.uid === intent.run.command.sheet)?.id : intent.kind === 'history' ? intent.batch.sheetId : intent.kind === 'structure' || intent.kind === 'sort' ? intent.sheet : undefined;
-    if (sheetId === undefined) {
-      if (intent.kind === 'sheet') this._endEditForSheetChange();
-      return;
-    }
-    const state = this._sheets.find((s) => s.id === sheetId);
-    if (!state) return;
-    if (this._isEditing && this._editSheetId === state.id) {
-      this._exitRefMode();
-      this._commitEdit();
-    }
-    if (!this._isShown(state)) this._activateSheet(state, 'user');
+    if (intent.kind === 'structure' || intent.kind === 'sort') return;
+    const state = this._sheets.find((s) => (intent.kind === 'command' ? s.uid === intent.run.command.sheet : s.id === (intent.kind === 'history' ? intent.batch.sheetId : 'sheet' in intent ? intent.sheet : null)));
+    if (state && !this._isShown(state) && !this._served?.typing && !this._dialogs.isOpen) this._activateSheet(state, 'user');
   }
 
-  /** Make a confirmed proposal's change, as the user's (see `confirmTransaction()`). */
-  private _applyProposal(intent: Intent): void {
+  /** Make a confirmed proposal's change, as the user's (see `confirmTransaction()`), from what was sent. Returns what follows once it is made. */
+  private _applyProposal(intent: Intent, ops: Operation[]): (() => void) | void {
     switch (intent.kind) {
       case 'structure': {
         const state = this._sheets.find((s) => s.id === intent.sheet);
-        if (!state || !this._isShown(state)) return;
-        this._commitBatch(this._structureBatch(intent.change, state, this._snapshotSelection()), 'user');
-        this._afterStructure(intent.change, intent.done);
-        return;
+        if (!state) return;
+        const { axis, kind, index, count } = ops[0] as StructureOperation;
+        const change: StructureChange = { axis, kind, index, count };
+        const batch = this._structureBatch(change, state, this._selectionFor(intent, state));
+        batch.sheetId = state.id;
+        this._commitInTurn(batch, state);
+        return () => this._afterStructure(change, intent.done, state);
       }
       case 'sort': {
         const state = this._sheets.find((s) => s.id === intent.sheet);
-        if (!state || !this._isShown(state)) return;
-        const { spec, targets, order } = intent;
-        const selection = this._snapshotSelection();
+        if (!state) return;
+        const { targets, order, ...spec } = ops[0] as SortOperation;
+        const selection = this._selectionFor(intent, state);
         const batch: CommandBatch = {
+          sheetId: state.id,
           deltas: [],
           selectionBefore: selection,
           selectionAfter: selection,
           operation: 'sort',
           sort: {
             detail: { range: { start: { ...spec.range.start }, end: { ...spec.range.end } }, keys: spec.keys.map((k) => ({ ...k })), hasHeader: spec.hasHeader },
-            cells: this._computeSortCells(order, targets, spec.range.start.col, spec.range.end.col, state),
+            cells: sortCells(order, targets, spec.range.start.col, spec.range.end.col, this._sheetCells(state)),
             targets: [...targets],
             order: [...order],
           },
         };
-        this._commitBatch(batch, 'user');
-        this._announceSort(spec, 0);
-        return;
+        this._commitInTurn(batch, state);
+        return () => void (this._modeAnnouncement = sortText(intent.spec, 0, (key, params) => this._t(key, params)));
       }
       case 'history': {
         const { batch, step } = intent;
         if (!this._sheets.some((s) => s.id === batch.sheetId)) return;
-        const count = this._transactionCount;
-        if (step === 'undo') this._redoStack.push(batch);
-        this._applyStructuralStep(batch, step);
-        this._tagBatch(step === 'undo' ? batch : this._undoStack[this._undoStack.length - 1], count);
+        this._applyStructuralStep(batch, step, ops);
         return;
       }
       case 'sheet': {
+        // Code can have taken the name at once meanwhile: the session reloads after that
+        if (!this._proposalOps(intent)) return;
         const op = intent.op;
         const state = this._sheets.find((s) => s.uid === op.sheet);
         switch (op.type) {
           case 'addSheet':
-            this._addSheet(op.name, { id: op.sheet, index: op.index, rows: op.rows, cols: op.cols, activate: true }, 'user');
-            this._modeAnnouncement = this._t('sheetAdded', { name: op.name });
-            intent.done?.();
-            return;
+            this._addSheet(op.name, { id: op.sheet, index: op.index, rows: op.rows, cols: op.cols, activate: !this._served?.typing && !this._dialogs.isOpen }, 'user');
+            return () => {
+              this._modeAnnouncement = this._t('sheetAdded', { name: op.name });
+              intent.done?.();
+            };
           case 'removeSheet':
-            if (state && this._removeSheet(state, 'user')) this._modeAnnouncement = this._t('sheetDeleted', { name: state.name });
-            return;
-          case 'renameSheet':
-            if (!state) return;
-            {
-              const previous = state.name;
-              this._renameSheet(state, op.name, 'user');
-              this._modeAnnouncement = this._t('sheetRenamed', { previous, name: op.name });
-            }
-            return;
+            return state && this._removeSheet(state, 'user') ? () => void (this._modeAnnouncement = this._t('sheetDeleted', { name: state.name })) : undefined;
+          case 'renameSheet': {
+            const previous = state!.name;
+            this._renameSheet(state!, op.name, 'user');
+            return () => void (this._modeAnnouncement = this._t('sheetRenamed', { previous, name: op.name }));
+          }
           case 'moveSheet':
             if (state) this._moveSheet(state, op.index, 'user');
-            return;
         }
         return;
       }
       case 'names': {
         const ctx: RemoteContext = { source: 'user', skip: () => {} };
-        for (const op of intent.ops) {
+        for (const op of ops) {
           if (op.type === 'setName' || op.type === 'removeName' || op.type === 'renameName') this._applyRemoteName(op, ctx);
         }
         return;
       }
       case 'command':
-        // Applied by confirmTransaction(), from the operations that were sent
-        return;
+        return this._applyCommand(intent.run, ops, false);
     }
   }
 
-  /**
-   * A co-editor's row/column change or sort reached a sheet: the proposal
-   * waiting and the actions queued behind it follow it (a row change moves
-   * with its rows, a sort is computed again), or can no longer be made.
-   */
-  private _transformProposals(state: SheetState, over: { change: StructureChange } | { sort: SortOperation }): void {
-    const intents = this._proposal ? [this._proposal.intent, ...this._intents] : [...this._intents];
-    for (const intent of intents) {
-      if (intent.kind === 'history') {
-        if (intent.batch.sheetId === state.id) intent.stale = true;
-        continue;
-      }
-      if (intent.kind === 'command') {
-        if (!followRun(intent.run, 'change' in over ? { sheet: state.uid, change: over.change } : over.sort, this._sheetNames)) intent.stale = true;
-        continue;
-      }
-      if ((intent.kind !== 'structure' && intent.kind !== 'sort') || intent.sheet !== state.id) continue;
-      if (!('change' in over)) {
-        if (intent.kind === 'sort') intent.recompute = true;
-        continue;
-      }
-      if (intent.kind === 'structure') {
-        const moved = transformStructureChange(intent.change, over.change);
-        if (moved) intent.change = moved;
-        else intent.stale = true;
-        continue;
-      }
-      // A sort: its range follows its rows or columns, and it is computed again
-      const { range } = intent.spec;
-      const isRow = over.change.axis === 'row';
-      const lo = isRow ? range.start.row : range.start.col;
-      const hi = isRow ? range.end.row : range.end.col;
-      // Ends that were deleted: what is left of the range in between
-      let start = shiftIndex(lo, over.change);
-      let end = shiftIndex(hi, over.change);
-      if (start === null) start = over.change.index;
-      if (end === null) end = over.change.index - 1;
-      if (end < start) {
-        intent.stale = true;
-        continue;
-      }
-      intent.spec.range = isRow
-        ? { start: { row: start, col: range.start.col }, end: { row: end, col: range.end.col } }
-        : { start: { row: range.start.row, col: start }, end: { row: range.end.row, col: end } };
-      intent.spec.keys = isRow
-        ? intent.spec.keys
-        : intent.spec.keys.flatMap((k) => {
-            const col = shiftIndex(k.col, over.change);
-            return col === null ? [] : [{ ...k, col }];
-          });
-      if (intent.spec.keys.length === 0) intent.stale = true;
-      intent.recompute = true;
+  /** What was selected on a sheet when an action was asked for: undo selects it again. */
+  private _selectionFor({ cells }: Intent, state: SheetState): SelectionSnapshot {
+    if (!cells || cells.times === this._selection.times || cells.sheet !== state.uid) return this._sheetSelection(state);
+    const { range, active } = cells.in(this._sheetSize(state));
+    return { anchor: range.start, head: range.end, active };
+  }
+
+  /** A row/column change or a sort was made on a sheet: what waits follows it. */
+  private _followWaiting(state: SheetState, over: { change: StructureChange } | { sort: SortOperation }): void {
+    const waiting = waitingIntents(this._proposal, this._intents);
+    for (const intent of waiting) {
+      moveIntent(intent, state, over, this._sheetNames);
+      if ('change' in over && this._served && !this._served.own && intent.cells?.sheet === state.uid) intent.cells.inserted(over.change);
     }
   }
 
@@ -2833,18 +2875,141 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _applyRemoteNow(tx: Transaction, options: ApplyRemoteOptions, quiet = false): void {
-    this._syncPendingData();
-    const hadFocus = this._gridHasFocus();
-    const shown = this._activeSheetId;
-    const selection = JSON.stringify(this._snapshotSelection());
-    const ctx: RemoteContext = { source: 'remote', author: options.author, skip: (op, reason) => options.onSkip?.(op, reason), quiet };
-    for (const op of tx.ops) this._applyRemoteOp(op, ctx);
+    const { author } = options;
+    const ctx: RemoteContext = { source: 'remote', author, skip: (op, reason) => options.onSkip?.(op, reason), quiet };
+    this._applyServed(() => this._keepingCut(tx.ops, () => this._applyOps(tx.ops, ctx)), { author });
     this.requestUpdate();
+  }
+
+  /** While what follows a change that waited for the server is done */
+  private _late = false;
+
+  /**
+   * Make a change that comes from outside: a co-editor's, or (`own`) one of
+   * the user's that waited for the server. It can come at any moment, so it
+   * ends nothing the user is doing: what is being typed goes on and follows
+   * its cell, and the focus stays where it is. Listeners hear of it when all
+   * of it is made: what they change is a change of its own, made after it.
+   *
+   * @returns Whether the selection stayed with its cells
+   */
+  private _applyServed(work: () => void, { own = false, follow = !own, author, sends = false, confirms, done }: ServedOptions): boolean {
+    this._syncPendingData();
+    const focused = this.shadowRoot?.activeElement;
+    const hadFocus = this._gridHasFocus() || (own && !focused && !this._focusedOutside());
+    const at = this._selectionAt();
+    const { times } = this._selection;
+    const typing = this._openText();
+    const served: Served = (this._served = { typing, own, follow: follow || typing !== null || this._dialogs.isOpen, author, sends, confirms, ended: '' });
+    const outer = this._heldEvents;
+    const events: Event[] = (this._heldEvents = outer ?? []);
+    try {
+      work();
+      if (typing) this._putOpenText(typing, served);
+    } finally {
+      this._heldEvents = outer;
+      this._served = null;
+    }
+    const now = this._selectionAt();
+    // Nobody selected anything
+    this._selection.times = times;
+    // What went out first, before a listener of the others changes something
+    events.sort((a, b) => Number(b.type === 'operation') - Number(a.type === 'operation'));
+    if (!outer) for (const event of events) this.dispatchEvent(event);
+    this._late = true;
+    try {
+      done?.();
+    } finally {
+      this._late = false;
+    }
+    if (served.ended) this._modeAnnouncement = served.ended;
     // The active cell moved with its content: so does the focus, if the grid had it
-    if (hadFocus && shown === this._activeSheetId && JSON.stringify(this._snapshotSelection()) !== selection) {
-      this.updateComplete.then(() => {
-        if (!this._isEditing && !this._focusedOutside()) this._focusActiveCell();
+    if (hadFocus && (own || (at !== now && parseInt(at) === parseInt(now)))) {
+      void this.updateComplete.then(() => {
+        const active = this.shadowRoot?.activeElement;
+        if (!this._isEditing && (!active || this._gridHasFocus()) && !this._focusedOutside()) this._focusActiveCell();
       });
+    }
+    return served.follow;
+  }
+
+  /** Make a change that is not the user's: cut cells it doesn't touch are still moved by the next paste. */
+  private _keepingCut(ops: readonly Operation[], work: () => void): void {
+    const shown = this._activeSheetId;
+    const follow = this._copied.follow(ops, this._mutationCount, this._pendingCut, this._sheetNames);
+    work();
+    if (shown === this._activeSheetId) follow(this._mutationCount);
+  }
+
+  /** The sheet shown and what is selected on it, to tell whether that changed. */
+  private _selectionAt(): string {
+    return `${this._activeSheetId}:${JSON.stringify(this._snapshotSelection())}`;
+  }
+
+  private get _formulaBar(): Y11nFormulaBar | null | undefined {
+    return this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar');
+  }
+
+  /** What the user is typing for a cell, in the editor or in the formula bar. */
+  private _openText(): OpenText | null {
+    if (!this._isEditing || !this._editingCellKey) {
+      const bar = this._formulaBar;
+      const text = bar?.draft ?? null;
+      // With the caret in the formula of a cell, its row is as much what the user is at as with a text
+      if (text === null && !bar?.editing) return null;
+      return { sheet: this._activeState.uid, key: this._getActiveCellKey(), text: text ?? '', marks: [], untouched: text === null };
+    }
+    const { selectionStart, selectionEnd } = this._editor;
+    const sheet = (this._sheets.find((s) => s.id === this._editSheetId) ?? this._activeState).uid;
+    return { sheet, key: this._editingCellKey, text: this._editValue, marks: [this._refInsertStart, this._refInsertEnd, selectionStart, selectionEnd] };
+  }
+
+  /** What is being typed follows a row or column change, a sort or a sheet's new name that comes from outside. */
+  private _moveOpenText(over: StructureOperation | SortOperation | RenameSheetOperation): void {
+    const served = this._served;
+    if (!served?.typing) return;
+    const { key } = served.typing;
+    served.typing = moveOpenText(served.typing, over, this._sheetNames, this._loc);
+    if (over.type !== 'structure') return;
+    if (!served.typing) {
+      this._loseEdit(this._cancelled(key, this._happened(over)));
+    } else if (over.sheet === this._activeState.uid) {
+      // A reference being picked: so does the cell picked last
+      const move = (p: number) => shiftIndex(p, over) ?? over.index;
+      if (over.axis === 'row') this._refCursorRow = Math.min(move(this._refCursorRow), this.rows - 1);
+      else this._refCursorCol = Math.min(move(this._refCursorCol), this.cols - 1);
+    }
+  }
+
+  /** After a change from outside: what was being typed goes on where its cell is now, or ends with it. */
+  private _putOpenText(was: OpenText, { typing }: Served): void {
+    if (!typing || was.untouched) return;
+    if (typing.key === was.key && typing.text === was.text) {
+      if (!this._isEditing) this._formulaBar?.keepDraft(was.text, this.updateComplete);
+      return;
+    }
+    this._endRefPick?.();
+    const asked = this._validation.asking;
+    this._validation.stopAsking();
+    if (asked && !this._isEditing) void this.updateComplete.then(() => this._formulaBar?.focusFormula());
+    if (this._isEditing) {
+      const [start, end, from, to] = typing.marks;
+      this._editingCellKey = typing.key;
+      this._editValue = typing.text;
+      this._refInsertStart = start;
+      this._refInsertEnd = end;
+      void this.updateComplete.then(() => this._isEditing && this._editor.setSelectionRange(from, to));
+    } else {
+      this._formulaBar?.keepDraft(typing.text, this.updateComplete);
+    }
+    const cell = parseKey(typing.key);
+    const state = this._sheets.find((s) => s.uid === typing.sheet)!;
+    if (!this._isShown(state)) state.selection = { anchor: cell, head: cell, active: null };
+    else if (this._getActiveCellKey() !== typing.key) {
+      this._selection.setSelection(cell, cell, null);
+      this._leaveHidden();
+      this._dispatchSelectionChange();
+      this._ensureCellVisible(cell.row, cell.col);
     }
   }
 
@@ -2856,8 +3021,12 @@ export class Y11nSpreadsheet extends LitElement {
     }
   }
 
+  private _applyOps(ops: readonly Operation[], ctx: RemoteContext): void {
+    eachRun(ops, (op) => this._applyRemoteOp(op, ctx), (run) => this._applyObjectRun(run, ctx));
+  }
+
   /** One remote operation, as `applyOperations()` applies it (see `applyRemote()`). */
-  private _applyRemoteOp(op: Operation, ctx: RemoteContext): void {
+  private _applyRemoteOp(op: Exclude<Operation, ObjectOperation>, ctx: RemoteContext): void {
     if (op.type === 'setName' || op.type === 'removeName' || op.type === 'renameName') {
       this._applyRemoteName(op, ctx);
       return;
@@ -2902,10 +3071,6 @@ export class Y11nSpreadsheet extends LitElement {
     if (state.local && ctx.source === 'remote') return ctx.skip(op, 'the sheet is local: its content is not shared');
     const selection = this._sheetSelection(state);
     switch (op.type) {
-      case 'setObject':
-      case 'removeObject':
-        this._applyObjectOperation(state, op, ctx);
-        return;
       case 'setTable':
       case 'removeTable':
       case 'renameTable':
@@ -2932,6 +3097,11 @@ export class Y11nSpreadsheet extends LitElement {
         );
         return;
       }
+      case 'setRowHeights':
+      case 'setHidden':
+      case 'setDefaultSizes':
+        this._setSheetLines(state, writtenLines(state, op, this._sheetSize(state), ctx.skip), ctx.source);
+        return;
       case 'setFrozen':
         this._setFrozen(op.rows, op.cols, ctx.source, state);
         return;
@@ -2955,25 +3125,16 @@ export class Y11nSpreadsheet extends LitElement {
         const size = axis === 'row' ? this._sheetRows(state) : this._sheetCols(state);
         if (kind === 'insert' ? index > size : index + count > size) return ctx.skip(op, `${index}+${count} is outside the sheet`);
         if (kind === 'delete' && count >= size) return ctx.skip(op, 'at least one row and column must remain');
-        const message = this._describeStructure(change, size, ctx.author);
-        // An edit on the sheet follows its cell, or ends with it
-        if (this._isEditing && this._editingCellKey && this._editSheetId === state.id) {
-          const { row, col } = parseKey(this._editingCellKey);
-          const moved = shiftIndex(axis === 'row' ? row : col, change);
-          if (moved === null) {
-            this._cancelEditByRemote(this._tc('editCancelled', { ref: coordToRef({ row, col }), reason: message }));
-          }
-          else this._editingCellKey = axis === 'row' ? cellKey(moved, col) : cellKey(row, moved);
-        }
+        const message = remoteStructureText(change, size, this._who(ctx.author), (key, params) => this._tc(key, params));
         const scroll = shown ? this._scrollAnchor() : null;
         this._mutationCount++;
         // Coordinates on this sheet went stale: a paste waiting for the clipboard is dropped
         this._bumpGeneration(state.id);
         const rulesBefore = this._sheetRules(state);
+        const { tables } = state.objects;
         this._applyStructureBatch(this._structureBatch(change, state, selection), 'after', 'remote', state);
         // The user's own history on the sheet follows the cells (or goes, where it cannot)
-        this._transformHistory(state, { change }, rulesBefore);
-        this._transformProposals(state, { change });
+        this._transformHistory(state, { change }, rulesBefore, tables);
         if (scroll) this._followScroll(scroll, change);
         if (shown) this._announceRemote(message);
         return;
@@ -2985,7 +3146,7 @@ export class Y11nSpreadsheet extends LitElement {
         }
         const sort: SortBatch = {
           detail: { range, keys: op.keys, hasHeader: op.hasHeader },
-          cells: this._computeSortCells(op.order, op.targets, range.start.col, range.end.col, state),
+          cells: sortCells(op.order, op.targets, range.start.col, range.end.col, this._sheetCells(state)),
           targets: op.targets,
           order: op.order,
         };
@@ -2997,7 +3158,6 @@ export class Y11nSpreadsheet extends LitElement {
           state
         );
         this._transformHistory(state, { sort: { targets: op.targets, order: op.order, range } }, this._sheetRules(state));
-        this._transformProposals(state, { sort: op });
         if (shown) this._announceRemote(this._tc('sorted', { who, range: rangeToA1(range) }));
         return;
       }
@@ -3021,8 +3181,8 @@ export class Y11nSpreadsheet extends LitElement {
         this._applyRawValueByString(write.key, write.value, state);
         values++;
       }
-      if (write.format !== undefined) {
-        this._applyCellFormat(write.key, write.format ? { ...write.format } : undefined, state);
+      if (write.format !== undefined || write.borders !== undefined) {
+        this._applyCellFormat(write.key, writtenFormat(this._sheetCells(state).get(write.key)?.format, write), state);
         formatted.push(write.key);
       }
       written.push(write.key);
@@ -3078,6 +3238,7 @@ export class Y11nSpreadsheet extends LitElement {
         // Formulas that use it follow, its own definition included; the new name goes last
         const definition = renamed ? this._renameNameEverywhere(op.name, op.newName, old.formula) : old.formula;
         this._defineNameOn(op.newName, definition, old.sheet);
+        followRename(this._intents, op);
         break;
       }
     }
@@ -3098,40 +3259,58 @@ export class Y11nSpreadsheet extends LitElement {
     this._formulaEngine.setNames(names);
   }
 
-  /** End an edit whose cell a co-editor deleted, without committing it, and say so (assertively). */
-  private _cancelEditByRemote(message: string): void {
-    const hadFocus = this._gridHasFocus();
+  /** A change that took cells away, in words, with who made it. */
+  private _happened(change: PlaceChange): string {
+    const by = this._served && !this._served.own ? this._who(this._served.author) : null;
+    if (change.type === 'structure') {
+      return by === null ? structureText(change, (id, params) => this._t(id, params)) : remoteStructureText(change, 0, by, (id, params) => this._tc(id, params));
+    }
+    if (change.type === 'sort') return by === null ? this._tc('rowsSorted') : this._tc('sorted', { who: by, range: rangeToA1(change.range) });
+    const name = this._sheets.find((s) => s.uid === change.sheet)?.name ?? '';
+    return by === null ? this._t('sheetDeleted', { name }) : this._tc('sheetDeleted', { who: by, sheet: name });
+  }
+
+  /** Why an edit ended that the user didn't end. */
+  private _cancelled(key: string, reason: string): string {
+    return this._tc('editCancelled', { ref: coordToRef(parseKey(key)), reason });
+  }
+
+  /**
+   * End an edit, in the editor or the formula bar, for a reason that is not
+   * the user's, and say so. The focus goes to the active cell, where what is
+   * still typed for the text goes nowhere (`LostEdit`).
+   */
+  private _loseEdit(message: string): void {
+    this._endRefPick?.();
+    const { asking } = this._validation;
+    this._validation.stopAsking();
+    const bar = this._formulaBar;
+    // The editor is beside the grid, not in it
+    if (this._gridHasFocus() || bar?.editing || this.shadowRoot?.activeElement?.id === 'editor' || asking) {
+      this._lostEdit.begin();
+      void this.updateComplete.then(() => this._focusedOutside() || this._focusActiveCell());
+    }
     this._refMode = false;
     this._isEditing = false;
     this._editingCellKey = null;
     this._editListMode = false;
     this._validationMessage = '';
-    this._modeAnnouncement = message;
-    this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar')?.resetDraft();
-    if (hadFocus) {
-      this.updateComplete.then(() => {
-        if (!this._focusedOutside()) this._focusActiveCell();
-      });
-    }
+    bar?.resetDraft();
+    this._modeAnnouncement = this._lostEdit.said(message);
+    if (this._served) Object.assign(this._served, { typing: null, ended: this._modeAnnouncement });
   }
+
+  /** What is typed after an edit was lost. */
+  private readonly _lostEdit = new LostEdit(
+    (message) => this._tc('keysIgnored', { message }),
+    () => this._sayAgain(this._modeAnnouncement),
+    () => this.requestUpdate()
+  );
+  private _lostOnLoad = '';
 
   /** Who a remote change is attributed to in announcements. */
   private _who(author: string | undefined): string {
     return author || this._tc('someone');
-  }
-
-  /** "Ana inserted 2 rows above row 5", "Ana deleted columns C to D". */
-  private _describeStructure(change: StructureChange, size: number, author: string | undefined): string {
-    const { axis, kind, index, count } = change;
-    const isRow = axis === 'row';
-    const label = (i: number) => (isRow ? String(i + 1) : colToLetter(i));
-    const who = this._who(author);
-    if (kind === 'delete') {
-      const key = isRow ? (count === 1 ? 'deletedRow' : 'deletedRows') : count === 1 ? 'deletedColumn' : 'deletedColumns';
-      return this._tc(key, { who, first: label(index), last: label(index + count - 1) });
-    }
-    if (index < size) return this._tc(isRow ? 'insertedRowsAbove' : 'insertedColumnsLeft', { who, count, at: label(index) });
-    return this._tc(isRow ? 'insertedRowsBelow' : 'insertedColumnsRight', { who, count, at: label(index - 1) });
   }
 
   /**
@@ -3157,23 +3336,21 @@ export class Y11nSpreadsheet extends LitElement {
   private _scrollAnchor(): { row: number; col: number; dy: number; dx: number } | null {
     const grid = this._grid;
     if (!grid) return null;
-    const visible = this._visibleRowList();
-    const i = Math.floor(grid.scrollTop / this._cellSize.height);
-    const row = visible ? (visible[Math.min(i, visible.length - 1)] ?? 0) : Math.min(i, this.rows - 1);
-    const col = this._colAt(grid.scrollLeft);
-    return { row, col, dy: grid.scrollTop - this._rowTop(row), dx: grid.scrollLeft - this._colLeft(col) };
+    const { top, left } = this._place.position;
+    const row = this._rowAxis.at(top);
+    const col = this._colAxis.at(left);
+    return { row, col, dy: top - this._rowAxis.start(row), dx: left - this._colAxis.start(col) };
   }
 
   /** After a remote row/column change: scroll so the content that was at the top left stays there. */
   private _followScroll(anchor: { row: number; col: number; dy: number; dx: number }, change: StructureChange): void {
     const move = (p: number, size: number) => Math.max(0, Math.min(shiftIndex(p, change) ?? change.index, size - 1));
-    const top = change.axis === 'row' ? this._rowTop(move(anchor.row, this.rows)) + anchor.dy : null;
-    const left = change.axis === 'col' ? this._colLeft(move(anchor.col, this.cols)) + anchor.dx : null;
     this.updateComplete.then(() => {
-      const grid = this._grid;
-      if (!grid) return;
-      if (top !== null && Math.abs(grid.scrollTop - top) >= 1) grid.scrollTop = top;
-      if (left !== null && Math.abs(grid.scrollLeft - left) >= 1) grid.scrollLeft = left;
+      const now = this._place.position;
+      // Once the rows that moved are fitted again
+      const top = change.axis === 'row' ? this._rowAxis.start(move(anchor.row, this.rows)) + anchor.dy : now.top;
+      const left = change.axis === 'col' ? this._colAxis.start(move(anchor.col, this.cols)) + anchor.dx : now.left;
+      if (Math.abs(now.top - top) >= 1 || Math.abs(now.left - left) >= 1) this._place.to(top, left);
     });
   }
 
@@ -3354,6 +3531,310 @@ export class Y11nSpreadsheet extends LitElement {
     return this._readyForCommand() && this._charts.openSparklineDialog();
   }
 
+  // ─── Slicers API ────────────────────────────────────
+
+  /**
+   * Add a slicer: buttons with the values of a column that filter a table, or
+   * a pivot table, on any sheet. One undo step.
+   *
+   * @returns The slicer's id
+   * @throws {RangeError} If there is no such table, pivot table or column, or an option is not valid
+   */
+  addSlicer(options: AddSlicerOptions): string {
+    this._syncPendingData();
+    return this._slicers.add(this._viewOf(options.sheet, 'addSlicer'), options);
+  }
+
+  /** The slicers of a sheet (default: the one shown). */
+  getSlicers(sheet?: string): SheetSlicer[] {
+    this._syncPendingData();
+    return this._slicers.list(this._viewOf(sheet, 'getSlicers'));
+  }
+
+  /**
+   * Change how a slicer looks or where it is. One undo step.
+   *
+   * @returns Whether there is such a slicer
+   * @throws {RangeError} If a change is not valid
+   */
+  updateSlicer(id: string, changes: SlicerChanges): boolean {
+    this._syncPendingData();
+    return this._slicers.update(id, changes);
+  }
+
+  /** Remove a slicer. What it filters stays filtered. */
+  removeSlicer(id: string): boolean {
+    this._syncPendingData();
+    return this._slicers.remove(id);
+  }
+
+  /** The values chosen in a slicer, as it shows them (`''` for blanks); null when all are. */
+  getSlicerSelection(id: string): string[] | null {
+    this._syncPendingData();
+    return this._slicers.selection(id);
+  }
+
+  /**
+   * Choose values in a slicer, by the text it shows; null for all.
+   *
+   * @returns Whether that changed what is filtered
+   * @throws {RangeError} If none of the values is in it
+   */
+  setSlicerSelection(id: string, values: readonly string[] | null): boolean {
+    this._syncPendingData();
+    return this._slicers.select(id, values);
+  }
+
+  /** Open the settings of a slicer of the sheet shown, or the dialog that inserts slicers. */
+  async openSlicerDialog(id?: string): Promise<boolean> {
+    return this._readyForCommand() && this._slicers.openDialog(id ?? null);
+  }
+
+  /** Put the keyboard focus on a slicer of the sheet shown, as Alt+Shift+J does. */
+  focusSlicer(id: string): boolean {
+    return this._readyForCommand() && this._slicers.focusSlicer(id);
+  }
+
+  // ─── Merged cells API ───────────────────────────────
+
+  /**
+   * Merge the cells of a range into one, with the merged cells it cuts. The first value is kept, the
+   * others are cleared without a question. One undo step.
+   * @param kind - `'cells'`, `'center'` (the value is centered too) or `'across'` (the cells of each row)
+   * @param sheet - Default: the sheet being shown
+   * @returns Whether they were merged
+   * @throws {RangeError} If the range is a single cell or not on the sheet, or a table is in it
+   */
+  mergeCells(range: SelectionRange, kind: MergeKind = 'cells', sheet?: string): boolean {
+    this._syncPendingData();
+    const view = this._viewOf(sheet, 'mergeCells');
+    return this._mergeCells.merge(view, this._normalizeRange(range, 'mergeCells', view.rows, view.cols), kind);
+  }
+
+  /** Take the merged cells apart that have cells in a range. Returns whether there were some. */
+  unmergeCells(range: SelectionRange, sheet?: string): boolean {
+    this._syncPendingData();
+    const view = this._viewOf(sheet, 'unmergeCells');
+    return this._mergeCells.unmerge(view, this._normalizeRange(range, 'unmergeCells', view.rows, view.cols));
+  }
+
+  /** The merged ranges of a sheet (default: the one shown), row by row. */
+  getMergedRanges(sheet?: string): SelectionRange[] {
+    return this._mergeCells.list(this._viewOf(sheet, 'getMergedRanges'));
+  }
+
+  /** The merged cells a cell is one of, or null. */
+  mergeAt(cell: CellCoord, sheet?: string): MergedRange | null {
+    return this._mergeCells.at(this._viewOf(sheet, 'mergeAt'), cell);
+  }
+
+  /** Merge the selected cells as the user does, who is asked when values would be cleared. Returns whether they were merged, or that is asked. */
+  async mergeSelection(kind: MergeKind = 'cells'): Promise<boolean> {
+    return this._readyForCommand() && this._mergeCells.mergeSelection(kind);
+  }
+
+  /** Take the merged cells of the selection apart, as the user does. */
+  unmergeSelection(): boolean {
+    return this._readyForCommand() && this._mergeCells.unmergeSelection();
+  }
+
+  // ─── Comments API ───────────────────────────────────
+
+  /** The comments of a sheet (default: the one shown), replies included, in order of ids. `commentThreads()` makes threads of them. */
+  getComments(sheet?: string): SheetComment[] {
+    return jsonClone([...this._viewOf(sheet, 'getComments').objects().comments]);
+  }
+
+  /**
+   * Comment on a cell; where there is a thread, it is a reply in it. One undo step, as for the methods below.
+   *
+   * @returns The comment's id
+   * @throws {RangeError} If the text is empty or too long, the cell isn't on the sheet, or it is full
+   */
+  addComment(cell: CellCoord, text: string, { sheet, author }: CommentOptions = {}): string {
+    this._syncPendingData();
+    return this._comments.add(this._viewOf(sheet, 'addComment'), cell, text, author);
+  }
+
+  /** Reply in the thread a comment is in. Returns the reply's id, or null when there is no such comment. */
+  replyToComment(id: string, text: string, { author }: Pick<CommentOptions, 'author'> = {}): string | null {
+    return this._comments.reply(id, text, author);
+  }
+
+  /** Change a comment's text. Returns whether there is such a comment. */
+  updateComment(id: string, text: string): boolean {
+    return this._comments.update(id, text);
+  }
+
+  /** Delete a comment; with the first one of a thread, its replies. */
+  removeComment(id: string): boolean {
+    return this._comments.remove(id);
+  }
+
+  /** Resolve the thread a comment is in, or with `false` open it again. Returns whether that changed something. */
+  resolveComment(id: string, resolved = true): boolean {
+    return this._comments.resolve(id, resolved);
+  }
+
+  /** Open the comments of a cell of the sheet shown (default: the active one), as Shift+F2 does. */
+  async openComments(cell?: CellCoord): Promise<boolean> {
+    if (!this._readyForCommand()) return false;
+    if (cell) this.goTo(coordToRef(cell));
+    return this._comments.open();
+  }
+
+  /** Open the list of all comments in the workbook. */
+  async openAllComments(): Promise<boolean> {
+    return this._readyForCommand() && this._comments.openAll();
+  }
+
+  // ─── Validation API ─────────────────────────────────
+
+  /** The validation rules stored for a sheet (default: the one shown), in order of ids. `validationRules` are not among them. */
+  getValidations(sheet?: string): SheetValidation[] {
+    this._syncPendingData();
+    return this._validation.rules(this._viewOf(sheet, 'getValidations'));
+  }
+
+  /**
+   * Store a validation rule: what users may enter in some cells, the message
+   * shown with them and what happens to other values. It takes the place of
+   * other rules on these cells. Its formulas are written for the first cell
+   * of the first range. One undo step.
+   *
+   * @returns Its id
+   * @throws {RangeError} If it is not valid, or the sheet has as many as it can have
+   */
+  addValidation(rule: ValidationInput): string {
+    this._syncPendingData();
+    return this._validation.add(this._viewOf(rule.sheet, 'addValidation'), rule);
+  }
+
+  /**
+   * Change a stored rule: what is given replaces what it has, `undefined` takes it away. One undo step.
+   *
+   * @returns Whether there is such a rule
+   * @throws {RangeError} If a change is not valid
+   */
+  updateValidation(id: string, changes: ValidationChanges): boolean {
+    this._syncPendingData();
+    return this._validation.update(id, changes);
+  }
+
+  /** Remove a stored rule from all of its cells. */
+  removeValidation(id: string): boolean {
+    this._syncPendingData();
+    return this._validation.remove(id);
+  }
+
+  /** Take the stored rules out of a range. Returns whether there were any. */
+  clearValidation(range: SelectionRange, sheet?: string): boolean {
+    this._syncPendingData();
+    return this._validation.clear(this._viewOf(sheet, 'clearValidation'), range);
+  }
+
+  /** The cells whose value breaks the rule stored for them, in reading order. */
+  getInvalidCells(sheet?: string): InvalidCell[] {
+    this._syncPendingData();
+    return this._validation.invalidCells(this._viewOf(sheet, 'getInvalidCells'));
+  }
+
+  /** Select the next cell whose value breaks its rule, as the user does. Returns false when there is none. */
+  goToInvalidCell(): boolean {
+    return this._readyForCommand() && this._validation.goToInvalid();
+  }
+
+  /** Open the data validation dialog for the selected cells. */
+  async openValidationDialog(): Promise<boolean> {
+    return this._readyForCommand() && this._validation.openDialog();
+  }
+
+  // ─── What-if API ────────────────────────────────────
+
+  /**
+   * Find the number for a cell with which a formula gives a value (Excel's
+   * Goal Seek). Nothing changes unless `apply` is set and a solution was
+   * found, which is then written as one undo step.
+   *
+   * @returns Whether there is a solution near the present value, the number (or the one that came closest) and what the formula gives for it
+   * @throws {RangeError} If `cell` has no formula, or `changing` has one or holds text
+   */
+  goalSeek(options: GoalSeekOptions): GoalSeekResult {
+    this._syncPendingData();
+    return this._whatIf.goalSeek(options);
+  }
+
+  /** Open the goal seek dialog, for the active cell when it has a formula. */
+  async openGoalSeek(): Promise<boolean> {
+    return this._readyForCommand() && this._whatIf.openGoalSeek();
+  }
+
+  /**
+   * Insert a data table (`=TABLE(row, col)`): what formulas give when each
+   * value of a list is put into a cell. `range` has the values above and to
+   * the left, and the formula where they meet; with one input, the formulas
+   * are where the values of the other would be. One undo step.
+   *
+   * @param inputs - `row`: the cell for the values above the results, `col`: the one for those to their left
+   * @returns The cell of the formula, the first of the results
+   * @throws {RangeError} If something is missing in `range` or in the way
+   */
+  insertDataTable(range: SelectionRange, { sheet, ...inputs }: { row?: CellCoord; col?: CellCoord; sheet?: string }): CellCoord {
+    this._syncPendingData();
+    return this._whatIf.insertDataTable(this._viewOf(sheet, 'insertDataTable'), range, inputs);
+  }
+
+  /** Open the data table dialog: for the one the active cell is in, or to create one from the selection. */
+  async openDataTableDialog(): Promise<boolean> {
+    return this._readyForCommand() && this._whatIf.openDataTable();
+  }
+
+  /** The scenarios of a sheet (default: the one shown). */
+  getScenarios(sheet?: string): SheetScenario[] {
+    this._syncPendingData();
+    return this._whatIf.scenarios(this._viewOf(sheet, 'getScenarios'));
+  }
+
+  /**
+   * Add a scenario: named values for some cells of a sheet, to be shown in
+   * them or compared. One undo step.
+   *
+   * @returns Its id
+   * @throws {RangeError} If it is not valid, or the sheet has as many as it can have
+   */
+  addScenario(scenario: ScenarioInput): string {
+    this._syncPendingData();
+    return this._whatIf.addScenario(this._viewOf(scenario.sheet, 'addScenario'), scenario);
+  }
+
+  /**
+   * Change a scenario: what is given replaces what it has. One undo step.
+   *
+   * @returns Whether there is such a scenario
+   * @throws {RangeError} If a change is not valid
+   */
+  updateScenario(id: string, changes: ScenarioChanges): boolean {
+    this._syncPendingData();
+    return this._whatIf.updateScenario(id, changes);
+  }
+
+  /** Remove a scenario. The cells stay as they are. */
+  removeScenario(id: string): boolean {
+    this._syncPendingData();
+    return this._whatIf.removeScenario(id);
+  }
+
+  /** Write a scenario's values into its cells. One undo step. Returns whether there is such a scenario. */
+  showScenario(id: string): boolean {
+    this._syncPendingData();
+    return this._whatIf.showScenario(id);
+  }
+
+  /** Open the scenarios of the sheet shown: to show, add, edit, delete and compare them. */
+  async openScenarioManager(): Promise<boolean> {
+    return this._readyForCommand() && this._whatIf.openScenarios();
+  }
+
   private _viewOf(sheet: string | undefined, method: string): SheetView {
     return this._view.sheet((sheet === undefined ? this._activeState : this._requireSheet(sheet, method)).uid)!;
   }
@@ -3381,6 +3862,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._syncPendingData();
     if (!isValidName(name)) throw new RangeError(`defineName: "${name}" is not a valid name`);
     if (this._formulaEngine.findTable(name)) throw new RangeError(`defineName: "${name}" is the name of a table`);
+    checkNames([{ name, refersTo }], 'defineName');
     const scope = sheet === undefined ? this._activeState : this._requireSheet(sheet, 'defineName');
     const before = this._workbookNames();
     this._formulaEngine.defineName(name, refersTo, scope.name);
@@ -3402,7 +3884,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** The defined names. */
   getNames(): DefinedName[] {
-    return this._formulaEngine.getNames().map((n) => ({ name: n.name, refersTo: n.formula, sheet: n.sheet }));
+    return this._names.all();
   }
 
   /**
@@ -3421,6 +3903,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (!isValidName(n.name)) throw new RangeError(`setNames: "${n.name}" is not a valid name`);
       if (this._formulaEngine.findTable(n.name)) throw new RangeError(`setNames: "${n.name}" is the name of a table`);
     }
+    checkNames(names, 'setNames', true);
     const before = this._workbookNames();
     // A name based on a sheet that doesn't exist (as getNames() reports one whose
     // sheet was removed) stays that way; only a name without a sheet gets this one
@@ -3472,27 +3955,8 @@ export class Y11nSpreadsheet extends LitElement {
       this._exitRefMode();
       this._commitEdit();
     }
-    this._closeFilterMenu(false);
-    this._closePasteSpecial(false);
-    this.closeConditionalFormatManager(false);
-    this.closeCellValues(false);
-    this._dialogOpener = this._focusedOutside();
-    this._nameManagerStatus = '';
-    this._nameManagerOpen = true;
-    if (!this._nameManagerCleanup) {
-      const onPointerDown = (e: PointerEvent) => {
-        const el = this.renderRoot.querySelector('y11n-name-manager');
-        if (el && e.composedPath().includes(el)) return;
-        this.closeNameManager(false);
-      };
-      document.addEventListener('pointerdown', onPointerDown);
-      this._nameManagerCleanup = () => document.removeEventListener('pointerdown', onPointerDown);
-    }
-    this._modeAnnouncement = '';
-    await this.updateComplete;
-    const dialog = this.renderRoot.querySelector<Y11nNameManager>('y11n-name-manager');
-    await dialog?.updateComplete;
-    dialog?.focusInitial();
+    this._dialogs.begin();
+    await this._names.open();
     return true;
   }
 
@@ -3502,16 +3966,12 @@ export class Y11nSpreadsheet extends LitElement {
    * @param focusCell - Return focus to the active cell. Default: true
    */
   closeNameManager(focusCell = true): void {
-    this._nameManagerCleanup?.();
-    this._nameManagerCleanup = null;
-    if (!this._nameManagerOpen) return;
-    this._nameManagerOpen = false;
-    if (focusCell) this._returnFocus();
+    this._names.close(focusCell);
   }
 
   /** Move the keyboard focus to the Name Box (what Ctrl+G does). */
   focusNameBox(): void {
-    this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar')?.focusNameBox();
+    this._formulaBar?.focusNameBox();
   }
 
   // ─── Name Internals ─────────────────────────────────
@@ -3534,53 +3994,9 @@ export class Y11nSpreadsheet extends LitElement {
     const start = clamp(target.start);
     // The first cell of the range becomes the active one
     this._restoreSelection({ anchor: clamp(target.end), head: start, active: null });
-    this._ensureCellVisible(this._selection.activeCell.row, start.col);
+    this._goToActiveCell(start.col);
     this.requestUpdate();
     return true;
-  }
-
-  /** The current selection as an absolute, sheet-qualified reference: `=Sheet1!$A$1:$B$3`. */
-  private _selectionReference(): string {
-    const { start, end } = this._selection.range;
-    const abs = (c: CellCoord) => `$${colToLetter(c.col)}$${c.row + 1}`;
-    const cells = start.row === end.row && start.col === end.col ? abs(start) : `${abs(start)}:${abs(end)}`;
-    return `=${sheetPrefix(this._activeState.name)}${cells}`;
-  }
-
-  /** The defined name whose cells are exactly the selection, for the Name Box. */
-  private _selectionName(): string {
-    if (!this._nameRanges) {
-      this._nameRanges = [];
-      for (const n of this._formulaEngine.getNames()) {
-        const range = this._formulaEngine.referenceOf(n.name);
-        if (range) this._nameRanges.push({ name: n.name, ...range });
-      }
-    }
-    if (this._nameRanges.length === 0) return '';
-    const { start, end } = this._selection.range;
-    const sheet = this._activeState.name;
-    const match = this._nameRanges.find(
-      (r) =>
-        r.sheet === sheet &&
-        r.start.row === start.row &&
-        r.start.col === start.col &&
-        r.end.row === end.row &&
-        r.end.col === end.col
-    );
-    return match?.name ?? '';
-  }
-
-  private _nameListCache: { key: string; list: string[] } | null = null;
-
-  /** The defined names in alphabetical order, for the Name Box's suggestions. */
-  private _nameList(): string[] {
-    const names = this._formulaEngine.getNames().map((n) => n.name);
-    const key = names.join('\n');
-    if (this._nameListCache?.key !== key) {
-      const list = names.sort((x, y) => x.localeCompare(y, undefined, { sensitivity: 'base' }));
-      this._nameListCache = { key, list };
-    }
-    return this._nameListCache.list;
   }
 
   /**
@@ -3593,6 +4009,7 @@ export class Y11nSpreadsheet extends LitElement {
       return false;
     }
     if (this._refuseStructureChange('cannotChangeNames')) return false;
+    if (rename && this._refuseUnstorable({ type: 'renameName', name: rename.from, newName: rename.to }, 'user', '')) return false;
     const event = new CustomEvent<NamesChangeDetail>('before-names-change', {
       detail: { names: next, source: 'user' },
       bubbles: true,
@@ -3605,7 +4022,7 @@ export class Y11nSpreadsheet extends LitElement {
       // Sequenced: the operations that turn the names into `next`, applied when confirmed
       const idOf = new Map(this._sheets.map((s) => [foldCase(s.name), s.uid]));
       const wanted: WorkbookName[] = next.map((n) => ({ name: n.name, refersTo: n.refersTo, sheet: idOf.get(foldCase(n.sheet ?? '')) ?? null }));
-      const ops = this._nameOps(before, wanted, rename);
+      const ops = nameOps(this._sheets, before, wanted, this._formulaEngine.functionNames(), rename);
       return ops.length === 0 || this._propose({ kind: 'names', ops });
     }
     apply();
@@ -3613,67 +4030,8 @@ export class Y11nSpreadsheet extends LitElement {
     return true;
   }
 
-  /** Show an outcome in the name manager. The same text twice in a row is announced again. */
-  private _setNameStatus(text: string): void {
-    if (this._nameManagerStatus !== text) {
-      this._nameManagerStatus = text;
-      return;
-    }
-    this._nameManagerStatus = '';
-    this.updateComplete.then(() => {
-      this._nameManagerStatus = text;
-    });
-  }
-
   private _handleNameSave(e: CustomEvent<NameSaveDetail>): void {
-    const { name, refersTo, previous } = e.detail;
-    if (this._formulaEngine.findTable(name)) {
-      this._setNameStatus(this._t('nameIsTable', { name }));
-      return;
-    }
-    const scope = this._findSheet(e.detail.sheet) ?? this._activeState;
-    const same = (a: string, b: string) => foldCase(a) === foldCase(b);
-    const renamed = previous !== undefined && !same(previous, name);
-    if (renamed) {
-      const conflict = this._renameConflict(previous!, name);
-      if (conflict) {
-        this._setNameStatus(this._t('nameNotRenamed', { previous: previous!, name, conflict }));
-        return;
-      }
-    }
-    const next = this.getNames().filter((n) => !same(n.name, previous ?? name) && !same(n.name, name));
-    next.push({ name, refersTo, sheet: scope.name });
-    const applied = this._changeNamesByUser(
-      next,
-      () => {
-        if (previous !== undefined) this._formulaEngine.removeName(previous);
-        // Formulas that use the name keep working under its new one, its own definition included (a recursive LAMBDA)
-        const definition = renamed ? this._renameNameEverywhere(previous!, name, refersTo) : refersTo;
-        this._formulaEngine.defineName(name, definition, scope.name);
-      },
-      renamed ? { from: previous!, to: name } : undefined
-    );
-    this._setNameStatus(
-      this._t(!applied ? 'changeNotApplied' : previous === undefined ? 'nameAdded' : 'nameChanged', { name })
-    );
-  }
-
-  private _handleNameRemove(e: CustomEvent<NameRemoveDetail>): void {
-    const { name } = e.detail;
-    const next = this.getNames().filter((n) => foldCase(n.name) !== foldCase(name));
-    const applied = this._changeNamesByUser(next, () => this._formulaEngine.removeName(name));
-    this._setNameStatus(this._t(applied ? 'nameDeleted' : 'changeNotApplied', { name }));
-  }
-
-  private _handleNameGo(e: CustomEvent<NameGoDetail>): void {
-    const { name } = e.detail;
-    const target = this._formulaEngine.referenceOf(name, this._activeState.name);
-    if (!target) {
-      this._setNameStatus(this._t('nameNotCells', { name }));
-      return;
-    }
-    this.closeNameManager(false);
-    if (!this._goToRange(target, 'user')) this._modeAnnouncement = this._t('outsideSheet', { name });
+    this._names.save(e.detail);
   }
 
   /**
@@ -3732,35 +4090,8 @@ export class Y11nSpreadsheet extends LitElement {
   /** Enter in the Name Box: go to the cells typed, or name the selection. */
   private _handleNameBoxCommit(e: CustomEvent<NameBoxCommitDetail>): void {
     this._syncPendingData();
-    const bar = e.currentTarget as Y11nFormulaBar;
-    const value = e.detail.value;
-    const target = this._formulaEngine.referenceOf(value, this._activeState.name);
-    if (target) {
-      if (!this._goToRange(target, 'user')) this._modeAnnouncement = this._t('outsideSheet', { name: value });
-      bar.resetNameBox();
-      return;
-    }
-    const names = this.getNames();
-    const existing = names.find((n) => foldCase(n.name) === foldCase(value));
-    if (existing) {
-      this._modeAnnouncement = this._t('nameRefersTo', { name: existing.name, refersTo: existing.refersTo });
-      bar.resetNameBox();
-      return;
-    }
-    if (!isValidName(value)) {
-      this._modeAnnouncement = this._t('notReferenceOrName', { name: value });
-      bar.resetNameBox();
-      return;
-    }
-    const sheet = this._activeState.name;
-    const refersTo = this._selectionReference();
-    const defined = this._changeNamesByUser([...names, { name: value, refersTo, sheet }], () =>
-      this._formulaEngine.defineName(value, refersTo, sheet)
-    );
-    bar.resetNameBox();
-    if (!defined) return;
-    this._modeAnnouncement = this._t('namedSelection', { ref: refersTo.slice(1), name: value });
-    this.updateComplete.then(() => this._focusActiveCell());
+    this._names.enter(e.detail.value);
+    (e.currentTarget as Y11nFormulaBar).resetNameBox();
   }
 
   // ─── Sheet Internals ────────────────────────────────
@@ -3794,7 +4125,6 @@ export class Y11nSpreadsheet extends LitElement {
     state.frozenRows = this.frozenRows;
     state.frozenCols = this.frozenCols;
     state.colWidths = this._colWidths;
-    state.filter = this._filter;
     state.cfRules = this._cfRules;
     state.selection = this._snapshotSelection();
     state.scrollTop = this._scrollTop;
@@ -3810,7 +4140,6 @@ export class Y11nSpreadsheet extends LitElement {
     this._colWidths = state.colWidths;
     this._colWidthsRevision++;
     this._resizePreview = null;
-    this._filter = state.filter;
     this._filterRevision++;
     this._formulaEngine.setActiveSheet(state.name);
     this._syncEngineSize();
@@ -3823,6 +4152,7 @@ export class Y11nSpreadsheet extends LitElement {
     // Work that is waiting on the clipboard must not land on another sheet
     this._structureRevision++;
     this._mutationCount++;
+    this._copied.sheetShown();
     this._scrollTop = state.scrollTop;
     this._scrollLeft = state.scrollLeft;
   }
@@ -3849,11 +4179,7 @@ export class Y11nSpreadsheet extends LitElement {
       // Committing shows the edited cell's sheet again, which may be this one
       if (state.id === this._activeSheetId) return true;
     }
-    this._closeFilterMenu(false);
-    this._closePasteSpecial(false);
-    this.closeConditionalFormatManager(false);
-    this._closeObjectDialog('held');
-    this.closeCellValues(false);
+    this._dialogs.closeAll({ names: false, focus: 'held' });
     this._switchSheetView(state, source);
     if (source !== 'programmatic') {
       this._modeAnnouncement = this._t(state.protection !== null ? 'sheetShownProtected' : 'sheetShown', {
@@ -3877,7 +4203,8 @@ export class Y11nSpreadsheet extends LitElement {
     this._activeSheetId = state.id;
     this._loadSheet(state);
     // Text typed into the formula bar or the Name Box was for the sheet that was shown
-    const bar = this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar');
+    if (this._served && !this._isEditing) this._served.typing = null;
+    const bar = this._formulaBar;
     bar?.resetDraft();
     bar?.resetNameBox();
     this.dispatchEvent(
@@ -3887,23 +4214,23 @@ export class Y11nSpreadsheet extends LitElement {
         composed: true,
       })
     );
+    this._leaveHidden();
     this._dispatchSelectionChange();
     this.requestUpdate();
     this.updateComplete.then(() => {
       if (this._activeSheetId !== state.id) return;
-      const grid = this._grid;
-      if (grid) {
-        grid.scrollTop = state.scrollTop;
-        grid.scrollLeft = state.scrollLeft;
-      }
+      // Where it was left, moved by the rows that were fitted since
+      this._place.to(this._scrollTop, this._scrollLeft);
       if (hadFocus && !this._isEditing) this._focusActiveCell();
     });
   }
 
   /** Show the sheet a recorded change belongs to. False when that sheet no longer exists. */
   private _showSheetOf(batch: CommandBatch, source: 'undo' | 'redo'): boolean {
-    if (batch.sheetId === undefined || batch.sheetId === this._activeSheetId) return true;
-    const state = this._sheets.find((s) => s.id === batch.sheetId);
+    if (batch.sheetId === undefined || (batch.shows ?? batch.sheetId) === this._activeSheetId) return true;
+    const state = this._sheets.find((s) => s.id === batch.shows) ?? this._sheets.find((s) => s.id === batch.sheetId);
+    // Its turn came while the user types or answers a dialog on another sheet: it stays recorded
+    if (this._served && (this._served.typing || this._dialogs.isOpen)) return false;
     return !!state && this._activateSheet(state, source);
   }
 
@@ -3945,8 +4272,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   // ─── Per-sheet state ────────────────────────────────
-  // A sheet's size, frozen panes, widths, filter and rules: the component's
-  // own fields for the sheet being shown, the `SheetState` for the others.
+  // A sheet's size, frozen panes, widths and rules: the component's own
+  // fields for the sheet being shown, the `SheetState` for the others.
 
   private _isShown(state: SheetState): boolean {
     return state.id === this._activeSheetId;
@@ -4002,17 +4329,13 @@ export class Y11nSpreadsheet extends LitElement {
     }
   }
 
-  private _sheetFilter(state: SheetState): FilterState | null {
-    return this._isShown(state) ? this._filter : state.filter;
+  private _sheetSize(state: SheetState): { rows: number; cols: number } {
+    return { rows: this._sheetRows(state), cols: this._sheetCols(state) };
   }
 
-  private _setSheetFilter(state: SheetState, filter: FilterState | null): void {
-    if (this._isShown(state)) {
-      this._filter = filter;
-      this._filterRevision++;
-    } else {
-      state.filter = filter;
-    }
+  private _setSheetFilters(state: SheetState, filters: FilterList): void {
+    state.filters = filters;
+    this._filterRevision++;
   }
 
   private _sheetRules(state: SheetState): readonly ConditionalFormatRule[] {
@@ -4028,6 +4351,7 @@ export class Y11nSpreadsheet extends LitElement {
     return this._isShown(state) ? this._snapshotSelection() : state.selection;
   }
 
+  @sendsFirst
   private _addSheet(name: string, options: AddSheetOptions, source: 'user' | 'programmatic' | 'remote'): string {
     const rows = Math.max(1, Math.round(options.rows ?? this.rows));
     const cols = Math.max(1, Math.round(options.cols ?? this.cols));
@@ -4035,7 +4359,7 @@ export class Y11nSpreadsheet extends LitElement {
     const state = newSheetState(this._nextSheetId++, uid, name, this._prepareSheetData(options.data), rows, cols);
     state.local = !!options.local;
     if (options.meta) state.meta = JSON.parse(JSON.stringify(options.meta)) as Record<string, unknown>;
-    const index = Math.max(0, Math.min(Math.trunc(options.index ?? this._sheets.length), this._sheets.length));
+    const index = Math.max(0, Math.min(Math.trunc(options.index ?? this._sheets.length) || 0, this._sheets.length));
     const sheets = [...this._sheets];
     sheets.splice(index, 0, state);
     this._sheets = sheets;
@@ -4057,27 +4381,28 @@ export class Y11nSpreadsheet extends LitElement {
     return name;
   }
 
+  @sendsFirst
   private _removeSheet(state: SheetState, source: 'user' | 'programmatic' | 'remote', author?: string): boolean {
     if (this._sheets.length === 1) return false;
-    if (source === 'remote') {
+    if (this._served) {
       // An edit elsewhere stays open; one on this sheet has nowhere to go
-      if (this._isEditing && this._editSheetId === state.id) {
-        this._cancelEditByRemote(this._tc('sheetDeleted', { who: this._who(author), sheet: state.name }));
-      }
+      const { typing } = this._served;
+      const reason = this._happened({ type: 'removeSheet', sheet: state.uid });
+      if (typing?.sheet === state.uid) this._loseEdit(this._cancelled(typing.key, reason));
+      const name = this.shadowRoot?.querySelector<Y11nSheetTabs>('y11n-sheet-tabs')?.loseRename(state.id);
+      if (name) this._dialogs.lose(reason, this._tc('renameCancelled', { name, reason }));
     } else {
       if (this._pasteInProgress) return false;
       this._syncPendingData();
       this._endEditForSheetChange();
     }
     const index = this._sheets.indexOf(state);
+    this._followPlaces({ type: 'removeSheet', sheet: state.uid });
     if (state.id === this._activeSheetId) {
+      if (this._served && this._dialogs.isOpen && !this._names.isOpen) this._dialogs.lose(this._happened({ type: 'removeSheet', sheet: state.uid }));
       const next = this._sheets[index + 1] ?? this._sheets[index - 1];
       if (source === 'remote') {
-        this._closeFilterMenu(false);
-        this._closePasteSpecial(false);
-        this.closeConditionalFormatManager(false);
-        this._closeObjectDialog('held');
-        this.closeCellValues(false);
+        this._dialogs.closeAll({ names: false, focus: 'held' });
         this._switchSheetView(next, 'remote');
         this._announceRemote(this._tc('shownSheetDeleted', { who: this._who(author), sheet: state.name, next: next.name }));
       } else if (!this._activateSheet(next, source)) return false;
@@ -4095,21 +4420,25 @@ export class Y11nSpreadsheet extends LitElement {
     return true;
   }
 
+  @sendsFirst
   private _renameSheet(state: SheetState, newName: string, source: 'user' | 'programmatic' | 'remote'): void {
     const oldName = state.name;
     if (oldName === newName) return;
+    this.flush();
     this._syncPendingData();
-    // A co-editor's rename leaves an open edit alone (its text is not rewritten)
-    if (this._isEditing && source !== 'remote') {
+    // One that comes from outside ends no edit
+    if (this._isEditing && !this._served) {
       this._exitRefMode();
       this._commitEdit();
     }
     const namesBefore = JSON.stringify(this.getNames());
     // Rewrites the formulas of every sheet, and the defined names
     this._formulaEngine.renameSheet(oldName, newName);
+    this._moveOpenText({ type: 'renameSheet', sheet: state.uid, name: newName });
     state.name = newName;
 
     this._rewriteStoredFormulas((formula) => renameSheetInFormula(formula, oldName, newName));
+    this._followPlaces({ type: 'renameSheet', sheet: state.uid, from: oldName, name: newName });
     for (const batch of [...this._undoStack, ...this._redoStack]) {
       for (const moved of batch.structure?.names ?? []) {
         if (moved.sheet === oldName) moved.sheet = newName;
@@ -4126,7 +4455,7 @@ export class Y11nSpreadsheet extends LitElement {
   /** Every batch undo or redo may apply, those waiting for the server included. */
   private _recordedBatches(): CommandBatch[] {
     const waiting = [this._proposal?.intent, ...this._intents].flatMap((i) => (i?.kind === 'command' && i.run.batch ? [i.run.batch] : []));
-    return [...this._undoStack, ...this._redoStack, ...waiting];
+    return [...new Set([...this._undoStack, ...this._redoStack, ...waiting])];
   }
 
   /**
@@ -4196,6 +4525,9 @@ export class Y11nSpreadsheet extends LitElement {
       if (batch.commands) batch.commands = rewriteBatch(batch.commands, rewrite, this._sheetNames, by);
     }
     if (only) return;
+    for (const intent of history ? waitingIntents(this._proposal, this._intents) : []) {
+      if (intent.kind === 'names') for (const op of intent.ops) if (op.type === 'setName') op.refersTo = rewrite(op.refersTo, null);
+    }
     for (const sheet of this._sheets) {
       const rules = rewriteRules(this._sheetRules(sheet), sheet.name);
       if (rules !== this._sheetRules(sheet)) this._setSheetRules(sheet, rules);
@@ -4246,34 +4578,27 @@ export class Y11nSpreadsheet extends LitElement {
    * the names as they were (`before`), emits what changed: a rename (formulas
    * that use the name follow it) and the names defined or removed.
    */
+  @sendsFirst
   private _namesChanged(
     source: NamesChangeDetail['source'],
     before?: WorkbookName[],
     rename?: { from: string; to: string }
   ): void {
     this._recalcAll();
-    if (before && source !== 'remote') this._emit(this._nameOps(before, this._workbookNames(), rename), source);
+    if (before && source !== 'remote') this._emit(nameOps(this._sheets, before, this._workbookNames(), this._formulaEngine.functionNames(), rename), source);
     this._dispatchNamesChange(source);
     this.requestUpdate();
   }
 
-  /** The operations that turn the names `before` into `after`: the rename first, if there is one. */
-  private _nameOps(before: WorkbookName[], after: WorkbookName[], rename?: { from: string; to: string }): Operation[] {
-    const ops: Operation[] = [];
-    let expected = before;
-    if (rename) {
-      ops.push({ type: 'renameName', name: rename.from, newName: rename.to });
-      const workbook: Workbook = {
-        format: 'y11n-workbook',
-        version: 1,
-        sheets: this._sheets.map((s) => ({ id: s.uid, name: s.name, rows: 1, cols: 1, cells: {} })),
-        names: before,
-      };
-      const tx: Transaction = { id: 'local:0', ops: [...ops], sequenced: true, source: 'user', applied: true };
-      expected = applyOperations(workbook, tx, { functions: this._formulaEngine.functionNames() }).names ?? [];
-    }
-    ops.push(...diffNames(expected, after));
-    return ops;
+  /** Refuse a change after which an object or a formula could not be stored: said to the user, thrown for code. */
+  private _refuseUnstorable(op: Operation | readonly Operation[], source: CommandSource, method: string): boolean {
+    const read = () => this._workbookSnapshot({ omitCells: this._sheets.map((s) => s.uid) });
+    const cells = this._sheets.map((s) => this._sheetCells(s));
+    const problem = objectProblem([op].flat() as Operation[], this._view);
+    if (!problem && !growsTooLong([op].flat() as Operation[], read, cells, this._formulaEngine.functionNames())) return false;
+    if (source === 'programmatic') throw new RangeError(`${method}: ${problem ?? `a formula would get longer than ${MAX_FORMULA_LENGTH} characters`}`);
+    this._modeAnnouncement = this._t(problem ? 'notStorable' : 'formulaWouldBeTooLong', { max: MAX_FORMULA_LENGTH.toLocaleString(this._l10n.locale.tag) });
+    return true;
   }
 
   private _dispatchNamesChange(source: NamesChangeDetail['source']): void {
@@ -4355,7 +4680,6 @@ export class Y11nSpreadsheet extends LitElement {
       widths: (s: SheetState) => grid._sheetWidths(s),
       frozen: (s: SheetState) => grid._sheetFrozen(s),
       rules: (s: SheetState) => grid._sheetRules(s),
-      filterRange: (s: SheetState) => grid._sheetFilter(s)?.range ?? null,
     }))(this)
   );
 
@@ -4363,30 +4687,204 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Events held back while a command's operations are applied: listeners see the command done, never half of it. */
   private _heldEvents: Event[] | null = null;
-
-  /** While a command waits for the server: the fields written here since it was sent */
-  private _writtenSince: Set<string> | null = null;
+  /** While a method marked `@sendsFirst` runs: its events but `operation` and those that ask first */
+  private _toldLater: Event[] | null = null;
 
   dispatchEvent(event: Event): boolean {
     if (this._heldEvents) {
       this._heldEvents.push(event);
       return true;
     }
+    if (this._toldLater && event.type !== 'operation' && !event.cancelable) {
+      this._toldLater.push(event);
+      return true;
+    }
     return super.dispatchEvent(event);
   }
 
+  /** The parts of the grid's own interface that hold their state themselves (`grid/parts/`). */
+  private readonly _partHost = this._createPartHost();
+  private readonly _find = new FindBar(this._partHost);
+  private readonly _filterMenu = new FilterMenu(this._partHost);
+  private readonly _choicePicker = new ChoicePicker(this._partHost);
+  private readonly _valuesCard = new ValuesCard(this._partHost);
+  private readonly _pasteSpecial = new PasteSpecial(this._partHost);
+  private readonly _cfManager = new ConditionalFormatManager(this._partHost);
+  private readonly _names = new NamesPart(this._partHost);
+
+  private _createPartHost(): FindHost &
+    FilterMenuHost &
+    ChoiceHost &
+    ValuesCardHost &
+    PasteSpecialHost &
+    ConditionalFormatsHost &
+    NamesHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
+    return {
+      get renderRoot() {
+        return grid.renderRoot;
+      },
+      get updateComplete() {
+        return grid.updateComplete;
+      },
+      get l10n() {
+        return grid._l10n;
+      },
+      get locale() {
+        return grid._loc;
+      },
+      t: (key, params) => grid._t(key, params),
+      announce: (text) => void (grid._modeAnnouncement = text),
+      requestUpdate: () => grid.requestUpdate(),
+      focusCell: (kept) => void grid.updateComplete.then(() => (kept && grid._focusedOutside()) || grid._focusActiveCell(kept)),
+      returnFocus: (kept) => grid._dialogs.returnFocus(kept),
+      hold: (range) => grid._dialogs.hold(range),
+      popupStyle: (cell) => grid._popupStyle(cell),
+      get readOnly() {
+        return grid.readOnly;
+      },
+      get selection() {
+        return { range: grid._selectedCells, rows: grid.rows, cols: grid.cols };
+      },
+
+      // Find bar. Cells in rows hidden by the filter can't be selected, so they don't count
+      matches: (query) => grid.findCells(query).map(parseKey).filter(({ row }) => !grid._isRowHidden(row)),
+      get activeCell() {
+        return grid._selection.activeCell;
+      },
+      goToCell({ row, col }) {
+        grid._selection.moveTo(row, col);
+        grid._ensureCellVisible(row, col);
+        grid._dispatchSelectionChange();
+      },
+
+      // Filter menu
+      filterOf: (table) => filterOf(grid._activeState.filters, table),
+      columnValues: (filter, col) => grid._columnValues(filter, col),
+      cellText: ({ row, col }) => grid._getCellDisplay(row, col),
+      filterColumn(filter, col, keep) {
+        const criteria = new Map(filter.criteria);
+        if (keep) criteria.set(col, new Set(keep));
+        else criteria.delete(col);
+        grid._filterCommands.refilter([{ ...filter, criteria }]);
+      },
+      sortByColumn: ({ range }, col, direction) =>
+        void (grid._proposal
+          ? grid._later({ action: 'actionSort', run: (now) => grid._sortCells(now, direction) }, { start: { row: range.start.row, col }, end: { row: range.start.row, col } })
+          : grid._sortRange({ range, keys: [{ col, direction }], hasHeader: true }, 'user')),
+
+      get target() {
+        return grid._selection.range;
+      },
+
+      // Choice picker
+      choiceRule: (key) => grid._input.choicesAt(parseKey(key))?.rule,
+      canChoose: (key, rule) =>
+        !grid.readOnly &&
+        !grid._isEditing &&
+        !grid._pasteInProgress &&
+        key === grid._getActiveCellKey() &&
+        !grid._isCellLocked(key) &&
+        rule === grid._input.choicesAt(parseKey(key))?.rule,
+      storedValue: (key) => grid._internalData.get(key)?.rawValue,
+      choose(key, { rawValue, numberFormat }) {
+        const format = grid._internalData.get(key)?.format;
+        grid._commitRawValue(key, rawValue, numberFormat && !format?.numberFormat ? { format: { ...format, numberFormat } } : {});
+      },
+      releaseFocus() {
+        if (!grid._isEditing) grid._focusCellUnlessOutside();
+      },
+
+      // Values card, Paste Special
+      arrayOf: (key) => grid._internalData.get(key)?.array,
+      paste: (options) => void grid._handlePaste(options),
+
+      // Conditional formats
+      get rules() {
+        return grid._cfRules;
+      },
+      get rulesLocked() {
+        return grid.readOnly || grid._activeState.protection !== null;
+      },
+      checkRule: (rule) => grid._normalizeCfRule(rule, 'conditional format'),
+      changeRules: (next) => grid._commitConditional(next, 'user'),
+
+      // Names
+      get engine() {
+        return grid._formulaEngine;
+      },
+      get sheets() {
+        return grid.sheets;
+      },
+      get sheetName() {
+        return grid._activeState.name;
+      },
+      get namesLocked() {
+        return grid.readOnly || grid.structureProtected;
+      },
+      renameConflict: (from, to) => grid._renameConflict(from, to),
+      renameEverywhere: (from, to, definition) => grid._renameNameEverywhere(from, to, definition),
+      changeNames: (next, apply, rename) => grid._changeNamesByUser(next, apply, rename),
+      goToRange: (target) => grid._goToRange(target, 'user'),
+    };
+  }
+
   /** The features on the grid. Each reaches it only through `ObjectsHost`. */
+  private readonly _floating = new FloatingLayer(this._createHost(), () => this.renderRoot, () => this._l10n.t(this._l10n.strings.charts.noCharts));
   private readonly _tables = new TablesExtension(this._createHost());
   private readonly _pivots = new PivotsExtension(this._createHost());
-  private readonly _charts = new ChartsExtension(this._createHost(), () => this.renderRoot);
-  private readonly _extensions = combineExtensions([this._tables, this._pivots, this._charts]);
+  private readonly _charts = new ChartsExtension(this._createHost(), this._floating);
+  private readonly _slicers = new SlicersExtension(this._createHost(), this._floating);
+  private readonly _mergeCells = new MergesExtension(this._createHost());
+  private readonly _comments = new CommentsExtension(this._createHost());
+  private readonly _validation = new ValidationExtension(this._createHost());
+  private readonly _whatIf = new WhatIfExtension(this._createHost());
+  private readonly _formatHost: CellFormatHost = this._createCellFormatHost();
+  private readonly _format = new FormatExtension(this._createHost(), this._formatHost);
+  private readonly _lines = new LinesExtension(this._createHost(), {
+    axis: (axis) => this._axis(axis),
+    ready: () => this._readyForCommand(),
+    resizeColumns: (cols, width) => (width === null ? this._autoFitUserColumns(cols) : this._resizeUserColumns(cols, width)),
+  });
+  private readonly _extensions = combineExtensions([this._mergeCells, this._tables, this._pivots, this._charts, this._slicers, this._comments, this._validation, this._whatIf, this._floating, this._format, this._lines]);
 
+  /** What is asked of every value the user enters */
+  private readonly _input = this._createInputCheck();
+
+  private _createInputCheck(): InputCheck {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
+    return new InputCheck({
+      get l10n() { return grid._l10n; },
+      get sheet() { return grid._activeState.uid; },
+      get validator() { return grid.validateCell; },
+      get stored() { return grid._extensions; },
+    });
+  }
+
+  private _createCellFormatHost(): CellFormatHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
+    return {
+      get allowed() { return !grid.readOnly && grid._selectionHasUnlockedCell(); },
+      get sheetProtected() { return grid._activeState.protection !== null; },
+      refuse: () => void (grid._modeAnnouncement = grid.readOnly ? grid._t('readOnly') : grid._lockedCellMessage(grid._getActiveCellKey())),
+      selection: () => grid._formats.summary(),
+      change: (change) => grid._formats.changeSelection(change),
+      sample({ row, col }) {
+        const key = cellKey(row, col);
+        const cell = grid._internalData.get(key);
+        return { value: cell?.type === 'number' ? plainNumber(grid._formulaEngine, key, cell) : null, text: cell?.displayValue ?? '' };
+      },
+      codes: () => customCodes(grid._sheets.map((state) => grid._sheetCells(state))),
+    };
+  }
+
+  /** What is said of the active cell; as it was while the focus is in a dialog or slicer, which says what is done there */
+  private _announcement = '';
   /** The active cell and the one before it, for what is said on entering and leaving a table */
   private _spoken: { at: string; cell: CellCoord; from: CellCoord | null } = { at: '', cell: { row: 0, col: 0 }, from: null };
-
-  /** The dialog or menu of a feature that is open */
-  @state() private _objectDialog: HostDialog | null = null;
-  private _objectDialogCleanup: (() => void) | null = null;
 
   private _createHost(): ObjectsHost {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -4396,15 +4894,29 @@ export class Y11nSpreadsheet extends LitElement {
       get view() {
         return grid._view;
       },
+      get sheet() {
+        return grid._view.sheet(grid._activeState.uid)!;
+      },
       get l10n() {
         return grid._l10n;
       },
       get readOnly() {
         return grid.readOnly;
       },
+      get connected() {
+        return grid.isConnected;
+      },
       get locked() {
         return grid.readOnly || grid._activeState.protection !== null;
       },
+      get user() {
+        return grid.currentUser;
+      },
+      get mayComment() {
+        const { protection } = grid._activeState;
+        return (!grid.readOnly || grid.commentsInReadOnly) && (protection === null || protection.allowComments === true);
+      },
+      shortcut: (id) => (grid.disabledShortcuts.includes(id) ? null : SHORTCUTS[id].keys),
       get autoExpand() {
         return grid.autoExpandTables;
       },
@@ -4412,7 +4924,10 @@ export class Y11nSpreadsheet extends LitElement {
         return grid._formulaEngine;
       },
       get selection() {
-        return { sheet: grid._activeState.uid, range: grid._selection.range, active: grid._selection.activeCell };
+        return { sheet: grid._activeState.uid, range: grid._selectedCells, active: grid._activeAnchor };
+      },
+      get merges() {
+        return grid._merges;
       },
       newId: randomUuid,
       // Renaming a table leaves the undo history as it is
@@ -4422,31 +4937,62 @@ export class Y11nSpreadsheet extends LitElement {
       get viewport() {
         return grid._viewport;
       },
-      chartCells: ({ name }) => engineChartCells(grid._formulaEngine, name, (on) => grid._hiddenRowsOf(on), grid._loc),
+      chartCells: ({ name }) => engineChartCells(grid._formulaEngine, name, (on) => grid._hiddenRowsOf(on), grid._loc, (on) => grid._hiddenColsOf(on)),
       evaluate: (formula, { row, col }) => grid._formulaEngine.evaluate(formula, cellKey(row, col)).displayValue,
+      within(work, spent = { ms: 0 }) {
+        const budget = grid._budgetMs;
+        const start = Date.now();
+        grid._formulaEngine.setDeadline(budget === null ? null : start + budget - spent.ms);
+        try {
+          return grid._reading(work);
+        } catch (e) {
+          if (e instanceof EvalTimeoutError) return null;
+          throw e;
+        } finally {
+          spent.ms += Date.now() - start;
+          grid._formulaEngine.setDeadline(null);
+        }
+      },
+      typed: (text, { row, col }) => grid._interpretInput(cellKey(row, col), text),
+      edited(rawValue, { row, col }) {
+        const key = cellKey(row, col);
+        const { displayValue, type } = grid._formulaEngine.evaluate(rawValue.startsWith('=') ? '' : rawValue);
+        const cell: CellData = { format: grid._internalData.get(key)?.format, rawValue, displayValue, type };
+        applyDisplay(grid._formulaEngine, '', cell);
+        return grid._editTextFor(cell, key);
+      },
       // Before the first layout nothing is scrolled away yet
       isRowInView: (row) => !grid._grid?.clientHeight || grid._isCellInView(row, grid._selection.activeCell.col),
-      run: (command, { source = 'user', announce, vetted, done } = {}) => grid._runCommand({ command, source, announce, vetted, done }),
+      run: (command, { source = 'user', ...options } = {}) => grid._runCommand({ command, source, ...options }),
       allowed: (name, detail) => grid.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true, cancelable: true })),
-      refuse() {
+      refuse(what = 'cannotChangeObjects') {
+        if (what === 'cannotChangeComments' && this.mayComment) return false;
         if (grid.readOnly) grid._modeAnnouncement = grid._t('readOnly');
-        return grid.readOnly || grid._refuseOnProtectedSheet('cannotChangeObjects');
+        return grid.readOnly || grid._refuseOnProtectedSheet(what);
       },
-      insertCells: (axis, index, count, done) => grid._readyForCommand() && grid._changeStructure({ axis, kind: 'insert', index, count }, 'user', done),
-      addSheet: ({ name, rows, cols }, source, done) => grid._addSheetFor({ name: freeSheetName(name, grid.sheets), rows, cols }, source, done),
-      setFilter(range) {
-        if (grid._pasteInProgress || grid._refuseFilter()) return false;
-        return grid._announceFilterCommit(
-          grid._commitFilter(range && grid._evaluateFilter(range, new Map()), 'user'),
-          range ? grid._t('filterAdded', { range: `${coordToRef(range.start)}:${coordToRef(range.end)}` }) : grid._t('filterRemoved')
-        );
+      insertCells: (axis, index, count, done) => grid._readyForCommand() && grid._changeStructure({ axis, kind: 'insert', index, count }, 'user', { after: index > 0 && index === (axis === 'row' ? grid.rows : grid.cols), named: true, done }),
+      addSheet: ({ name, rows, cols }, source, done) => grid._addSheetFor({ free: (taken) => freeSheetName(name, taken), rows, cols }, source, done),
+      tableFilter(id) {
+        const state = grid._sheets.find((s) => findObject(s.objects.tables, id));
+        return !state || state === grid._activeState ? grid._filterCommands.forTable(id) : new FilterCommands(grid._createFilterHost(state)).forTable(id);
+      },
+      protection: (sheet) => stateOf(sheet)?.protection ?? null,
+      isCellLocked(sheet, { row, col }) {
+        const state = stateOf(sheet);
+        return !state || grid._isLockedOn(state, cellKey(row, col));
+      },
+      slicerSource: (source) => grid._extensions.slicerSource(source),
+      filterTable(id, on) {
+        const table = findObject(grid._activeState.objects.tables, id);
+        return !!table && !grid._pasteInProgress && grid._filterCommands.toggleTable(table, on);
       },
       select(sheet, range, active) {
+        // What was confirmed now was asked for a while ago: the user has gone on to something else
+        if (grid._late && (grid._openText() || grid._dialogs.isOpen)) return;
         const state = stateOf(sheet);
         if (!state || !grid._activateSheet(state, 'user')) return;
-        grid._selection.setSelection(range.start, range.end, active ?? null);
-        grid._dispatchSelectionChange();
-        grid._ensureCellVisible(range.start.row, range.start.col);
+        grid._restoreSelection({ anchor: range.start, head: range.end, active: active ?? null }, undefined, false);
+        grid._goToActiveCell(range.start.col);
         grid.requestUpdate();
       },
       focusCells: () => grid._focusCellUnlessOutside(),
@@ -4454,15 +5000,30 @@ export class Y11nSpreadsheet extends LitElement {
       announce(text) {
         grid._modeAnnouncement = text;
       },
-      openDialog: (dialog) => grid._openObjectDialog(dialog),
-      closeDialog: (focus = true) => grid._closeObjectDialog(focus),
+      announceRemote: (text) => grid._announceRemote(text),
+      hold: (range, options) => grid._dialogs.hold(range, options),
+      openDialog: (dialog) => grid._dialogs.open(dialog),
+      closeDialog: (focus = true) => grid._dialogs.close(focus),
       requestUpdate: () => grid.requestUpdate(),
     };
   }
 
+  /** Rows of a sheet that are not shown, hidden by a filter or by hand: charts leave them out. */
   private _hiddenRowsOf(sheet: string): ReadonlySet<number> | undefined {
     const state = this._findSheet(sheet);
-    return state && this._sheetFilter(state)?.hidden;
+    if (!state || state.hiddenRows.length === 0) return state && hiddenByFilters(state.filters);
+    return lineSet(addLines(linesOf(hiddenByFilters(state.filters) ?? []), effectiveLines(state.hiddenRows, this._sheetRows(state))));
+  }
+
+  private _hiddenColsOf(sheet: string): ReadonlySet<number> | undefined {
+    const state = this._findSheet(sheet);
+    return state && state.hiddenCols.length > 0 ? lineSet(effectiveLines(state.hiddenCols, this._sheetCols(state))) : undefined;
+  }
+
+  /** Rows of a sheet that its filters hide. */
+  private _filteredRowsOf(sheet: string): ReadonlySet<number> | undefined {
+    const state = this._findSheet(sheet);
+    return state && hiddenByFilters(state.filters);
   }
 
   /** Where cells are and what of them is in view, for what is drawn over them. */
@@ -4493,19 +5054,24 @@ export class Y11nSpreadsheet extends LitElement {
         return { width: Y11nSpreadsheet.ROW_HEADER_WIDTH, height: grid._cellSize.height };
       },
       get frozen() {
-        return { width: grid._frozenWidth, height: grid._frozenHeight, rows: grid._frozenRowCount, cols: grid._frozenColCount };
+        return { width: frozenSize(grid._colPane), height: frozenSize(grid._rowPane), rows: grid._frozenRowCount, cols: grid._frozenColCount };
       },
       get rowHeight() {
-        return grid._cellSize.height;
+        return grid._lineSize.height;
       },
-      left: (col) => grid._colLeft(col),
-      top: (row) => grid._rowTop(row),
-      colAt: (x) => grid._colAt(x),
-      rowAt(y) {
-        const visible = grid._visibleRowList();
-        const count = visible ? visible.length : grid.rows;
-        const index = Math.max(0, Math.min(count - 1, Math.floor(y / grid._cellSize.height)));
-        return visible ? (visible[index] ?? 0) : index;
+      get colWidth() {
+        return grid._lineSize.width;
+      },
+      get scrollStep() {
+        return grid._rowsSnap ? grid._lineSize.height : 1;
+      },
+      left: (col) => grid._colAxis.start(col),
+      top: (row) => grid._rowAxis.start(row),
+      colAt: (x) => grid._colAxis.at(x),
+      rowAt: (y) => grid._rowAxis.at(y),
+      box(cell) {
+        const { x, y } = grid._placeOfCell(cell);
+        return { left: x.start, top: y.start, width: x.size, height: y.size };
       },
       get focused() {
         return grid._isEditing || grid._gridHasFocus();
@@ -4514,13 +5080,12 @@ export class Y11nSpreadsheet extends LitElement {
         const el = grid._grid;
         if (!el) return false;
         const { scrollTop, scrollLeft } = el;
-        const { height } = grid._cellSize;
+        const step = this.scrollStep;
         rest = Math.sign(y) === -Math.sign(rest) ? y : rest + y;
-        const rows = Math.trunc(rest / height);
-        rest -= rows * height;
+        const steps = Math.trunc(rest / step);
+        rest -= steps * step;
         const end = scrollTop + el.clientHeight >= el.scrollHeight - 1;
-        if (x) el.scrollLeft += x;
-        if (rows) el.scrollTop += rows * height;
+        if (x || steps) grid._place.to(scrollTop + steps * step, scrollLeft + x);
         return el.scrollTop !== scrollTop || el.scrollLeft !== scrollLeft || (y > 0 && !end) || (y < 0 && scrollTop > 0);
       },
     };
@@ -4533,85 +5098,106 @@ export class Y11nSpreadsheet extends LitElement {
     if (!this._runCommand({ ...step, source: 'user', vetted, done: next })) next();
   }
 
-  /** Open a feature's dialog or menu in place of any other, once its element is loaded. */
-  private async _openObjectDialog(dialog: HostDialog): Promise<boolean> {
-    this._syncPendingData();
-    if (this._isEditing) this._commitEdit();
-    this._closeFilterMenu(false);
-    this._closePasteSpecial(false);
-    this.closeConditionalFormatManager(false);
-    this.closeNameManager(false);
-    this.closeCellValues(false);
-    this._closeObjectDialog(false);
-    const opener = this._focusedOutside();
-    const waiting = setTimeout(() => (this._modeAnnouncement = this._t('dialogLoading')), 500);
-    try {
-      await dialog.load();
-    } catch {
-      this._modeAnnouncement = this._t('dialogFailed');
-      return false;
-    } finally {
-      clearTimeout(waiting);
-    }
-    if (!this.isConnected) return false;
-    this._dialogOpener = opener;
-    this._objectDialog = dialog;
-    const find = () => this.renderRoot.querySelector<LitElement & { focusInitial(): void }>(dialog.selector);
-    const onPointerDown = (e: PointerEvent) => {
-      const el = find();
-      if (!el || !e.composedPath().includes(el)) this._closeObjectDialog(false);
+  private readonly _dialogs = new GridDialogs(
+    this._createDialogsHost(),
+    [this._filterMenu, this._pasteSpecial, this._cfManager, this._valuesCard, this._names, this._choicePicker],
+    this._names
+  );
+
+  private _createDialogsHost(): DialogsHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
+    return {
+      get root() { return grid.shadowRoot; },
+      get updateComplete() { return grid.updateComplete; },
+      get connected() { return grid.isConnected; },
+      get l10n() { return grid._l10n; },
+      get sheet() { return grid._activeState.uid; },
+      menuPlace: () => grid._popupStyle(grid._selection.activeCell),
+      get focusedOutside() { return grid._focusedOutside(); },
+      get focusOnCells() { return grid._gridHasFocus(); },
+      get lostEdit() { return grid._lostEdit; },
+      get typed() { return grid._isEditing ? grid._editValue : (grid._formulaBar?.draft ?? null); },
+      finishEdit() {
+        grid._syncPendingData();
+        if (grid._isEditing && !grid._validation.asking) grid._commitEdit();
+      },
+      // A text that is typed keeps the focus, and so does the caret in a formula while it is there
+      focusCells: (kept) => void ((grid._openText()?.untouched ? grid.shadowRoot?.activeElement : grid._openText()) || grid._focusActiveCell(kept)),
+      announce(text) {
+        grid._modeAnnouncement = text;
+        if (grid._served && text) grid._served.ended = text;
+      },
+      requestUpdate: () => grid.requestUpdate(),
     };
-    document.addEventListener('pointerdown', onPointerDown);
-    this._objectDialogCleanup = () => document.removeEventListener('pointerdown', onPointerDown);
-    this._modeAnnouncement = '';
-    await this.updateComplete;
-    await find()?.updateComplete;
-    find()?.focusInitial();
+  }
+
+  /** Rows, columns, sheets or their content moved: so does what is open for them. */
+  private _followPlaces(change: PlaceChange, n?: number): void {
+    this._dialogs.move(change, () => this._happened(change), n);
+    this._dialogs.follow(this._movedText(change));
+  }
+
+  private _movedText(change: PlaceChange): MoveText | null {
+    return movedText(change, this._activeState.name, (id) => this._sheets.find((s) => s.uid === id)?.name, this._loc);
+  }
+
+  /** The commands for a cell and what is selected; none with `cell-menu="objects"` on a cell that is part of nothing. */
+  private _cellMenuAt(cell: CellCoord): { label: string; sections: CellMenu } {
+    const range = this._selection.range;
+    const allRows = this.rows > 1 && range.start.row === 0 && range.end.row === this.rows - 1;
+    const allCols = this.cols > 1 && range.start.col === 0 && range.end.col === this.cols - 1;
+    const whole = allRows && allCols ? 'all' : allRows ? 'cols' : allCols ? 'rows' : null;
+    const { protection, name } = this._activeState;
+    const state = {
+      cell, range, whole, readOnly: this.readOnly, protectedSheet: protection && name, editable: this._selectionHasUnlockedCell(), rows: this.rows, cols: this.cols,
+    } as const;
+    const commands: CellMenuCommands = {
+      cut: () => this.cut(),
+      copy: () => this.copy(),
+      paste: () => this.paste(),
+      pasteSpecial: () => this.openPasteSpecial(),
+      insertRows: (where) => this.insertRowsAtSelection(where),
+      insertColumns: (where) => this.insertColumnsAtSelection(where),
+      deleteRows: () => this.deleteSelectedRows(),
+      deleteColumns: () => this.deleteSelectedColumns(),
+      describe: (at) => this.announceCellDescription(at),
+    };
+    const anchor = this._merges.anchorOf(cell);
+    const added = this._extensions.menu(anchor, { range: this._selectedCells, whole });
+    return { label: cellMenuLabel({ cell: anchor, range: this._selectedCells }, this._l10n), sections: buildCellMenu(state, this.cellMenu === 'objects' ? null : commands, added, this._l10n) };
+  }
+
+  /** Shift+F10 and the Menu key: as a right click on the active cell, so that a page's listeners see one too. */
+  private _requestCellMenu(e: KeyboardEvent): boolean {
+    const { activeCell } = this._selection;
+    if (this._cellMenuAt(activeCell).sections.length === 0) return false;
+    const target = this._grid?.querySelector(`[data-row="${activeCell.row}"][data-col="${activeCell.col}"]`) ?? (e.target as Element);
+    target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, composed: true, cancelable: true }));
     return true;
-  }
-
-  /** Close it. The focus goes back to where it came from: always, never, or only when it is in the dialog, so it is not lost. */
-  private _closeObjectDialog(focus: boolean | 'held'): void {
-    this._objectDialogCleanup?.();
-    this._objectDialogCleanup = null;
-    if (!this._objectDialog) return;
-    const held = this.shadowRoot?.activeElement?.matches(this._objectDialog.selector) ?? false;
-    this._objectDialog = null;
-    if (focus === true || (focus === 'held' && held)) this._returnFocus();
-  }
-
-  private _openMenu(label: string, entries: MenuEntry[]): boolean {
-    if (entries.length === 0) return false;
-    const { row, col } = this._selection.activeCell;
-    const { top, left } = this._getFilterMenuStyle(col, row);
-    void this._openObjectDialog({
-      selector: 'y11n-menu',
-      load: () => import('./components/y11n-menu.js'),
-      render: () => html`<y11n-menu
-        style=${inlineStyle({ top, left })}
-        .label=${label}
-        .items=${entries}
-        @menu-select=${(e: CustomEvent<{ id: string }>) => {
-          this._closeObjectDialog(true);
-          entries.find((entry) => entry.id === e.detail.id)?.run();
-        }}
-        @dialog-close=${() => this._closeObjectDialog(true)}
-      ></y11n-menu>`,
-    });
-    return true;
-  }
-
-  /** The commands of the table or pivot table a cell is in. False when it is in none: then the browser's own menu opens. */
-  private _openCellMenu(cell: CellCoord): boolean {
-    const menu = this._isEditing ? null : this._extensions.menu(cell);
-    return menu !== null && this._openMenu(menu.label, menu.entries);
   }
 
   private _handleContextMenu(e: MouseEvent): void {
     // Shift with a right click always gives the browser's menu
     if (e.shiftKey && e.button === 2) return;
-    const el = (e.target as HTMLElement).closest('[data-row]') as HTMLElement | null;
-    if (this._objectDialog || (el && this._openCellMenu({ row: Number(el.dataset.row), col: Number(el.dataset.col) }))) e.preventDefault();
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-row], [data-header-row], [data-header-col], .ls-corner-header');
+    if (!el || this._isEditing || this._pasteInProgress) return;
+    const cell = targetOf(el.dataset, this._selection, this, () => this._dispatchSelectionChange());
+    // The page comes first: what it prevents opens nothing here either
+    const decide = (event: Event) => {
+      if (event !== e) return;
+      window.removeEventListener('contextmenu', decide);
+      if (e.defaultPrevented) return;
+      // What is chosen in the menu is for the cells it was opened on
+      this._selection.times++;
+      const about = this._dialogs.hold({ start: cell, end: cell });
+      const shell = this._grid?.parentElement?.getBoundingClientRect();
+      // Without a place in it: from the keyboard
+      const place = shell && (e.clientX || e.clientY) ? { left: `${e.clientX - shell.left}px`, top: `${e.clientY - shell.top}px` } : undefined;
+      if (this._dialogs.openMenu(() => this._cellMenuAt(about.cell), about, place)) e.preventDefault();
+    };
+    window.addEventListener('contextmenu', decide);
+    setTimeout(() => window.removeEventListener('contextmenu', decide));
   }
 
   /**
@@ -4619,7 +5205,78 @@ export class Y11nSpreadsheet extends LitElement {
    * pivot table, a chart, sparklines.
    */
   openInsertMenu(): boolean {
-    return this._readyForCommand() && this._openMenu(this._t('insertMenu'), this._extensions.insert());
+    return this._readyForCommand() && this._dialogs.openMenu(() => ({ label: this._t('insertMenu'), sections: oneSection(this._extensions.insert()) }));
+  }
+
+  /**
+   * Open the menu of what can be done with the data (what Alt+Shift+D does):
+   * data validation, goal seek, data tables, scenarios.
+   *
+   * @param section - Only a part of it: `'whatIf'` for the what-if analysis
+   */
+  openDataMenu(section?: DataMenuSection): boolean {
+    if (!this._readyForCommand()) return false;
+    return this._dialogs.openMenu(() => ({
+      label: section === undefined ? this._t('dataMenu') : this._l10n.t(this._l10n.strings.whatif.menu),
+      sections: oneSection(this._extensions.data().filter((entry) => section === undefined || entry.section === section)),
+    }));
+  }
+
+  /**
+   * Change a sheet's row heights, hidden rows or columns, or default sizes.
+   * The active cell never stays on a hidden row or column.
+   */
+  private _setSheetLines(state: SheetState, next: Partial<SheetLines>, source: ChangeSource): void {
+    if (Object.keys(next).length === 0) return;
+    const before: SheetLines = { ...state };
+    const shown = this._isShown(state);
+    const { row, col } = this._selection.activeCell;
+    const activeInView = shown && this._isCellInView(row, col);
+    const panes = [this._rowPane, this._colPane];
+    Object.assign(state, next);
+    // Above or left of what the user looks at a co-editor changes nothing for them
+    if (shown && source === 'remote') this._scrollWith(scrollAfterResize(panes[0], this._rowAxis), scrollAfterResize(panes[1], this._colAxis));
+    let changes: Map<string, Set<string>> | undefined;
+    if (next.hiddenRows) {
+      // `SUBTOTAL` leaves them out, also in rules and names
+      this._contentChanged([]);
+      this._names.invalidate();
+      if (this._budgeted(() => this._formulaEngine.recalculateFilters([state.name]))) {
+        this._formatChangedCells();
+        changes = this._formulaEngine.changes;
+      }
+    }
+    // What charts show can stand on any sheet
+    if (next.hiddenRows || next.hiddenCols) this._contentRevision++;
+    if (changes) this._emitRecalculate(changes);
+    this.requestUpdate();
+    if (!shown) return;
+    const focused = this._gridHasFocus();
+    if (this._leaveHidden()) {
+      this._dispatchSelectionChange();
+      // The focused cell is about to go
+      if (focused && !this._isEditing) this.updateComplete.then(() => this._focusActiveCell());
+    }
+    this._summaryCache = null;
+    this.updateComplete.then(() => {
+      // As after a column resize: the active cell stays in view, and the scroll range may have shrunk
+      if (activeInView && source !== 'programmatic' && source !== 'remote') this._ensureCellVisible(row, col);
+      const grid = this._grid;
+      if (!grid) return;
+      if (grid.scrollTop !== this._scrollTop) this._scrollTop = grid.scrollTop;
+      if (grid.scrollLeft !== this._scrollLeft) this._scrollLeft = grid.scrollLeft;
+    });
+    this._reportLines(state, before, source);
+  }
+
+  /** Fire the events for what differs from `before` in the lines of the sheet shown. */
+  private _reportLines(state: SheetState, before: SheetLines, source: ChangeSource): void {
+    if (!this._isShown(state)) return;
+    const { columns, rows, visibility } = lineChanges(before, state, this._cellSize, source);
+    const fire = (type: string, detail: unknown) => this.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
+    if (rows) fire('row-resize', rows);
+    if (columns) fire('column-resize', columns);
+    for (const detail of visibility) fire('visibility-change', detail);
   }
 
   /** Replace a sheet's objects. With a `source`, fires the change event of each list that changed. */
@@ -4628,34 +5285,44 @@ export class Y11nSpreadsheet extends LitElement {
     if (before === objects) return;
     state.objects = objects;
     if (before.tables !== objects.tables) this._formulaEngine.setTables(objects.tables, state.name);
+    if (before.merges !== objects.merges) this._formulaEngine.setMerges(objects.merges, state.name);
     if (before.pivots !== objects.pivots) {
       setPivotFormats(this._formulaEngine, objects.pivots, state.name, [...before.pivots, ...objects.pivots]);
     }
     this.requestUpdate();
     if (!source) return;
+    this._extensions.objectsChanged(state.uid, before, objects, source);
     for (const list of OBJECT_KEYS) {
       if (before[list] === objects[list]) continue;
-      const name = list === 'tables' ? 'table-change' : list === 'pivots' ? 'pivot-change' : 'chart-change';
       const detail: ObjectsChangeDetail = { list, sheet: state.name, source };
-      this.dispatchEvent(new CustomEvent<ObjectsChangeDetail>(name, { detail, bubbles: true, composed: true }));
+      this.dispatchEvent(new CustomEvent<ObjectsChangeDetail>(OBJECT_EVENTS[list], { detail, bubbles: true, composed: true }));
     }
   }
 
-  /** The host replaced a sheet's data or size: objects that no longer fit are clipped or dropped. */
+  /** The host replaced a sheet's data or size: objects, heights and hidden lines that no longer fit are clipped or dropped. */
   private _fitObjects(state: SheetState): void {
+    Object.assign(state, fittedLines(state, this._sheetSize(state)));
     if (state.objects === NO_OBJECTS) return;
     this._setSheetObjects(state, fitSheetObjects(state.objects, this._sheetRows(state), this._sheetCols(state)), 'programmatic');
   }
 
-  private _applyObjectOperation(state: SheetState, op: SetObjectOperation | RemoveObjectOperation, ctx: RemoteContext): void {
-    const key: ObjectKey = op.list;
-    const list: readonly SheetObject[] = state.objects[key];
-    if (op.type === 'setObject' && objectKind(key).fit(op.object, this._sheetRows(state), this._sheetCols(state)) !== op.object) {
-      return ctx.skip(op, `object "${op.object.id}" is outside the sheet`);
+  private _applyObjectRun(run: readonly ObjectOperation[], ctx: RemoteContext): void {
+    const state = this._sheets.find((s) => s.uid === run[0].sheet);
+    if (!state || (state.local && ctx.source === 'remote')) {
+      const why = state ? 'the sheet is local: its content is not shared' : `there is no sheet "${run[0].sheet}"`;
+      return run.forEach((op) => ctx.skip(op, why));
     }
-    const next = op.type === 'setObject' ? withObject<SheetObject>(list, jsonClone(op.object)) : withoutObject(list, op.id);
-    if (next !== list) this._setSheetObjects(state, withList(state.objects, key, next), ctx.source);
-    else if (op.type === 'removeObject') ctx.skip(op, `there is no object "${op.id}"`);
+    const next = objectsAfterRun(state.objects, run, this._sheetSize(state), ctx.skip);
+    if (next === state.objects) return;
+    const { merges } = state.objects;
+    const focused = this._isShown(state) && !this._isEditing && this._gridHasFocus() ? this._getActiveCellKey() : null;
+    this._setSheetObjects(state, next, ctx.source);
+    if (next.merges === merges) return;
+    this._recalcAffectedOn(state, []); // Spills
+    // The cell a merge was reached at can be hidden, now that it is taken apart
+    if (this._isShown(state) && this._leaveHidden()) this._dispatchSelectionChange();
+    // The focused cell may be under a merge now
+    if (focused && focused !== this._getActiveCellKey()) this.updateComplete.then(() => this._focusActiveCell());
   }
 
   private _applyTable(state: SheetState, op: TableOperation, ctx: RemoteContext): void {
@@ -4667,6 +5334,7 @@ export class Y11nSpreadsheet extends LitElement {
     // Formulas first: where they are in the table is where it was
     const by = formulaRewrite(op, state.name);
     if (by) this._rewriteTableUses(by, op, ctx.source);
+    if (op.type === 'renameTableColumn') followColumn(this._intents, op);
     this._setSheetObjects(state, withList(state.objects, 'tables', change.tables), ctx.source);
     const written: string[] = [];
     if (change.header) {
@@ -4677,16 +5345,13 @@ export class Y11nSpreadsheet extends LitElement {
     this._mutationCount++;
     if (by) this._recalcAll();
     else this._recalcAffectedOn(state, written);
-    const filter = this._sheetFilter(state);
-    if (change.filter && filter) {
-      const { start, end } = change.filter;
-      const criteria = new Map([...filter.criteria].filter(([col]) => col >= start.col && col <= end.col));
-      const next: FilterState =
-        criteria.size === filter.criteria.size
-          ? { range: change.filter, criteria, hidden: new Set([...filter.hidden].filter((r) => r > start.row && r <= end.row)) }
-          : this._evaluateFilter(change.filter, criteria, this._sheetCells(state), this._sheetRows(state));
-      this._setSheetFilter(state, next);
-      if (this._isShown(state)) this._dispatchFilterChange(this._filterDetail(next, ctx.source));
+    const filters = followTables(state.filters, change.tables, (range, criteria) =>
+      filteredRows(this._sheetCells(state), this._sheetRows(state), range, criteria)
+    );
+    if (filters !== state.filters) {
+      const before = state.filters;
+      this._setSheetFilters(state, filters);
+      if (this._isShown(state)) this._reportFilters(state, before, ctx.source);
     }
     if (written.length > 0 && this._isShown(state)) {
       const updates = [{ id: written[0], value: change.header!.rawValue }];
@@ -4724,13 +5389,17 @@ export class Y11nSpreadsheet extends LitElement {
     const named = !removes && this._renamesFormulas(ops);
     const before = removes || named || ops.some((op) => isTableOperation(op) && isLocal(op)) ? this._comparableSnapshot() : null;
     let undo = removes ? [] : invertOperations(ops, this._view);
-    const held: Event[] = [];
-    this._heldEvents = held;
+    const outer = this._heldEvents;
+    const held: Event[] = (this._heldEvents = outer ?? []);
+    const served = this._served;
+    const sends = served?.sends ?? false;
+    if (served) served.sends = false;
     try {
       const ctx: RemoteContext = { source, skip: () => {} };
-      for (const op of ops) this._applyRemoteOp(op, ctx);
+      this._applyOps(ops, ctx);
     } finally {
-      this._heldEvents = null;
+      this._heldEvents = outer;
+      if (served) served.sends = sends;
     }
     const after = before && this._comparableSnapshot();
     const effects = after ? diffWorkbooks(before, after) : [];
@@ -4747,7 +5416,7 @@ export class Y11nSpreadsheet extends LitElement {
       const shared = ops.filter((op) => !isLocal(op));
       this._emit(shared.length === ops.length ? shared : [...shared, ...effects.filter((op) => !isLocal(op))], source, undo.filter((op) => !isLocal(op)));
     }
-    for (const event of held) this.dispatchEvent(event);
+    if (!outer) for (const event of held) this.dispatchEvent(event);
     this.requestUpdate();
   }
 
@@ -4773,9 +5442,21 @@ export class Y11nSpreadsheet extends LitElement {
   private _planCommand(run: CommandRun): Operation[] | null {
     const ops = run.command.plan(this._view);
     const sheet = this._view.sheet(run.command.sheet);
-    if (!ops || !sheet || run.source !== 'user') return ops;
+    if (!ops || !sheet) return ops;
+    if (run.source === 'programmatic') checkWrites(writtenCells(ops, sheet), 'y11n-spreadsheet');
+    if ((run.source === 'user' || run.source === 'programmatic') && this._refuseUnstorable(ops, run.source, 'y11n-spreadsheet')) return null;
+    if (run.source !== 'user') return ops;
     const deltas = run.vetted ? [] : writtenCells(ops, sheet);
     if (deltas.length === 0) return ops;
+    const state = this._sheets.find((s) => s.uid === sheet.id)!;
+    if (!this._isShown(state)) {
+      // The user's checks are of the cells of the sheet shown
+      const locked = deltas.find((d) => this._isLockedOn(state, d.id));
+      const tooLong = deltas.map((d) => (d.after === d.before ? null : lengthProblem(d.after, this._l10n))).find(Boolean);
+      if (tooLong) this._modeAnnouncement = tooLong;
+      if (locked) this._refuseOnProtectedSheet('cannotChangeObjects', state) || (this._modeAnnouncement = this._t('cellReadOnly', { ref: coordToRef(parseKey(locked.id)) }));
+      return this.readOnly || locked || tooLong ? null : ops;
+    }
     const selection = this._snapshotSelection();
     const values = deltas.some((d) => d.before !== d.after);
     const vetted = this._vetUserBatch({ deltas, selectionBefore: selection, selectionAfter: selection, operation: values ? 'fill' : 'format' });
@@ -4801,36 +5482,46 @@ export class Y11nSpreadsheet extends LitElement {
     }
     const vetted = this._planCommand(run);
     if (!vetted) return false;
-    this._applyCommand(run, vetted, true);
+    this._applyCommand(run, vetted, true)();
     return true;
   }
 
-  private _applyCommand(run: CommandRun, ops: Operation[], emit: boolean): void {
+  /** Apply a command's operations. Returns what follows: saying it, and what waits for it. */
+  private _applyCommand(run: CommandRun, ops: Operation[], emit: boolean): () => void {
     const { source, batch } = run;
     const selection = this._snapshotSelection();
     const sheetId = batch?.sheetId ?? this._sheets.find((s) => s.uid === run.command.sheet)?.id;
     const count = this._transactionCount;
     let recorded: CommandBatch | null = null;
+    const state = this._sheets.find((s) => s.id === sheetId);
+    const filters = state?.filters ?? [];
     this._runOperations(ops, source, emit, (commands) => {
       recorded = batch
         ? { ...batch, commands }
-        : { sheetId, deltas: [], selectionBefore: selection, selectionAfter: selection, operation: 'edit', commands };
+        : { sheetId, deltas: [], selectionBefore: selection, selectionAfter: selection, operation: run.operation ?? 'edit', commands, ...(run.stays && sheetId !== this._activeSheetId ? { shows: this._activeSheetId } : {}) };
       if (emit) recorded.txId = `${this._clientId}:${count + 1}`;
       else delete recorded.txId;
+      if (batch) this._take(batch);
       if (source === 'undo') this._redoStack.push(recorded);
       else if (source === 'redo') this._undoStack.push(recorded);
       else this._pushHistory(recorded, this._generationOf(sheetId ?? this._activeSheetId));
       while (this._undoStack.length > this._maxHistory) this._undoStack.shift();
     });
+    const lost = lostFilters(filters, state?.filters ?? [], state?.objects.tables ?? []);
+    if (source === 'undo' && batch?.filter) this._applyFilterBatch(batch, 'before', 'undo');
+    else if (recorded) (recorded as CommandBatch).filter = lost.length > 0 ? { before: lost, after: [] } : undefined;
     // Nothing went out (a local sheet's): the number is the next transaction's
     if (recorded && this._transactionCount === count) delete (recorded as CommandBatch).txId;
     if (batch) {
       this._restoreSelection(source === 'undo' ? batch.selectionBefore : batch.selectionAfter, undefined, !this._extensions.holdsFocus());
-      const what = this._extensions.names(ops);
-      if (what) this._modeAnnouncement = this._t(source === 'undo' ? 'undone' : 'redone', { what });
     }
-    if (run.announce) this._modeAnnouncement = typeof run.announce === 'string' ? run.announce : run.announce();
-    run.done?.();
+    return () => {
+      const by = batch?.operation;
+      const what = by === 'paste' || by === 'fill' ? this._t(by === 'paste' ? 'aPaste' : 'aFill') : batch && this._extensions.names(ops);
+      if (what) this._sayStep(source as 'undo' | 'redo', what);
+      if (run.announce) this._modeAnnouncement = typeof run.announce === 'string' ? run.announce : run.announce();
+      run.done?.();
+    };
   }
 
   /** Undo or redo a recorded command, as far as it still applies. */
@@ -4846,7 +5537,10 @@ export class Y11nSpreadsheet extends LitElement {
     };
     const made = this._runCommand(run);
     if (stale.cells > 0 || !made) this._modeAnnouncement = this._staleMessage(step, stale, !made);
-    if (!made) this._passOver(batch, step);
+    if (!made) {
+      this._take(batch);
+      this._passOver(batch, step);
+    }
     return made;
   }
 
@@ -4897,11 +5591,12 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Add a sheet and show it: for a user with their checks, and in collaborative mode once the server confirms it. */
   private _addSheetFor(
-    { name = nextSheetName(this.sheets), rows, cols }: { name?: string; rows: number; cols: number },
+    { free = nextSheetName, rows, cols }: { free?: (taken: readonly string[]) => string; rows: number; cols: number },
     source: 'user' | 'programmatic',
     done?: (id: string) => void
   ): boolean {
     const id = randomUuid();
+    const name = free(this.sheets);
     if (source === 'programmatic') {
       this.addSheet(name, { id, rows, cols, activate: true });
       done?.(id);
@@ -4923,7 +5618,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     if (this.collaborative) {
       const op: AddSheetOperation = { type: 'addSheet', sheet: id, name, index: this._sheets.length, rows, cols };
-      return this._propose({ kind: 'sheet', op, done: () => done?.(id) });
+      return this._propose({ kind: 'sheet', op, free, done: () => done?.(id) });
     }
     this._addSheet(name, { id, rows, cols, activate: true }, 'user');
     this._modeAnnouncement = this._t('sheetAdded', { name });
@@ -4941,6 +5636,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._modeAnnouncement = problem;
       return;
     }
+    if (this._refuseUnstorable({ type: 'renameSheet', sheet: state.uid, name: newName }, 'user', '')) return;
     const oldName = state.name;
     const sheets = this.sheets.map((n) => (n === oldName ? newName : n));
     if (!this._confirmSheetsChange({ sheets, kind: 'rename', sheet: newName, previous: oldName, source: 'user' })) return;
@@ -4974,7 +5670,8 @@ export class Y11nSpreadsheet extends LitElement {
     sheets.splice(index, 0, state.name);
     if (!this._confirmSheetsChange({ sheets, kind: 'move', sheet: state.name, source: 'user' })) return;
     if (this.collaborative) {
-      this._propose({ kind: 'sheet', op: { type: 'moveSheet', sheet: state.uid, index } });
+      const order = this._sheets.map((s) => s.uid);
+      if (order[index] !== state.uid) this._propose({ kind: 'sheet', op: { type: 'moveSheet', sheet: state.uid, index }, to: sheetTarget(order, state.uid, index) });
       return;
     }
     this._moveSheet(state, index, 'user');
@@ -5035,36 +5732,20 @@ export class Y11nSpreadsheet extends LitElement {
     const key = cellId ?? this._getActiveCellKey();
     if (!this._internalData.get(key)?.array) return false;
     if (this._isEditing) this._commitEdit();
-    this._closeFilterMenu(false);
+    this._filterMenu.close(false);
     const coord = parseKey(key);
     if (key !== this._getActiveCellKey()) {
       this._selection.setSelection(coord, coord, null);
       this._dispatchSelectionChange();
     }
     this._ensureCellVisible(coord.row, coord.col);
-    this._arrayCard = { key, path: [] };
-    if (!this._arrayCardCleanup) {
-      const onPointerDown = (e: PointerEvent) => {
-        const cardEl = this.renderRoot.querySelector('.ls-array-card');
-        if (cardEl && e.composedPath().includes(cardEl)) return;
-        this.closeCellValues(false);
-      };
-      document.addEventListener('pointerdown', onPointerDown);
-      this._arrayCardCleanup = () => document.removeEventListener('pointerdown', onPointerDown);
-    }
-    this._modeAnnouncement = '';
-    await this.updateComplete;
-    this.renderRoot.querySelector<HTMLElement>('.ls-array-card-body')?.focus();
+    await this._valuesCard.open(key);
     return true;
   }
 
   /** Close the values popup. */
   closeCellValues(focusCell = true): void {
-    this._arrayCardCleanup?.();
-    this._arrayCardCleanup = null;
-    if (!this._arrayCard) return;
-    this._arrayCard = null;
-    if (focusCell) this.updateComplete.then(() => this._focusActiveCell());
+    this._valuesCard.close(focusCell);
   }
 
   // ─── Paste API ───────────────────────────────────────
@@ -5072,7 +5753,8 @@ export class Y11nSpreadsheet extends LitElement {
   /**
    * Paste the clipboard at the selection, as Ctrl+V does, with Paste Special
    * options: `mode: 'values'` pastes values without formulas or formats (what
-   * Ctrl+Shift+V does), `mode: 'formats'` only the formats, and `transpose`
+   * Ctrl+Shift+V does), `mode: 'formats'` only the formats,
+   * `'validation'` and `'comments'` only those, and `transpose`
    * swaps rows and columns. Reads the system clipboard, so browsers may ask
    * for permission or require a user gesture. Undoable.
    */
@@ -5082,26 +5764,13 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /**
-   * Open the Paste Special dialog (what Ctrl+Alt+V does): choose All, Values
-   * or Formats, and whether to transpose. Returns false in read-only mode.
+   * Open the Paste Special dialog (what Ctrl+Alt+V does): choose All, Values,
+   * Formats, Validation or Comments, and whether to transpose. Returns false in read-only mode.
    */
   async openPasteSpecial(): Promise<boolean> {
     if (this.readOnly || !this._readyForCommand()) return false;
-    this._closeFilterMenu(false);
-    this.closeConditionalFormatManager(false);
-    this._dialogOpener = this._focusedOutside();
-    this._pasteSpecial = { mode: 'all', transpose: false };
-    if (!this._pasteSpecialCleanup) {
-      const onPointerDown = (e: PointerEvent) => {
-        const el = this.renderRoot.querySelector('.ls-paste-special');
-        if (el && e.composedPath().includes(el)) return;
-        this._closePasteSpecial(false);
-      };
-      document.addEventListener('pointerdown', onPointerDown);
-      this._pasteSpecialCleanup = () => document.removeEventListener('pointerdown', onPointerDown);
-    }
-    await this.updateComplete;
-    this.renderRoot.querySelector<HTMLInputElement>('.ls-paste-special input:checked')?.focus();
+    this._dialogs.begin();
+    await this._pasteSpecial.open();
     return true;
   }
 
@@ -5131,7 +5800,7 @@ export class Y11nSpreadsheet extends LitElement {
         : this._shownText(key, cell);
       if (!text) continue;
       const haystack = matchCase ? text : lower(text);
-      if (!haystack.includes(needle)) continue;
+      if (!haystack.includes(needle) && !onOneLine(haystack).includes(needle)) continue;
       const coord = parseKey(key);
       if (coord.row < this.rows && coord.col < this.cols) hits.push(coord);
     }
@@ -5142,18 +5811,12 @@ export class Y11nSpreadsheet extends LitElement {
   /** Open the find bar (as Ctrl/Cmd+F does) and focus its input. */
   async openFind(): Promise<void> {
     if (this._isEditing) this._commitEdit();
-    this._findOpen = true;
-    await this.updateComplete;
-    this._findInput?.focus();
-    this._findInput?.select();
+    await this._find.open();
   }
 
   /** Close the find bar and return focus to the active cell. */
   closeFind(): void {
-    if (!this._findOpen) return;
-    this._findOpen = false;
-    this._findStatus = '';
-    this.updateComplete.then(() => this._focusActiveCell());
+    this._find.close();
   }
 
   // ─── Format API ──────────────────────────────────────
@@ -5172,10 +5835,12 @@ export class Y11nSpreadsheet extends LitElement {
    * Merges format properties into a cell. Creates the cell if it does not exist.
    *
    * @param cellId - Cell key in `"row:col"` format
-   * @param format - Format properties to merge
+   * @param format - Format properties to merge. Borders are merged side by side; `null` removes one
    */
-  setCellFormat(cellId: string, format: CellFormat): void {
-    this._applyFormat([cellId], format, 'programmatic');
+  setCellFormat(cellId: string, format: CellFormatChange): void {
+    checkKey(cellId, this.rows, this.cols, 'setCellFormat');
+    checkFormat(format, 'setCellFormat');
+    this._formats.apply([cellId], format, 'programmatic');
   }
 
   /**
@@ -5184,14 +5849,9 @@ export class Y11nSpreadsheet extends LitElement {
    * @param range - The selection range to format
    * @param format - Format properties to apply
    */
-  setRangeFormat(range: SelectionRange, format: CellFormat): void {
-    const cellIds: string[] = [];
-    for (let r = range.start.row; r <= range.end.row; r++) {
-      for (let c = range.start.col; c <= range.end.col; c++) {
-        cellIds.push(cellKey(r, c));
-      }
-    }
-    this._applyFormat(cellIds, format, 'programmatic');
+  setRangeFormat(range: SelectionRange, format: CellFormatChange): void {
+    checkFormat(format, 'setRangeFormat');
+    this._formats.apply(keysOf(this._normalizeRange(range, 'setRangeFormat')), format, 'programmatic');
   }
 
   /**
@@ -5200,7 +5860,7 @@ export class Y11nSpreadsheet extends LitElement {
    * @param cellId - Cell key in `"row:col"` format
    */
   clearCellFormat(cellId: string): void {
-    this._clearFormat([cellId], 'programmatic');
+    this._formats.clear([cellId], 'programmatic');
   }
 
   /**
@@ -5209,13 +5869,7 @@ export class Y11nSpreadsheet extends LitElement {
    * @param range - The selection range to clear formatting from
    */
   clearRangeFormat(range: SelectionRange): void {
-    const cellIds: string[] = [];
-    for (let r = range.start.row; r <= range.end.row; r++) {
-      for (let c = range.start.col; c <= range.end.col; c++) {
-        cellIds.push(cellKey(r, c));
-      }
-    }
-    this._clearFormat(cellIds, 'programmatic');
+    this._formats.clear(keysOf(range), 'programmatic');
   }
 
   /**
@@ -5226,31 +5880,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   toggleFormat(prop: 'bold' | 'italic' | 'underline' | 'strikethrough'): void {
     if (this.readOnly || this._pasteInProgress || !this._readyForCommand()) return;
-    const range = this._selection.range;
-    const cellIds: string[] = [];
-    let allHaveProp = true;
-    let locked = 0;
-
-    // Rows hidden by the filter are left alone, as by every user edit
-    for (const r of this._visibleRowsBetween(range.start.row, range.end.row)) {
-      for (let c = range.start.col; c <= range.end.col; c++) {
-        const id = cellKey(r, c);
-        if (this._isCellLocked(id)) {
-          locked++;
-          continue;
-        }
-        cellIds.push(id);
-        const cell = this._internalData.get(id);
-        if (!cell?.format?.[prop]) {
-          allHaveProp = false;
-        }
-      }
-    }
-
-    if (locked > 0) this._announceSkipped(locked, []);
-    if (cellIds.length === 0) return;
-    const format: CellFormat = { [prop]: !allHaveProp };
-    this._applyFormat(cellIds, format, 'user');
+    this._formats.toggle(prop);
   }
 
   /**
@@ -5261,50 +5891,65 @@ export class Y11nSpreadsheet extends LitElement {
    * controls; `<y11n-toolbar>` does.
    */
   getSelectionFormat(): CellFormat {
-    const { start, end } = this._selection.range;
-    const rows = this._visibleRowsBetween(start.row, end.row);
-    const area = rows.length * (end.col - start.col + 1);
-    // More cells than the sheet stores: some have no format, so nothing is shared
-    if (area > this._internalData.size) return {};
-    const formats: CellFormat[] = [];
-    for (const r of rows) {
-      for (let c = start.col; c <= end.col; c++) {
-        const format = this._internalData.get(cellKey(r, c))?.format;
-        if (!format) return {};
-        formats.push(format);
-      }
-    }
-    const shared: CellFormat = {};
-    const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
-    for (const prop of Object.keys(formats[0] ?? {}) as (keyof CellFormat)[]) {
-      const value = formats[0][prop];
-      if (value === undefined || value === false) continue;
-      if (formats.every((f) => same(f[prop], value))) {
-        (shared as Record<string, unknown>)[prop] = typeof value === 'object' ? { ...value } : value;
-      }
-    }
-    return shared;
+    return this._formats.shared();
   }
 
   /**
    * Merge format properties into the selected cells, as a user action: like
    * `toggleFormat()` it is refused in read-only mode, leaves read-only cells
-   * and rows hidden by the filter alone, goes through `before-change` and is
-   * one undo step. A property set to `undefined` is removed.
+   * and rows hidden by the filter alone, can be vetoed (`before-format-change`)
+   * and is one undo step. A property set to `undefined` is removed; borders
+   * are merged side by side.
    *
    * @param format - Format properties to merge, e.g. `{ textAlign: 'center' }`
    */
-  formatSelection(format: CellFormat): void {
+  formatSelection(format: CellFormatChange): void {
+    checkFormat(format, 'formatSelection');
     if (this.readOnly || this._pasteInProgress || !this._readyForCommand()) return;
-    const { cellIds } = this._selectionCellsToFormat();
-    if (cellIds.length > 0) this._applyFormat(cellIds, format, 'user');
+    this._formats.applyToSelection(format);
+  }
+
+  /**
+   * Draw or remove lines around and between the selected cells, as a user
+   * action (see `formatSelection()`). The cells beside the selection share
+   * its outer lines and are changed too. The outcome is announced.
+   *
+   * @param preset - `'all'`, `'outline'`, `'inside'`, one line (`'top'`, `'insideHorizontal'`, ...), or `'none'` to remove them all
+   * @param edge - The line; null removes those of the preset. Default: thin, in the text color
+   * @returns Whether it was done
+   */
+  setSelectionBorders(preset: BorderPreset, edge: BorderEdge | null = { style: 'thin' }): boolean {
+    checkEdge(edge, 'setSelectionBorders');
+    if (this._pasteInProgress || !this._readyForCommand()) return false;
+    if (!this._formatHost.allowed) {
+      this._formatHost.refuse();
+      return false;
+    }
+    const done = this._formats.setBorders(preset, edge);
+    const { format } = this._l10n.strings;
+    if (done?.locked === 0) {
+      const removed = preset === 'none' || edge === null;
+      this._modeAnnouncement = this._l10n.t(removed ? format.bordersRemoved : format.bordersSet, { borders: this._l10n.t(format.presetNames[preset]) });
+    }
+    return done !== null && done.count > 0;
+  }
+
+  /**
+   * Open the Format cells dialog for the selected cells (what Ctrl+1 does).
+   * What is chosen there is one undo step; locking cells is not undoable.
+   *
+   * @param tab - Default: `'number'`
+   * @returns Whether it was opened: not in read-only mode, or when all selected cells are locked
+   */
+  openFormatDialog(tab: FormatTab = 'number'): Promise<boolean> {
+    return this._readyForCommand() ? this._format.openDialog(tab) : Promise.resolve(false);
   }
 
   /** Remove all formatting from the selected cells, as a user action (see `formatSelection()`). */
   clearSelectionFormat(): void {
     if (this.readOnly || this._pasteInProgress || !this._readyForCommand()) return;
-    const { cellIds } = this._selectionCellsToFormat();
-    if (cellIds.length > 0) this._clearFormat(cellIds, 'user');
+    const { cellIds } = this._formats.selected();
+    if (cellIds.length > 0) this._formats.clear(cellIds, 'user');
   }
 
   /**
@@ -5317,63 +5962,8 @@ export class Y11nSpreadsheet extends LitElement {
    */
   changeDecimals(delta: number): void {
     if (this.readOnly || this._pasteInProgress || !this._readyForCommand()) return;
-    const step = Math.trunc(delta);
-    const { cellIds, locked } = this._selectionCellsToFormat();
-    const selection = this._snapshotSelection();
-    const deltas: CellDelta[] = [];
-    const changed: string[] = [];
-    let shown: number | null = null;
-    const activeKey = this._getActiveCellKey();
-    for (const id of cellIds) {
-      const cell = this._internalData.get(id);
-      const current = cell?.format?.numberFormat;
-      if (current?.type === 'date') continue;
-      let decimals: number;
-      if (current) decimals = current.decimals ?? 2;
-      else if (cell?.type === 'number') decimals = /\.(\d+)/.exec(cell.displayValue)?.[1].length ?? 0;
-      else continue;
-      const next = Math.max(0, Math.min(10, decimals + step));
-      if (id === activeKey || shown === null) shown = next;
-      // Already there (0 decimals can't go lower): no format, no undo step
-      if (next === decimals) continue;
-      deltas.push({
-        id,
-        before: cell!.rawValue,
-        after: cell!.rawValue,
-        formatBefore: cell!.format ? { ...cell!.format } : undefined,
-        formatAfter: { ...cell!.format, numberFormat: { ...(current ?? { type: 'number' as const }), decimals: next } },
-      });
-      changed.push(id);
-    }
-    if (shown === null) {
-      if (locked === 0) this._modeAnnouncement = this._t('noNumbers');
-      return;
-    }
-    if (deltas.length > 0) {
-      this._executeUserBatch({ deltas, selectionBefore: selection, selectionAfter: selection, operation: 'format' });
-      const first = this._internalData.get(changed[0])?.format?.numberFormat;
-      this._dispatchFormatChange({ cellIds: changed, format: { numberFormat: first }, source: 'user' });
-    }
-    if (locked === 0) this._modeAnnouncement = this._t('decimalPlaces', { count: shown });
-  }
-
-  /**
-   * The cells of the selection that a user format change applies to: not the
-   * read-only ones (announced) and not those on rows hidden by the filter.
-   */
-  private _selectionCellsToFormat(): { cellIds: string[]; locked: number } {
-    const range = this._selection.range;
-    const cellIds: string[] = [];
-    let locked = 0;
-    for (const r of this._visibleRowsBetween(range.start.row, range.end.row)) {
-      for (let c = range.start.col; c <= range.end.col; c++) {
-        const id = cellKey(r, c);
-        if (this._isCellLocked(id)) locked++;
-        else cellIds.push(id);
-      }
-    }
-    if (locked > 0) this._announceSkipped(locked, []);
-    return { cellIds, locked };
+    const done = this._formats.changeDecimals(Math.trunc(delta));
+    if (done?.locked === 0) this._modeAnnouncement = done.shown === null ? this._t('noNumbers') : this._t('decimalPlaces', { count: done.shown });
   }
 
   // ─── Selection and Command API ───────────────────────
@@ -5386,7 +5976,7 @@ export class Y11nSpreadsheet extends LitElement {
     const { start, end } = this._selection.range;
     return {
       range: { start: { ...start }, end: { ...end } },
-      activeCell: { ...this._selection.activeCell },
+      activeCell: { ...this._activeAnchor },
     };
   }
 
@@ -5395,12 +5985,17 @@ export class Y11nSpreadsheet extends LitElement {
    * `canRedo` changes, and when new data (`setData()`) starts a fresh history.
    */
   get canUndo(): boolean {
-    return this._undoStack.length > 0;
+    return this._stepsLeft.undo > 0;
   }
 
   /** Whether there is an undone change to redo. */
   get canRedo(): boolean {
-    return this._redoStack.length > 0;
+    return this._stepsLeft.redo > 0;
+  }
+
+  /** How many changes can be undone and redone, once what waits for the server is made. */
+  private get _stepsLeft(): { undo: number; redo: number } {
+    return stepsAfter(this._undoStack, this._redoStack, waitingIntents(this._proposal, this._intents));
   }
 
   /**
@@ -5409,8 +6004,7 @@ export class Y11nSpreadsheet extends LitElement {
    * @returns Whether a change was undone
    */
   undo(): boolean {
-    if (!this._readyForCommand()) return false;
-    return this._undo();
+    return this._stepFor('undo');
   }
 
   /**
@@ -5419,8 +6013,14 @@ export class Y11nSpreadsheet extends LitElement {
    * @returns Whether a change was redone
    */
   redo(): boolean {
-    if (!this._readyForCommand()) return false;
-    return this._redo();
+    return this._stepFor('redo');
+  }
+
+  /** Undo or redo for a button, which can keep the focus: the cell is brought into view all the same. */
+  private _stepFor(step: 'undo' | 'redo'): boolean {
+    const made = this._readyForCommand() && this._step(step);
+    if (made && !this._proposal && this._focusedOutside()) this._goToActiveCell();
+    return made;
   }
 
   /** Copy the selection to the clipboard, as Ctrl+C does. */
@@ -5517,12 +6117,58 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Announce the active cell with its configured headings, even when they are offscreen. */
   announceCellContext(): void {
-    const { row, col } = this._selection.activeCell;
+    this._sayAgain(this._contextText(this._activeAnchor));
+  }
+
+  /** Announce a cell (default: the active one) as `describeCell()` describes it, as Alt+Shift+H pressed twice and the cell menu do. */
+  announceCellDescription(at: CellCoord = this._selection.activeCell): void {
+    this._sayAgain(this.describeCell(at));
+  }
+
+  /**
+   * A cell in words: its headings and value, its format and what else is known
+   * about it (whether it is locked, its input rule, its conditional formats).
+   *
+   * @param at - Default: the active cell
+   */
+  describeCell(at: CellCoord = this._selection.activeCell): string {
+    const cell = this._merges.anchorOf(at);
+    const key = cellKey(cell.row, cell.col);
+    const locked = this._isCellLocked(key);
+    const lines = lineBreaks(this._getCellDisplay(cell.row, cell.col)) + 1;
+    return [
+      this._contextText(cell),
+      lines > 1 ? this._l10n.t(this._l10n.strings.format.saidLines, { count: lines }) : '',
+      ...this._extensions.describe(cell),
+      ...(this._cf.resultFor(cell.row, cell.col)?.labels ?? []),
+      this._validationHint(cell),
+      locked ? this._lockedCellMessage(key) : this._activeState.protection ? this._l10n.t(this._l10n.strings.format.saidUnlocked) : '',
+    ].filter(Boolean).join(', ');
+  }
+
+  /** Announce something that may be what was announced last. */
+  private _sayAgain(text: string): void {
+    this._contextRequest++;
+    this.announce(text);
+  }
+
+  /** Alt+Shift+H: the headings, and pressed again on the same cell its format too. */
+  private _hearCell(): void {
+    const { at } = this._spoken;
+    if (this._headingsHeardAt === at) this.announceCellDescription();
+    else this.announceCellContext();
+    this._headingsHeardAt = this._headingsHeardAt === at ? null : at;
+  }
+
+  private _headingsHeardAt: string | null = null;
+
+  /** A cell's reference and value, with its headings. */
+  private _contextText({ row, col }: CellCoord): string {
     const { headerRow, labelColumn } = this;
     const labels = new Set<string>();
-    const value = this._getCellDisplay(row, col);
+    const value = this._saidText({ row, col });
     const addLabel = (label: string) => {
-      const text = label.trim();
+      const text = saidLines(label.trim());
       if (text && text !== value.trim()) labels.add(text);
     };
     const own = this._extensions.headings({ row, col });
@@ -5533,10 +6179,8 @@ export class Y11nSpreadsheet extends LitElement {
     if (!own && labelColumn !== null && Number.isInteger(labelColumn) && labelColumn >= 0 && labelColumn < this.cols && labelColumn !== col) {
       addLabel(this._getCellDisplay(row, labelColumn));
     }
-    const ref = [this._getActiveCellRef(), ...labels].join(', ');
-    // A repeated request must update the live region even if the text is unchanged.
-    this._contextRequest++;
-    this.announce(value ? this._t('cellValue', { ref, value }) : ref);
+    const ref = [coordToRef({ row, col }), ...labels].join(', ');
+    return value ? this._t('cellValue', { ref, value }) : ref;
   }
 
   /**
@@ -5551,7 +6195,7 @@ export class Y11nSpreadsheet extends LitElement {
    *
    * @param command - A toolbar item or action: `'bold'`, `'insertRowAbove'`, `'filter'`, ...
    */
-  isCommandAllowed(command: ToolbarItem | ToolbarAction): boolean {
+  isCommandAllowed(command: ToolbarItem | ToolbarAction | LineCommand): boolean {
     const protection = this._activeState.protection;
     switch (command) {
       case 'copy':
@@ -5562,25 +6206,36 @@ export class Y11nSpreadsheet extends LitElement {
       case 'freezeFirstRow':
       case 'freezeFirstColumn':
       case 'unfreeze':
+      case 'whatIf':
+      case 'columnWidth':
         return true;
       case 'filter':
       case 'reapplyFilter':
         return protection?.allowFilter !== false;
+      case 'comments':
+        // The list of them
+        return true;
     }
     if (this.readOnly) return false;
     switch (command) {
       case 'undo':
       case 'redo': {
-        const stack = command === 'undo' ? this._undoStack : this._redoStack;
-        const last = stack[stack.length - 1];
-        return last !== undefined && this._protectedSheetOf(last) === null;
+        const last = this._nextStep(command);
+        return this._stepsLeft[command] > 0 && (!last || this._protectedSheetOf(last) === null);
       }
       case 'pivotTable':
         // It can go on a sheet of its own
         return protection === null || !this._structureProtected;
       case 'table':
+      case 'validation':
       case 'chart':
       case 'sparklines':
+      case 'slicer':
+      case 'merge':
+      case 'mergeCenter':
+      case 'mergeCells':
+      case 'mergeAcross':
+      case 'unmerge':
       case 'conditionalFormat':
       case 'insert':
       case 'delete':
@@ -5590,6 +6245,11 @@ export class Y11nSpreadsheet extends LitElement {
       case 'insertColumnRight':
       case 'deleteRow':
       case 'deleteColumn':
+      case 'rowHeight':
+      case 'hideRows':
+      case 'unhideRows':
+      case 'hideColumns':
+      case 'unhideColumns':
         return protection === null;
       default:
         // The rest write to the selected cells
@@ -5597,23 +6257,21 @@ export class Y11nSpreadsheet extends LitElement {
     }
   }
 
+  private _refuseReadOnly(): false {
+    this._modeAnnouncement = this._t('readOnly');
+    return false;
+  }
+
   private _changeStructureAtSelection(axis: 'row' | 'col', kind: 'insert' | 'delete', after = false): boolean {
     if (this._pasteInProgress) return false;
-    if (this.readOnly) {
-      this._modeAnnouncement = this._t('readOnly');
-      return false;
-    }
+    if (this.readOnly) return this._refuseReadOnly();
     if (!this._readyForCommand()) return false;
     if (this._refuseOnProtectedSheet(structureRefusal(kind, axis))) return false;
     const { start, end } = this._selection.range;
     const first = axis === 'row' ? start.row : start.col;
     const last = axis === 'row' ? end.row : end.col;
     const count = last - first + 1;
-    if (kind === 'delete' && count >= (axis === 'row' ? this.rows : this.cols)) {
-      this._modeAnnouncement = this._t(axis === 'row' ? 'cannotDeleteEveryRow' : 'cannotDeleteEveryColumn');
-      return false;
-    }
-    return this._changeStructure({ axis, kind, index: kind === 'insert' && after ? last + 1 : first, count }, 'user');
+    return this._changeStructure({ axis, kind, index: after ? last + 1 : first, count }, 'user', { after });
   }
 
   private _reportHistory(): void {
@@ -5652,6 +6310,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (this._cfRules.some((r) => r.id === normalized.id)) {
       throw new TypeError(`addConditionalFormat: a rule with id "${normalized.id}" already exists`);
     }
+    checkRuleCount(this._cfRules.length + 1, 'addConditionalFormat');
     const next = [...this._cfRules];
     next.splice(Math.max(0, Math.min(Math.trunc(index) || 0, next.length)), 0, normalized);
     this._commitConditional(next, 'programmatic');
@@ -5690,7 +6349,7 @@ export class Y11nSpreadsheet extends LitElement {
    * @returns False when there is no rule with that id
    */
   moveConditionalFormat(id: string, index: number): boolean {
-    const next = this._movedRules(id, index);
+    const next = moveRule(this._cfRules, id, index);
     if (!next) return false;
     this._commitConditional(next, 'programmatic');
     return true;
@@ -5707,6 +6366,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (new Set(next.map((r) => r.id)).size !== next.length) {
       throw new TypeError('setConditionalFormats: rule ids must be unique');
     }
+    checkRuleCount(next.length, 'setConditionalFormats');
     this._commitConditional(next, 'programmatic');
   }
 
@@ -5759,7 +6419,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._modeAnnouncement =
       result === 'applied'
         ? this._t('cfAdded', { range: rangeToA1(rule.range), rule: describeCondition(rule.condition, this._l10n) })
-        : this._t('cfCancelled');
+        : this._t(result === 'full' ? 'cfTooMany' : 'cfCancelled');
     return result === 'applied' ? rule.id : null;
   }
 
@@ -5805,25 +6465,8 @@ export class Y11nSpreadsheet extends LitElement {
   async openConditionalFormatManager(): Promise<boolean> {
     this._syncPendingData();
     if (this._isEditing) this._commitEdit();
-    this._closeFilterMenu(false);
-    this._closePasteSpecial(false);
-    this._dialogOpener = this._focusedOutside();
-    this._cfManagerStatus = '';
-    this._cfManagerOpen = true;
-    if (!this._cfManagerCleanup) {
-      const onPointerDown = (e: PointerEvent) => {
-        const el = this.renderRoot.querySelector('y11n-conditional-format-dialog');
-        if (el && e.composedPath().includes(el)) return;
-        this.closeConditionalFormatManager(false);
-      };
-      document.addEventListener('pointerdown', onPointerDown);
-      this._cfManagerCleanup = () => document.removeEventListener('pointerdown', onPointerDown);
-    }
-    this._modeAnnouncement = '';
-    await this.updateComplete;
-    const dialog = this.renderRoot.querySelector<Y11nConditionalFormatDialog>('y11n-conditional-format-dialog');
-    await dialog?.updateComplete;
-    dialog?.focusInitial();
+    this._dialogs.begin();
+    await this._cfManager.open();
     return true;
   }
 
@@ -5833,143 +6476,37 @@ export class Y11nSpreadsheet extends LitElement {
    * @param focusCell - Return focus to the active cell. Default: true
    */
   closeConditionalFormatManager(focusCell = true): void {
-    this._cfManagerCleanup?.();
-    this._cfManagerCleanup = null;
-    if (!this._cfManagerOpen) return;
-    this._cfManagerOpen = false;
-    if (focusCell) this._returnFocus();
+    this._cfManager.close(focusCell);
   }
 
   // ─── Format Internals ────────────────────────────────
 
-  private _applyFormat(cellIds: string[], format: CellFormat, source: FormatChangeDetail['source']): void {
-    const selection = this._snapshotSelection();
-    const batch = this._buildFormatBatch(cellIds, format, selection);
-    if (!batch) return;
+  private readonly _formats: FormatCommands = new FormatCommands(this._createFormatHost());
 
-    if (source === 'user') {
-      this._executeUserBatch(batch);
-    } else {
-      this._commitBatch(batch, source);
-    }
-
-    this._dispatchFormatChange({ cellIds, format, source });
-  }
-
-  private _clearFormat(cellIds: string[], source: FormatChangeDetail['source']): void {
-    const selection = this._snapshotSelection();
-    const deltas: CellDelta[] = [];
-
-    for (const id of cellIds) {
-      const cell = this._internalData.get(id);
-      if (cell?.format) {
-        deltas.push({
-          id,
-          before: cell.rawValue,
-          after: cell.rawValue,
-          formatBefore: { ...cell.format },
-          formatAfter: undefined,
-        });
-      }
-    }
-
-    if (deltas.length === 0) return;
-
-    const batch: CommandBatch = {
-      deltas,
-      selectionBefore: selection,
-      selectionAfter: selection,
-      operation: 'format',
-    };
-
-    if (source === 'user') {
-      this._executeUserBatch(batch);
-    } else {
-      this._commitBatch(batch, source);
-    }
-
-    this._dispatchFormatChange({ cellIds, format: {}, source });
-  }
-
-  private _buildFormatBatch(
-    cellIds: string[],
-    format: CellFormat,
-    selection: SelectionSnapshot
-  ): CommandBatch | null {
-    const deltas: CellDelta[] = [];
-
-    for (const id of cellIds) {
-      const cell = this._internalData.get(id);
-      const existingFormat = cell?.format;
-      const merged = { ...existingFormat, ...format };
-      // Clean out undefined values
-      for (const k of Object.keys(merged) as (keyof CellFormat)[]) {
-        if (merged[k] === undefined) delete merged[k];
-      }
-
-      const formatChanged = !formatsEqual(existingFormat, merged);
-      if (formatChanged) {
-        deltas.push({
-          id,
-          before: cell?.rawValue ?? '',
-          after: cell?.rawValue ?? '',
-          formatBefore: existingFormat ? { ...existingFormat } : undefined,
-          formatAfter: Object.keys(merged).length > 0 ? merged : undefined,
-        });
-      }
-    }
-
-    if (deltas.length === 0) return null;
-
+  private _createFormatHost(): FormatHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
     return {
-      deltas,
-      selectionBefore: selection,
-      selectionAfter: selection,
-      operation: 'format',
+      get cells() { return grid._internalData; },
+      get range() { return grid._selection.range; },
+      get active() { return grid._activeAnchor; },
+      get rows() { return grid._dataRows; },
+      get cols() { return grid._dataCols; },
+      get merges() { return grid._merges; },
+      isLocked: (key) => grid._isCellLocked(key),
+      finish: () => grid.flush(),
+      commit(deltas, source) {
+        const selection = grid._snapshotSelection();
+        const batch: CommandBatch = { deltas, selectionBefore: selection, selectionAfter: selection, operation: 'format' };
+        if (source === 'user') grid._executeUserBatch(batch);
+        else grid._commitBatch(batch, source);
+      },
+      setUnlocked: (range, unlocked) => grid.setCellsUnlocked(range, unlocked),
+      allowed: (detail) =>
+        grid.dispatchEvent(new CustomEvent<FormatChangeDetail>('before-format-change', { detail, bubbles: true, composed: true, cancelable: true })),
+      changed: (detail) => grid._dispatchFormatChange(detail),
+      skipped: (count) => grid._announceSkipped(count, []),
     };
-  }
-
-  /**
-   * Convert CellFormat to inline styles for inlineStyle. `conditional` is the
-   * style of the conditional-format rules that apply to the cell, merged over
-   * its own format for display only.
-   */
-  private _getCellStyles(row: number, col: number, conditional?: ConditionalFormatStyle): Record<string, string> {
-    const cell = this._getCell(row, col);
-    if (!cell?.format && !conditional) return {};
-
-    const styles: Record<string, string> = {};
-    const fmt: CellFormat = conditional ? { ...cell?.format, ...conditional } : cell!.format!;
-
-    if (fmt.bold) styles['font-weight'] = 'bold';
-    if (fmt.italic) styles['font-style'] = 'italic';
-
-    const decorations: string[] = [];
-    if (fmt.underline) decorations.push('underline');
-    if (fmt.strikethrough) decorations.push('line-through');
-    if (decorations.length > 0) styles['text-decoration'] = decorations.join(' ');
-
-    if (fmt.textColor) styles.color = fmt.textColor;
-    if (fmt.backgroundColor) styles['background-color'] = fmt.backgroundColor;
-    if (fmt.fontSize) styles['font-size'] = `${fmt.fontSize}px`;
-
-    if (fmt.textAlign) {
-      styles['text-align'] = fmt.textAlign;
-      const justifyMap = { left: 'flex-start', center: 'center', right: 'flex-end' };
-      styles['justify-content'] = justifyMap[fmt.textAlign];
-    }
-
-    if (fmt.verticalAlign) {
-      const alignMap = { top: 'flex-start', middle: 'center', bottom: 'flex-end' };
-      styles['align-items'] = alignMap[fmt.verticalAlign];
-    }
-
-    if (fmt.wrap) {
-      styles['white-space'] = 'normal';
-      styles['overflow-wrap'] = 'anywhere';
-    }
-
-    return styles;
   }
 
   // ─── Conditional Format Internals ────────────────────
@@ -5992,17 +6529,8 @@ export class Y11nSpreadsheet extends LitElement {
     }
     const rule = normalizeConditionalRule(input, id);
     this._normalizeRange(rule.range, method);
+    checkRule(rule, this.rows, this.cols, method);
     return rule;
-  }
-
-  /** The rules with one moved to `index`, or null when there is no rule with that id. */
-  private _movedRules(id: string, index: number): ConditionalFormatRule[] | null {
-    const from = this._cfRules.findIndex((r) => r.id === id);
-    if (from === -1) return null;
-    const next = [...this._cfRules];
-    const [rule] = next.splice(from, 1);
-    next.splice(Math.max(0, Math.min(Math.trunc(index) || 0, next.length)), 0, rule);
-    return next;
   }
 
   private _setConditionalRules(rules: readonly ConditionalFormatRule[]): void {
@@ -6018,11 +6546,12 @@ export class Y11nSpreadsheet extends LitElement {
   private _commitConditional(
     next: readonly ConditionalFormatRule[],
     source: 'user' | 'programmatic'
-  ): 'applied' | 'unchanged' | 'cancelled' {
+  ): RulesOutcome {
     const before = this._cfRules;
     if (conditionalRulesEqual(before, next)) return 'unchanged';
 
     if (source === 'user') {
+      if (tooManyRules(next.length)) return 'full';
       const event = new CustomEvent<ConditionalFormatChangeDetail>('before-conditional-format-change', {
         detail: { rules: next.map(cloneConditionalRule), source },
         bubbles: true,
@@ -6084,108 +6613,11 @@ export class Y11nSpreadsheet extends LitElement {
     );
   }
 
-  /** Report a change made in the rule manager inside it, where its user is. */
-  private _reportCfChange(result: ReturnType<Y11nSpreadsheet['_commitConditional']>, applied: string): void {
-    this._cfManagerStatus =
-      result === 'applied' ? applied : this._t(result === 'cancelled' ? 'changeCancelled' : 'nothingChanged');
-  }
-
-  private _handleCfSave(e: CustomEvent<ConditionalFormatSaveDetail>): void {
-    // The manager is read-only then: these come from a host's own events
-    if (this.readOnly || this._activeState.protection !== null) return;
-    const { id, rule } = e.detail;
-    let next: ConditionalFormatRule[];
-    let saved: ConditionalFormatRule;
-    try {
-      if (id === null) {
-        saved = this._normalizeCfRule(rule, 'conditional format');
-        next = [saved, ...this._cfRules];
-      } else {
-        const i = this._cfRules.findIndex((r) => r.id === id);
-        if (i === -1) {
-          this._cfManagerStatus = this._t('cfRuleGone');
-          return;
-        }
-        saved = this._normalizeCfRule({ ...rule, id }, 'conditional format');
-        next = [...this._cfRules];
-        next[i] = saved;
-      }
-    } catch (err) {
-      this._cfManagerStatus = this._t('cfRuleRefused', { message: (err as Error).message });
-      return;
-    }
-    const what = `${describeCondition(saved.condition, this._l10n)}, ${rangeToA1(saved.range)}`;
-    this._reportCfChange(
-      this._commitConditional(next, 'user'),
-      this._t(id === null ? 'cfRuleAdded' : 'cfRuleSaved', { rule: what })
-    );
-  }
-
-  private _handleCfRemove(e: CustomEvent<{ id: string }>): void {
-    // The manager is read-only then: these come from a host's own events
-    if (this.readOnly || this._activeState.protection !== null) return;
-    const rule = this._cfRules.find((r) => r.id === e.detail.id);
-    if (!rule) return;
-    this._reportCfChange(
-      this._commitConditional(this._cfRules.filter((r) => r !== rule), 'user'),
-      this._t('cfRuleDeleted', { rule: `${describeCondition(rule.condition, this._l10n)}, ${rangeToA1(rule.range)}` })
-    );
-  }
-
-  private _handleCfMove(e: CustomEvent<ConditionalFormatMoveDetail>): void {
-    // The manager is read-only then: these come from a host's own events
-    if (this.readOnly || this._activeState.protection !== null) return;
-    const next = this._movedRules(e.detail.id, e.detail.index);
-    if (!next) return;
-    const position = next.findIndex((r) => r.id === e.detail.id) + 1;
-    this._reportCfChange(
-      this._commitConditional(next, 'user'),
-      this._t('cfRuleMoved', { position, total: next.length })
-    );
-  }
-
-  /** Classes for a cell that conditional formats apply to. */
-  private _cfClasses(cf: ConditionalFormatResult): string {
-    const graphics = (cf.dataBar ? 1 : 0) + (cf.icon ? 1 : 0) + (cf.scale !== undefined ? 1 : 0);
-    // A highlight rule matched: forced-colors mode marks the cell, since it drops the fill
-    return cf.ruleIds.length > graphics ? 'cf-match cf-highlight' : 'cf-match';
-  }
-
-  /** Whether a data bar or icon replaces the value on screen (it stays in the accessible name). */
-  private _cfHidesValue(cf: ConditionalFormatResult): boolean {
-    return cf.dataBar?.showValue === false || cf.icon?.showValue === false;
-  }
-
-  /** The data bar, icon and forced-colors scale meter of a cell. All decorative: the label carries the meaning. */
-  private _renderCfGraphics(cf: ConditionalFormatResult) {
-    const bar = cf.dataBar;
-    const percent = (n: number) => `${Math.round(n * 1000) / 10}%`;
-    return html`
-      ${bar
-        ? html`<span
-            class="ls-cf-bar ${bar.negative ? 'negative' : ''}"
-            aria-hidden="true"
-            style=${inlineStyle({
-              left: percent(bar.start),
-              width: percent(bar.size),
-              ...(bar.color ? { 'background-color': bar.color } : {}),
-            })}
-          ></span>`
-        : nothing}
-      ${cf.scale !== undefined
-        ? html`<span class="ls-cf-meter" aria-hidden="true" style=${inlineStyle({ width: percent(cf.scale) })}></span>`
-        : nothing}
-      ${cf.icon
-        ? html`<span class="ls-cf-icon" aria-hidden="true">${conditionalIcon(cf.icon.set, cf.icon.index)}</span>`
-        : nothing}
-    `;
-  }
-
   // ─── Data Sync ──────────────────────────────────────
 
   private _syncData(): void {
     const oldData = this._internalData;
-    const { data: newData, changedKeys } = this._incomingCells(oldData, this.data);
+    const { data: newData, changedKeys } = incomingCells(oldData, this.data);
 
     this._internalData = newData;
     this._lastSyncedDataRef = this.data;
@@ -6226,60 +6658,6 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /**
-   * A sheet's cells replaced by a host's: copies of the stored part of each,
-   * unchanged ones keeping what was computed for them, and the keys that
-   * changed (added, removed, or with another value or format).
-   */
-  private _incomingCells(oldData: GridData, incoming: GridData): { data: GridData; changedKeys: string[] } {
-    // Clone each cell so internal mutations (recalc, number formatting) never
-    // leak into the caller's objects, and caller mutations never leak in.
-    const newData: GridData = new Map();
-    for (const [key, cell] of incoming) {
-      // Spilled values are recomputed, never imported
-      const stored = storedCell(cell);
-      if (stored) newData.set(key, cloneCell(stored));
-    }
-
-    // Diff old vs new to collect changed keys for future targeted recalc
-    const changedKeys: string[] = [];
-
-    // Keys in new data that are different or absent in old data
-    for (const [key, cell] of newData) {
-      const oldCell = oldData.get(key);
-      if (
-        !oldCell ||
-        oldCell.rawValue !== cell.rawValue ||
-        !formatsEqual(oldCell.format, cell.format)
-      ) {
-        changedKeys.push(key);
-        // What the caller's copy says it spills or holds is recomputed
-        delete cell.spill;
-        delete cell.array;
-        delete cell.spilledFrom;
-      } else {
-        // Unchanged cells keep their computed values; the caller's copy may
-        // carry a placeholder displayValue (e.g. '' for formulas).
-        cell.displayValue = oldCell.displayValue;
-        cell.type = oldCell.type;
-        if (oldCell.spill) cell.spill = oldCell.spill;
-        else delete cell.spill;
-        if (oldCell.array) cell.array = oldCell.array;
-        else delete cell.array;
-        // A formatted cell that shows a spilled value still does
-        if (oldCell.spilledFrom !== undefined && cell.rawValue === '') cell.spilledFrom = oldCell.spilledFrom;
-      }
-    }
-
-    // Keys in old data that are absent in new data (deleted)
-    for (const key of oldData.keys()) {
-      if (!newData.has(key)) {
-        changedKeys.push(key);
-      }
-    }
-    return { data: newData, changedKeys };
-  }
-
-  /**
    * Whether the grid changed since `mutations` was read from `_mutationCount`,
    * counting a `data` assignment that hasn't been imported yet.
    */
@@ -6292,7 +6670,9 @@ export class Y11nSpreadsheet extends LitElement {
    * made right after it works on the new data instead of overwriting it.
    */
   private _syncPendingData(): void {
-    if (this.data !== this._lastSyncedDataRef) this._syncData();
+    if (this.data === this._lastSyncedDataRef) return;
+    if (isStorableData(this.data, this._activeState.local)) this._syncData();
+    else this._lastSyncedDataRef = this.data;
   }
 
   /**
@@ -6300,7 +6680,7 @@ export class Y11nSpreadsheet extends LitElement {
    * references. Returns whether it changed.
    */
   private _syncEngineSize(): boolean {
-    const resized = this._formulaEngine.setSheetSize(Math.max(1, Math.round(this.rows)), Math.max(1, Math.round(this.cols)));
+    const resized = this._formulaEngine.setSheetSize(sheetSize(this.rows, 'rows'), sheetSize(this.cols, 'cols'));
     if (resized) this._fitObjects(this._activeState);
     return resized;
   }
@@ -6339,7 +6719,7 @@ export class Y11nSpreadsheet extends LitElement {
       return initial;
     });
     this._contentChanged();
-    this._nameRanges = null;
+    this._names.invalidate();
     this._emitRecalculate(changes);
   }
 
@@ -6435,14 +6815,49 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Cell Access ────────────────────────────────────
 
+  private readonly _mergeMemo = new MergeMemo();
+
+  /** The merged cells of the sheet shown. The active cell is the first visible one of a merge; what is read and written is its anchor's. */
+  private get _merges(): MergeIndex {
+    return this._mergeMemo.get(this._activeState.objects.merges, () => this._rowAxis, () => this._colAxis);
+  }
+
+  /** The cell that has the content of the active one. */
+  private get _activeAnchor(): CellCoord {
+    return this._merges.anchorOf(this._selection.activeCell);
+  }
+
+  /** Whether a range is one cell to the user. */
+  private _isOneCell({ start, end }: SelectionRange): boolean {
+    return (start.row === end.row && start.col === end.col) || this._merges.isOneMerge({ start, end });
+  }
+
+  /** The selection to what works on cells: merged ones alone are their anchor. */
+  private get _selectedCells(): SelectionRange {
+    const { range } = this._selection;
+    return this._merges.isOneMerge(range) ? { start: { ...range.start }, end: { ...range.start } } : range;
+  }
+
+  /** The key of the cell that has the content of a cell. */
+  private _contentKey(row: number, col: number): string {
+    const cell = this._merges.anchorOf({ row, col });
+    return cellKey(cell.row, cell.col);
+  }
+
   private _getCell(row: number, col: number): CellData | undefined {
-    return this._internalData.get(cellKey(row, col));
+    return this._internalData.get(this._contentKey(row, col));
   }
 
   /** The text a cell shows the reader (localised; `displayValue` stays canonical). */
   private _getCellDisplay(row: number, col: number): string {
-    const key = cellKey(row, col);
+    const key = this._contentKey(row, col);
     return this._shownText(key, this._internalData.get(key));
+  }
+
+  /** `_getCellDisplay()` for those who hear it: with the minus that a color or brackets stand for. */
+  private _saidText({ row, col }: CellCoord): string {
+    const key = this._contentKey(row, col);
+    return this._texts.said(key, this._internalData.get(key));
   }
 
   // ─── Localisation ───────────────────────────────────
@@ -6477,16 +6892,25 @@ export class Y11nSpreadsheet extends LitElement {
     return l10n.t(l10n.strings.collab[key], params);
   }
 
+  private _createTextHost(): TextHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
+    return {
+      get engine() { return grid._formulaEngine; },
+      get l10n() { return grid._l10n; },
+      get locale() { return grid._loc; },
+      get overflowNumbers() { return grid.overflowNumbers; },
+      get probe() { return grid._probe; },
+    };
+  }
+
   /**
    * What `cell` shows the reader: its canonical `displayValue`, or with a
    * locale, its numbers, dates and values in that locale (`1.234,5`, `%15`).
    * Every place that shows a cell's value to the user goes through here.
    */
   private _shownText(key: string, cell: CellData | undefined, sheet?: string): string {
-    if (!cell) return '';
-    const locale = this._loc;
-    if (!locale || cell.displayValue === '') return cell.displayValue;
-    return displayText(this._formulaEngine, key, cell, sheet, { locale });
+    return this._texts.shown(key, cell, sheet);
   }
 
   /** A canonical number as the reader writes it, ungrouped (`1.5` → tr `1,5`). */
@@ -6538,12 +6962,12 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _getActiveCellKey(): string {
-    const { row, col } = this._selection.activeCell;
+    const { row, col } = this._activeAnchor;
     return cellKey(row, col);
   }
 
   private _getActiveCellRef(): string {
-    return coordToRef(this._selection.activeCell);
+    return coordToRef(this._activeAnchor);
   }
 
   private _applyRawValueByString(
@@ -6586,16 +7010,35 @@ export class Y11nSpreadsheet extends LitElement {
     };
   }
 
-  private _restoreSelection(snapshot: SelectionSnapshot, beforeNotify?: () => void, focus = true): void {
-    this._selection.setSelection(snapshot.anchor, snapshot.head, snapshot.active);
-    const active = this._selection.activeCell;
-    if (this._isRowHidden(active.row)) {
-      // The active cell must be on a visible row (it holds the focus)
-      const cell = { row: this._nearestVisibleRow(active.row), col: active.col };
-      this._selection.setSelection(cell, cell, null);
+  /**
+   * The active cell holds the focus, so it must be on a row and in a column
+   * that are shown. Returns whether it moved. With `keepRange`, it moves
+   * within the selection when anything of that is shown.
+   */
+  private _leaveHidden(keepRange = false): boolean {
+    const { row, col } = this._selection.activeCell;
+    if (!this._rowAxis.isHidden(row) && !this._colAxis.isHidden(col)) return false;
+    if (keepRange) {
+      const { start, end } = this._selection.range;
+      const active = { row: this._rowAxis.nearestIn(row, start.row, end.row), col: this._colAxis.nearestIn(col, start.col, end.col) };
+      if (active.row >= 0 && active.col >= 0) {
+        this._selection.setSelection(this._selection.anchor, this._selection.head, active);
+        return true;
+      }
     }
+    const cell = { row: this._rowAxis.nearest(row), col: this._colAxis.nearest(col) };
+    this._selection.setSelection(cell, cell, null);
+    return true;
+  }
+
+  private _restoreSelection(snapshot: SelectionSnapshot, beforeNotify?: () => void, focus = true): void {
+    // One from outside, or the user's own from before: what is selected now stays
+    const stays = this._served?.follow;
+    if (!stays) this._selection.setSelection(snapshot.anchor, snapshot.head, snapshot.active);
+    const left = this._leaveHidden();
     beforeNotify?.();
-    this._dispatchSelectionChange();
+    if (!stays || left) this._dispatchSelectionChange();
+    if (stays) return;
     // A change made from outside (a toolbar, the page's own buttons) leaves the focus there
     if (focus) this._focusCellUnlessOutside();
   }
@@ -6622,21 +7065,10 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Focus the active cell after the update, unless the focus is (or is going) outside the grid. */
   private _focusCellUnlessOutside(): void {
+    // Moving the focus out of an open editor would commit what is typed so far
+    if (this._served || this._isEditing) return;
     this.updateComplete.then(() => {
       if (!this._focusLeaving && !this._focusedOutside()) this._focusActiveCell();
-    });
-  }
-
-  /**
-   * After a dialog closes: focus what opened it, if that was outside the grid
-   * (a toolbar button), otherwise the active cell.
-   */
-  private _returnFocus(): void {
-    const opener = this._dialogOpener;
-    this._dialogOpener = null;
-    this.updateComplete.then(() => {
-      if (opener?.isConnected) opener.focus();
-      else this._focusActiveCell();
     });
   }
 
@@ -6711,32 +7143,62 @@ export class Y11nSpreadsheet extends LitElement {
     return this._whilePending(this._runProgressive(batch));
   }
 
-  private async _runProgressive(whole: CommandBatch): Promise<void> {
+  private _runProgressive(whole: CommandBatch): Promise<void> {
     const { rest, steps } = this._divertEdit(whole);
     const batch = rest ?? { ...whole, deltas: [] };
-    let done = false;
+    const { deltas } = batch;
+    const sheetId = (batch.sheetId = this._activeSheetId);
+    const generation = this._generationOf(sheetId);
+    // Stage mixed batches off-grid. A render between frames must never see
+    // new inputs beside uncalculated formulas. Literal-only fills stay progressive.
+    const staged: GridData | undefined = deltas.some((d) => d.after.startsWith('=')) ? new Map() : undefined;
+    const at = this._selectionAt();
     this._pasteInProgress = true;
-    batch.sheetId = this._activeSheetId;
-    const generation = this._generationOf(batch.sheetId);
-    const count = this._transactionCount;
-    try {
-      if (await this._applyBatchProgressive(batch)) {
-        this._tagBatch(batch, count);
-        if (rest) this._pushHistory(batch, generation);
-        done = true;
-      }
-    } finally {
-      this._pasteInProgress = false;
-      if (done) this._afterUserEdit(rest, steps);
-      // Remote changes that arrived meanwhile
-      this._flushRemoteQueue();
-      // A formula bar commit made meanwhile
-      const waiting = this._barCommitAfterPaste;
-      this._barCommitAfterPaste = null;
-      if (waiting && !this._applyFormulaBarCommit(waiting)) {
-        this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar')?.resetDraft();
-      }
-    }
+    this._progressive = new Progressive({
+      size: deltas.length,
+      chunk: Y11nSpreadsheet.PASTE_CHUNK_SIZE,
+      // The data was replaced between frames: the rest of this batch (and
+      // its history entry) would apply to cells it was never built for
+      valid: () => generation === this._generationOf(sheetId),
+      apply: (from, to) => {
+        this._mutationCount++;
+        const chunk = deltas.slice(from, to);
+        for (const delta of chunk) {
+          this._applyRawValueByString(delta.id, delta.after, this._activeState, staged);
+          if ('formatAfter' in delta) this._applyCellFormat(delta.id, delta.formatAfter, this._activeState, staged);
+        }
+        if (staged) return;
+        // Frames drawn before the batch is finalized must not show stale conditional formats
+        this._contentChanged(chunk.map((d) => d.id));
+        if (to < deltas.length) this.requestUpdate();
+      },
+      end: (made) => {
+        const count = this._transactionCount;
+        try {
+          for (const { id } of made && staged ? deltas : []) {
+            const cell = staged!.get(id);
+            if (cell) this._internalData.set(id, cell);
+            else this._internalData.delete(id);
+          }
+          // The user went on elsewhere meanwhile, and may be typing there
+          const moved = at !== this._selectionAt() || !!this._openText();
+          if (made) this._finalizeBatch(moved ? { ...batch, selectionAfter: this._snapshotSelection() } : batch, 'user', 'after', !moved);
+          this._tagBatch(batch, count);
+          if (made && rest) this._pushHistory(batch, generation);
+        } finally {
+          this._pasteInProgress = false;
+          this._progressive = null;
+          if (made) this._afterUserEdit(rest, steps);
+          // Remote changes that arrived meanwhile
+          this._flushRemoteQueue();
+          // A formula bar commit made meanwhile
+          const waiting = this._barCommitAfterPaste;
+          this._barCommitAfterPaste = null;
+          if (waiting && !this._applyFormulaBarCommit(waiting)) this._formulaBar?.resetDraft();
+        }
+      },
+    });
+    return this._progressive?.done ?? Promise.resolve();
   }
 
   /**
@@ -6746,8 +7208,11 @@ export class Y11nSpreadsheet extends LitElement {
   private _pushHistory(batch: CommandBatch, generation: number): void {
     batch.sheetId ??= this._activeSheetId;
     if (generation !== this._generationOf(batch.sheetId)) return;
+    const { confirms } = this._served ?? {};
+    batch.n = confirms ?? ++this._recorded;
     this._undoStack.push(batch);
-    this._redoStack = [];
+    // What was undone while rows or columns waited can still be redone after them
+    this._redoStack = confirms !== undefined && (batch.structure || batch.sort) ? this._redoStack.filter((b) => b.n! > confirms) : [];
     if (this._undoStack.length > this._maxHistory) {
       this._undoStack.shift();
     }
@@ -6755,18 +7220,20 @@ export class Y11nSpreadsheet extends LitElement {
     this.requestUpdate();
   }
 
+  @sendsFirst
   private _finalizeBatch(
     batch: CommandBatch,
     source: ChangeSource,
-    valueSide: 'before' | 'after'
+    valueSide: 'before' | 'after',
+    focus = source !== 'programmatic' || !this._openText()
   ): void {
     // Both recalculate and selection-change listeners must see the final selection and results.
     const selection = valueSide === 'after' ? batch.selectionAfter : batch.selectionBefore;
-    this._restoreSelection(selection, () => this._recalcAffected(batch.deltas.map((d) => d.id)));
+    this._restoreSelection(selection, () => this._recalcAffected(batch.deltas.map((d) => d.id)), focus);
     const state = this._activeState;
     if (this._emitsFor(state, source)) {
       const other = valueSide === 'after' ? 'before' : 'after';
-      this._emit(this._cellOps(batch, valueSide, state), source, this._cellOps(batch, other, state));
+      this._emit(cellOps(batch, valueSide, state.uid), source, cellOps(batch, other, state.uid));
     }
 
     const shouldEmitDataChange = source !== 'user' || batch.operation !== 'edit';
@@ -6781,39 +7248,20 @@ export class Y11nSpreadsheet extends LitElement {
     this.requestUpdate();
   }
 
-  /** The `setCells` operation that writes one side of a batch's cell deltas (none when nothing is written). */
-  private _cellOps(batch: CommandBatch, side: 'before' | 'after', state: SheetState): Operation[] {
-    const formatKey = side === 'after' ? 'formatAfter' : 'formatBefore';
-    const writes = new Map<string, CellWrite>();
-    for (const delta of batch.deltas) {
-      const write: CellWrite = { key: delta.id };
-      if (delta.before !== delta.after) write.value = delta[side];
-      // Where the grid writes a format (`_applyBatch()` / `_revertBatch()`), the whole of it
-      if (formatKey in delta) {
-        const format = delta[formatKey];
-        write.format = format && Object.keys(format).length > 0 ? (JSON.parse(JSON.stringify(format)) as CellFormat) : null;
-      }
-      if (write.value === undefined && write.format === undefined) continue;
-      // A key written twice: as the grid applies them, in order
-      writes.set(delta.id, { ...writes.get(delta.id), ...write });
-    }
-    return writes.size > 0 ? [{ type: 'setCells', sheet: state.uid, cells: [...writes.values()] }] : [];
-  }
-
   /** Whether a change of a sheet is emitted: not a remote one, and not one of a local sheet's content. */
   private _emitsFor(state: SheetState, source: string): boolean {
-    return source !== 'remote' && !state.local;
+    return source !== 'remote' && !state.local && this._sending;
+  }
+
+  /** Not while a command runs, whose operations go out as one transaction afterwards, or for a confirmed proposal, which has gone out. */
+  private get _sending(): boolean {
+    return !this._heldEvents || this._served?.sends === true;
   }
 
   /** Fire `operation` for a change made here (never for a remote one). */
   private _emit(ops: Operation[], source: TransactionSource, inverse?: Operation[]): void {
-    // While a command runs, what its operations change goes out as one transaction afterwards
-    if (ops.length === 0 || source === 'remote' || this._heldEvents) return;
-    if (this._writtenSince) for (const field of writtenFields(ops).keys()) this._writtenSince.add(field);
-    if (this._swallowEmit) {
-      this._swallowEmit = false;
-      return;
-    }
+    if (ops.length === 0 || source === 'remote' || !this._sending) return;
+    this._proposal?.newer.push(...ops.filter((op) => !isSequenced(op)));
     const transaction: Transaction = {
       id: `${this._clientId}:${++this._transactionCount}`,
       ops,
@@ -6850,15 +7298,17 @@ export class Y11nSpreadsheet extends LitElement {
     return !!batch.widths || ((!!batch.filter || !!batch.conditional) && !batch.structure);
   }
 
+  @sendsFirst
   private _applyBatch(batch: CommandBatch, source: ChangeSource): void {
     // Column widths and filters are views, not data: they must not make pending writes look stale
     if (!this._isViewBatch(batch)) this._mutationCount++;
+    const state = this._sheets.find((s) => s.id === batch.sheetId);
     if (batch.structure) {
-      this._applyStructureBatch(batch, 'after', source);
+      this._applyStructureBatch(batch, 'after', source, state);
       return;
     }
     if (batch.sort) {
-      this._applySortBatch(batch, 'after', source);
+      this._applySortBatch(batch, 'after', source, state);
       return;
     }
     if (batch.widths) {
@@ -6883,6 +7333,7 @@ export class Y11nSpreadsheet extends LitElement {
     this._finalizeBatch(batch, source, 'after');
   }
 
+  @sendsFirst
   private _revertBatch(batch: CommandBatch): void {
     if (!this._isViewBatch(batch)) this._mutationCount++;
     if (batch.structure) {
@@ -6944,10 +7395,34 @@ export class Y11nSpreadsheet extends LitElement {
     }
   }
 
-  private _executeUserBatch(batch: CommandBatch): void {
+  /** What to say after clearing or filling cells that are hidden by hand: nobody saw them change. */
+  private _hiddenAmong({ operation, deltas }: CommandBatch): string {
+    if (operation !== 'clear' && operation !== 'fill') return '';
+    const hidden = deltas.filter(({ id }) => {
+      const { row, col } = parseKey(id);
+      return this._rowAxis.isHidden(row) || this._colAxis.isHidden(col);
+    }).length;
+    const { clearedHidden, filledHidden } = this._l10n.strings.sizes;
+    return hidden === 0 ? '' : this._l10n.t(operation === 'clear' ? clearedHidden : filledHidden, { count: deltas.length, hidden });
+  }
+
+  /** `along` is made with it, as one undo step */
+  private _executeUserBatch(batch: CommandBatch, along: readonly Command[] = []): void {
     const { rest, steps } = this._divertEdit(batch);
-    if (rest) this._commitBatch(rest, 'user');
+    if (along.length > 0) this._runWithCells(rest, along);
+    else if (rest) this._commitBatch(rest, 'user');
     this._afterUserEdit(rest, steps);
+  }
+
+  /** Make commands, with checked cells of the sheet shown, in one step. */
+  private _runWithCells(batch: CommandBatch | null, along: readonly Command[], operation = batch?.operation): boolean {
+    const state = this._activeState;
+    const cells = batch ? cellOps(batch, 'after', state.uid) : [];
+    const plan = (view: WorkbookView) => {
+      const ops = [...cells, ...along.flatMap((command) => command.plan(view) ?? [])];
+      return ops.length > 0 ? ops : null;
+    };
+    return this._runCommand({ command: { sheet: state.uid, plan }, source: 'user', vetted: true, operation });
   }
 
   /** Take what needs a command of its own (a table's header) out of a user's batch. */
@@ -6960,6 +7435,10 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** The commands a user's batch turned into, and those that follow from it (a table grows). */
   private _afterUserEdit(rest: CommandBatch | null, diverted: Step[]): void {
+    this._statusNote = rest ? this._hiddenAmong(rest) : '';
+    // With what was left out, when that was said
+    const left = this._modeAnnouncement === this._skipped ? this._skipped : '';
+    if (this._statusNote) this._modeAnnouncement = [left, this._statusNote].filter(Boolean).join('. ');
     this._runSteps(diverted, true);
     if (rest) this._runSteps(this._extensions.committed({ sheet: this._activeState.uid, deltas: rest.deltas, operation: rest.operation }));
   }
@@ -7029,8 +7508,7 @@ export class Y11nSpreadsheet extends LitElement {
    * Refuse a user action because the sheet being shown is protected, saying
    * so: `Cannot insert rows: Sheet1 is protected`. False when it is not.
    */
-  private _refuseOnProtectedSheet(what: keyof GridStrings): boolean {
-    const state = this._activeState;
+  private _refuseOnProtectedSheet(what: keyof GridStrings, state = this._activeState): boolean {
     if (state.protection === null) return false;
     this._modeAnnouncement = this._t('refusedSheetProtected', { refusal: this._t(what), sheet: state.name });
     return true;
@@ -7051,42 +7529,34 @@ export class Y11nSpreadsheet extends LitElement {
     return true;
   }
 
-  /** The sheet whose protection keeps a batch from being undone or redone, or null when nothing does. */
   private _protectedSheetOf(batch: CommandBatch): SheetState | null {
     const state = batch.sheetId === undefined ? this._activeState : this._sheets.find((s) => s.id === batch.sheetId);
-    const protection = state?.protection;
-    if (!state || !protection) return null;
-    const locked = (id: string) => this._isLockedOn(state, id);
-    const allowed =
-      !batch.structure &&
-      !batch.commands &&
-      !batch.conditional &&
-      (!batch.filter || protection.allowFilter !== false) &&
-      !batch.sort?.cells.some((c) => locked(c.id)) &&
-      !batch.deltas.some((d) => locked(d.id));
-    return allowed ? null : state;
+    if (!state) return null;
+    return protectedSheetOf(batch, state, this._sheets, { isLocked: (on, key) => this._isLockedOn(on, key), stored: (on) => this._sheetCells(on).size });
   }
 
   /**
-   * On a protected sheet: whether the selection has a cell the user can
-   * change, leaving out rows hidden by the filter (which user changes skip).
-   * Only stored cells can be unlocked, so a selection larger than the stored
-   * cells is checked through those.
+   * Whether the selection has a cell the user can change, leaving out rows
+   * hidden by the filter (which user changes skip). Only stored cells can be
+   * unlocked, or read-only on a sheet that isn't protected, so a selection
+   * larger than the stored cells is checked through those.
    */
   private _selectionHasUnlockedCell(): boolean {
     const { start, end } = this._selection.range;
+    if (this._merges.isOneMerge({ start, end })) return !this._isCellLocked(this._getActiveCellKey());
     const area = (end.row - start.row + 1) * (end.col - start.col + 1);
     if (area > this._internalData.size) {
+      if (this._activeState.protection === null) return true;
       for (const [key, cell] of this._internalData) {
         if (cell.unlocked !== true || cell.readOnly) continue;
         const { row, col } = parseKey(key);
-        if (row >= start.row && row <= end.row && col >= start.col && col <= end.col && !this._isRowHidden(row)) {
+        if (row >= start.row && row <= end.row && col >= start.col && col <= end.col && !this._dataRows.isHidden(row)) {
           return true;
         }
       }
       return false;
     }
-    for (const r of this._visibleRowsBetween(start.row, end.row)) {
+    for (const r of this._unfilteredRows(start.row, end.row)) {
       for (let c = start.col; c <= end.col; c++) {
         if (!this._isCellLocked(cellKey(r, c))) return true;
       }
@@ -7095,8 +7565,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** Refuse a user filter change on a protected sheet that does not allow filtering, saying so. */
-  private _refuseFilter(): boolean {
-    return this._activeState.protection?.allowFilter === false && this._refuseOnProtectedSheet('cannotFilter');
+  private _refuseFilter(state = this._activeState): boolean {
+    return state.protection?.allowFilter === false && this._refuseOnProtectedSheet('cannotFilter', state);
   }
 
   /** What to say when the user tries to change a locked cell. */
@@ -7139,7 +7609,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._exitRefMode();
       this._cancelEdit();
     }
-    if (state.id === this._activeSheetId && state.protection?.allowFilter === false) this._closeFilterMenu(false);
+    if (state.id === this._activeSheetId && state.protection?.allowFilter === false) this._dialogs.outdated(this._filterMenu);
     this.requestUpdate();
   }
 
@@ -7159,40 +7629,11 @@ export class Y11nSpreadsheet extends LitElement {
     );
   }
 
-  private _ruleAt(row: number, col: number): InputRule | undefined {
-    if (!this._inputRules.length) return undefined;
-    const sheet = this._activeState.uid;
-    return this._inputRules.find(rule => {
-      const { start, end } = rule.range;
-      return rule.sheet === sheet && row >= start.row && row <= end.row && col >= start.col && col <= end.col;
-    });
-  }
+  /** What the last user change left out, as it was said */
+  private _skipped = '';
 
-  private _ruleFor(key: string): InputRule | null {
-    if (!this._inputRules.length) return null;
-    const { row, col } = parseKey(key);
-    return this._ruleAt(row, col) ?? null;
-  }
-
-  /** Run the first matching range rule, then the host's validator. */
-  private _validate(cellId: string, value: string, rule = this._ruleFor(cellId)): string | null {
-    if (value === '') return null;
-    if (rule) {
-      const message = ruleError(rule, value, this._l10n);
-      if (message) return message;
-    }
-    if (!this.validateCell) return null;
-    try {
-      const result = this.validateCell(cellId, value);
-      return typeof result === 'string' && result !== '' ? result : null;
-    } catch (err) {
-      console.error('y11n-spreadsheet: validateCell threw', err);
-      return this._t('invalidValueFallback');
-    }
-  }
-
-  private _announceSkipped(locked: number, errors: ValidationErrorDetail['errors']): void {
-    const parts: string[] = [];
+  private _announceSkipped(locked: number, errors: ValidationErrorDetail['errors'], kept: InputProblem[] = [], left = ''): void {
+    const parts = left ? [left] : [];
     const state = this._activeState;
     if (locked > 0 && state.protection !== null) {
       parts.push(this._t('skippedLocked', { count: locked, sheet: state.name }));
@@ -7204,7 +7645,16 @@ export class Y11nSpreadsheet extends LitElement {
     } else if (errors.length > 1) {
       parts.push(this._t('valuesRejected', { count: errors.length, message: errors[0].message }));
     }
-    if (parts.length > 0) this._modeAnnouncement = parts.join('. ');
+    if (kept.length > 0) parts.push(this._keptText(kept));
+    this._skipped = parts.join('. ');
+    if (parts.length > 0) this._modeAnnouncement = this._skipped;
+  }
+
+  /** What is said of values that were kept though they break a rule. */
+  private _keptText([first, ...others]: InputProblem[]): string {
+    const { validation } = this._l10n.strings;
+    const message = problemText(first, this._l10n);
+    return this._l10n.t(others.length > 0 ? validation.keptSeveral : validation.kept, { count: others.length + 1, message });
   }
 
   /**
@@ -7214,7 +7664,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _vetUserBatch(
     batch: CommandBatch,
-    options: { validate?: boolean; validatedCell?: string } = {}
+    options: { validate?: boolean; validatedCell?: string; along?: readonly Command[]; left?: string } = {}
   ): CommandBatch | null {
     const { validate = true } = options;
     // Re-checked here because async operations (paste, cut) await the
@@ -7228,31 +7678,12 @@ export class Y11nSpreadsheet extends LitElement {
       this._modeAnnouncement = this._t('changeStale');
       return true;
     };
-    let locked = 0;
-    const errors: ValidationErrorDetail['errors'] = [];
-    let deltas = batch.deltas.filter((d) => {
-      if (this._isCellLocked(d.id)) {
-        locked++;
-        return false;
-      }
-      if (validate && d.id !== options.validatedCell && d.after !== '' && d.after !== d.before) {
-        const rule = this._ruleFor(d.id);
-        // An internal copy or fill can bring a plain number such as 0012.
-        // Formula-shaped values are already in storage form. Never encode them twice.
-        if (rule?.type === 'list' && !d.after.startsWith('=')) {
-          d.after = rule.literals.get(d.after) ?? d.after;
-        }
-        const message = this._validate(d.id, d.after, rule);
-        if (message) {
-          errors.push({ cellId: d.id, value: d.after, message });
-          return false;
-        }
-      }
-      return true;
-    });
+    const free = batch.deltas.filter((d) => !this._isCellLocked(d.id));
+    const { passed, errors, kept } = validate ? this._input.check(free, options.along, options.validatedCell) : { passed: free, errors: [], kept: [] };
+    let deltas = passed;
 
     if (errors.length > 0) this._dispatchValidationError({ errors, operation: batch.operation });
-    this._announceSkipped(locked, errors);
+    this._announceSkipped(batch.deltas.length - free.length, errors, kept, options.left);
     if (stale() || deltas.length === 0) return null;
 
     if (batch.operation !== 'format') {
@@ -7284,6 +7715,7 @@ export class Y11nSpreadsheet extends LitElement {
         const after = finalValues.get(d.id);
         if (after === undefined) return [];
         if (after === d.before && !('formatAfter' in d)) return [];
+        if (after !== d.after && isTooLong(after, d.id)) return [];
         return [{ ...d, after }];
       });
       if (deltas.length === 0) return null;
@@ -7299,7 +7731,7 @@ export class Y11nSpreadsheet extends LitElement {
    * throw a RangeError for out-of-range arguments; user-initiated ones are
    * pre-checked by the caller and can be vetoed via `before-structure-change`.
    */
-  private _changeStructure(change: StructureChange, source: 'user' | 'programmatic', done?: () => void): boolean {
+  private _changeStructure(change: StructureChange, source: 'user' | 'programmatic', { after = false, named = false, done }: StructureOptions = {}): boolean {
     const { axis, kind, index, count } = change;
     const size = axis === 'row' ? this.rows : this.cols;
     const noun = axis === 'row' ? 'row' : 'column';
@@ -7309,22 +7741,42 @@ export class Y11nSpreadsheet extends LitElement {
     if (kind === 'insert' ? index > size : index + count > size) {
       throw new RangeError(`${kind} ${noun}s: ${index}+${count} is outside the grid (${size} ${noun}s)`);
     }
+    if (kind === 'delete' && count >= size && source === 'user') {
+      this._modeAnnouncement = this._t(axis === 'row' ? 'cannotDeleteEveryRow' : 'cannotDeleteEveryColumn');
+      return false;
+    }
     if (kind === 'delete' && count >= size) {
       throw new RangeError(`delete ${noun}s: at least one ${noun} must remain`);
+    }
+    if (kind === 'insert' && sheetSize(size + count, axis === 'row' ? 'rows' : 'cols') !== size + count) {
+      if (source === 'programmatic') throw new RangeError(`insert ${noun}s: the sheet can't have more ${noun}s`);
+      this._modeAnnouncement = this._t(axis === 'row' ? 'noMoreRows' : 'noMoreColumns');
+      return false;
     }
     if (this._pasteInProgress) return false;
     // Import a pending data assignment first, so the edit commits into it
     this._syncPendingData();
-    if (this._isEditing) this._commitEdit();
+    // Not one begun since the change was asked for
+    if (this._isEditing && !this._late) this._commitEdit();
 
     if (source === 'user') {
-      if (this.readOnly) return false;
+      // It can have become so while this waited
+      if (this.readOnly) return this._refuseReadOnly();
       if (this._refuseOnProtectedSheet(structureRefusal(kind, axis))) return false;
+      if (this._proposal) {
+        const run = ({ range: { start, end } }: Cells) => {
+          const [first, last] = axis === 'row' ? [start.row, end.row] : [start.col, end.col];
+          return this._changeStructure({ axis, kind, index: after ? last + 1 : first, count: named ? count : last - first + 1 }, 'user', { after, named, done });
+        };
+        const line = after ? index - 1 : index;
+        const at = axis === 'row' ? { start: { row: line, col: 0 }, end: { row: line, col: 0 } } : { start: { row: 0, col: line }, end: { row: 0, col: line } };
+        return this._later({ action: 'actionStructure', deletes: kind === 'delete', run }, named ? at : undefined);
+      }
       if (kind === 'delete' && this._hasLockedCellIn(change)) {
         this._modeAnnouncement = this._t(axis === 'row' ? 'deleteRowsReadOnly' : 'deleteColumnsReadOnly');
         return false;
       }
-      if (kind === 'delete' && axis === 'row' && this._visibleRowsBetween(index, index + count - 1).length < count) {
+      if (kind === 'delete' && axis === 'row' && this._unfilteredRows(index, index + count - 1).length < count) {
         // Deleting would also delete rows the user can't see
         this._modeAnnouncement = this._t('deleteHiddenRows');
         return false;
@@ -7347,9 +7799,9 @@ export class Y11nSpreadsheet extends LitElement {
       if (this._changedSince(mutations)) return false;
     }
 
-    if (source === 'user' && this.collaborative) {
+    if (source === 'user' && (this.collaborative || this._late)) {
       // Sequenced: applied when the server confirms it (`confirmTransaction()`)
-      return this._propose({ kind: 'structure', sheet: this._activeSheetId, change: { axis, kind, index, count }, done });
+      return this._propose({ kind: 'structure', sheet: this._activeSheetId, change: { axis, kind, index, count }, after, named, done });
     }
     this._commitBatch(this._structureBatch(change, this._activeState, this._snapshotSelection()), source);
     if (source === 'user') this._afterStructure(change, done);
@@ -7357,18 +7809,10 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /** After the user's row or column change: say it, and let what is on the sheet follow (a table fills its new rows). */
-  private _afterStructure(change: StructureChange, done?: () => void): void {
-    this._announceStructure(change);
-    this._runSteps(this._extensions.restructured(change));
+  private _afterStructure(change: StructureChange, done?: () => void, state = this._activeState): void {
+    this._modeAnnouncement = structureText(change, (key, params) => this._t(key, params));
+    this._runSteps(this._extensions.restructured(change, this._view.sheet(state.uid)!));
     done?.();
-  }
-
-  /** "Inserted rows 3 to 4", after the user's row or column change. */
-  private _announceStructure(change: StructureChange): void {
-    const { axis, kind, index, count } = change;
-    const label = (i: number) => (axis === 'row' ? String(i + 1) : colToLetter(i));
-    const key = `${kind === 'insert' ? 'inserted' : 'deleted'}${axis === 'row' ? 'Row' : 'Column'}${count === 1 ? '' : 's'}` as const;
-    this._modeAnnouncement = this._t(key, { first: label(index), last: label(index + count - 1) });
   }
 
   /** The batch that inserts or deletes rows or columns of a sheet, shown or not. */
@@ -7382,36 +7826,33 @@ export class Y11nSpreadsheet extends LitElement {
     const batch: CommandBatch = {
       deltas: [],
       selectionBefore,
-      selectionAfter: this._remapSelection(selectionBefore, rowsBefore, colsBefore, rowsAfter, colsAfter),
-      operation: STRUCTURE_OPERATIONS[`${kind}:${axis}`],
+      selectionAfter: remapSelection(selectionBefore, rowsBefore, colsBefore, rowsAfter, colsAfter),
+      operation: structureOperation(kind, axis),
       structure: {
         change,
-        cells: this._computeStructureCells(change, state),
+        cells: structureCells(change, this._sheetCells(state), state.name),
         rowsBefore,
         colsBefore,
         rowsAfter,
         colsAfter,
         colWidths: this._computeStructureWidths(change, state),
+        ...movedLines(state, change, axis === 'row' ? rowsBefore : colsBefore),
       },
     };
-    const filter = this._sheetFilter(state);
-    if (filter) batch.filter = { before: filter, after: filterAfterStructureChange(filter, change) };
     const rules = this._sheetRules(state);
     const rulesAfter = adjustRulesForStructureChange(rules, change, state.name);
     if (rulesAfter !== rules) batch.conditional = { before: rules, after: rulesAfter };
     this._addCrossSheetStructure(batch.structure!, state);
     const objects = batch.structure!.objects?.find((o) => o.sheetId === state.id);
-    if (filter && batch.filter?.after && objects) {
-      const range = filterOnTable(filter.range, objects.before.tables, objects.after.tables);
-      if (range) batch.filter.after = { ...batch.filter.after, range };
-    }
+    const { filters, objects: { tables } } = state;
+    if (filters.length > 0) batch.filter = { before: filters, after: moveFilters(filters, change, tables, objects?.after.tables ?? tables) };
     if (objects) {
       const { cells } = batch.structure!;
       const now = this._sheetCells(state);
       const after = (row: number, col: number) => storedCell(now.get(cellKey(row, col - (col >= change.index ? change.count : 0))));
       for (const { row, col, rawValue } of insertedHeaders(objects.after.tables, change, after)) {
         const id = cellKey(row, col);
-        const cell: CellData = { rawValue, displayValue: '', type: 'text' };
+        const cell: CellData = { rawValue, displayValue: rawValue, type: 'text' };
         const known = cells.find((c) => c.id === id);
         if (known) known.after = cell;
         else cells.push({ id, before: undefined, after: cell });
@@ -7435,84 +7876,6 @@ export class Y11nSpreadsheet extends LitElement {
       if (p >= change.index && p < change.index + change.count) return true;
     }
     return false;
-  }
-
-  /** Before/after state of every cell a row/column insertion or deletion changes. */
-  private _computeStructureCells(change: StructureChange, state: SheetState): StructureCellDelta[] {
-    const { axis, kind, index, count } = change;
-    const data = this._sheetCells(state);
-    const next: GridData = new Map();
-    for (const [key, shown] of data) {
-      // Spilled values don't move: their formula does, and spills again
-      const cell = storedCell(shown);
-      if (!cell) continue;
-      const { row, col } = parseKey(key);
-      const p = axis === 'row' ? row : col;
-      let moved = p;
-      if (kind === 'insert') {
-        if (p >= index) moved = p + count;
-      } else if (p >= index + count) {
-        moved = p - count;
-      } else if (p >= index) {
-        continue; // deleted
-      }
-      const copy = cloneCell(cell);
-      copy.rawValue = adjustFormulaForStructureChange(cell.rawValue, change, { formulaSheet: state.name });
-      next.set(axis === 'row' ? cellKey(moved, col) : cellKey(row, moved), copy);
-    }
-
-    const cells: StructureCellDelta[] = [];
-    for (const id of new Set([...data.keys(), ...next.keys()])) {
-      const before = storedCell(data.get(id));
-      const after = next.get(id);
-      if (!before && !after) continue;
-      // What a deletion destroys is recorded also where what moves there is equal: undo has to put it back
-      const { row, col } = parseKey(id);
-      const destroyed = kind === 'delete' && shiftIndex(axis === 'row' ? row : col, change) === null;
-      if (
-        !destroyed &&
-        before &&
-        after &&
-        before.rawValue === after.rawValue &&
-        formatsEqual(before.format, after.format) &&
-        !!before.readOnly === !!after.readOnly &&
-        before.unlocked === after.unlocked
-      ) {
-        continue;
-      }
-      cells.push({ id, before: before && cloneCell(before), after });
-    }
-    return cells;
-  }
-
-  /**
-   * Selection after a structure change: the same cells by position, clamped
-   * to the new size. A selection of whole rows (or columns) stays whole.
-   */
-  private _remapSelection(
-    snapshot: SelectionSnapshot,
-    rowsBefore: number,
-    colsBefore: number,
-    rowsAfter: number,
-    colsAfter: number
-  ): SelectionSnapshot {
-    const minCol = Math.min(snapshot.anchor.col, snapshot.head.col);
-    const maxCol = Math.max(snapshot.anchor.col, snapshot.head.col);
-    const minRow = Math.min(snapshot.anchor.row, snapshot.head.row);
-    const maxRow = Math.max(snapshot.anchor.row, snapshot.head.row);
-    const fullWidth = minCol === 0 && maxCol === colsBefore - 1;
-    const fullHeight = minRow === 0 && maxRow === rowsBefore - 1;
-    const remap = (c: CellCoord): CellCoord => ({
-      row: fullHeight && c.row === rowsBefore - 1 ? rowsAfter - 1 : Math.min(c.row, rowsAfter - 1),
-      col: fullWidth && c.col === colsBefore - 1 ? colsAfter - 1 : Math.min(c.col, colsAfter - 1),
-    });
-    return {
-      anchor: remap(snapshot.anchor),
-      head: remap(snapshot.head),
-      active: snapshot.active
-        ? { row: Math.min(snapshot.active.row, rowsAfter - 1), col: Math.min(snapshot.active.col, colsAfter - 1) }
-        : null,
-    };
   }
 
   private _applyStructureBatch(
@@ -7544,7 +7907,7 @@ export class Y11nSpreadsheet extends LitElement {
       const cols = [...new Set([...from.keys(), ...to.keys()])].sort((a, b) => a - b);
       movedWidths = cols
         .filter((c) => from.get(c) !== to.get(c))
-        .map((c) => ({ col: c, width: to.get(c) ?? this._cellSize.width }));
+        .map((c) => ({ col: c, width: to.get(c) ?? this._lineSize.width }));
     }
     // The change as applied now: undo applies the inverse
     const { change } = structure;
@@ -7565,11 +7928,12 @@ export class Y11nSpreadsheet extends LitElement {
     this._setSheetFrozen(state, frozenRows, frozenCols);
     const frozen =
       frozenRows !== frozenBefore.rows || frozenCols !== frozenBefore.cols ? { rows: frozenRows, cols: frozenCols } : null;
-    let filterMoved = false;
+    const linesBefore: SheetLines = { ...state };
+    if (structure.rowHeights) state.rowHeights = structure.rowHeights[side];
+    if (structure.hidden) state[structure.hidden.axis === 'row' ? 'hiddenRows' : 'hiddenCols'] = structure.hidden[side];
+    const filtersBefore = state.filters;
     if (batch.filter) {
-      this._setSheetFilter(state, side === 'after' ? batch.filter.after : batch.filter.before);
-      filterMoved = !this._filtersEqual(batch.filter.before, batch.filter.after);
-      if (shown && this._filterMenu) this._closeFilterMenu(false);
+      this._setSheetFilters(state, batch.filter[side]);
     }
     if (batch.conditional) {
       this._setSheetRules(state, side === 'after' ? batch.conditional.after : batch.conditional.before);
@@ -7613,11 +7977,15 @@ export class Y11nSpreadsheet extends LitElement {
       this._formulaEngine.setSheetSize(rows, cols, state.name);
     }
     this._recalcAll();
-    if (source === 'remote') this._followStructure(state, selection, applied, rowsWere, colsWere);
+    const op: StructureOperation = { type: 'structure', sheet: state.uid, ...applied };
+    this._moveOpenText(op);
+    this._dialogs.move(op, () => this._happened(op), batch.n);
+    this._followWaiting(state, { change: applied });
+    if (this._served?.follow || !shown || this._dialogs.isOpen) this._followStructure(state, selection, applied, rowsWere, colsWere);
     else this._restoreSelection(side === 'after' ? batch.selectionAfter : batch.selectionBefore);
+    this._dialogs.follow(this._movedText(op));
     if (workbookBefore) {
-      const { axis, kind, index, count } = applied;
-      this._emitStructural(workbookBefore, { type: 'structure', sheet: state.uid, axis, kind, index, count }, source);
+      this._emitStructural(workbookBefore, op, source);
     }
 
     if (!shown) {
@@ -7636,7 +8004,8 @@ export class Y11nSpreadsheet extends LitElement {
     });
     this._dispatchStructureChange({ ...change, kind: applied.kind, source });
     if (frozen) this._dispatchFreezeChange({ ...frozen, source });
-    if (filterMoved) this._dispatchFilterChange(this._filterDetail(this._filter, source));
+    this._reportFilters(state, filtersBefore, source);
+    this._reportLines(state, linesBefore, source);
     if (batch.conditional) this._dispatchConditionalChange(source);
     if (structure.names) this._dispatchNamesChange(source);
     if (movedWidths.length > 0) {
@@ -7654,8 +8023,9 @@ export class Y11nSpreadsheet extends LitElement {
 
   /**
    * After a remote row/column change: the selection moves with the cells it
-   * was on (a deleted one goes to the row or column that took its place), and
-   * a selection of whole rows or columns stays whole. The focus is left alone.
+   * was on (a deleted one goes to the row or column that took its place, or
+   * at the end of a selection to the one before it, so that nothing more is
+   * selected), and one of whole rows or columns stays whole. The focus is left alone.
    */
   private _followStructure(
     state: SheetState,
@@ -7669,7 +8039,8 @@ export class Y11nSpreadsheet extends LitElement {
     const sizeBefore = isRow ? rowsBefore : colsBefore;
     const ends = [snapshot.anchor, snapshot.head].map((c) => (isRow ? c.row : c.col));
     const whole = Math.min(...ends) === 0 && Math.max(...ends) === sizeBefore - 1;
-    const move = (p: number) => Math.max(0, Math.min(shiftIndex(p, change) ?? change.index, size - 1));
+    const isLast = (p: number) => p === Math.max(...ends) && Math.min(...ends) < change.index;
+    const move = (p: number) => Math.max(0, Math.min(shiftIndex(p, change) ?? change.index - (isLast(p) ? 1 : 0), size - 1));
     const at = (c: CellCoord, end: boolean): CellCoord => {
       const p = isRow ? c.row : c.col;
       const q = end && whole ? (p === 0 ? 0 : size - 1) : move(p);
@@ -7684,14 +8055,10 @@ export class Y11nSpreadsheet extends LitElement {
       state.selection = next;
       return;
     }
-    if (JSON.stringify(next) === JSON.stringify(snapshot)) return;
-    this._selection.setSelection(next.anchor, next.head, next.active);
-    const active = this._selection.activeCell;
-    if (this._isRowHidden(active.row)) {
-      const cell = { row: this._nearestVisibleRow(active.row), col: active.col };
-      this._selection.setSelection(cell, cell, null);
-    }
-    this._dispatchSelectionChange();
+    const same = JSON.stringify(next) === JSON.stringify(snapshot);
+    if (!same) this._selection.setSelection(next.anchor, next.head, next.active);
+    // What came to be where the selection still is can be hidden
+    if (this._leaveHidden() || !same) this._dispatchSelectionChange();
   }
 
   // ─── Sorting ────────────────────────────────────────
@@ -7699,13 +8066,18 @@ export class Y11nSpreadsheet extends LitElement {
   private _sortRange(spec: Omit<SortDetail, 'source'>, source: 'user' | 'programmatic'): boolean {
     if (this._pasteInProgress) return false;
     this._syncPendingData();
-    if (this._isEditing) this._commitEdit();
-    if (source === 'user' && this.readOnly) return false;
+    if (this._isEditing && !this._late) this._commitEdit();
+    if (source === 'user' && this.readOnly) return this._refuseReadOnly();
 
     const { range, hasHeader } = spec;
     const first = range.start.row + (hasHeader ? 1 : 0);
-    // Rows hidden by the filter stay where they are: only the visible rows are sorted
-    const targets = this._visibleRowsBetween(first, range.end.row);
+    // Hidden rows stay where they are, by a filter or by hand: only the visible rows are sorted
+    const targets = this._rowAxis.visibleBetween(first, range.end.row);
+    const blocker = sortBlocker(this._merges, { start: { row: first, col: range.start.col }, end: range.end });
+    if (blocker) {
+      if (source === 'user') this._modeAnnouncement = this._mergeCells.says('sortBlocked', blocker);
+      return false;
+    }
     const skipped = range.end.row - first + 1 - targets.length;
     const order = this._computeSortOrder(targets, spec.keys);
     const moved = order.filter((src, i) => src !== targets[i]);
@@ -7729,15 +8101,9 @@ export class Y11nSpreadsheet extends LitElement {
             : this._t('sortReadOnly');
         return false;
       }
-      // A copy, so a listener that mutates the detail can't change what is sorted
-      const detail: SortDetail = {
-        range: { start: { ...range.start }, end: { ...range.end } },
-        keys: spec.keys.map((k) => ({ ...k })),
-        hasHeader,
-        source,
-      };
       const event = new CustomEvent<SortDetail>('before-sort', {
-        detail,
+        // A copy, so a listener that mutates the detail can't change what is sorted
+        detail: { ...copiedSort(spec), source },
         bubbles: true,
         composed: true,
         cancelable: true,
@@ -7753,120 +8119,31 @@ export class Y11nSpreadsheet extends LitElement {
       }
     }
 
-    if (source === 'user' && this.collaborative) {
-      const detail = { range: { start: { ...range.start }, end: { ...range.end } }, keys: spec.keys.map((k) => ({ ...k })), hasHeader };
-      return this._propose({ kind: 'sort', sheet: this._activeSheetId, spec: detail, targets, order });
+    if (source === 'user' && (this.collaborative || this._late)) {
+      return this._propose({ kind: 'sort', sheet: this._activeSheetId, spec: copiedSort(spec), targets, order });
     }
-    const cells = this._computeSortCells(order, targets, range.start.col, range.end.col, this._activeState);
+    const cells = sortCells(order, targets, range.start.col, range.end.col, this._sheetCells(this._activeState));
     const selection = this._snapshotSelection();
     const batch: CommandBatch = {
       deltas: [],
       selectionBefore: selection,
       selectionAfter: selection,
       operation: 'sort',
-      sort: {
-        detail: {
-          range: { start: { ...range.start }, end: { ...range.end } },
-          keys: spec.keys.map((k) => ({ ...k })),
-          hasHeader,
-        },
-        cells,
-        targets,
-        order,
-      },
+      sort: { detail: copiedSort(spec), cells, targets, order },
     };
     this._commitBatch(batch, source);
-    if (source === 'user') this._announceSort(spec, skipped);
+    if (source === 'user') this._modeAnnouncement = sortText(spec, skipped, (key, params) => this._t(key, params));
     return true;
   }
 
-  /** "Sorted A2:C9 by B, descending", after the user's sort. */
-  private _announceSort(spec: Omit<SortDetail, 'source'>, skipped: number): void {
-    const { range, hasHeader } = spec;
-    const first = range.start.row + (hasHeader ? 1 : 0);
-    const sortedRef = `${coordToRef({ row: first, col: range.start.col })}:${coordToRef(range.end)}`;
-    const by = spec.keys
-      .map((k) => this._t(k.direction === 'descending' ? 'sortKeyDescending' : 'sortKeyAscending', { col: colToLetter(k.col) }))
-      .join(this._t('sortKeysSeparator'));
-    const header = hasHeader ? this._t('sortHeaderKept', { row: range.start.row + 1 }) : '';
-    const hidden = skipped > 0 ? this._t('sortHiddenNotMoved', { count: skipped }) : '';
-    if (header && hidden) {
-      this._modeAnnouncement = this._t('sortedWithHeaderAndHidden', { range: sortedRef, keys: by, header, hidden });
-    } else if (header) {
-      this._modeAnnouncement = this._t('sortedWithHeader', { range: sortedRef, keys: by, header });
-    } else if (hidden) {
-      this._modeAnnouncement = this._t('sortedWithHidden', { range: sortedRef, keys: by, hidden });
-    } else {
-      this._modeAnnouncement = this._t('sorted', { range: sortedRef, keys: by });
-    }
-  }
-
-  /** Source row for each of the `targets` rows, in sorted order (stable). */
+  /** Source row for each of the `targets` rows, in sorted order. Text in the reader's order (their locale's collator). */
   private _computeSortOrder(targets: number[], keys: SortDetail['keys']): number[] {
-    const rows: Array<{ row: number; values: SortValue[] }> = [];
-    for (const row of targets) {
-      rows.push({
-        row,
-        values: keys.map((k) => {
-          const key = cellKey(row, k.col);
-          return sortValueOf(this._internalData.get(key), (cell) => this._sortNumber(key, cell));
-        }),
-      });
-    }
-    // Array.prototype.sort is stable (ES2019). Text in the reader's order (their locale's collator)
-    const order = this._userTextOrder();
-    rows.sort((a, b) => {
-      for (let i = 0; i < keys.length; i++) {
-        const result = compareSortValues(a.values[i], b.values[i], keys[i].direction, order);
-        if (result !== 0) return result;
-      }
-      return 0;
-    });
-    return rows.map((r) => r.row);
+    return sortedOrder(targets, keys, (key) => this._cfValue(key), this._userTextOrder());
   }
 
   /** The number behind a number cell, whose display may be formatted. */
-  private _sortNumber(key: string, cell: CellData): number {
-    return numberFormatOf(this._formulaEngine, key, cell) ? plainNumber(this._formulaEngine, key, cell) : Number(cell.displayValue);
-  }
-
-  /** Before/after state of every cell in columns `c0..c1` that the sort changes. */
-  private _computeSortCells(
-    order: number[],
-    targets: number[],
-    c0: number,
-    c1: number,
-    state: SheetState
-  ): StructureCellDelta[] {
-    const data = this._sheetCells(state);
-    const cells: StructureCellDelta[] = [];
-    order.forEach((src, i) => {
-      const target = targets[i];
-      if (src === target) return;
-      for (let c = c0; c <= c1; c++) {
-        const id = cellKey(target, c);
-        const before = storedCell(data.get(id));
-        const source = storedCell(data.get(cellKey(src, c)));
-        let after: CellData | undefined;
-        if (source) {
-          after = cloneCell(source);
-          after.rawValue = this._shiftFormula(source.rawValue, target - src, 0);
-        }
-        if (
-          before &&
-          after &&
-          before.rawValue === after.rawValue &&
-          formatsEqual(before.format, after.format) &&
-          !!before.readOnly === !!after.readOnly &&
-          before.unlocked === after.unlocked
-        ) {
-          continue;
-        }
-        if (!before && !after) continue;
-        cells.push({ id, before: before && cloneCell(before), after });
-      }
-    });
-    return cells;
+  private _sortNumber(key: string, cell: CellData, sheet?: string): number {
+    return numberFormatOf(this._formulaEngine, key, cell, sheet) ? plainNumber(this._formulaEngine, key, cell, sheet) : Number(cell.displayValue);
   }
 
   private _applySortBatch(
@@ -7878,6 +8155,9 @@ export class Y11nSpreadsheet extends LitElement {
     const shown = this._isShown(state);
     const workbookBefore = this._emitsFor(state, source) ? this._workbookSnapshot() : null;
     const sort = batch.sort!;
+    const { targets, order, detail: { range } } = sort;
+    // Undone: each row's content goes back where it came from
+    const rows = side === 'before' ? orderBack(order, targets) : order;
     const data = this._sheetCells(state);
     for (const cell of sort.cells) {
       const value = side === 'after' ? cell.after : cell.before;
@@ -7888,33 +8168,34 @@ export class Y11nSpreadsheet extends LitElement {
       }
     }
 
+    // Comments and rules on single cells go with what is in them
+    this._setSheetObjects(state, permuteSheetObjects(state.objects, { range, targets, order: rows }), source);
+
     const ids = sort.cells.map((cell) => cell.id);
     if (shown) {
       this._lastSyncedDataRef = this.data;
       this._formulaEngine.updateData(this._internalData, ids);
       this._recalcAffected(ids);
       this._applyNumberFormatsToKeys(new Set(ids));
-      // A remote sort moves content under the selection, which stays where it is
-      if (source !== 'remote') this._restoreSelection(side === 'after' ? batch.selectionAfter : batch.selectionBefore);
+      // One from outside moves content under the selection, which stays where it is
+      this._restoreSelection(side === 'after' ? batch.selectionAfter : batch.selectionBefore);
     } else {
       this._formulaEngine.updateData(data, ids, state.name);
       this._recalcAffectedOn(state, ids);
     }
-    if (workbookBefore) {
-      const { targets, order } = sort;
-      let rows = order;
-      if (side === 'before') {
-        // Undone: each row's content goes back where it came from
-        const back = new Map(order.map((src, i) => [src, targets[i]]));
-        rows = targets.map((t) => back.get(t)!);
-      }
-      const { range, keys, hasHeader } = sort.detail;
-      this._emitStructural(
-        workbookBefore,
-        { type: 'sort', sheet: state.uid, range: JSON.parse(JSON.stringify(range)), keys: keys.map((k) => ({ ...k })), hasHeader, targets: [...targets], order: [...rows] },
-        source
-      );
+    const op: SortOperation = { type: 'sort', sheet: state.uid, ...copiedSort(sort.detail), targets: [...targets], order: [...rows] };
+    this._moveOpenText(op);
+    this._followPlaces(op, batch.n);
+    this._followWaiting(state, { sort: op });
+    const served = this._served;
+    // Selected while the user's own sort waited, with the server's answer at once it would have been the same content
+    if (shown && served?.own && served.follow && !served.typing && !this._dialogs.isOpen) {
+      const now = sortedRange(this._selection.range, op);
+      const { row, col } = this._selection.activeCell;
+      const active = now && sortedRange({ start: { row, col }, end: { row, col } }, op);
+      if (active) this._selection.setSelection(now!.start, now!.end, active.start);
     }
+    if (workbookBefore) this._emitStructural(workbookBefore, op, source);
     if (!shown) {
       this.requestUpdate();
       return;
@@ -7928,13 +8209,7 @@ export class Y11nSpreadsheet extends LitElement {
       source,
       operation: 'sort',
     });
-    const { range, keys, hasHeader } = sort.detail;
-    this._dispatchSortChange({
-      range: { start: { ...range.start }, end: { ...range.end } },
-      keys: keys.map((k) => ({ ...k })),
-      hasHeader,
-      source,
-    });
+    this._dispatchSortChange({ ...copiedSort(sort.detail), source });
     this.requestUpdate();
   }
 
@@ -7947,240 +8222,97 @@ export class Y11nSpreadsheet extends LitElement {
     return currentRegion(row, col, this.rows, this.cols, (r, c) => this._isCellFilled(r, c));
   }
 
-  /**
-   * A selection trimmed to its last filled row and column, so sorting whole
-   * columns doesn't move blank rows around. Keeps the active cell's column
-   * (the sort key) inside. Null when the selection has no data.
-   */
-  private _clipToData(range: SelectionRange, active: CellCoord): SelectionRange | null {
-    let lastRow = -1;
-    let lastCol = -1;
-    for (const [key, cell] of this._internalData) {
-      if (!hasContent(cell)) continue;
-      const { row, col } = parseKey(key);
-      if (row < range.start.row || row > range.end.row || col < range.start.col || col > range.end.col) continue;
-      if (row > lastRow) lastRow = row;
-      if (col > lastCol) lastCol = col;
-    }
-    if (lastRow < 0) return null;
-    return {
-      start: { ...range.start },
-      end: { row: lastRow, col: Math.max(lastCol, active.col) },
-    };
-  }
-
-  /**
-   * Whether the range's first row looks like column headers: every cell is
-   * non-empty text, and either some column has non-text data below it or
-   * the first row is bold while the second isn't.
-   */
-  private _looksLikeHeader(range: SelectionRange): boolean {
-    const { start, end } = range;
-    if (end.row <= start.row) return false;
-    for (let c = start.col; c <= end.col; c++) {
-      const cell = this._internalData.get(cellKey(start.row, c));
-      if (!hasContent(cell) || cell.type !== 'text') return false;
-    }
-    for (const [key, cell] of this._internalData) {
-      if (!hasContent(cell) || cell.type === 'text') continue;
-      const { row, col } = parseKey(key);
-      if (row > start.row && row <= end.row && col >= start.col && col <= end.col) return true;
-    }
-    const bold = (row: number) => {
-      for (let c = start.col; c <= end.col; c++) {
-        if (!this._internalData.get(cellKey(row, c))?.format?.bold) return false;
-      }
-      return true;
-    };
-    return bold(start.row) && !bold(start.row + 1);
-  }
-
   // ─── Filtering ──────────────────────────────────────
 
   /** Normalize a range given to an API method; throws if it isn't inside the grid. */
   private _normalizeRange(range: SelectionRange, method: string, rows = this.rows, cols = this.cols): SelectionRange {
-    const start = range?.start;
-    const end = range?.end;
-    const isIndex = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0;
-    if (!start || !end || ![start.row, start.col, end.row, end.col].every(isIndex)) {
-      throw new RangeError(`${method}: range must have non-negative integer start and end coordinates`);
-    }
-    const normalized: SelectionRange = {
-      start: { row: Math.min(start.row, end.row), col: Math.min(start.col, end.col) },
-      end: { row: Math.max(start.row, end.row), col: Math.max(start.col, end.col) },
-    };
-    if (normalized.end.row >= rows || normalized.end.col >= cols) {
-      throw new RangeError(`${method}: the range is outside the grid (${rows} rows, ${cols} columns)`);
-    }
-    return normalized;
+    return checkedRange(range, rows, cols, method);
   }
 
-  /**
-   * Whether a row meets every column's criteria, optionally leaving one
-   * column out. A cell that holds several values matches when any one of
-   * them is kept, so a list can be filtered by its items.
-   */
-  private _rowMatches(
-    row: number,
-    criteria: Map<number, Set<string>>,
-    ignoreCol = -1,
-    data: GridData = this._internalData
-  ): boolean {
-    for (const [col, values] of criteria) {
-      if (col === ignoreCol) continue;
-      if (!filterCellMatches(data.get(cellKey(row, col)), values)) return false;
-    }
-    return true;
-  }
+  private readonly _filterCommands: FilterCommands = new FilterCommands(this._createFilterHost());
 
-  private _evaluateFilter(
-    range: SelectionRange,
-    criteria: Map<number, Set<string>>,
-    data: GridData = this._internalData,
-    rows = this.rows
-  ): FilterState {
-    const hidden = filteredRows(data, rows, range, criteria);
-    return { range: { start: { ...range.start }, end: { ...range.end } }, criteria, hidden };
-  }
-
-  /**
-   * A filter range grown down over rows of data added right below it, as
-   * Excel does when the user changes or reapplies a filter.
-   */
-  private _extendFilterRange(range: SelectionRange): SelectionRange {
-    // A table's filter covers the table, whatever is below it
-    if (this._extensions.dataRegion(range.start)) return range;
-    const filled = (r: number) => {
-      for (let c = range.start.col; c <= range.end.col; c++) if (this._isCellFilled(r, c)) return true;
-      return false;
-    };
-    let end = range.end.row;
-    while (end + 1 < this.rows && filled(end + 1)) end++;
-    return { start: { ...range.start }, end: { row: end, col: range.end.col } };
-  }
-
-  private _filterInfo(filter: FilterState): FilterInfo {
+  /** @param other - The sheet whose filters they are, instead of the one shown */
+  private _createFilterHost(other?: SheetState): FilterHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
+    const on = () => other ?? grid._activeState;
     return {
-      range: { start: { ...filter.range.start }, end: { ...filter.range.end } },
-      columns: [...filter.criteria.keys()]
-        .sort((a, b) => a - b)
-        .map((col) => ({ col, values: [...filter.criteria.get(col)!] })),
-      hiddenRows: [...filter.hidden].sort((a, b) => a - b),
+      sheet: other?.name,
+      get filters() { return on().filters; },
+      get tables() { return on().objects.tables; },
+      get cells() { return grid._sheetCells(on()); },
+      get rows() { return grid._sheetRows(on()); },
+      get active() { return grid._selection.activeCell; },
+      get range() { return grid._selectedCells; },
+      get busy() { return grid._formulaEngine.hasBusyCells; },
+      isFilled: (row, col) => grid._isCellFilled(row, col),
+      distinct: (cells) => grid._distinctValues(cells, on()),
+      blockAround: (cell) => grid._extensions.dataRegion(cell) ?? grid._currentRegion(cell.row, cell.col),
+      clipped: (range) => clipToData(range, grid._selection.activeCell, grid._internalData),
+      t: (key, params) => grid._t(key, params),
+      announce: (text) => void (grid._modeAnnouncement = text),
+      refuse: () => grid._refuseFilter(on()),
+      get locked() { return on().protection?.allowFilter === false; },
+      settle() {
+        if (grid._pasteInProgress) return false;
+        grid._syncPendingData();
+        if (grid._isEditing && !grid._late) grid._commitEdit();
+        return true;
+      },
+      revision: () => `${grid._mutationCount}:${grid._filterRevision}:${grid.data === grid._lastSyncedDataRef}`,
+      allowed: (detail) =>
+        grid.dispatchEvent(new CustomEvent<FilterChangeDetail>('before-filter', { detail, bubbles: true, composed: true, cancelable: true })),
+      commit(before, after, source) {
+        const selectionBefore = grid._snapshotSelection();
+        if (other) {
+          const batch: CommandBatch = { sheetId: other.id, shows: grid._activeSheetId, deltas: [], selectionBefore, selectionAfter: selectionBefore, operation: 'format', filter: { before, after } };
+          return grid._commitBatch(batch, source);
+        }
+        let selectionAfter = selectionBefore;
+        const active = grid._selection.activeCell;
+        const rows = grid._rowAxisWith(after);
+        if (rows.isHidden(active.row)) {
+          // The active cell's row is about to hide: move to the nearest visible row
+          const cell = { row: rows.nearest(active.row), col: active.col };
+          selectionAfter = { anchor: { ...cell }, head: { ...cell }, active: null };
+        }
+        // `operation` is never reported for filter batches: they fire filter-change, not data-change
+        grid._commitBatch({ deltas: [], selectionBefore, selectionAfter, operation: 'format', filter: { before, after } }, source);
+      },
     };
   }
 
-  private _filterDetail(filter: FilterState | null, source: FilterChangeDetail['source']): FilterChangeDetail {
-    if (!filter) return { range: null, columns: [], hiddenRows: [], source };
-    return { ...this._filterInfo(filter), source };
-  }
-
-  private _filtersEqual(a: FilterState | null, b: FilterState | null): boolean {
-    if (a === b) return true;
-    if (!a || !b) return false;
-    const sameSet = (x: Set<unknown>, y: Set<unknown>) => x.size === y.size && [...x].every((v) => y.has(v));
-    const ra = a.range;
-    const rb = b.range;
-    return (
-      ra.start.row === rb.start.row &&
-      ra.start.col === rb.start.col &&
-      ra.end.row === rb.end.row &&
-      ra.end.col === rb.end.col &&
-      a.criteria.size === b.criteria.size &&
-      [...a.criteria].every(([col, values]) => b.criteria.has(col) && sameSet(values, b.criteria.get(col)!)) &&
-      sameSet(a.hidden, b.hidden)
-    );
-  }
-
-  /**
-   * Change the filter as one undoable step. User changes can be vetoed via
-   * `before-filter`. Allowed in read-only mode: filtering changes the view,
-   * not the data.
-   */
-  private _commitFilter(
-    next: FilterState | null,
-    source: 'user' | 'programmatic'
-  ): 'applied' | 'unchanged' | 'cancelled' | 'refused' {
-    if (this._pasteInProgress) return 'unchanged';
-    this._syncPendingData();
-    if (this._isEditing) this._commitEdit();
-    if (source === 'user' && this._refuseFilter()) return 'refused';
-    const before = this._filter;
-    if (this._filtersEqual(before, next)) return 'unchanged';
-
-    if (source === 'user') {
-      const event = new CustomEvent<FilterChangeDetail>('before-filter', {
-        detail: this._filterDetail(next, source),
-        bubbles: true,
-        composed: true,
-        cancelable: true,
-      });
-      const mutations = this._mutationCount;
-      const revision = this._filterRevision;
-      if (!this.dispatchEvent(event)) return 'cancelled';
-      // A listener changed the grid or the filter: `next` was worked out from stale state
-      if (this._changedSince(mutations) || revision !== this._filterRevision) return 'cancelled';
-    }
-
-    const selectionBefore = this._snapshotSelection();
-    let selectionAfter = selectionBefore;
-    const active = this._selection.activeCell;
-    if (next?.hidden.has(active.row)) {
-      // The active cell's row is about to hide: move to the nearest visible row
-      const cell = { row: this._nearestVisibleRow(active.row, next.hidden), col: active.col };
-      selectionAfter = { anchor: { ...cell }, head: { ...cell }, active: null };
-    }
-    this._commitBatch(
-      // `operation` is never reported for filter batches: they fire filter-change, not data-change
-      { deltas: [], selectionBefore, selectionAfter, operation: 'format', filter: { before, after: next } },
-      source
-    );
-    return 'applied';
-  }
-
-  /** Announce a user filter change; returns whether it was applied. */
-  private _announceFilterCommit(result: ReturnType<Y11nSpreadsheet['_commitFilter']>, applied?: string): boolean {
-    if (result === 'refused') {
-      // Already said why
-    } else if (result === 'cancelled') {
-      this._modeAnnouncement = this._t('filterCancelled');
-    } else if (result === 'unchanged') {
-      this._modeAnnouncement = this._t('filterUnchanged');
-    } else {
-      const summary = applied ?? this._filterSummary();
-      this._modeAnnouncement = this._formulaEngine.hasBusyCells
-        ? this._t('filterWithCalculationStopped', { summary, stopped: this._t('calculationStopped') })
-        : summary;
-    }
-    return result === 'applied';
-  }
-
-  /** "Showing 12 of 40 rows", for the current filter's data rows. */
-  private _filterSummary(): string {
-    const filter = this._filter;
-    if (!filter) return this._t('filterRemoved');
-    const total = Math.max(0, Math.min(filter.range.end.row, this.rows - 1) - filter.range.start.row);
-    const shown = total - filter.hidden.size;
-    return this._t(filter.criteria.size === 0 ? 'filterShowingAll' : 'filterShowing', { shown, total });
+  /** Say what was undone or redone. */
+  private _sayStep(step: 'undo' | 'redo', what: string): void {
+    this._modeAnnouncement = this._t(step === 'undo' ? 'undone' : 'redone', { what });
+    this._slicers.undone(this._modeAnnouncement);
   }
 
   private _applyFilterBatch(batch: CommandBatch, side: 'before' | 'after', source: ChangeSource): void {
     const hadFocus = this._gridHasFocus();
-    const previous = this._filter;
-    this._setSheetFilter(this._activeState, side === 'after' ? batch.filter!.after : batch.filter!.before);
+    const state = this._sheets.find((s) => s.id === batch.sheetId) ?? this._activeState;
+    const shown = this._isShown(state);
+    const previous = state.filters;
+    const { before, after } = batch.filter!;
+    const evaluate = (range: SelectionRange, criteria: FilterState['criteria']) => filteredRows(this._sheetCells(state), this._sheetRows(state), range, criteria);
+    this._setSheetFilters(state, stepFilters(previous, side === 'after' ? before : after, side === 'after' ? after : before, state.objects.tables, evaluate));
     let changes: Map<string, Set<string>> | undefined;
-    if (previous?.hidden.size || this._filter?.hidden.size || this._formulaEngine.hasBusyCells) {
+    if (hiddenByFilters(previous) || hiddenByFilters(state.filters) || this._formulaEngine.hasBusyCells) {
       // Conditional rules and defined names can call SUBTOTAL even when no stored formula does.
       this._contentChanged([]);
-      this._nameRanges = null;
-      if (this._budgeted(() => this._formulaEngine.recalculateFilters([this._activeState.name]))) {
+      this._names.invalidate();
+      if (this._budgeted(() => this._formulaEngine.recalculateFilters([state.name]))) {
         this._formatChangedCells();
         changes = this._formulaEngine.changes;
       }
     }
-    if (this._filterMenu) this._closeFilterMenu(false);
+    this._dialogs.outdated(this._filterMenu);
     const selection = side === 'after' ? batch.selectionAfter : batch.selectionBefore;
+    // In a slicer the focus and the view stay where they are
+    const cells = !this._extensions.holdsFocus();
     if (source === 'undo' || source === 'redo') {
-      this._restoreSelection(selection);
+      this._restoreSelection(selection, undefined, cells);
+      this._sayStep(source, this._l10n.t(this._l10n.strings.slicers.filterOn, { sheet: state.name }));
     } else if (this._isRowHidden(this._selection.activeCell.row)) {
       // Don't move the selection (or focus) unless the active cell was hidden
       this._selection.setSelection(selection.anchor, selection.head, selection.active);
@@ -8194,12 +8326,18 @@ export class Y11nSpreadsheet extends LitElement {
       // Fewer rows can shrink the scroll range under the current position
       const gridEl = this._grid;
       if (gridEl && gridEl.scrollTop !== this._scrollTop) this._scrollTop = gridEl.scrollTop;
-      if (source === 'user') {
+      if (source === 'user' && shown && cells) {
         const { row, col } = this._selection.activeCell;
         this._ensureCellVisible(row, col);
       }
     });
-    this._dispatchFilterChange(this._filterDetail(this._filter, source));
+    this._reportFilters(state, previous, source);
+  }
+
+  /** Fire `filter-change` for each filter of a sheet that is another than before. Those of a sheet that isn't shown only a slicer changes. */
+  private _reportFilters(state: SheetState, before: FilterList, source: ChangeSource): void {
+    const sheet = this._isShown(state) ? undefined : state.name;
+    for (const { table, after } of filterChanges(before, state.filters)) this._dispatchFilterChange(filterDetail(after, table, source, sheet));
   }
 
   private _dispatchFilterChange(detail: FilterChangeDetail): void {
@@ -8214,59 +8352,19 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Filter Menu ────────────────────────────────────
 
-  /**
-   * The distinct displayed values the menu lists for a column: from the data
-   * rows that pass the other columns' criteria, in ascending sort order with
-   * blanks last.
-   */
-  private _filterMenuValues(col: number): { values: string[]; labels: Map<string, string> } {
-    const filter = this._filter!;
-    const locale = this._loc;
-    // What the values show the reader; the values themselves (criteria) stay canonical
-    const labels = new Map<string, string>();
-    const range = this._extendFilterRange(filter.range);
-    // One cell per distinct value, to sort the values by
-    const cells = new Map<string, SortValue>();
-    for (let r = range.start.row + 1; r <= range.end.row; r++) {
-      if (!this._rowMatches(r, filter.criteria, col)) continue;
-      const key = cellKey(r, col);
-      const cell = this._internalData.get(key);
-      if (cell?.array) {
-        // A cell that holds several values lists each of them
-        for (const item of arrayScalars(cell.array)) {
-          const text = arrayItemText(item);
-          if (cells.has(text)) continue;
-          if (locale) labels.set(text, localArrayItemText(item, locale));
-          cells.set(
-            text,
-            text === ''
-              ? { kind: 'blank' }
-              : typeof item === 'number'
-                ? { kind: 'number', value: item }
-                : typeof item === 'boolean'
-                  ? { kind: 'boolean', value: item }
-                  : { kind: 'text', value: text }
-          );
-        }
-        continue;
-      }
-      const value = cell?.displayValue ?? '';
-      if (!cells.has(value)) {
-        cells.set(value, value === '' ? { kind: 'blank' } : this._cfValue(key));
-        if (locale && value !== '') labels.set(value, this._shownText(key, cell));
-      }
-    }
-    const entries = [...cells].map(([value, sort]) => ({ value, sort }));
-    const order = this._userTextOrder();
-    entries.sort(
-      (a, b) => compareSortValues(a.sort, b.sort, 'ascending', order) || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0)
-    );
-    return { values: entries.map((e) => e.value), labels };
+  /** The values of a column to choose from: those of the rows that pass the other columns' criteria. */
+  private _columnValues(filter: FilterState, col: number): ColumnValues {
+    return this._distinctValues(this._filterCommands.choices(filter, col), this._activeState);
   }
 
-  /** The values checked when the menu opens: those the criteria keep, or all. */
-  private _checkedForCriteria(values: string[], criteria: Set<string> | undefined): Set<string> {
-    return new Set(criteria ? values.filter((v) => criteria.has(v)) : values);
+  private _distinctValues(cells: Iterable<{ key: string; cell: CellData | undefined }>, state: SheetState): ColumnValues {
+    const sheet = this._isShown(state) ? undefined : state.name;
+    return distinctValues(cells, {
+      locale: this._loc,
+      sortValue: (key, cell) => sortValueOf(cell, (c) => this._sortNumber(key, c, sheet)),
+      shownText: (key, cell) => this._shownText(key, cell, sheet),
+      order: this._userTextOrder(),
+    });
   }
 
   // ─── Spilled values ─────────────────────────────────
@@ -8312,7 +8410,7 @@ export class Y11nSpreadsheet extends LitElement {
     const range = this._selection.range;
     let lists = 0;
     let others = 0;
-    for (const r of this._visibleRowsBetween(range.start.row, range.end.row)) {
+    for (const r of this._unfilteredRows(range.start.row, range.end.row)) {
       for (let c = range.start.col; c <= range.end.col; c++) {
         const raw = this._internalData.get(cellKey(r, c))?.rawValue ?? '';
         if (raw === '') continue;
@@ -8325,7 +8423,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._startEditing('');
       if (this._isEditing) {
         this._editListMode = true;
-        this._modeAnnouncement = this._t('editingList', { ref: coordToRef(this._selection.activeCell) });
+        this._modeAnnouncement = this._t('editingList', { ref: this._getActiveCellRef() });
       }
       return;
     }
@@ -8341,19 +8439,11 @@ export class Y11nSpreadsheet extends LitElement {
     if (this._isEditing) this._commitEdit();
     if (source === 'user' && this.readOnly) return 0;
     const updates: Array<{ id: string; value: string }> = [];
-    for (const r of this._visibleRowsBetween(range.start.row, Math.min(range.end.row, this.rows - 1))) {
+    for (const r of this._unfilteredRows(range.start.row, Math.min(range.end.row, this.rows - 1))) {
       for (let c = range.start.col; c <= Math.min(range.end.col, this.cols - 1); c++) {
         const id = cellKey(r, c);
-        const raw = this._internalData.get(id)?.rawValue ?? '';
-        if (raw === '') continue;
-        const items = listItemsOf(raw);
-        if (toList) {
-          if (items || raw.startsWith('=')) continue;
-          const parsed = parseListText(raw);
-          if (parsed.length > 0) updates.push({ id, value: listToFormula(parsed) });
-        } else if (items) {
-          updates.push({ id, value: listToText(items) });
-        }
+        const value = listConversion(this._internalData.get(id)?.rawValue ?? '', toList);
+        if (value !== null) updates.push({ id, value });
       }
     }
     const selection = this._snapshotSelection();
@@ -8363,6 +8453,7 @@ export class Y11nSpreadsheet extends LitElement {
       if (source === 'user') this._modeAnnouncement = this._t(toList ? 'noTextToList' : 'noListsToText');
       return 0;
     }
+    if (source === 'programmatic') checkWrites(batch.deltas, 'convertToList');
     if (source === 'user') this._executeUserBatch(batch);
     else this._commitBatch(batch, source);
     const count = batch.deltas.length;
@@ -8381,17 +8472,14 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Single-choice validation ────────────────────────────
 
-  private _validationHint(rule: InputRule, row: number, col: number): string {
-    if (rule.type === 'number') return numberInstruction(rule, this._l10n);
-    const otherPopup = this._isFilterHeader(row, col) || !!this._getCell(row, col)?.array;
-    return this._t('validationShortcut', { keys: otherPopup ? 'Alt+Shift+L' : 'Alt+Down' });
+  /** What is said of a cell's rule: its limits, or the keys that open its list. */
+  private _validationHint({ row, col }: CellCoord, offers?: boolean): string {
+    return this._input.hint({ row, col }, () => (this._isFilterHeader(row, col) || this._getCell(row, col)?.array ? 'Alt+Shift+L' : 'Alt+Down'), offers);
   }
 
   private _activeValidationHint(): string {
-    const { row, col } = this._selection.activeCell;
-    const rule = this._ruleAt(row, col);
-    return rule && !this.readOnly && !this._isCellLocked(cellKey(row, col))
-      ? this._validationHint(rule, row, col) : '';
+    const cell = this._activeAnchor;
+    return this.readOnly || this._isCellLocked(cellKey(cell.row, cell.col)) ? '' : this._validationHint(cell);
   }
 
   private _handleChoicePointerDown(e: PointerEvent): void {
@@ -8399,8 +8487,8 @@ export class Y11nSpreadsheet extends LitElement {
     e.preventDefault();
     e.stopPropagation();
     const key = (e.currentTarget as HTMLElement).closest<HTMLElement>('.ls-cell')!.dataset.key!;
-    if (this._choicePicker?.key === key) {
-      this._closeChoicePicker(true);
+    if (this._choicePicker.key === key) {
+      this._choicePicker.close(true);
       return;
     }
     if (!this._readyForCommand()) return;
@@ -8412,91 +8500,15 @@ export class Y11nSpreadsheet extends LitElement {
 
   private _openChoicePicker(): void {
     const key = this._getActiveCellKey();
-    const rule = this._ruleFor(key);
+    const choices = this._input.choicesAt(parseKey(key));
     if (this.readOnly) {
       this._modeAnnouncement = this._t('readOnly');
       return;
     }
-    if (rule?.type !== 'list' || !this._canStartEdit(key)) return;
-    this._closeFilterMenu(false);
-    this.closeCellValues(false);
-    this._modeAnnouncement = '';
-    this._choicePicker = { key, rule, revision: this._structureRevision };
-    document.addEventListener('pointerdown', this._dismissChoicePicker);
-    this.updateComplete.then(() => this.renderRoot.querySelector<HTMLSelectElement>('#validation-choices')?.focus());
-  }
-
-  private _dismissChoicePicker = (event: PointerEvent): void => {
-    const dialog = this.renderRoot.querySelector('.ls-choice-picker');
-    if (dialog && !event.composedPath().includes(dialog)) this._closeChoicePicker(false);
-  };
-
-  /** A host can replace rules, protect a sheet or move the selection while the popup is open. */
-  private _choiceCurrent(): boolean {
-    const picker = this._choicePicker;
-    return !!picker && !this.readOnly && !this._isEditing && !this._pasteInProgress &&
-      picker.revision === this._structureRevision && picker.key === this._getActiveCellKey() &&
-      !this._isCellLocked(picker.key) && picker.rule === this._ruleFor(picker.key);
-  }
-
-  private _closeChoicePicker(focusCell: boolean): void {
-    if (!this._choicePicker) return;
-    document.removeEventListener('pointerdown', this._dismissChoicePicker);
-    this._choicePicker = null;
-    if (focusCell && !this._isEditing) this._focusCellUnlessOutside();
-  }
-
-  private _applyChoice(): void {
-    const picker = this._choicePicker;
-    if (!picker) return;
-    const choice = this.renderRoot.querySelector<HTMLSelectElement>('#validation-choices')?.value;
-    const value = choice && this._choiceCurrent() && picker.rule.literals.get(choice);
-    this._closeChoicePicker(true);
-    if (value) this._commitRawValue(picker.key, value);
-  }
-
-  private _handleChoiceKeydown(e: KeyboardEvent): void {
-    e.stopPropagation();
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      this._closeChoicePicker(true);
-    } else if (e.key === 'Enter' && e.target instanceof HTMLSelectElement) {
-      e.preventDefault();
-      this._applyChoice();
-    } else if (e.key === 'Tab') {
-      const dialog = e.currentTarget as HTMLElement;
-      const first = dialog.querySelector('select')!;
-      const last = dialog.querySelector<HTMLButtonElement>('button:last-child')!;
-      if (e.target === (e.shiftKey ? first : last)) {
-        e.preventDefault();
-        (e.shiftKey ? last : first).focus();
-      }
-    }
-  }
-
-  private _renderChoicePicker(key: string, rule: ChoiceRule) {
-    const { row, col } = parseKey(key);
-    const raw = this._internalData.get(key)?.rawValue;
-    const selected = Math.max(0, rule.values.findIndex(label => rule.literals.get(label) === raw));
-    return html`
-      <div
-        class="ls-choice-picker"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="validation-title"
-        style=${inlineStyle(this._getFilterMenuStyle(col, row))}
-        @keydown=${this._handleChoiceKeydown}
-      >
-        <label id="validation-title" for="validation-choices">${this._t('validationTitle', { ref: coordToRef({ row, col }) })}</label>
-        <select id="validation-choices" size=${Math.max(2, Math.min(8, rule.values.length))} @dblclick=${this._applyChoice}>
-          ${rule.values.map((label, i) => html`<option value=${label} .selected=${selected === i}>${label}</option>`)}
-        </select>
-        <div class="ls-filter-row ls-filter-buttons">
-          <button type="button" class="ls-filter-ok" @click=${this._applyChoice}>${this._t('ok')}</button>
-          <button type="button" class="ls-filter-action" @click=${() => this._closeChoicePicker(true)}>${this._t('cancel')}</button>
-        </div>
-      </div>
-    `;
+    if (!choices || !this._canStartEdit(key)) return;
+    this._filterMenu.close(false);
+    this._valuesCard.close(false);
+    if (!this._choicePicker.open(key, choices)) this._modeAnnouncement = this._l10n.t(this._l10n.strings.validation.emptyList);
   }
 
   private _handleArrayButtonPointerDown(e: PointerEvent): void {
@@ -8511,7 +8523,7 @@ export class Y11nSpreadsheet extends LitElement {
     e.preventDefault();
     e.stopPropagation();
     const key = cellEl.dataset.key!;
-    if (this._arrayCard?.key === key) {
+    if (this._valuesCard.key === key) {
       this.closeCellValues(true);
       return;
     }
@@ -8520,295 +8532,6 @@ export class Y11nSpreadsheet extends LitElement {
     this._selection.setSelection(coord, coord, null);
     this._dispatchSelectionChange();
     void this.showCellValues(key);
-  }
-
-  private _handleArrayCardKeydown(e: KeyboardEvent): void {
-    e.stopPropagation();
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      this.closeCellValues(true);
-    } else if (e.key === 'Backspace' && this._arrayCard && this._arrayCard.path.length > 0) {
-      e.preventDefault();
-      this._arrayCardGo(this._arrayCard.path.slice(0, -1));
-    } else if (e.key === 'Tab') {
-      // Modal: keep focus inside
-      const card = e.currentTarget as HTMLElement;
-      const focusables = [...card.querySelectorAll<HTMLElement>('button, [tabindex="0"]')];
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const current = this.shadowRoot?.activeElement;
-      if (e.shiftKey && current === first) {
-        e.preventDefault();
-        last?.focus();
-      } else if (!e.shiftKey && current === last) {
-        e.preventDefault();
-        first?.focus();
-      }
-    }
-  }
-
-  /** Show another level of the values popup (into a nested array, or back out). */
-  private _arrayCardGo(path: number[]): void {
-    if (!this._arrayCard) return;
-    this._arrayCard = { key: this._arrayCard.key, path };
-    this.updateComplete.then(() => this.renderRoot.querySelector<HTMLElement>('.ls-array-card-body')?.focus());
-  }
-
-  private _renderArrayCard(card: { key: string; path: number[] }) {
-    const root = this._internalData.get(card.key)?.array;
-    if (!root) return nothing;
-    let array = root;
-    const trail: string[] = [];
-    for (const index of card.path) {
-      const item = array.values[index];
-      if (item === null || typeof item !== 'object') break;
-      trail.push(this._t('valuesItem', { index: index + 1 }));
-      array = item;
-    }
-    const { row, col } = parseKey(card.key);
-    const ref = coordToRef({ row, col });
-    const title = [ref, ...trail].join(' › ');
-    const isList = array.cols === 1 || array.rows === 1;
-    const maxRows = Y11nSpreadsheet.ARRAY_CARD_MAX_ROWS;
-    const maxCols = Y11nSpreadsheet.ARRAY_CARD_MAX_COLS;
-    const total = array.rows * array.cols;
-    const item = (index: number) => {
-      const value = array.values[index];
-      if (value !== null && typeof value === 'object') {
-        return html`<button
-          type="button"
-          class="ls-array-nested"
-          @click="${() => this._arrayCardGo([...card.path.slice(0, trail.length), index])}"
-        >${describeArray(value, this._l10n)}: ${this._loc ? localArrayText(value, this._loc) : arrayText(value)}</button>`;
-      }
-      return value === null
-        ? html`<span class="ls-array-blank">${this._t('blankValue')}</span>`
-        : this._loc
-          ? localArrayItemText(value, this._loc)
-          : arrayItemText(value);
-    };
-
-    let body;
-    let more = 0;
-    if (isList) {
-      const shown = Math.min(total, maxRows);
-      more = total - shown;
-      body = html`<ol class="ls-array-list">
-        ${Array.from({ length: shown }, (_, i) => html`<li>${item(i)}</li>`)}
-      </ol>`;
-    } else {
-      const shownRows = Math.min(array.rows, maxRows);
-      const shownCols = Math.min(array.cols, maxCols);
-      more = total - shownRows * shownCols;
-      body = html`<table class="ls-array-table">
-        <thead>
-          <tr>
-            <td></td>
-            ${Array.from({ length: shownCols }, (_, c) => html`<th scope="col">${c + 1}</th>`)}
-          </tr>
-        </thead>
-        <tbody>
-          ${Array.from(
-            { length: shownRows },
-            (_, r) => html`<tr>
-              <th scope="row">${r + 1}</th>
-              ${Array.from({ length: shownCols }, (_, c) => html`<td>${item(r * array.cols + c)}</td>`)}
-            </tr>`
-          )}
-        </tbody>
-      </table>`;
-    }
-
-    return html`
-      <div
-        class="ls-array-card"
-        role="dialog"
-        aria-modal="true"
-        aria-label="${this._t('valuesIn', { title })}"
-        style=${inlineStyle(this._getFilterMenuStyle(col, row))}
-        @keydown="${this._handleArrayCardKeydown}"
-      >
-        <div class="ls-array-card-head">
-          ${trail.length > 0
-            ? html`<button
-                type="button"
-                class="ls-array-back"
-                @click="${() => this._arrayCardGo(card.path.slice(0, trail.length - 1))}"
-              >${this._t('valuesBack')}</button>`
-            : nothing}
-          <span class="ls-array-card-title" id="array-card-title"
-            >${this._t('valuesTitle', { title, description: describeArray(array, this._l10n) })}</span
-          >
-          <button type="button" class="ls-array-close" aria-label="${this._t('close')}" @click="${() => this.closeCellValues(true)}">×</button>
-        </div>
-        <div class="ls-array-card-body" tabindex="0" role="group" aria-labelledby="array-card-title">
-          ${body}
-          ${more > 0 ? html`<p class="ls-array-more">${this._t('valuesMore', { count: more })}</p>` : nothing}
-        </div>
-      </div>
-    `;
-  }
-
-  /** The menu's values that match its search text (case-insensitive). */
-  private _filterMenuMatches(menu: FilterMenuState): string[] {
-    const locale = this._loc;
-    const lower = (text: string) => (locale ? text.toLocaleLowerCase(locale.tag) : text.toLowerCase());
-    const needle = lower(menu.search.trim());
-    if (!needle) return menu.values;
-    return menu.values.filter((v) => lower(this._filterValueLabel(v)).includes(needle));
-  }
-
-  private _filterValueLabel(value: string): string {
-    return value === '' ? this._t('blanks') : this._filterMenu?.labels?.get(value) ?? value;
-  }
-
-  private _closeFilterMenu(focusCell: boolean): void {
-    this._filterMenuCleanup?.();
-    this._filterMenuCleanup = null;
-    if (!this._filterMenu) return;
-    this._filterMenu = null;
-    if (focusCell) this.updateComplete.then(() => this._focusActiveCell());
-  }
-
-  /** OK: filter the column to the checked values (with a search, only the checked matches). */
-  private _applyFilterMenu(): void {
-    const menu = this._filterMenu;
-    const filter = this._filter;
-    if (!menu || !filter) return;
-    const matches = this._filterMenuMatches(menu);
-    const keep = matches.filter((v) => menu.checked.has(v));
-    if (keep.length === 0) return;
-    const criteria = new Map(filter.criteria);
-    if (!menu.search.trim() && keep.length === menu.values.length) criteria.delete(menu.col);
-    else criteria.set(menu.col, new Set(keep));
-    this._closeFilterMenu(true);
-    const next = this._evaluateFilter(this._extendFilterRange(filter.range), criteria);
-    this._announceFilterCommit(this._commitFilter(next, 'user'));
-  }
-
-  private _clearColumnFromFilterMenu(): void {
-    const menu = this._filterMenu;
-    const filter = this._filter;
-    if (!menu || !filter) return;
-    const criteria = new Map(filter.criteria);
-    criteria.delete(menu.col);
-    this._closeFilterMenu(true);
-    const next = this._evaluateFilter(this._extendFilterRange(filter.range), criteria);
-    this._announceFilterCommit(this._commitFilter(next, 'user'));
-  }
-
-  private _sortFromFilterMenu(direction: SortDirection): void {
-    const menu = this._filterMenu;
-    const filter = this._filter;
-    if (!menu || !filter || this.readOnly) return;
-    this._closeFilterMenu(true);
-    this._sortRange({ range: filter.range, keys: [{ col: menu.col, direction }], hasHeader: true }, 'user');
-  }
-
-  /** Ctrl+Alt+L: re-filter the rows with the current criteria. */
-  private _reapplyUserFilter(): void {
-    const filter = this._filter;
-    if (!filter) {
-      this._modeAnnouncement = this._t('noFilterToReapply');
-      return;
-    }
-    const next = this._evaluateFilter(this._extendFilterRange(filter.range), filter.criteria);
-    this._announceFilterCommit(this._commitFilter(next, 'user'));
-  }
-
-  private _updateFilterMenu(changes: Partial<FilterMenuState>): void {
-    if (this._filterMenu) this._filterMenu = { ...this._filterMenu, ...changes };
-  }
-
-  private _handleFilterSearchInput(e: Event): void {
-    const menu = this._filterMenu;
-    if (!menu) return;
-    const search = (e.target as HTMLInputElement).value;
-    const next = { ...menu, search, focus: 0 };
-    // As in Excel: searching checks every match; clearing the search goes back to the criteria
-    next.checked = search.trim()
-      ? new Set(this._filterMenuMatches(next))
-      : this._checkedForCriteria(menu.values, this._filter?.criteria.get(menu.col));
-    this._filterMenu = next;
-  }
-
-  private _toggleFilterValue(value: string): void {
-    const menu = this._filterMenu;
-    if (!menu) return;
-    const checked = new Set(menu.checked);
-    if (checked.has(value)) checked.delete(value);
-    else checked.add(value);
-    this._updateFilterMenu({ checked });
-  }
-
-  private _toggleAllFilterValues(): void {
-    const menu = this._filterMenu;
-    if (!menu) return;
-    const matches = this._filterMenuMatches(menu);
-    const all = matches.every((v) => menu.checked.has(v));
-    const checked = new Set(menu.checked);
-    for (const v of matches) {
-      if (all) checked.delete(v);
-      else checked.add(v);
-    }
-    this._updateFilterMenu({ checked });
-  }
-
-  private _handleFilterMenuKeydown(e: KeyboardEvent): void {
-    const menu = this._filterMenu;
-    if (!menu) return;
-    // Keep keys from reaching the page while the menu has focus
-    e.stopPropagation();
-    const target = e.target as HTMLElement;
-    const menuEl = e.currentTarget as HTMLElement;
-
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      this._closeFilterMenu(true);
-      this._modeAnnouncement = this._t('filterMenuClosed');
-      return;
-    }
-    if (e.key === 'Tab') {
-      // Keep focus inside the menu (it is modal)
-      const focusables = [...menuEl.querySelectorAll<HTMLElement>('button, input')].filter(
-        (el) => !(el as HTMLButtonElement).disabled && el.tabIndex >= 0
-      );
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const current = this.shadowRoot?.activeElement;
-      if (e.shiftKey && current === first) {
-        e.preventDefault();
-        last?.focus();
-      } else if (!e.shiftKey && current === last) {
-        e.preventDefault();
-        first?.focus();
-      }
-      return;
-    }
-
-    const shown = Math.min(this._filterMenuMatches(menu).length, Y11nSpreadsheet.FILTER_MENU_MAX_VALUES);
-    const inList = target.dataset.filterItem !== undefined;
-    const fromSearch = target.id === 'filter-search' && e.key === 'ArrowDown';
-    if (fromSearch || (inList && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key))) {
-      e.preventDefault();
-      let focus = menu.focus;
-      if (!fromSearch) {
-        if (e.key === 'ArrowDown') focus = Math.min(shown, focus + 1);
-        else if (e.key === 'ArrowUp') focus = Math.max(0, focus - 1);
-        else if (e.key === 'Home') focus = 0;
-        else focus = shown;
-      }
-      this._updateFilterMenu({ focus });
-      this.updateComplete.then(() => {
-        this.renderRoot.querySelector<HTMLElement>(`[data-filter-item="${focus}"]`)?.focus();
-      });
-      return;
-    }
-    // Enter anywhere but on a button means OK, as in Excel
-    if (e.key === 'Enter' && target.tagName !== 'BUTTON') {
-      e.preventDefault();
-      this._applyFilterMenu();
-    }
   }
 
   private _handleFilterButtonPointerDown(e: PointerEvent): void {
@@ -8822,86 +8545,183 @@ export class Y11nSpreadsheet extends LitElement {
     // outside-click listener from closing the menu this button toggles
     e.preventDefault();
     e.stopPropagation();
-    const col = parseInt((e.currentTarget as HTMLElement).dataset.filterCol!, 10);
-    if (this._filterMenu?.col === col) {
-      this._closeFilterMenu(true);
-      return;
-    }
-    void this.openFilterMenu(col);
+    const { row, col } = parseKey((e.currentTarget as HTMLElement).closest<HTMLElement>('.ls-cell')!.dataset.key!);
+    const filter = filterHeaderAt(this._activeState.filters, row, col);
+    if (!filter) return;
+    if (this._filterMenu.isOpenFor(filter, col)) this._filterMenu.close(true);
+    else void this.openFilterMenu(col, { table: filter.table });
   }
 
   /** Whether cell (row, col) is a header cell of the filter, with a filter button. */
   private _isFilterHeader(row: number, col: number): boolean {
-    const range = this._filter?.range;
-    return !!range && row === range.start.row && col >= range.start.col && col <= range.end.col;
+    return filterHeaderAt(this._activeState.filters, row, col) !== undefined;
   }
 
   /** What cells show changed: those given, or any. Charts and conditional formats are worked out again. */
   private _contentChanged(keys?: Iterable<string>): void {
     this._cf.invalidate(keys);
+    this._reading = this._formulaEngine.reader();
+    this._fitter.invalidate(keys ? this._fitSheet : null, keys);
     this._contentRevision++;
   }
 
-  // ─── Row Geometry (hidden rows) ─────────────────────
+  // ─── Row and column geometry ────────────────────────
 
-  /** Whether the filter hides a row. */
+  /** Whether a row takes no space: a filter hides it, or the user did. */
   private _isRowHidden(row: number): boolean {
-    return this._filter !== null && this._filter.hidden.has(row);
+    return this._rowAxis.isHidden(row);
   }
 
-  /** The rows not hidden by the filter, ascending, or null when no row is hidden. */
-  private _visibleRowList(): Int32Array | null {
-    const hidden = this._filter?.hidden;
-    if (!hidden || hidden.size === 0) return null;
-    const key = `${this.rows}|${this._filterRevision}`;
-    if (this._rowLayout?.key !== key) {
-      const visible: number[] = [];
-      for (let r = 0; r < this.rows; r++) if (!hidden.has(r)) visible.push(r);
-      this._rowLayout = { key, visible: Int32Array.from(visible) };
+  /** The size of a row and a column without one of their own; the headers always have the cells' size of the style sheet. */
+  private get _lineSize(): { width: number; height: number } {
+    const { defaultRowHeight, defaultColWidth } = this._activeState;
+    const { width, height } = this._cellSize;
+    return { width: defaultColWidth ?? width, height: defaultRowHeight ?? height };
+  }
+
+  /** Where the rows are; hidden ones take no height. */
+  private get _rowAxis(): AxisLayout {
+    return this._rowMemo.get(this._rowLines(this._activeState.filters));
+  }
+
+  private _stickyTop(row: number): string {
+    return stickyTop(this._rowAxis, row, this._activeState.defaultRowHeight !== null);
+  }
+
+  /** Where the rows are with other filters. */
+  private _rowAxisWith(filters: FilterList): AxisLayout {
+    return new AxisLayout(this._rowLines(filters));
+  }
+
+  private _rowLines(filters: FilterList): AxisLines {
+    const { rowHeights, hiddenRows } = this._activeState;
+    const sizes = this.autoFitRows ? this._fitter.sizes(this._activeState, rowHeights) : rowHeights;
+    const preview = this._resizePreview?.axis === 'row' ? this._resizePreview.lines : null;
+    return { count: this.rows, size: this._lineSize.height, sizes, preview, hidden: [hiddenByFilters(filters), hiddenRows] };
+  }
+
+  private _axis(axis: Axis): AxisLayout {
+    return axis === 'row' ? this._rowAxis : this._colAxis;
+  }
+
+  /**
+   * Whether the grid stops at rows as it scrolls: only on a sheet where all
+   * have the default height, since no stop suits a row taller than the view.
+   * Decided from the cells, so it never changes while scrolling.
+   */
+  private get _rowsSnap(): boolean {
+    return this._activeState.rowHeights.size === 0 && !(this.autoFitRows && this._fitter.hasTall(this._fitSheet));
+  }
+
+  /** The sheet shown, as its rows are fitted. */
+  private get _fitSheet(): FitSheet {
+    return {
+      id: this._activeState,
+      data: this._internalData,
+      height: this._lineSize.height,
+      cell: (row, col, stored) => {
+        const merge = this._merges.mergeAt({ row, col });
+        const place = merge ? merge.display : { row, col };
+        // Merged rows share the height of their text in no particular way
+        if (!place || this._colAxis.isHidden(place.col) || (merge && !mergedInRow(merge, row, col))) return null;
+        const { cf, filter, choice, added, look, text, width } = this._inCell(place, cellKey(row, col), stored, merge);
+        if (cf && conditionalHidesValue(cf)) return null;
+        return {
+          text: text.shown,
+          width,
+          classes: `${filter ? 'filter-header' : ''} ${choice ? 'choice-cell' : ''} ${added?.classes ?? ''}`,
+          styles: { ...added?.style, ...cellStyles(stored.format, cf?.format, look) },
+          beside: (cf?.icon ? 20 : 0) + (stored.array ? 20 : 0),
+        };
+      },
+    };
+  }
+
+  /** Make the rows to be drawn as tall as the wrapped and large text in them needs. What is in view stays where it is. */
+  private _fitRows(): void {
+    if (!this.autoFitRows || !this._fitter.hasWork(this._fitSheet)) return;
+    const { row, col } = this._selection.activeCell;
+    const shown = scrollToShow(this._rowPane, row) === this._scrollTop && scrollToShow(this._colPane, col) === this._scrollLeft;
+    let changed = false;
+    // Others come into view when some turn out lower: a few rounds settle it
+    for (let round = 0; round < 3; round++) {
+      const before = this._rowPane;
+      this._borders = borderGrid(this._internalData, before.axis, this._colAxis);
+      if (!this._fitter.fit(this._fitSheet, this._getVisibleRange().rows)) break;
+      changed = true;
+      this._scrollWith(scrollAfterResize(before, this._rowAxis), this._scrollLeft);
     }
-    return this._rowLayout.visible;
-  }
-
-  /** Number of visible rows before `row`: its position in the laid-out grid. */
-  private _visibleIndex(row: number): number {
-    const visible = this._visibleRowList();
-    const r = Math.max(0, Math.min(row, this.rows));
-    return visible ? lowerBound(visible, r) : r;
-  }
-
-  /** Top offset in px of a row within the data area; hidden rows take no height. */
-  private _rowTop(row: number): number {
-    return this._visibleIndex(row) * this._cellSize.height;
-  }
-
-  /** The visible rows from `from` to `to` (inclusive), ascending. */
-  private _visibleRowsBetween(from: number, to: number): number[] {
-    const rows: number[] = [];
-    for (let r = Math.max(0, from); r <= Math.min(to, this.rows - 1); r++) {
-      if (!this._isRowHidden(r)) rows.push(r);
+    // Rows above the active cell that grew would push it out of view
+    if (changed && shown) {
+      this.updateComplete.then(() => {
+        const active = this._selection.activeCell;
+        this._ensureCellVisible(active.row, active.col);
+      });
     }
-    return rows;
   }
 
-  /** The visible rows of a range, or undefined when none of them is hidden. */
-  private _visibleRowsIn(range: SelectionRange): number[] | undefined {
-    if (!this._filter || this._filter.hidden.size === 0) return undefined;
-    const rows = this._visibleRowsBetween(range.start.row, range.end.row);
+  /** Go to a scroll position with the next render, when the grid has the size for it. */
+  private _scrollWith(top: number, left: number): void {
+    this._scrollShift.top += top - this._scrollTop;
+    this._scrollShift.left += left - this._scrollLeft;
+    this._scrollTop = top;
+    this._scrollLeft = left;
+  }
+
+  /**
+   * The rows and columns as copying, filling, clearing and formatting take
+   * them: without the rows a filter hides, but with what was hidden by hand,
+   * as in Excel. For everything else there are `_rowAxis` and `_colAxis`.
+   */
+  private get _dataRows(): AxisLayout {
+    if (this._activeState.hiddenRows.length === 0) return this._rowAxis;
+    return this._dataRowMemo.get({ count: this.rows, size: 1, hidden: [hiddenByFilters(this._activeState.filters)] });
+  }
+
+  private get _dataCols(): AxisLayout {
+    return this._activeState.hiddenCols.length === 0 ? this._colAxis : this._dataColMemo.get({ count: this.cols, size: 1 });
+  }
+
+  /** Where the columns are, with the widths of a resize in progress. */
+  private get _colAxis(): AxisLayout {
+    const { hiddenCols } = this._activeState;
+    const lines = { count: this.cols, size: this._lineSize.width, sizes: this._colWidths, preview: this._resizePreview?.axis === 'col' ? this._resizePreview.lines : null, hidden: [hiddenCols] };
+    return this._colMemo.get(lines, this._colWidthsRevision);
+  }
+
+  /** The scrolled view on the rows and on the columns, for `grid/window.ts`. */
+  private get _rowPane(): Pane {
+    return {
+      axis: this._rowAxis,
+      scroll: this._scrollTop,
+      view: this._grid?.clientHeight ?? 0,
+      initial: this._lineSize.height * Y11nSpreadsheet.INITIAL_VIEW_ROWS,
+      header: this._cellSize.height,
+      frozen: this._frozenRowCount,
+    };
+  }
+
+  private get _colPane(): Pane {
+    return {
+      axis: this._colAxis,
+      scroll: this._scrollLeft,
+      view: this._grid?.clientWidth ?? 0,
+      initial: this._lineSize.width * Y11nSpreadsheet.INITIAL_VIEW_COLS,
+      header: Y11nSpreadsheet.ROW_HEADER_WIDTH,
+      frozen: this._frozenColCount,
+    };
+  }
+
+  /** The rows from `from` to `to` (inclusive) that no filter hides, ascending. */
+  private _unfilteredRows(from: number, to: number): number[] {
+    return this._dataRows.visibleBetween(from, to);
+  }
+
+  /** The rows of a range that no filter hides, or undefined when that is all of them. */
+  private _unfilteredRowsIn(range: SelectionRange): number[] | undefined {
+    if (!hiddenByFilters(this._activeState.filters)) return undefined;
+    const rows = this._unfilteredRows(range.start.row, range.end.row);
     return rows.length === range.end.row - range.start.row + 1 ? undefined : rows;
-  }
-
-  /** `row` if it is visible, else the nearest visible row below it, else above it. */
-  private _nearestVisibleRow(row: number, hidden: Set<number> | undefined = this._filter?.hidden): number {
-    if (!hidden?.has(row)) return row;
-    for (let r = row + 1; r < this.rows; r++) if (!hidden.has(r)) return r;
-    for (let r = row - 1; r >= 0; r--) if (!hidden.has(r)) return r;
-    return row;
-  }
-
-  /** `row` if it is visible, else the nearest visible row in direction `dir` (falling back to the other way). */
-  private _visibleRowToward(row: number, dir: 1 | -1): number {
-    for (let r = row; r >= 0 && r < this.rows; r += dir) if (!this._isRowHidden(r)) return r;
-    return this._nearestVisibleRow(row);
   }
 
   // ─── Frozen Panes ───────────────────────────────────
@@ -8915,16 +8735,6 @@ export class Y11nSpreadsheet extends LitElement {
   private get _frozenColCount(): number {
     const n = Math.floor(Number(this.frozenCols));
     return Number.isFinite(n) ? Math.max(0, Math.min(n, this.cols - 1)) : 0;
-  }
-
-  /** Height in px of the frozen rows (those not hidden by a filter), below the column header. */
-  private get _frozenHeight(): number {
-    return this._rowTop(this._frozenRowCount);
-  }
-
-  /** Width in px of the frozen columns, right of the row header. */
-  private get _frozenWidth(): number {
-    return this._colLeft(this._frozenColCount);
   }
 
   private _setFrozen(
@@ -9001,12 +8811,11 @@ export class Y11nSpreadsheet extends LitElement {
       return true;
     }
     const gridEl = this._grid;
-    const h = this._cellSize.height;
     // Leave at least two rows (one column) of scrolling area, when the grid has a size
     if (
       gridEl?.clientHeight &&
-      (this._rowTop(row) > gridEl.clientHeight - 3 * h ||
-        this._colLeft(col) > gridEl.clientWidth - Y11nSpreadsheet.ROW_HEADER_WIDTH - this._colWidth(col))
+      (!canFreeze(this._rowPane, row) ||
+        this._colAxis.start(col) > gridEl.clientWidth - Y11nSpreadsheet.ROW_HEADER_WIDTH - this._colWidth(col))
     ) {
       this._modeAnnouncement = this._t('freezeNoRoom');
       return false;
@@ -9021,7 +8830,6 @@ export class Y11nSpreadsheet extends LitElement {
     return changed;
   }
 
-
   /**
    * The grid's scroll padding: the sticky header row and frozen rows at the
    * top, the row header and frozen columns at the left. Scroll snapping then
@@ -9031,104 +8839,33 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _scrollPadding(): Record<string, string> {
     return {
-      'scroll-padding-top': `calc(var(--_cell-height) * ${1 + this._visibleIndex(this._frozenRowCount)})`,
-      'scroll-padding-left': this._stickyLeft(this._frozenColCount),
+      'scroll-padding-top': this._stickyTop(this._frozenRowCount),
+      'scroll-padding-left': stickyLeft(this._colAxis, this._frozenColCount),
     };
   }
 
-  /** CSS for a frozen row's sticky top offset: below the header and the (visible) frozen rows above it. */
-  private _stickyTop(row: number): string {
-    return `calc(var(--_cell-height) * ${this._visibleIndex(row) + 1})`;
-  }
-
-  /** Classes marking a cell or header as frozen (pass -1 for a header's other axis). */
-  private _frozenClasses(row: number, col: number): string {
-    const fr = this._frozenRowCount;
-    const fc = this._frozenColCount;
+  /** Classes marking a cell or header as frozen (pass -1 for a header's other axis). Merged cells have the freeze line where they end at it. */
+  private _frozenClasses(row: number, col: number, merge: MergedCell | null = null): string {
     const classes: string[] = [];
-    // Headers pass -1 for the other axis, which must never match an edge
-    if (row >= 0 && row < fr) classes.push('frozen-row');
-    // The freeze line goes under the last frozen row a filter leaves visible
-    if (row >= 0 && row < fr && row === this._visibleRowToward(fr - 1, -1)) classes.push('frozen-row-edge');
-    if (col >= 0 && col < fc) classes.push('frozen-col');
-    if (col >= 0 && col === fc - 1) classes.push('frozen-col-edge');
+    const add = (name: string, frozen: number, axis: AxisLayout, line: number, last = line) => {
+      if (line < 0 || line >= frozen) return;
+      classes.push(name);
+      // Under the last frozen line that isn't hidden
+      if (axis.toward(last, -1) === axis.toward(frozen - 1, -1)) classes.push(`${name}-edge`);
+    };
+    add('frozen-row', this._frozenRowCount, this._rowAxis, row, merge?.range.end.row);
+    add('frozen-col', this._frozenColCount, this._colAxis, col, merge?.range.end.col);
     return classes.join(' ');
-  }
-
-  /**
-   * CSS for a frozen column's sticky left offset: the row header plus the
-   * widths of the columns before it, with default-width columns kept as
-   * `var(--_cell-width)` so the offset follows the CSS variable exactly.
-   */
-  private _stickyLeft(col: number): string {
-    let px = 0;
-    let defaults = 0;
-    for (let c = 0; c < col; c++) {
-      const custom = this._resizePreview?.cols.includes(c) ? this._resizePreview.width : this._colWidths.get(c);
-      if (custom === undefined) defaults++;
-      else px += custom;
-    }
-    return `calc(var(--_row-header-width) + ${px}px + ${defaults} * var(--_cell-width))`;
   }
 
   // ─── Column Widths ──────────────────────────────────
 
   private _colWidth(col: number): number {
-    if (this._resizePreview?.cols.includes(col)) return this._resizePreview.width;
-    return this._colWidths.get(col) ?? this._cellSize.width;
-  }
-
-  /** Left offset of every column within the data area, plus the total width at `[cols]`. */
-  private _colOffsets(): Float64Array {
-    const key = `${this.cols}|${this._cellSize.width}|${this._colWidthsRevision}`;
-    if (this._colLayout?.key !== key) {
-      const offsets = new Float64Array(this.cols + 1);
-      for (let c = 0; c < this.cols; c++) offsets[c + 1] = offsets[c] + this._colWidth(c);
-      this._colLayout = { key, offsets };
-    }
-    return this._colLayout.offsets;
-  }
-
-  private _colLeft(col: number): number {
-    return this._colOffsets()[Math.max(0, Math.min(col, this.cols))];
-  }
-
-  /** The column at `x` px into the data area (clamped to the grid). */
-  private _colAt(x: number): number {
-    const offsets = this._colOffsets();
-    let lo = 0;
-    let hi = this.cols - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (offsets[mid] <= x) lo = mid;
-      else hi = mid - 1;
-    }
-    return lo;
-  }
-
-  /** `grid-template-columns`, with runs of default-width columns kept as `repeat()`. */
-  private _gridTemplateColumns(): string {
-    const parts = ['var(--_row-header-width)'];
-    let run = 0;
-    const flush = () => {
-      if (run > 0) parts.push(run === 1 ? 'var(--_cell-width)' : `repeat(${run}, var(--_cell-width))`);
-      run = 0;
-    };
-    for (let c = 0; c < this.cols; c++) {
-      const custom = this._resizePreview?.cols.includes(c) ? this._resizePreview.width : this._colWidths.get(c);
-      if (custom === undefined) {
-        run++;
-      } else {
-        flush();
-        parts.push(`${custom}px`);
-      }
-    }
-    flush();
-    return parts.join(' ');
+    return this._colAxis.size(col);
   }
 
   private _clampWidth(width: number): number {
-    return Math.round(Math.min(Y11nSpreadsheet.MAX_COL_WIDTH, Math.max(Y11nSpreadsheet.MIN_COL_WIDTH, width)));
+    return lineSize('col', width);
   }
 
   /**
@@ -9173,7 +8910,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Effective widths of the columns in `deltas` on one side of the change. */
   private _resizedColumns(deltas: WidthDelta[], side: 'before' | 'after'): ColumnResizeDetail['columns'] {
-    return deltas.map((d) => ({ col: d.col, width: d[side] ?? this._cellSize.width }));
+    return deltas.map((d) => ({ col: d.col, width: d[side] ?? this._lineSize.width }));
   }
 
   private _applyWidthBatch(
@@ -9226,21 +8963,8 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** Whether any part of a cell is inside the scrolled data viewport. */
   private _isCellInView(row: number, col: number): boolean {
-    const gridEl = this._grid;
-    if (!gridEl) return false;
-    const left = this._colLeft(col);
-    const right = left + this._colWidth(col);
-    const top = this._rowTop(row);
-    const viewWidth = gridEl.clientWidth - Y11nSpreadsheet.ROW_HEADER_WIDTH;
-    const viewHeight = gridEl.clientHeight - this._cellSize.height;
-    // Frozen cells are always in view; the others scroll beside the frozen area
-    const inX =
-      col < this._frozenColCount ||
-      (right > this._scrollLeft + this._frozenWidth && left < this._scrollLeft + viewWidth);
-    const inY =
-      row < this._frozenRowCount ||
-      (top + this._cellSize.height > this._scrollTop + this._frozenHeight && top < this._scrollTop + viewHeight);
-    return inX && inY;
+    const { start, end } = this._merges.spanOf({ row, col });
+    return !!this._grid && isLineInView(this._colPane, start.col, end.col) && isLineInView(this._rowPane, start.row, end.row);
   }
 
   /** The columns a resize of `col` applies to: all selected whole columns, if `col` is one of them. */
@@ -9253,13 +8977,18 @@ export class Y11nSpreadsheet extends LitElement {
     return [col];
   }
 
+  /** Give columns a width as the user does, announced. */
+  private _resizeUserColumns(cols: number[], width: number): void {
+    this._announceWidths(cols, this._resizeColumns(cols.map((col) => ({ col, width })), 'user'));
+  }
+
   /** Alt+Shift+Left/Right: resize the selected columns from the active column's width. */
   private _resizeSelectedColumns(delta: number): void {
     const { start, end } = this._selection.range;
     const active = this._selection.activeCell.col;
     const width = this._clampWidth(this._colWidth(active) + delta);
     const cols = Array.from({ length: end.col - start.col + 1 }, (_, i) => start.col + i);
-    this._announceWidths(cols, this._resizeColumns(cols.map((col) => ({ col, width })), 'user'));
+    this._resizeUserColumns(cols, width);
   }
 
   /** Alt+Shift+0 and header-border double-click: fit columns to their content. */
@@ -9289,174 +9018,101 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _fitWidths(cols: number[]): Array<{ col: number; width: number | null }> {
     if (!cols.length) return [];
-    const widest = new Map<number, number>();
-    for (const col of cols) widest.set(col, 0);
-    const host = getComputedStyle(this);
-    const family = host.fontFamily || 'sans-serif';
-    const baseSize = parseFloat(host.fontSize) || 13;
-    if (this._measureCanvas === undefined) {
-      try {
-        this._measureCanvas = document.createElement('canvas').getContext('2d');
-      } catch {
-        this._measureCanvas = null;
-      }
-    }
-    const ctx = this._measureCanvas;
-    for (const [key, cell] of this._internalData) {
-      if (!cell.displayValue) continue;
-      const pos = parseKey(key);
-      const current = widest.get(pos.col);
-      if (current === undefined || pos.row >= this.rows) continue;
-      const fmt = cell.format;
-      const size = fmt?.fontSize ?? baseSize;
-      const shown = this._shownText(key, cell);
-      let width: number;
-      if (ctx) {
-        ctx.font = `${fmt?.italic ? 'italic ' : ''}${fmt?.bold ? 'bold ' : ''}${size}px ${family}`;
-        width = ctx.measureText(shown).width;
-      } else {
-        width = shown.length * size * 0.6; // no canvas (e.g. a test DOM): estimate
-      }
-      if (width > current) widest.set(pos.col, width);
-    }
-    // Cell padding (2 x 4px), right border, and a little room so text isn't cut off
-    return Array.from(widest, ([col, width]) => ({
-      col,
-      width: width === 0 ? null : this._clampWidth(Math.ceil(width) + 15),
-    }));
+    const widest = fitWidths(this._internalData, cols, this.rows, (key, cell) => this._shownText(key, cell), this._probe, this, this._merges);
+    return Array.from(widest, ([col, width]) => ({ col, width: width === 0 ? null : this._clampWidth(width) }));
   }
 
-  /** Pointer drag on a column header's right border: resize with a live preview. */
-  private _handleResizerPointerDown(e: PointerEvent): void {
-    if (e.button !== 0) return;
-    if (this._endEditElsewhere()) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    const handle = e.currentTarget as HTMLElement;
-    const col = parseInt(handle.dataset.resizeCol!, 10);
-    e.preventDefault();
-    e.stopPropagation();
-    if (this._isEditing) this._commitEdit();
-
-    const cols = this._columnsToResize(col);
-    const startX = e.clientX;
-    const startWidth = this._colWidth(col);
-    const controller = new AbortController();
-    const { signal } = controller;
-    const setPreview = (preview: typeof this._resizePreview) => {
-      this._resizePreview = preview;
-      this._colWidthsRevision++;
+  /** Dragging the edges of headers. */
+  private readonly _resizer = new LineResizer({
+    ready: () => this._readyForCommand(),
+    size: (axis, line) => this._axis(axis).size(line),
+    linesWith: (axis, line) => {
+      if (axis === 'col') return this._columnsToResize(line);
+      const [from, to] = this._lines.rowsWith(line);
+      // Of a million rows only the one that is dragged shows it
+      return to - from < MAX_SIZED_ROWS ? this._rowAxis.visibleBetween(from, to) : [line];
+    },
+    preview: (axis, lines) => {
+      this._resizePreview = lines && { axis, lines };
       this.requestUpdate();
-    };
-
-    const onMove = (ev: PointerEvent) => {
-      setPreview({ cols, width: this._clampWidth(startWidth + ev.clientX - startX) });
-    };
-    const finish = (commit: boolean) => {
-      controller.abort();
-      const width = this._resizePreview?.width;
-      setPreview(null);
-      if (commit && width !== undefined) {
-        this._announceWidths(cols, this._resizeColumns(cols.map((c) => ({ col: c, width })), 'user'));
-      }
-    };
-    this._followGesture(controller, () => finish(false));
-    document.addEventListener('pointermove', onMove, { signal });
-    document.addEventListener('pointerup', () => finish(true), { signal });
-    document.addEventListener('pointercancel', () => finish(false), { signal });
-    // Escape cancels the drag, restoring the width
-    document.addEventListener(
-      'keydown',
-      (ev) => {
-        if (ev.key !== 'Escape') return;
-        ev.preventDefault();
-        ev.stopPropagation();
-        finish(false);
-      },
-      { signal, capture: true }
-    );
-    window.addEventListener('blur', () => finish(false), { signal });
-  }
-
-  private _handleResizerDblClick(e: MouseEvent): void {
-    e.preventDefault();
-    e.stopPropagation();
-    if (this._endEditElsewhere()) return;
-    const col = parseInt((e.currentTarget as HTMLElement).dataset.resizeCol!, 10);
-    this._autoFitUserColumns(this._columnsToResize(col));
-  }
+    },
+    resize: (axis, line, size) => {
+      if (axis === 'row') this._lines.resizeRows(...this._lines.rowsWith(line), size);
+      else if (size === null) this._autoFitUserColumns(this._columnsToResize(line));
+      else this._resizeUserColumns(this._columnsToResize(line), size);
+    },
+    follow: (controller, cancel) => this._followGesture(controller, cancel),
+  });
 
   private _undo(): boolean {
-    if (this.readOnly || this._pasteInProgress) return false;
-
-    const last = this._undoStack[this._undoStack.length - 1];
-    // Left on the stack: it can be undone once the protection allows it again
-    if (last && this._refuseHistoryStep(last, 'undo')) return false;
-    const batch = this._undoStack.pop();
-    if (!batch) return false;
-    this.requestUpdate();
-    // A change made on another sheet is undone there, in view
-    if (!this._showSheetOf(batch, 'undo')) return false;
-
-    if (batch.structure || batch.sort) {
-      // Rows, columns and sorts are sequenced: in collaborative mode, a proposal
-      if (this.collaborative) return this._propose({ kind: 'history', step: 'undo', batch });
-      // Recorded before reverting, for the same reason as in _commitBatch
-      this._redoStack.push(batch);
-      this._applyStructuralStep(batch, 'undo');
-      return true;
-    }
-    if (batch.commands) return this._stepCommand(batch, 'undo');
-    // Only what is still as the change left it (others may have changed it since)
-    const { batch: reverted, stale } = this._staleChecked(batch, 'undo');
-    if (!reverted) {
-      this._modeAnnouncement = this._staleMessage('undo', stale, true);
-      return false;
-    }
-    // Recorded before reverting, for the same reason as in _commitBatch: a
-    // change a listener makes while it reverts clears the redo stack
-    this._redoStack.push(reverted);
-    const count = this._transactionCount;
-    this._revertBatch(reverted);
-    this._tagBatch(reverted, count);
-    this._dispatchFormatChangeForBatch(reverted, 'undo');
-    if (stale.cells > 0) this._modeAnnouncement = this._staleMessage('undo', stale, false);
-    return true;
+    return this._step('undo');
   }
 
   private _redo(): boolean {
+    return this._step('redo');
+  }
+
+  /** The change that undo or redo takes next; null when none is recorded, or when it waits for one that is on its way. */
+  private _nextStep(step: 'undo' | 'redo', asked?: number): CommandBatch | null {
+    const stack = step === 'undo' ? this._undoStack : this._redoStack;
+    if (asked !== undefined) return stack.filter((b) => b.n! <= asked).pop() ?? null;
+    const last = stack[stack.length - 1];
+    const waiting = waitingIntents(this._proposal, this._intents).pop();
+    return last && !(waiting && last.n! <= waiting.n!) ? last : null;
+  }
+
+  /** A change that is undone or redone is off the stacks; it stays on them while it waits. Returns where it was. */
+  private _take(batch: CommandBatch): number {
+    const same = (b: CommandBatch) => b.n === batch.n;
+    const at = this._undoStack.findIndex(same);
+    this._undoStack = this._undoStack.filter((b) => !same(b));
+    this._redoStack = this._redoStack.filter((b) => !same(b));
+    return at;
+  }
+
+  /**
+   * Undo or redo a change. In collaborative mode, steps are taken in turn:
+   * one waits for what is on its way to the server, unless it is for a change
+   * made after that. With `asked`, its turn has come: what was recorded after
+   * it was asked for is not meant.
+   */
+  private _step(step: 'undo' | 'redo', asked?: number): boolean {
     if (this.readOnly || this._pasteInProgress) return false;
-
-    const last = this._redoStack[this._redoStack.length - 1];
-    if (last && this._refuseHistoryStep(last, 'redo')) return false;
-    const batch = this._redoStack.pop();
-    if (!batch) return false;
+    const last = this._nextStep(step, asked);
+    if (!last && asked === undefined && this._stepsLeft[step] > 0) {
+      this._modeAnnouncement = this._tc('stepWaits', { action: this._tc(step === 'undo' ? 'actionUndo' : 'actionRedo') });
+      return this._propose({ kind: 'step', step });
+    }
+    // Left on the stack: it can be undone once the protection allows it again
+    if (!last || this._refuseHistoryStep(last, step)) return false;
     this.requestUpdate();
-    if (!this._showSheetOf(batch, 'redo')) return false;
+    // A change made on another sheet is undone there, in view
+    if (!this._showSheetOf(last, step)) return false;
 
-    if (batch.structure || batch.sort) {
-      if (this.collaborative) return this._propose({ kind: 'history', step: 'redo', batch });
-      this._applyStructuralStep(batch, 'redo');
+    // Rows, columns and sorts are sequenced: in collaborative mode, a proposal
+    if (last.structure || last.sort) {
+      if (this.collaborative) return this._propose({ kind: 'history', step, batch: last, n: asked });
+      this._applyStructuralStep(last, step);
       return true;
     }
-    if (batch.commands) return this._stepCommand(batch, 'redo');
-    const { batch: redone, stale } = this._staleChecked(batch, 'redo');
-    if (!redone) {
-      this._modeAnnouncement = this._staleMessage('redo', stale, true);
+    if (last.commands) return this._stepCommand(last, step);
+    this._take(last);
+    // Only what is still as the change left it (others may have changed it since)
+    const { batch, stale } = this._staleChecked(last, step);
+    if (!batch) {
+      this._modeAnnouncement = this._staleMessage(step, stale, true);
       return false;
     }
-    // Recorded before applying (see _commitBatch)
-    this._undoStack.push(redone);
-    if (this._undoStack.length > this._maxHistory) {
-      this._undoStack.shift();
-    }
+    // Recorded before it is made, for the same reason as in _commitBatch: a
+    // change a listener makes meanwhile clears the redo stack
+    if (step === 'undo') this._redoStack.push(batch);
+    else this._undoStack.push(batch);
     const count = this._transactionCount;
-    this._applyBatch(redone, 'redo');
-    this._tagBatch(redone, count);
-    this._dispatchFormatChangeForBatch(redone, 'redo');
-    if (stale.cells > 0) this._modeAnnouncement = this._staleMessage('redo', stale, false);
+    if (step === 'undo') this._revertBatch(batch);
+    else this._applyBatch(batch, 'redo');
+    this._tagBatch(batch, count);
+    this._dispatchFormatChangeForBatch(batch, step);
+    if (stale.cells > 0) this._modeAnnouncement = this._staleMessage(step, stale, false);
     return true;
   }
 
@@ -9496,67 +9152,59 @@ export class Y11nSpreadsheet extends LitElement {
    * back what the change destroyed (deleted cells, formulas it turned into
    * `#REF!`, rules, widths) only where it is still as the change left it.
    * Undo puts the batch on the redo stack; redo records the change made now.
+   * With `sent`, the server took it: what was sent is made, and no more.
    */
-  private _applyStructuralStep(batch: CommandBatch, step: 'undo' | 'redo'): void {
-    const { batch: fresh } = this._structuralStep(batch, step);
-    if (step === 'redo') {
-      this._undoStack.push(fresh);
-      if (this._undoStack.length > this._maxHistory) this._undoStack.shift();
-    }
+  @sendsFirst
+  private _applyStructuralStep(batch: CommandBatch, step: 'undo' | 'redo', sent?: Operation[]): void {
+    const { batch: fresh } = this._structuralStep(batch, step, !sent);
+    const above = this._take(batch);
+    // One made again has the place in the history that it was asked for in
+    fresh.n = (step === 'redo' && sent && this._served?.confirms) || batch.n;
+    (step === 'undo' ? this._redoStack : this._undoStack).push(step === 'undo' ? batch : fresh);
+    if (this._undoStack.length > this._maxHistory) this._undoStack.shift();
     this._mutationCount++;
     const state = this._sheets.find((s) => s.id === batch.sheetId) ?? this._activeState;
     fresh.sheetId = state.id;
+    const rules = this._sheetRules(state);
+    const { tables } = state.objects;
     if (fresh.structure) this._applyStructureBatch(fresh, 'after', step, state);
     else this._applySortBatch(fresh, 'after', step, state);
+    if (sent) this._applyOps(sent.slice(1), { source: step, skip: () => {} });
+    // What the user did while the undo waited was done to the rows as they were
+    if (step === 'undo' && above >= 0 && above < this._undoStack.length) {
+      this._transformHistory(state, changeOf(fresh), rules, tables, above);
+    } else if (step === 'redo' && sent) this._putInTurn(fresh, state);
   }
 
   /**
    * The batch that undoes (or redoes) a structure or sort batch now, and the
    * operations it is replayed with elsewhere: the structural operation, then
-   * the writes it needs beyond it (what an undo puts back).
+   * the writes it needs beyond it (what an undo puts back, with `restores`).
    */
-  private _structuralStep(batch: CommandBatch, step: 'undo' | 'redo'): { batch: CommandBatch; ops: Operation[] } {
+  private _structuralStep(batch: CommandBatch, step: 'undo' | 'redo', restores = true): { batch: CommandBatch; ops: Operation[] } {
     const state = this._sheets.find((s) => s.id === batch.sheetId) ?? this._activeState;
     const selection = this._sheetSelection(state);
     const target = step === 'undo' ? batch.selectionBefore : batch.selectionAfter;
     if (batch.sort) {
       const { targets, order, detail } = batch.sort;
-      let rows = order;
-      if (step === 'undo') {
-        // Each row's content goes back where it came from
-        const back = new Map(order.map((src, i) => [src, targets[i]]));
-        rows = targets.map((t) => back.get(t)!);
-      }
+      const rows = step === 'undo' ? orderBack(order, targets) : order;
       const { start, end } = detail.range;
       const fresh: CommandBatch = {
         deltas: [],
         selectionBefore: selection,
         selectionAfter: target,
         operation: 'sort',
-        sort: {
-          detail: { range: { start: { ...start }, end: { ...end } }, keys: detail.keys.map((k) => ({ ...k })), hasHeader: detail.hasHeader },
-          cells: this._computeSortCells(rows, targets, start.col, end.col, state),
-          targets: [...targets],
-          order: rows,
-        },
+        sort: { detail: copiedSort(detail), cells: sortCells(rows, targets, start.col, end.col, this._sheetCells(state)), targets: [...targets], order: rows },
       };
-      const op: Operation = {
-        type: 'sort',
-        sheet: state.uid,
-        range: { start: { ...start }, end: { ...end } },
-        keys: detail.keys.map((k) => ({ ...k })),
-        hasHeader: detail.hasHeader,
-        targets: [...targets],
-        order: [...rows],
-      };
+      const op: Operation = { type: 'sort', sheet: state.uid, ...copiedSort(detail), targets: [...targets], order: [...rows] };
       const writes: CellWrite[] = [];
-      if (step === 'undo') {
+      if (step === 'undo' && restores) {
         // Where each row's content is now: the row the sort moved it to
         const to = new Map(order.map((src, i) => [src, targets[i]]));
         this._restoreOver(fresh.sort!.cells, batch.sort.cells, state, writes, (row, col, before) => {
           const now = to.get(row) ?? row;
-          return { key: cellKey(now, col), raw: this._shiftFormula(before.rawValue, now - row, 0) };
-        });
+          return { key: cellKey(now, col), raw: shiftFormula(before.rawValue, now - row, 0) };
+        }, true);
       }
       return { batch: fresh, ops: writes.length > 0 ? [op, { type: 'setCells', sheet: state.uid, cells: writes }] : [op] };
     }
@@ -9569,6 +9217,11 @@ export class Y11nSpreadsheet extends LitElement {
     fresh.selectionAfter = target;
     const ops: Operation[] = [{ type: 'structure', sheet: state.uid, ...applied }];
     if (step === 'redo') return { batch: fresh, ops };
+    // The filter is this viewer's own: back as it was, if it is as the change left it
+    if (batch.filter && sameFilters(state.filters, batch.filter.after)) {
+      fresh.filter = { before: state.filters, after: batch.filter.before };
+    }
+    if (!restores) return { batch: fresh, ops };
 
     // What the change destroyed, put back where it is still as the change left it
     const writes: CellWrite[] = [];
@@ -9652,10 +9305,8 @@ export class Y11nSpreadsheet extends LitElement {
         .map((col) => ({ col, width: restored.get(col) ?? null }));
       if (columns.length > 0) ops.push({ type: 'setColumnWidths', sheet: state.uid, columns });
     }
-    // The filter is this viewer's own: back as it was, if it is as the change left it
-    if (batch.filter && this._filtersEqual(this._sheetFilter(state), batch.filter.after)) {
-      fresh.filter = { before: this._sheetFilter(state), after: batch.filter.before };
-    }
+    // What a deleted row or column was like
+    ops.push(...restoreLines(state, freshStructure, structure, state.uid));
     return { batch: fresh, ops };
   }
 
@@ -9673,9 +9324,10 @@ export class Y11nSpreadsheet extends LitElement {
     recorded: StructureCellDelta[],
     state: SheetState,
     writes: CellWrite[],
-    now: (row: number, col: number, before: CellData) => { key: string; raw: string } | null
+    now: (row: number, col: number, before: CellData) => { key: string; raw: string } | null,
+    bordersStay = false
   ): void {
-    restoreOverCells(cells, recorded, this._sheetCells(state), writes, now);
+    restoreOverCells(cells, recorded, this._sheetCells(state), writes, now, bordersStay);
   }
 
   /**
@@ -9686,65 +9338,59 @@ export class Y11nSpreadsheet extends LitElement {
    * the sheet are dropped, as their snapshots no longer fit, and so is the
    * sheet's redo history. Formulas other sheets' batches hold that refer to
    * the sheet are rewritten too, so they still match what is stored.
+   * With `from`, over an undo of the user's that waited for the server: only
+   * the batches recorded meanwhile, from that one on.
    */
-  private _transformHistory(state: SheetState, over: { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } }, rulesBefore: readonly ConditionalFormatRule[]): void {
+  private _transformHistory(state: SheetState, over: HistoryChange, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[] = state.objects.tables, from = -1): void {
     const sid = state.id;
     let newest = -1;
     this._undoStack.forEach((b, i) => {
-      if (b.sheetId === sid && (b.structure || b.sort)) newest = i;
+      if (b.sheetId === sid && (b.structure || b.sort) && from < 0) newest = i;
     });
-    const rulesAfter = this._sheetRules(state);
-    const { sort } = over as { sort?: Omit<SortOperation, 'type' | 'sheet'> };
-    const by = 'change' in over ? { sheet: state.uid, change: over.change } : ({ type: 'sort', sheet: state.uid, ...sort } as SortOperation);
-    const follow = (commands: OperationsBatch) => followBatch(commands, by, this._sheetNames);
+    const move = this._mover(state, over, rulesBefore, tablesBefore);
     const kept: CommandBatch[] = [];
     this._undoStack.forEach((b, i) => {
-      if (b.commands) {
-        if (i <= newest && (b.sheetId === sid || JSON.stringify(b.commands).includes(state.uid))) return;
-        const commands = follow(b.commands);
-        if (commands) kept.push({ ...b, commands });
-        return;
-      }
-      if (b.sheetId === sid) {
-        if (i <= newest) return;
-        const moved = this._transformBatch(b, state, over, rulesBefore, rulesAfter);
-        if (moved) kept.push(moved);
-        return;
-      }
-      kept.push('change' in over ? this._rewriteBatchFormulas(b, state.name, over.change) : b);
+      if (i < from) return void kept.push(b);
+      if (i <= newest && (b.sheetId === sid || (b.commands && JSON.stringify(b.commands).includes(state.uid)))) return;
+      const moved = move(b);
+      if (moved) kept.push(moved);
     });
     this._undoStack = kept;
-    this._redoStack = this._redoStack
-      .filter((b) => b.sheetId !== sid)
-      .flatMap((b) => {
-        if (b.commands) {
-          const commands = follow(b.commands);
-          return commands ? [{ ...b, commands }] : [];
-        }
-        return ['change' in over ? this._rewriteBatchFormulas(b, state.name, over.change) : b];
-      });
+    if (from >= 0) return;
+    this._redoStack = this._redoStack.filter((b) => b.sheetId !== sid).flatMap((b) => move(b) ?? []);
     this._remoteWriters.delete(sid);
     this.requestUpdate();
   }
 
-  /** A cell, width or rule batch of the changed sheet, moved with its cells (null when nothing is left). */
-  private _transformBatch(
-    batch: CommandBatch,
-    state: SheetState,
-    over: { change: StructureChange } | { sort: { targets: number[]; order: number[]; range: SelectionRange } },
-    rulesBefore: readonly ConditionalFormatRule[],
-    rulesAfter: readonly ConditionalFormatRule[]
-  ): CommandBatch | null {
-    return transformBatchOverRemote(
-      batch,
-      state.name,
-      this._sheetRows(state),
-      this._sheetCols(state),
-      over,
-      rulesBefore,
-      rulesAfter,
-      (raw, dr, dc) => this._shiftFormula(raw, dr, dc)
-    );
+  /** Moves one batch over a change of a sheet's rows, columns or order that was just made; null when nothing is left of it. */
+  private _mover(state: SheetState, over: HistoryChange, rulesBefore: readonly ConditionalFormatRule[], tablesBefore: readonly SheetTable[]): (batch: CommandBatch) => CommandBatch | null {
+    const rulesAfter = this._sheetRules(state);
+    const by = 'change' in over ? { sheet: state.uid, change: over.change } : ({ type: 'sort', sheet: state.uid, ...over.sort } as SortOperation);
+    return (b) => {
+      if (b.commands) {
+        const commands = followBatch(b.commands, by, this._sheetNames);
+        const filter = b.sheetId === state.id && b.filter && 'change' in over ? { before: moveLostFilters(b.filter.before, over.change), after: [] } : b.filter;
+        return commands && { ...b, commands, filter };
+      }
+      if (b.sheetId === state.id) {
+        const tables = { before: tablesBefore, after: state.objects.tables };
+        return transformBatchOverRemote(b, state.name, this._sheetRows(state), this._sheetCols(state), over, rulesBefore, rulesAfter, tables, shiftFormula);
+      }
+      return 'change' in over ? this._rewriteBatchFormulas(b, state.name, over.change) : b;
+    };
+  }
+
+  /** Makes a row or column change or a sort that waited, in its turn. */
+  private _commitInTurn(batch: CommandBatch, state: SheetState): void {
+    this._commitBatch(batch, 'user');
+    this._putInTurn(batch, state);
+  }
+
+  /** What was written while a change waited stays after it in the history, where it can (`inTurn()`). */
+  private _putInTurn(made: CommandBatch, state: SheetState): void {
+    const over = changeOf(made);
+    const [move, back] = [over, oppositeOf(over)].map((by) => this._mover(state, by, this._sheetRules(state), state.objects.tables));
+    ({ undo: this._undoStack, redo: this._redoStack } = inTurn({ undo: this._undoStack, redo: this._redoStack }, made, move, back));
   }
 
   /** A batch of another sheet, its formulas that refer to `sheet` rewritten for a row/column change there. */
@@ -9805,17 +9451,23 @@ export class Y11nSpreadsheet extends LitElement {
     this._validationMessage = '';
     this._isEditing = true;
     this._editorNeedsCursorReset = true;
-    this._modeAnnouncement = this._t('editing', { ref: coordToRef(this._selection.activeCell) });
+    this._modeAnnouncement = this._t('editing', { ref: this._getActiveCellRef() });
   }
 
   /**
    * Commit the inline edit. Returns false if validation rejected the
    * value: with `onInvalid: 'keep'` (keyboard commits) the editor stays open
    * and shows the message; with `'cancel'` (focus moving away) the edit is
-   * discarded and the message announced.
+   * discarded and the message announced. A value that a rule only warns of
+   * is asked about after a keyboard commit; `then` runs when it is written,
+   * now or after the answer.
    */
-  private _commitEdit(onInvalid: 'keep' | 'cancel' = 'cancel'): boolean {
-    if (!this._isEditing || !this._editingCellKey) return true;
+  private _commitEdit(onInvalid: 'keep' | 'cancel' = 'cancel', then?: () => void): boolean {
+    if (!this._isEditing || !this._editingCellKey) {
+      then?.();
+      return true;
+    }
+    if (this._validation.asking) return false;
     if (this._pasteInProgress && onInvalid === 'keep') {
       // A key that commits (Enter, Tab) keeps the editor open, as for a rejected value: the write would be refused
       this._modeAnnouncement = this._t('editWaitsForPaste');
@@ -9826,20 +9478,31 @@ export class Y11nSpreadsheet extends LitElement {
     const key = this._editingCellKey;
     const { value: newValue, format, problem } = this._interpretInput(key, this._editValue, this._editListMode);
     if (problem) return this._refuseEditText(problem, onInvalid);
-    if (!this._checkEditValue(key, newValue, onInvalid)) return false;
+    const kept = this._checkEditValue(key, newValue, onInvalid, () => this._commitEdit('keep', then));
+    if (kept === false) return false;
 
     this._isEditing = false;
     this._editingCellKey = null;
     this._validationMessage = '';
     this._modeAnnouncement = this._t('editCommitted');
 
-    this._commitRawValue(key, newValue, { validate: false, format });
+    if (this._commitRawValue(key, newValue, { validate: false, format }) && kept) this._noteKept(key, kept);
 
     // Return focus to the grid, unless the edit ended because the focus went
     // to something outside it
     this._focusCellUnlessOutside();
+    then?.();
     return true;
   }
+
+  /** Show and say what is wrong with a value that was kept. */
+  private _noteKept(key: string, problem: InputProblem): void {
+    this._validation.showNote(key, problem);
+    this._modeAnnouncement = this._keptText([problem]);
+  }
+
+  /** The value the user wants to keep, asked about already */
+  private _accepted: string | null = null;
 
   /**
    * Refuse typed text that cannot be stored as meant (a formula with the
@@ -9858,15 +9521,35 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   /**
-   * Validate the value being edited in `key`. On rejection, fires
+   * Validate the value being edited in `key`. A rejected one fires
    * `validation-error` and either keeps the editor open with the message or
-   * cancels the edit. Unchanged values are not validated.
+   * cancels the edit; one a rule warns of is asked about, and `again` commits
+   * it. Unchanged values are not validated.
+   *
+   * @returns False when it isn't to be written (yet), or what is wrong with it if it is all the same
    */
-  private _checkEditValue(key: string, value: string, onInvalid: 'keep' | 'cancel'): boolean {
-    if (value === (this._internalData.get(key)?.rawValue ?? '')) return true;
-    const message = this._validate(key, value);
-    if (!message) return true;
-    this._dispatchValidationError({ errors: [{ cellId: key, value, message }], operation: 'edit' });
+  private _checkEditValue(key: string, value: string, onInvalid: 'keep' | 'cancel', again: () => void): InputProblem | null | false {
+    const accepted = this._accepted === `${key}=${value}`;
+    this._accepted = null;
+    if (value === (this._internalData.get(key)?.rawValue ?? '')) return null;
+    const problem = this._input.problem(key, value);
+    if (!problem || (accepted && problem.style !== 'stop')) return null;
+    const message = problemText(problem, this._l10n);
+    if (problem.style === 'warning' && onInvalid === 'keep') {
+      this._validation.ask(key, this._editValue, problem, {
+        keep: () => {
+          this._accepted = `${key}=${value}`;
+          again();
+        },
+        // The editor gets the focus with the next update
+        edit: () => undefined,
+        // As when the focus goes elsewhere
+        leave: (answered) => (answered ? this._cancelEdit() : void this._commitEdit()),
+      });
+      return false;
+    }
+    if (problem.style !== 'stop') return problem;
+    this._dispatchValidationError({ errors: [{ cellId: key, value, message: problem.message }], operation: 'edit' });
     if (onInvalid === 'keep') {
       this._validationMessage = message;
       this._modeAnnouncement = this._t('invalidValue', { message });
@@ -9876,142 +9559,36 @@ export class Y11nSpreadsheet extends LitElement {
     return false;
   }
 
-  /**
-   * How typed input is stored in `key`: `15%`, `$1,200`, `2026-01-05` and
-   * the like become a number, and the cell gets the number format the input
-   * implies, unless it already has a number format of that type (so a custom
-   * date pattern survives typing a new date). A plain number typed into a
-   * percent cell is a percentage, as with Excel's automatic percent entry:
-   * `13` and `0.13` both store 0.13 (numbers of 1 or more are divided by 100).
-   * With `raw-input`, or for anything else, the value is stored as typed and
-   * `format` is undefined.
-   *
-   * Text becomes a list (several values in the cell) when `asList` is set
-   * (a list's items were edited, or Ctrl+J), and when comma-separated text is
-   * typed right below a list, as Excel continues a column of lists.
-   */
+  /** Typed text as it is stored in `key` (see `readTyped()`). `asList`: the items of a list were edited, or Ctrl+J. */
   private _interpretInput(
     key: string,
     value: string,
     asList = false
   ): { value: string; format?: CellFormat; problem?: string } {
-    const read = this._readInput(key, value, asList);
-    return read.value.startsWith('=') ? { ...read, value: this._extensions.interpret(read.value, parseKey(key)) } : read;
+    const { row, col } = parseKey(key);
+    const above = () => (row > 0 ? this._internalData.get(cellKey(row - 1, col))?.rawValue ?? '' : '');
+    const { problem, ...read } = readTyped(value, { ...this._inputCell(key, this._internalData.get(key)), asList, above });
+    if (read.value.startsWith('=')) read.value = this._extensions.interpret(read.value, { row, col });
+    return problem ? { ...read, problem: this._t(problem, { separator: this._loc!.formula.argSep }) } : read;
   }
 
-  private _readInput(
-    key: string,
-    value: string,
-    asList: boolean
-  ): { value: string; format?: CellFormat; problem?: string } {
-    // A listed label is text even when it resembles a date, number, formula or multi-item list.
-    const rule = this._ruleFor(key);
-    if (rule?.type === 'list') return { value: choiceInput(rule, value) };
-    const locale = this._loc;
-    if (locale) {
-      // Committing exactly the text the edit started from keeps the stored
-      // value, so a no-op edit never rewrites an odd canonical formula
-      const existing = this._internalData.get(key);
-      if (existing && existing.rawValue !== '' && value === this._editTextFor(existing, key)) return { value: existing.rawValue };
-    }
-    const separator = locale ? locale.listSeparator.trim() : ',';
-    const decimal = locale ? locale.number.decimal : '.';
-    const listText = value.trim();
-    if (listText !== '' && !listText.startsWith('=')) {
-      let list = asList;
-      if (!list && !this.rawInput && looksLikeList(listText, separator, decimal)) {
-        const { row, col } = parseKey(key);
-        list = row > 0 && listItemsOf(this._internalData.get(cellKey(row - 1, col))?.rawValue ?? '') !== null;
-      }
-      if (list) {
-        const items = parseListText(listText, separator, decimal);
-        if (items.length > 0) return { value: listToFormula(items) };
-      }
-    }
-    if (locale && value.startsWith('=')) {
-      const { text, problems } = canonicalizeFormula(value, locale);
-      if (problems.length > 0) {
-        return {
-          value: text,
-          problem: this._l10n.t(this._l10n.strings.grid.strayDecimalSeparator, { separator: locale.formula.argSep }),
-        };
-      }
-      return { value: text };
-    }
-    if (this.rawInput) {
-      // A locale still writes plain numbers canonically; only format inference is off
-      if (!locale) return { value };
-      const parsed = parseLocalInput(value, locale);
-      return { value: parsed && !parsed.numberFormat ? parsed.value : value };
-    }
-    const existing = this._internalData.get(key)?.format;
-    const text = value.trim();
-    const plain = locale ? text.replace(locale.number.decimal, '.') : text;
-    const plainOk = locale
-      ? !text.includes(locale.number.group) && /^[+-]?(\d+\.?\d*|\.\d+)$/.test(plain)
-      : /^[+-]?(\d+\.?\d*|\.\d+)$/.test(text);
-    if (existing?.numberFormat?.type === 'percent' && plainOk) {
-      return { value: Math.abs(Number(plain)) >= 1 ? String(parseFloat(`${plain}e-2`)) : String(Number(plain)) };
-    }
-    if (locale) {
-      const parsed = parseLocalInput(value, locale);
-      if (!parsed) return { value };
-      if (!parsed.numberFormat || existing?.numberFormat?.type === parsed.numberFormat.type) return { value: parsed.value };
-      return { value: parsed.value, format: { ...existing, numberFormat: parsed.numberFormat } };
-    }
-    const parsed = parseInput(value);
-    if (!parsed) return { value };
-    if (existing?.numberFormat?.type === parsed.numberFormat.type) return { value: parsed.value };
-    return { value: parsed.value, format: { ...existing, numberFormat: parsed.numberFormat } };
-  }
-
-  /**
-   * The text the inline editor starts with for a cell. Percent and date
-   * cells holding a plain number are edited as displayed (`15%`,
-   * `2026-01-05`), as in Excel, when that text reads back as the same number;
-   * everything else is edited as its raw value. With a locale, the raw value
-   * is written as the reader writes it: numbers with its decimal separator,
-   * formulas in its syntax (`=SUM(A1;1,5)`), lists with its separator, and a
-   * text formula kept only to stay text (`="1.5"`) as the text itself.
-   */
+  /** The text the inline editor starts with for a cell (see `editText()`). */
   private _editTextFor(cell: CellData | undefined, key = this._getActiveCellKey()): string {
-    const raw = cell?.rawValue ?? '';
-    // The literal that keeps one choice as text can itself name a different choice.
-    const rule = this._ruleFor(key);
-    if (rule?.type === 'list') {
-      const label = rule.labelsByLiteral.get(raw);
-      if (label !== undefined) return label;
-    }
-    const locale = this._loc;
-    // A list is edited as its items: Ann, Bob
-    const items = listItemsOf(raw);
-    if (items) {
-      return locale ? listToText(items, locale.listSeparator.trim(), locale.number.decimal) : listToText(items);
-    }
-    if (locale) {
-      if (raw.startsWith('=')) {
-        // `="1.5"`: text that only a formula keeps from reading as a number
-        const kept = /^="([^"]*)"$/.exec(raw);
-        if (kept && parseLocalInput(kept[1], locale)?.value === raw) return kept[1];
-        return localizeFormula(raw, locale);
-      }
-      if (!CANONICAL_NUMBER_TEXT.test(raw)) return raw;
-      const local = raw.replace('.', locale.number.decimal);
-      const type = cell?.format?.numberFormat?.type;
-      if (this.rawInput || cell?.type !== 'number' || (type !== 'percent' && type !== 'date')) return local;
-      const shown = this._shownText('', cell);
-      const parsed = parseLocalInput(shown, locale);
-      return parsed?.numberFormat && Math.abs(Number(parsed.value) - Number(raw)) < 1e-9 ? shown : local;
-    }
-    const type = cell?.format?.numberFormat?.type;
-    if (this.rawInput || cell?.type !== 'number' || raw.startsWith('=') || (type !== 'percent' && type !== 'date')) {
-      return raw;
-    }
-    const parsed = parseInput(cell.displayValue);
-    return parsed && Math.abs(Number(parsed.value) - Number(raw)) < 1e-9 ? cell.displayValue : raw;
+    return editText(this._inputCell(key, cell));
+  }
+
+  private _inputCell(key: string, cell: CellData | undefined): InputCell {
+    return {
+      cell,
+      rule: this._input.ruleAt(parseKey(key)),
+      locale: this._loc,
+      rawInput: this.rawInput,
+      shownText: () => this._shownText('', cell),
+    };
   }
 
   private _cancelEdit(announcement?: string): void {
+    this._validation.stopAsking();
     this._returnToEditSheet();
     this._isEditing = false;
     this._editingCellKey = null;
@@ -10022,25 +9599,9 @@ export class Y11nSpreadsheet extends LitElement {
 
   // ─── Reference Selection ────────────────────────────
 
-  /**
-   * Check if the cursor is at a position in the formula where a cell reference
-   * can be inserted (after =, +, -, *, /, &, (, ,, or comparison operators).
-   */
+  /** Whether a cell reference can be put into the formula being edited, at the caret. */
   private _isRefPositionInFormula(): boolean {
-    if (!this._editValue.startsWith('=')) return false;
-
-    const cursorPos = this._editor?.selectionStart ?? this._editValue.length;
-    const before = this._editValue.substring(0, cursorPos).trimEnd();
-    if (before === '=') return true;
-
-    const lastChar = before[before.length - 1];
-    const locale = this._loc;
-    if (locale) {
-      // The locale's separators (tr `;` and `\`), not `,`, which is its decimal separator
-      const { argSep, arrayCol, arrayRow } = locale.formula;
-      return ['+', '-', '*', '/', '^', '&', '(', ':', '{', '<', '>', '=', '@', argSep, arrayCol, arrayRow].includes(lastChar);
-    }
-    return ['+', '-', '*', '/', '^', '&', '(', ',', ':', ';', '{', '<', '>', '=', '@'].includes(lastChar);
+    return isReferencePosition(this._editValue, this._editor?.selectionStart ?? this._editValue.length, this._loc);
   }
 
   /**
@@ -10051,42 +9612,26 @@ export class Y11nSpreadsheet extends LitElement {
     const dRow = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0;
     const dCol = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0;
 
-    if (!this._refMode) {
-      // Enter reference mode - start from the editing cell and move
-      const { row, col } = this._selection.activeCell;
-      const clamped = this._selection.clamp({ row: this._selection.stepRows(row, dRow), col: col + dCol });
-      this._refCursorRow = clamped.row;
-      this._refCursorCol = clamped.col;
+    const first = !this._refMode;
+    // Reference mode starts from the edited cell and goes on from the last one picked
+    const from = first ? this._selection.point : { row: this._refCursorRow, col: this._refCursorCol };
+    const next = this._selection.stepFrom(from, dRow, dCol);
+    this._refCursorRow = next.row;
+    this._refCursorCol = next.col;
+    const ref = this._refText(next);
+    this._modeAnnouncement = first ? this._t('refMode', { ref: coordToRef(this._merges.anchorOf(next)) }) : this._t('selecting', { ref });
+    if (first) {
       this._refMode = true;
-      this._modeAnnouncement = this._t('refMode', { ref: coordToRef({ row: this._refCursorRow, col: this._refCursorCol }) });
-
-      const cursorPos = this._editor?.selectionStart ?? this._editValue.length;
-      this._refInsertStart = cursorPos;
-      const ref = this._refText({ row: this._refCursorRow, col: this._refCursorCol });
-      this._editValue =
-        this._editValue.substring(0, cursorPos) +
-        ref +
-        this._editValue.substring(cursorPos);
-      this._refInsertEnd = cursorPos + ref.length;
-    } else {
-      // Already in reference mode - move the reference cursor
-      const moved = this._selection.clamp({
-        row: this._selection.stepRows(this._refCursorRow, dRow),
-        col: this._refCursorCol + dCol,
-      });
-      this._refCursorRow = moved.row;
-      this._refCursorCol = moved.col;
-
-      const ref = this._refText({ row: this._refCursorRow, col: this._refCursorCol });
-      this._modeAnnouncement = this._t('selecting', { ref });
-      this._editValue =
-        this._editValue.substring(0, this._refInsertStart) +
-        ref +
-        this._editValue.substring(this._refInsertEnd);
-      this._refInsertEnd = this._refInsertStart + ref.length;
+      this._refInsertStart = this._refInsertEnd = this._editor?.selectionStart ?? this._editValue.length;
     }
+    this._editValue = this._editValue.substring(0, this._refInsertStart) + ref + this._editValue.substring(this._refInsertEnd);
+    this._refInsertEnd = this._refInsertStart + ref.length;
+    this._ensureCellVisible(next.row, next.col);
+  }
 
-    this._ensureCellVisible(this._refCursorRow, this._refCursorCol);
+  /** The cell the reference cursor is on, as it is shown. */
+  private get _refCell(): CellCoord {
+    return this._merges.displayOf({ row: this._refCursorRow, col: this._refCursorCol });
   }
 
   /** Whether the cell being edited is on another sheet than the one shown (a reference is being picked there). */
@@ -10106,8 +9651,9 @@ export class Y11nSpreadsheet extends LitElement {
    * and with the sheet's name when it is picked on another sheet.
    */
   private _refText(a: CellCoord, b: CellCoord = a): string {
-    const start = { row: Math.min(a.row, b.row), col: Math.min(a.col, b.col) };
-    const end = { row: Math.max(a.row, b.row), col: Math.max(a.col, b.col) };
+    const picked = this._merges.growRange(rangeBetween(a, b));
+    // Merged cells are one, whose value their anchor has
+    const { start, end } = this._merges.isOneMerge(picked) ? { start: picked.start, end: picked.start } : picked;
     const from = this._editingElsewhere || !this._editingCellKey ? null : parseKey(this._editingCellKey);
     const named = this._extensions.reference({ start, end }, from);
     if (named) return named;
@@ -10195,6 +9741,9 @@ export class Y11nSpreadsheet extends LitElement {
    * user was looking at), or it could not be ended.
    */
   private _readyForCommand(): boolean {
+    // Not the user's next step, but the rest of one from before
+    if (this._late) return true;
+    this._lostEdit.end();
     if (this._endEditElsewhere()) return false;
     this._syncPendingData();
     if (this._isEditing) {
@@ -10216,58 +9765,16 @@ export class Y11nSpreadsheet extends LitElement {
    * A1 → $A$1 → A$1 → $A1 → A1
    */
   private _cycleReferenceMode(): void {
-    const cursorPos = this._editor?.selectionStart ?? this._editValue.length;
-    const text = this._editValue;
-
-    // Find the reference at or just before the cursor
-    const refPattern = /(?<![A-Z0-9_.$])(\$?)([A-Z]+)(\$?)(\d+)(?![A-Z0-9_.(])/gi;
-    let match: RegExpExecArray | null;
-    let bestMatch: RegExpExecArray | null = null;
-
-    while ((match = refPattern.exec(text)) !== null) {
-      const start = match.index;
-      const end = start + match[0].length;
-      // The ref contains or is immediately before the cursor
-      if (start <= cursorPos && end >= cursorPos - 1) {
-        bestMatch = match;
-      }
-    }
-
-    if (!bestMatch) return;
-
-    const [full, colDollar, colLetters, rowDollar, rowDigits] = bestMatch;
-    const start = bestMatch.index;
-    const hasColDollar = colDollar === '$';
-    const hasRowDollar = rowDollar === '$';
-
-    let newRef: string;
-    if (!hasColDollar && !hasRowDollar) {
-      // A1 → $A$1
-      newRef = `$${colLetters}$${rowDigits}`;
-    } else if (hasColDollar && hasRowDollar) {
-      // $A$1 → A$1
-      newRef = `${colLetters}$${rowDigits}`;
-    } else if (!hasColDollar && hasRowDollar) {
-      // A$1 → $A1
-      newRef = `$${colLetters}${rowDigits}`;
-    } else {
-      // $A1 → A1
-      newRef = `${colLetters}${rowDigits}`;
-    }
-
-    this._editValue = text.substring(0, start) + newRef + text.substring(start + full.length);
+    const next = cycleReference(this._editValue, this._editor?.selectionStart ?? this._editValue.length);
+    if (!next) return;
+    this._editValue = next.text;
     // A reference that is being picked stays the one the next pick replaces
-    if (this._refMode && start >= this._refInsertStart && start + full.length <= this._refInsertEnd) {
-      this._refInsertEnd += newRef.length - full.length;
+    if (this._refMode && next.start >= this._refInsertStart && next.start + next.before <= this._refInsertEnd) {
+      this._refInsertEnd += next.after - next.before;
     }
-
-    // Adjust cursor position to stay at the end of the reference
-    const newCursorPos = start + newRef.length;
-    this.updateComplete.then(() => {
-      if (this._editor) {
-        this._editor.setSelectionRange(newCursorPos, newCursorPos);
-      }
-    });
+    // The caret stays at the end of the reference
+    const caret = next.start + next.after;
+    this.updateComplete.then(() => this._editor?.setSelectionRange(caret, caret));
   }
 
   // ─── Focus Management ───────────────────────────────
@@ -10285,16 +9792,16 @@ export class Y11nSpreadsheet extends LitElement {
     else this._focusActiveCell();
   }
 
-  private _focusActiveCell(): void {
+  /** `preventScroll`: the page stays where it is, since the user did nothing */
+  private _focusActiveCell(preventScroll = false): void {
     const { row, col } = this._selection.activeCell;
     this._ensureCellVisible(row, col);
-    const cellEl = this.shadowRoot?.querySelector(
-      `[data-row="${row}"][data-col="${col}"]`
-    ) as HTMLElement | null;
+    this._activeCellElement?.focus({ preventScroll });
+  }
 
-    if (cellEl) {
-      cellEl.focus();
-    }
+  private get _activeCellElement(): HTMLElement | null | undefined {
+    const { row, col } = this._selection.activeCell;
+    return this.shadowRoot?.querySelector<HTMLElement>(`[data-row="${row}"][data-col="${col}"]`);
   }
 
   // ─── Keyboard Handling ──────────────────────────────
@@ -10304,6 +9811,7 @@ export class Y11nSpreadsheet extends LitElement {
       this._handleEditorKeydown(e);
       return;
     }
+    if (this._lostEdit.takes(e)) return;
 
     const shift = e.shiftKey;
     const ctrl = e.ctrlKey || e.metaKey;
@@ -10364,7 +9872,7 @@ export class Y11nSpreadsheet extends LitElement {
       e.preventDefault();
       e.stopPropagation();
       if (shift) this.toggleFilter();
-      else this._reapplyUserFilter();
+      else this.reapplyFilterAsUser();
       return;
     }
 
@@ -10402,7 +9910,7 @@ export class Y11nSpreadsheet extends LitElement {
         void this.showCellValues();
         return;
       }
-      if (this._ruleAt(row, col)?.type === 'list') {
+      if (this._input.choicesAt(this._activeAnchor)) {
         e.preventDefault();
         e.stopPropagation();
         this._openChoicePicker();
@@ -10464,15 +9972,17 @@ export class Y11nSpreadsheet extends LitElement {
         if (ctrl) {
           // Jump to the edge of the data region (Ctrl/Cmd+Arrow); with Shift,
           // extend the selection from its head to that edge.
-          const from = shift ? this._selection.head : this._selection.activeCell;
+          const from = shift ? this._selection.head : this._selection.point;
+          const { start, end } = this._merges.mergeAt(from)?.range ?? { start: from, end: from };
+          const edge = { row: dRow > 0 ? end.row : dRow < 0 ? start.row : from.row, col: dCol > 0 ? end.col : dCol < 0 ? start.col : from.col };
           const target = findDataEdge(
-            from,
+            edge,
             dRow,
             dCol,
             this.rows,
             this.cols,
             (r, c) => this._isCellFilled(r, c),
-            (r) => this._isRowHidden(r)
+            (r, c) => this._isRowHidden(r) || this._colAxis.isHidden(c)
           );
           this._selection.moveTo(target.row, target.col, shift);
         } else {
@@ -10500,6 +10010,7 @@ export class Y11nSpreadsheet extends LitElement {
       case 'Escape':
         e.preventDefault();
         this._pendingCut = null;
+        this._copied.settle();
         this._selection.clearSelection();
         this._dispatchSelectionChange();
         break;
@@ -10516,9 +10027,9 @@ export class Y11nSpreadsheet extends LitElement {
         e.preventDefault();
         if (ctrl) {
           // With frozen panes, the top-left of the scrolling area (as in Excel)
-          this._selection.moveTo(this._visibleRowToward(this._frozenRowCount, 1), this._frozenColCount, shift);
+          this._selection.moveTo(this._rowAxis.toward(this._frozenRowCount, 1), this._colAxis.toward(this._frozenColCount, 1), shift);
         } else {
-          this._selection.moveTo(this._selection.activeCell.row, 0, shift);
+          this._selection.moveTo(this._selection.point.row, this._colAxis.toward(0, 1), shift);
         }
         this._dispatchSelectionChange();
         this.updateComplete.then(() => this._focusActiveCell());
@@ -10527,33 +10038,26 @@ export class Y11nSpreadsheet extends LitElement {
       case 'End':
         e.preventDefault();
         if (ctrl) {
-          this._selection.moveTo(this._visibleRowToward(this.rows - 1, -1), this.cols - 1, shift);
+          this._selection.moveTo(this._rowAxis.toward(this.rows - 1, -1), this._colAxis.toward(this.cols - 1, -1), shift);
         } else {
-          this._selection.moveTo(this._selection.activeCell.row, this.cols - 1, shift);
+          this._selection.moveTo(this._selection.point.row, this._colAxis.toward(this.cols - 1, -1), shift);
         }
         this._dispatchSelectionChange();
         this.updateComplete.then(() => this._focusActiveCell());
         break;
 
-      case 'PageDown': {
-        e.preventDefault();
-        const cellHeight = this._cellSize.height;
-        const gridEl = this._grid;
-        const viewHeight = gridEl?.clientHeight || cellHeight * Y11nSpreadsheet.INITIAL_VIEW_ROWS;
-        const pageRows = Math.max(1, Math.floor((viewHeight - this._frozenHeight) / cellHeight) - 1);
-        this._selection.move(pageRows, 0, shift);
-        this._dispatchSelectionChange();
-        this.updateComplete.then(() => this._focusActiveCell());
-        break;
-      }
-
+      case 'PageDown':
       case 'PageUp': {
         e.preventDefault();
-        const cellHeight = this._cellSize.height;
-        const gridEl = this._grid;
-        const viewHeight = gridEl?.clientHeight || cellHeight * Y11nSpreadsheet.INITIAL_VIEW_ROWS;
-        const pageRows = Math.max(1, Math.floor((viewHeight - this._frozenHeight) / cellHeight) - 1);
-        this._selection.move(-pageRows, 0, shift);
+        const dir = key === 'PageDown' ? 1 : -1;
+        const within = shift ? null : pageWithin(this._rowPane, this._selection.activeCell.row, dir);
+        if (within !== null) {
+          // At once, for a key that is held down: the scroll event comes later
+          this._place.to(within, this._scrollLeft);
+          break;
+        }
+        const from = shift ? this._selection.head : this._selection.point;
+        this._selection.move(dir * pageStep(this._rowPane, from.row, dir), 0, shift);
         this._dispatchSelectionChange();
         this.updateComplete.then(() => this._focusActiveCell());
         break;
@@ -10589,8 +10093,7 @@ export class Y11nSpreadsheet extends LitElement {
 
       case 'v':
         if (ctrl) {
-          e.preventDefault();
-          // Ctrl+Shift+V: paste values only
+          // Not prevented: the `paste` event brings what the page may not read itself. Ctrl+Shift+V: paste values only
           void this._handlePaste({ mode: shift ? 'values' : 'all', transpose: false });
         } else {
           handled = false;
@@ -10663,11 +10166,8 @@ export class Y11nSpreadsheet extends LitElement {
       case 'z':
         if (ctrl) {
           e.preventDefault();
-          if (shift) {
-            this._redo();
-          } else {
-            this._undo();
-          }
+          if (shift) this._redo();
+          else this._undo();
         } else {
           handled = false;
         }
@@ -10708,8 +10208,25 @@ export class Y11nSpreadsheet extends LitElement {
       return true;
     }
     if (alt && shift && !ctrl && e.code === 'KeyH') {
-      this.announceCellContext();
+      this._hearCell();
       return true;
+    }
+    switch (shortcutOf(e, this.disabledShortcuts)) {
+      case 'formatCells':
+        void this.openFormatDialog();
+        return true;
+      case 'hideRows':
+        this.hideSelectedRows();
+        return true;
+      case 'unhideRows':
+        this.unhideSelectedRows();
+        return true;
+      case 'comments':
+        void this.openComments();
+        return true;
+      case 'dataMenu':
+        this.openDataMenu();
+        return true;
     }
     if (alt && shift && !ctrl && e.code === 'KeyS') {
       this._announceSelectionSummary();
@@ -10727,8 +10244,7 @@ export class Y11nSpreadsheet extends LitElement {
       this.openInsertMenu();
       return true;
     }
-    if (shift && !ctrl && !alt && e.key === 'F10') return this._openCellMenu(this._selection.activeCell);
-    if (e.key === 'ContextMenu' && !ctrl && !alt) return this._openCellMenu(this._selection.activeCell);
+    if (!ctrl && !alt && (e.key === 'ContextMenu' || (shift && e.key === 'F10'))) return this._requestCellMenu(e);
     if (this._extensions.key(e)) return true;
     if (alt && shift && !ctrl && e.code === 'KeyP') {
       this._announcePresence();
@@ -10777,9 +10293,8 @@ export class Y11nSpreadsheet extends LitElement {
   /** Ctrl+Shift+1/3/4/5/`: set (or, with undefined, remove) the selection's number format; `announcement` says which. */
   private _applyNumberFormatToSelection(numberFormat: NumberFormatOptions | undefined, announcement: string): void {
     if (this.readOnly || this._pasteInProgress) return;
-    const { cellIds, locked } = this._selectionCellsToFormat();
-    if (cellIds.length === 0) return;
-    this._applyFormat(cellIds, { numberFormat }, 'user');
+    const { cellIds, locked } = this._formats.selected();
+    if (cellIds.length === 0 || !this._formats.apply(cellIds, { numberFormat }, 'user')) return;
     if (locked === 0) this._modeAnnouncement = announcement;
   }
 
@@ -10789,7 +10304,7 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _editFromCellAbove(what: 'formula' | 'value'): void {
     if (this.readOnly) return;
-    const { row, col } = this._selection.activeCell;
+    const { row, col } = this._activeAnchor;
     let above = row - 1;
     while (above >= 0 && this._isRowHidden(above)) above--;
     if (above < 0) return;
@@ -10808,123 +10323,35 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _autoSum(): void {
     if (this.readOnly || this._pasteInProgress) return;
-    const { start, end } = this._selection.range;
-    const isNumber = (r: number, c: number) => this._getCell(r, c)?.type === 'number';
-
-    if (start.row === end.row && start.col === end.col) {
-      const { row, col } = start;
-      let top = row;
-      for (let r = row - 1; r >= 0; r--) {
-        if (this._isRowHidden(r)) continue;
-        if (!isNumber(r, col)) break;
-        top = r;
-      }
-      let ref = '';
-      if (top < row) {
-        ref = `${coordToRef({ row: top, col })}:${coordToRef({ row: row - 1, col })}`;
-      } else {
-        let left = col;
-        while (left > 0 && isNumber(row, left - 1)) left--;
-        if (left < col) ref = `${coordToRef({ row, col: left })}:${coordToRef({ row, col: col - 1 })}`;
-      }
-      this._startEditing(this.toLocalFormula(`=SUM(${ref})`));
-      return;
+    const plan = planAutoSum({ ...this._fillSheet(), rows: this._rowAxis }, this._selectedCells, (r, c) => this._getCell(r, c)?.type === 'number');
+    if ('edit' in plan) this._startEditing(this.toLocalFormula(plan.edit));
+    else if ('problem' in plan) this._modeAnnouncement = this._t(plan.problem);
+    else {
+      const batch = this._buildCellBatch(plan.updates, 'edit', this._snapshotSelection());
+      const vetted = batch && this._vetUserBatch(batch);
+      if (!vetted) return;
+      this._modeAnnouncement = this._t('insertedSums', { count: vetted.deltas.length });
+      void this._runUserBatch(vetted);
     }
-
-    const updates: CellUpdate[] = [];
-    if (start.row !== end.row) {
-      const rows = this._visibleRowsBetween(start.row, end.row);
-      const last = rows[rows.length - 1];
-      let lastEmpty = rows.length > 1;
-      for (let c = start.col; c <= end.col && lastEmpty; c++) lastEmpty = !this._isCellFilled(last, c);
-      const target = lastEmpty ? last : this._visibleRowToward(end.row + 1, 1);
-      const sumEnd = lastEmpty ? rows[rows.length - 2] : end.row;
-      if (!lastEmpty && (end.row + 1 >= this.rows || target <= end.row)) {
-        this._modeAnnouncement = this._t('noRoomBelow');
-        return;
-      }
-      for (let c = start.col; c <= end.col; c++) {
-        updates.push({
-          id: cellKey(target, c),
-          value: `=SUM(${coordToRef({ row: start.row, col: c })}:${coordToRef({ row: sumEnd, col: c })})`,
-        });
-      }
-    } else {
-      const lastEmpty = !this._isCellFilled(start.row, end.col);
-      const target = lastEmpty ? end.col : end.col + 1;
-      if (target >= this.cols) {
-        this._modeAnnouncement = this._t('noRoomRight');
-        return;
-      }
-      const sumEnd = lastEmpty ? end.col - 1 : end.col;
-      updates.push({
-        id: cellKey(start.row, target),
-        value: `=SUM(${coordToRef({ row: start.row, col: start.col })}:${coordToRef({ row: start.row, col: sumEnd })})`,
-      });
-    }
-    const batch = this._buildCellBatch(updates, 'edit', this._snapshotSelection());
-    const vetted = batch && this._vetUserBatch(batch);
-    if (!vetted) return;
-    this._modeAnnouncement = this._t('insertedSums', { count: vetted.deltas.length });
-    void this._runUserBatch(vetted);
   }
 
-  /**
-   * Sum, Average and Count of the selection, as the status bar shows them:
-   * Count is the number of non-empty cells; Sum and Average cover the number
-   * cells (formula results included) and use the first one's number format.
-   * Rows hidden by the filter are left out. Null for a single cell, or when
-   * fewer than two cells are filled. Cached until the data or selection changes.
-   */
+  /** What the status bar shows for the selection. Cached until the data or selection changes. */
   private _selectionSummary(): SelectionSummary | null {
     const { start, end } = this._selection.range;
     const cacheKey = `${start.row}:${start.col}:${end.row}:${end.col}:${this._mutationCount}:${this._filterRevision}:${this._loc?.tag ?? ''}`;
     if (this._summaryCache?.key === cacheKey) return this._summaryCache.value;
 
-    let count = 0;
-    let numbers = 0;
-    let sum = 0;
-    let format: NumberFormatOptions | undefined;
-    let firstNumberKey: string | null = null;
-    const visit = (key: string, cell: CellData) => {
-      if (!hasContent(cell)) return;
-      count++;
-      if (cell.type !== 'number') return;
-      const n = this._sortNumber(key, cell);
-      if (!Number.isFinite(n)) return;
-      numbers++;
-      sum += n;
-      if (firstNumberKey === null || compareKeys(key, firstNumberKey) < 0) {
-        firstNumberKey = key;
-        format = numberFormatOf(this._formulaEngine, key, cell);
-      }
-    };
-    const area = (end.row - start.row + 1) * (end.col - start.col + 1);
-    if (area > this._internalData.size) {
-      for (const [key, cell] of this._internalData) {
-        const { row, col } = parseKey(key);
-        if (row < start.row || row > end.row || col < start.col || col > end.col || this._isRowHidden(row)) continue;
-        visit(key, cell);
-      }
-    } else {
-      for (const r of this._visibleRowsBetween(start.row, end.row)) {
-        for (let c = start.col; c <= end.col; c++) {
-          const key = cellKey(r, c);
-          const cell = this._internalData.get(key);
-          if (cell) visit(key, cell);
-        }
-      }
-    }
-
-    let value: SelectionSummary | null = null;
-    if (area > 1 && count > 1) {
-      const locale = this._loc ?? undefined;
-      const show = (n: number) =>
-        format ? formatNumber(n, format, locale) : this._localNumber(formatSeriesNumber(n));
-      value = numbers > 0
-        ? { count, sum: show(sum), average: show(sum / numbers) }
-        : { count };
-    }
+    const value = summarizeSelection(
+      {
+        data: this._internalData,
+        rows: this._dataRows,
+        number: (key, cell) => this._sortNumber(key, cell),
+        format: (key, cell) => numberFormatOf(this._formulaEngine, key, cell),
+        show: (n, format) =>
+          format ? formatNumber(n, format, this._loc ?? undefined) : this._localNumber(formatSeriesNumber(n)),
+      },
+      this._selectedCells
+    );
     this._summaryCache = { key: cacheKey, value };
     return value;
   }
@@ -10950,7 +10377,7 @@ export class Y11nSpreadsheet extends LitElement {
 
   /** The co-editors on a cell of the sheet shown, those editing first. */
   private _presenceAt(key: string): Collaborator[] | undefined {
-    this._presenceCache = buildPresenceCache(this._presenceCache, this.collaborators, this._activeState.uid);
+    this._presenceCache = buildPresenceCache(this._presenceCache, this.collaborators, this._activeState.uid, this._merges);
     return this._presenceCache.at.get(key);
   }
 
@@ -10969,7 +10396,7 @@ export class Y11nSpreadsheet extends LitElement {
     const editing = this._isEditing;
     const editSheet = editing ? this._sheets.find((s) => s.id === this._editSheetId) : undefined;
     const sheet = (editSheet ?? this._activeState).uid;
-    const active = editing && this._editingCellKey ? this._editingCellKey : cellKey(this._selection.activeCell.row, this._selection.activeCell.col);
+    const active = editing && this._editingCellKey ? this._editingCellKey : this._getActiveCellKey();
     const { start, end } = this._selection.range;
     const range = { start: { row: start.row, col: start.col }, end: { row: end.row, col: end.col } };
     const detail: PresenceChangeDetail = { sheet, activeCell: active, range, editing };
@@ -10979,12 +10406,16 @@ export class Y11nSpreadsheet extends LitElement {
     this.dispatchEvent(new CustomEvent<PresenceChangeDetail>('presence-change', { detail, bubbles: true, composed: true }));
   }
 
+  /** About the last change, until the selection moves */
+  private _statusNote = '';
+
   private _renderStatusBar() {
     const summary = this._selectionSummary();
     const hint = this._activeValidationHint();
     return html`
       <div class="ls-status" part="status-bar" title="${this._t('statusTitle')}">
         ${hint ? html`<span class="ls-validation-hint" title=${hint}>${hint}</span>` : nothing}
+        ${this._statusNote ? html`<span class="ls-status-note">${this._statusNote}</span>` : nothing}
         ${summary
           ? html`${summary.sum !== undefined
               ? html`<span>${this._t('statusAverage', { value: summary.average! })}</span><span
@@ -10996,20 +10427,23 @@ export class Y11nSpreadsheet extends LitElement {
     `;
   }
 
+  /** Go to the next cell after an edit. */
+  private _moveOn(rows: number, cols: number): void {
+    this._selection.move(rows, cols);
+    this._dispatchSelectionChange();
+    this.updateComplete.then(() => this._focusActiveCell());
+  }
+
   private _handleEditorKeydown(e: KeyboardEvent): void {
     e.stopPropagation();
+    if (isComposing(e)) return;
+    // The question about what was typed is on its way
+    if (this._validation.asking && e.key !== 'Escape') return e.preventDefault();
 
     // Ctrl+; / Ctrl+Shift+;: insert today's date / the current time at the caret
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'Semicolon') {
       e.preventDefault();
-      const input = e.target as HTMLInputElement;
-      const text = e.shiftKey ? currentTimeText() : todayText(this._loc);
-      if (typeof input.setRangeText === 'function') {
-        input.setRangeText(text, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, 'end');
-        this._editValue = input.value;
-      } else {
-        this._editValue += text;
-      }
+      insertText(this._editor, e.shiftKey ? currentTimeText() : todayText(this._loc));
       return;
     }
 
@@ -11038,29 +10472,24 @@ export class Y11nSpreadsheet extends LitElement {
       case 'Enter':
         e.preventDefault();
         this._exitRefMode();
+        if (isLineBreakKey(e) && !this.disabledShortcuts.includes('lineBreak')) {
+          insertText(this._editor, '\n');
+          this._sayAgain(this._t('newLine'));
+          break;
+        }
         if (e.ctrlKey || e.metaKey) {
           // Ctrl/Cmd+Enter: write the value into every selected cell, stay put
           this._commitEditToSelection();
           break;
         }
-        if (!this._commitEdit('keep')) break;
         // Enter moves down after committing, Shift+Enter moves up
-        this._selection.move(e.shiftKey ? -1 : 1, 0);
-        this._dispatchSelectionChange();
-        this.updateComplete.then(() => this._focusActiveCell());
+        this._commitEdit('keep', () => this._moveOn(e.shiftKey ? -1 : 1, 0));
         break;
 
       case 'Tab':
         e.preventDefault();
         this._exitRefMode();
-        if (!this._commitEdit('keep')) break;
-        if (e.shiftKey) {
-          this._selection.move(0, -1);
-        } else {
-          this._selection.move(0, 1);
-        }
-        this._dispatchSelectionChange();
-        this.updateComplete.then(() => this._focusActiveCell());
+        this._commitEdit('keep', () => this._moveOn(0, e.shiftKey ? -1 : 1));
         break;
 
       case 'Escape':
@@ -11073,7 +10502,8 @@ export class Y11nSpreadsheet extends LitElement {
       case 'ArrowDown':
       case 'ArrowLeft':
       case 'ArrowRight':
-        if (this._refMode || this._isRefPositionInFormula()) {
+        // Up and Down go to another line of the text first, unless a reference is being picked
+        if (this._refMode || (this._isRefPositionInFormula() && !canMoveLine(this._editor, e.key))) {
           e.preventDefault();
           this._handleRefArrow(e.key);
         }
@@ -11131,18 +10561,12 @@ export class Y11nSpreadsheet extends LitElement {
     const axis = wholeRows ? 'row' : 'col';
     const index = axis === 'row' ? start.row : start.col;
     const count = axis === 'row' ? end.row - start.row + 1 : end.col - start.col + 1;
-    if (remove && count >= (axis === 'row' ? this.rows : this.cols)) {
-      this._modeAnnouncement = this._t(axis === 'row' ? 'cannotDeleteEveryRow' : 'cannotDeleteEveryColumn');
-      return true;
-    }
-    this._changeStructure({ axis, kind: insert ? 'insert' : 'delete', index, count }, 'user');
-    this.updateComplete.then(() => this._focusActiveCell());
+    if (this._changeStructure({ axis, kind: insert ? 'insert' : 'delete', index, count }, 'user')) this.updateComplete.then(() => this._focusActiveCell());
     return true;
   }
 
   private _isCellFilled(row: number, col: number): boolean {
-    const cell = this._internalData.get(cellKey(row, col));
-    return hasContent(cell);
+    return hasContent(this._getCell(row, col));
   }
 
   /**
@@ -11153,12 +10577,13 @@ export class Y11nSpreadsheet extends LitElement {
   private _selectWholeRowsOrColumns(columns: boolean, rows: boolean): void {
     const sel = this._selection;
     const active = sel.activeCell;
+    const { start, end } = sel.range;
     if (columns && rows) {
       sel.selectAll();
     } else if (columns) {
-      sel.selectColumns(sel.anchor.col, sel.head.col, active);
+      sel.selectColumns(...((sel.anchor.col <= sel.head.col ? [start.col, end.col] : [end.col, start.col]) as [number, number]), active);
     } else {
-      sel.selectRows(sel.anchor.row, sel.head.row, active);
+      sel.selectRows(...((sel.anchor.row <= sel.head.row ? [start.row, end.row] : [end.row, start.row]) as [number, number]), active);
     }
     this._dispatchSelectionChange();
     this.updateComplete.then(() => this._focusActiveCell());
@@ -11173,7 +10598,7 @@ export class Y11nSpreadsheet extends LitElement {
    * column (or row) but keeps its row (or column), so the view doesn't jump.
    */
   private _handleHeaderPointerDown(e: PointerEvent): void {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || opensMenu(e)) return;
     if (this._endEditElsewhere()) {
       e.preventDefault();
       e.stopPropagation();
@@ -11273,6 +10698,9 @@ export class Y11nSpreadsheet extends LitElement {
       if (this._activeSheetId !== shown) return;
     }
 
+    // A right click selects when its `contextmenu` comes, which a drag must not do
+    if (opensMenu(e)) return;
+
     this._selection.startSelection(row, col, e.shiftKey);
     this._dispatchSelectionChange();
     cellEl.focus();
@@ -11326,14 +10754,18 @@ export class Y11nSpreadsheet extends LitElement {
     const locale = this._loc;
     this._clipboardManager.textOf = locale ? (key, cell) => this._shownText(key, cell) : null;
     this._clipboardManager.readExternal = locale ? (text) => canonicalLiteral(text, locale) : null;
+    this._clipboardManager.mergesOf = (range, rows) => copiedMerges(this._merges, range, rows);
   }
+
+  private readonly _copied = new CopiedCells();
 
   private async _handleCopy(): Promise<void> {
     this._pendingCut = null;
+    const range = this._selection.range;
+    this._copied.copy({ sheet: this._activeState.uid, objects: this._activeState.objects }, range);
     this._syncClipboardLocale();
     // Rows hidden by the filter are not copied
-    const range = this._selection.range;
-    await this._clipboardManager.copy(this._internalData, range, this._visibleRowsIn(range), this._computedValue);
+    await this._clipboardManager.copy(this._internalData, range, this._unfilteredRowsIn(range), this._computedValue);
   }
 
   private _cutInFlight: Promise<void> | null = null;
@@ -11349,24 +10781,25 @@ export class Y11nSpreadsheet extends LitElement {
   private async _cut(): Promise<void> {
     if (this.readOnly || this._pasteInProgress) return;
 
-    const mutations = this._mutationCount;
-    // The clear itself accounts for one mutation. Any other edit (including
+    // The clear itself accounts for one mutation. Any other edit made here (including
     // one made by a change listener), undo or sheet switch cancels the move.
-    const cut = { formulas: new Set<string>(), mutations: mutations + 1, claimed: false };
+    const cut = new PendingCut(this._mutationCount + 1);
     this._pendingCut = cut;
+    const source = { sheet: this._activeState.uid, objects: this._activeState.objects };
     const range = this._selection.range;
+    this._copied.copy(source, range);
     this._syncClipboardLocale();
     const keysToDelete = await this._clipboardManager.cut(
       this._internalData,
       range,
-      this._visibleRowsIn(range),
+      this._unfilteredRowsIn(range),
       this._computedValue
     );
     if (this._pendingCut !== cut) return; // Escaped or superseded during the write
     // The grid changed while the clipboard was being written (rows moved, data
     // replaced, cells edited): clearing the saved coordinates could erase
     // something other than what was copied, so leave the data alone.
-    if (this._changedSince(mutations)) {
+    if (this._changedSince(cut.mutations - 1)) {
       this._modeAnnouncement = this._t('cutStale');
       return;
     }
@@ -11377,20 +10810,23 @@ export class Y11nSpreadsheet extends LitElement {
 
     const updates: Array<{ id: string; value: string }> = [];
     const selection = this._snapshotSelection();
-    for (const key of keysToDelete) {
-      if (this._internalData.has(key)) {
-        updates.push({ id: key, value: '' });
-      }
+    for (const copied of keysToDelete) {
+      const cell = this._merges.contentAt(parseKey(copied));
+      const key = cell && cellKey(cell.row, cell.col);
+      if (key && this._internalData.has(key)) updates.push({ id: key, value: '' });
     }
 
     const batch = this._buildCommandBatch(updates, 'cut', selection, selection);
     const vetted = batch && this._vetUserBatch(batch);
     if (vetted && this._pendingCut === cut) {
       for (const { id, before, after } of vetted.deltas) {
-        if (after === '' && before.startsWith('=')) cut.formulas.add(id);
+        if (after === '' && before.startsWith('=')) cut.formulas.set(id, before);
       }
+      cut.cleared = true;
       this._executeUserBatch(vetted);
     }
+    // What is on the cells goes with them once they were cleared, or had nothing to clear
+    if (keysToDelete.length > 0 && (vetted || !batch)) this._copied.cut(source, (batch?.deltas ?? []).map((d) => d.id).filter((id) => this._internalData.get(id)?.rawValue), this._mutationCount);
     if (cut.formulas.size === 0 && this._pendingCut === cut) this._pendingCut = null;
   }
 
@@ -11416,11 +10852,13 @@ export class Y11nSpreadsheet extends LitElement {
     cell.array ? arrayToFormula(cell.array) : this._formulaEngine.resultFor(key, cell.rawValue).displayValue;
 
   private _handlePaste(options: Required<PasteSpecialOptions> = { mode: 'all', transpose: false }): Promise<void> {
+    this._clipboardManager.given = null;
     return this._whilePending(this._paste(options));
   }
 
   private async _paste(options: Required<PasteSpecialOptions>): Promise<void> {
     if (this.readOnly || this._pasteInProgress) return;
+    if (options.mode === 'comments' && !this._activeState.protection?.allowComments && this._refuseOnProtectedSheet('cannotChangeComments')) return;
 
     // Paste anchors at the top-left of the selection (not the head, which may
     // be the bottom-right corner after a Shift+arrow or drag selection).
@@ -11432,7 +10870,7 @@ export class Y11nSpreadsheet extends LitElement {
     const dataRef = this._lastSyncedDataRef;
     // Pasted rows go to the visible rows from the anchor down, skipping
     // rows hidden by the filter (worked out when the paste is read)
-    const targets = this._filter ? this._visibleRowsBetween(row, this.rows - 1) : null;
+    const targets = hiddenByFilters(this._activeState.filters) ? this._unfilteredRows(row, this.rows - 1) : null;
     const rowFor = targets ? (i: number) => targets[i] ?? -1 : undefined;
     this._syncClipboardLocale();
     const cut = this._pendingCut;
@@ -11442,7 +10880,13 @@ export class Y11nSpreadsheet extends LitElement {
       await this._cutInFlight;
       if (this._pendingCut && this._pendingCut !== cut) return;
     }
-    const updates = await this._clipboardManager.paste(row, col, this.rows, this.cols, rowFor, {
+    const copied = this._copied.source;
+    const placed: Array<PastedCells['cells'][number]> = [];
+    const merged: SelectionRange[] = [];
+    const copiedFrom: Array<CopiedMerge['merge']> = [];
+    const pasted = await this._clipboardManager.paste(row, col, this.rows, this.cols, rowFor, {
+      placed: (from, to) => void placed.push({ from, to }),
+      merged: (range, from) => void (merged.push(range), from && copiedFrom.push(from)),
       values: options.mode === 'values',
       transpose: options.transpose,
       movedFormulas: () => {
@@ -11455,7 +10899,8 @@ export class Y11nSpreadsheet extends LitElement {
     });
     if (cut) cut.claimed = false;
 
-    if (!updates || updates.length === 0) return;
+    if (!pasted && this._clipboardManager.unreadable) this._modeAnnouncement = this._t('pasteUnreadable', { keys: /mac/i.test(navigator.platform) ? 'Cmd+V' : 'Ctrl+V' });
+    if (!pasted || pasted.length === 0) return;
     if (
       revision !== this._structureRevision ||
       generation !== this._generationOf(sheetId) ||
@@ -11470,6 +10915,27 @@ export class Y11nSpreadsheet extends LitElement {
       return;
     }
 
+    const { mode } = options;
+    // Merges come with whole cells; others are written into the merged cells there are
+    const mutations = this._mutationCount;
+    const moves = mode === 'all' && placed.length > 0 ? this._copied.moves(copied, mutations) : null;
+    const onto = this._mergeCells.place(pasted, mode === 'all' ? merged : undefined, moves && { sheet: copied!.sheet, merges: this._copied.merges(copiedFrom.filter((m) => moves(m.range.start))) });
+    if (!onto) return;
+    const { updates } = onto;
+    const cells = mode === 'comments' ? placed : placed.filter(({ to }) => !this._isCellLocked(cellKey(to.row, to.col)));
+    const parts = copied && cells.length > 0 && mode !== 'values' && mode !== 'formats' ? this._extensions.pasted({ ...copied, moves, mode, cells }) : [];
+    if (this._changedSince(mutations)) {
+      this._modeAnnouncement = this._t('changeStale');
+      return;
+    }
+    const along = [...parts.flatMap((part) => part.command ?? []), ...onto.along];
+    const left = [...parts.map((part) => part.left), onto.left].filter(Boolean).join('. ');
+    if (mode === 'validation' || mode === 'comments') {
+      const [done, none] = mode === 'validation' ? (['pastedValidation', 'noValidationToPaste'] as const) : (['pastedComments', 'noCommentsToPaste'] as const);
+      this._modeAnnouncement = this._t(this._runWithCells(null, along) ? done : none);
+      this._announceSkipped(placed.length - cells.length, [], [], left);
+      return;
+    }
     const selection = this._snapshotSelection();
     let cellUpdates: CellUpdate[];
     if (options.mode === 'formats') {
@@ -11493,167 +10959,19 @@ export class Y11nSpreadsheet extends LitElement {
     const batch = this._buildCellBatch(cellUpdates, 'paste', selection);
     // Pasting onto identical cells is a completed paste. A veto can still be retried.
     if (!batch && this._pendingCut === cut) this._pendingCut = null;
-    const vetted = batch && this._vetUserBatch(batch);
+    if (!batch && along.length > 0) this._runWithCells(null, along, 'paste');
+    this._modeAnnouncement = left;
+    const vetted = batch && this._vetUserBatch(batch, { along, left });
     if (!vetted) return;
-    // Keep the rejection announcement when some targets were skipped.
-    if (batch && vetted.deltas.length === batch.deltas.length && (options.mode !== 'all' || options.transpose)) {
+    // Not over what was said about values that were skipped or are not valid
+    if (!this._modeAnnouncement && (options.mode !== 'all' || options.transpose)) {
       const what = options.mode === 'values' ? 'Values' : options.mode === 'formats' ? 'Formats' : 'Cells';
       this._modeAnnouncement = this._t(`pasted${what}${options.transpose ? 'Transposed' : ''}` as const);
     }
     if (this._pendingCut === cut) this._pendingCut = null;
-    await this._runUserBatch(vetted);
-  }
-
-  /** Paste Special dialog: close it, optionally returning focus to the grid. */
-  private _closePasteSpecial(focusCell: boolean): void {
-    this._pasteSpecialCleanup?.();
-    this._pasteSpecialCleanup = null;
-    if (!this._pasteSpecial) return;
-    this._pasteSpecial = null;
-    if (focusCell) this._returnFocus();
-  }
-
-  private _applyPasteSpecial(): void {
-    const options = this._pasteSpecial;
-    if (!options) return;
-    this._closePasteSpecial(true);
-    void this._handlePaste(options);
-  }
-
-  private _handlePasteSpecialKeydown(e: KeyboardEvent): void {
-    e.stopPropagation();
-    const target = e.target as HTMLElement;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      this._closePasteSpecial(true);
-      this._modeAnnouncement = this._t('pasteSpecialClosed');
-    } else if (e.key === 'Enter' && target.tagName !== 'BUTTON') {
-      e.preventDefault();
-      this._applyPasteSpecial();
-    } else if (e.key === 'Tab') {
-      // Modal: keep focus inside
-      const dialog = e.currentTarget as HTMLElement;
-      const focusables = [...dialog.querySelectorAll<HTMLElement>('input:checked[type=radio], input[type=checkbox], button')];
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const current = this.shadowRoot?.activeElement;
-      if (e.shiftKey && current === first) {
-        e.preventDefault();
-        last?.focus();
-      } else if (!e.shiftKey && current === last) {
-        e.preventDefault();
-        first?.focus();
-      }
-    }
-  }
-
-  private _renderPasteSpecial(options: Required<PasteSpecialOptions>) {
-    const modes: Array<[PasteMode, string]> = [
-      ['all', this._t('pasteAll')],
-      ['values', this._t('pasteValues')],
-      ['formats', this._t('pasteFormats')],
-    ];
-    return html`
-      <div
-        class="ls-paste-special"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="paste-special-title"
-        @keydown="${this._handlePasteSpecialKeydown}"
-      >
-        <div id="paste-special-title" class="ls-paste-special-title">${this._t('pasteSpecialTitle')}</div>
-        <fieldset class="ls-paste-special-group">
-          <legend>${this._t('pasteLegend')}</legend>
-          ${modes.map(
-            ([mode, label]) => html`
-              <label class="ls-filter-option">
-                <input
-                  type="radio"
-                  name="paste-mode"
-                  value="${mode}"
-                  .checked=${options.mode === mode}
-                  @change="${() => (this._pasteSpecial = { ...options, mode })}"
-                />
-                <span>${label}</span>
-              </label>
-            `
-          )}
-        </fieldset>
-        <label class="ls-filter-option">
-          <input
-            type="checkbox"
-            .checked=${options.transpose}
-            @change="${(e: Event) =>
-              (this._pasteSpecial = { ...options, transpose: (e.target as HTMLInputElement).checked })}"
-          />
-          <span>${this._t('transpose')}</span>
-        </label>
-        <div class="ls-filter-row ls-filter-buttons">
-          <button type="button" class="ls-filter-ok" @click="${this._applyPasteSpecial}">${this._t('ok')}</button>
-          <button type="button" class="ls-filter-action" @click="${() => this._closePasteSpecial(true)}"
-            >${this._t('cancel')}</button
-          >
-        </div>
-      </div>
-    `;
-  }
-
-  /**
-   * Apply a command batch progressively in chunks, yielding to the event loop
-   * between chunks via requestAnimationFrame to keep the UI responsive.
-   */
-  private _applyBatchProgressive(batch: CommandBatch): Promise<boolean> {
-    const sheetId = this._activeSheetId;
-    const generation = this._generationOf(sheetId);
-    return new Promise((resolve) => {
-      const deltas = batch.deltas;
-      // Stage mixed batches off-grid. A render between frames must never see
-      // new inputs beside uncalculated formulas. Literal-only fills stay progressive.
-      const staged: GridData | undefined = deltas.some((d) => d.after.startsWith('=')) ? new Map() : undefined;
-      let offset = 0;
-
-      const applyChunk = () => {
-        // The data was replaced between frames: the rest of this batch (and
-        // its history entry) would apply to cells it was never built for.
-        if (generation !== this._generationOf(sheetId)) {
-          resolve(false);
-          return;
-        }
-        this._mutationCount++;
-        const end = Math.min(offset + Y11nSpreadsheet.PASTE_CHUNK_SIZE, deltas.length);
-
-        const written: string[] = [];
-        for (let i = offset; i < end; i++) {
-          const delta = deltas[i];
-          this._applyRawValueByString(delta.id, delta.after, this._activeState, staged);
-          if ('formatAfter' in delta) {
-            this._applyCellFormat(delta.id, delta.formatAfter, this._activeState, staged);
-          }
-          if (!staged) written.push(delta.id);
-        }
-        // Frames drawn before the batch is finalized must not show stale conditional formats
-        if (!staged) this._contentChanged(written);
-
-        offset = end;
-
-        if (offset < deltas.length) {
-          if (!staged) this.requestUpdate();
-          requestAnimationFrame(applyChunk);
-        } else {
-          if (staged) {
-            for (const { id } of deltas) {
-              const cell = staged.get(id);
-              if (cell) this._internalData.set(id, cell);
-              else this._internalData.delete(id);
-            }
-          }
-          this._finalizeBatch(batch, 'user', 'after');
-          resolve(true);
-        }
-      };
-
-      applyChunk();
-    });
+    this._copied.settle(copied);
+    if (along.length > 0) this._executeUserBatch(vetted, along);
+    else await this._runUserBatch(vetted);
   }
 
   // ─── Cell Clearing ──────────────────────────────────
@@ -11672,17 +10990,21 @@ export class Y11nSpreadsheet extends LitElement {
       const selected: CellCoord[] = [];
       for (const [key, cell] of this._internalData) {
         if (cell.rawValue === '') continue;
-        const { row, col } = parseKey(key);
-        if (row < start.row || row > end.row || col < start.col || col > end.col || this._isRowHidden(row)) continue;
-        selected.push({ row, col });
+        const at = parseKey(key);
+        // Merged cells are where they are shown, and what they cover is kept
+        const { row, col } = this._merges.displayOf(at);
+        if (this._contentKey(at.row, at.col) !== key) continue;
+        if (row < start.row || row > end.row || col < start.col || col > end.col || this._dataRows.isHidden(row)) continue;
+        selected.push(at);
       }
       selected.sort((a, b) => a.row - b.row || a.col - b.col);
       for (const { row, col } of selected) updates.push({ id: cellKey(row, col), value: '' });
     } else {
-      for (const r of this._visibleRowsBetween(start.row, end.row)) {
+      for (const r of this._unfilteredRows(start.row, end.row)) {
         for (let c = start.col; c <= end.col; c++) {
-          const key = cellKey(r, c);
-          if (this._internalData.has(key)) updates.push({ id: key, value: '' });
+          const cell = this._merges.contentAt({ row: r, col: c });
+          const key = cell && cellKey(cell.row, cell.col);
+          if (key && this._internalData.has(key)) updates.push({ id: key, value: '' });
         }
       }
     }
@@ -11704,44 +11026,42 @@ export class Y11nSpreadsheet extends LitElement {
    */
   private _fillSelection(direction: 'down' | 'right'): void {
     if (this.readOnly || this._pasteInProgress) return;
-    const { start, end } = this._selection.range;
-    const down = direction === 'down';
+    const sheet = this._fillSheet();
+    const { range, activeCell } = this._selection;
+    // Merged cells alone are filled as one
+    const cells = this._merges.isOneMerge(range) ? { start: activeCell, end: activeCell } : range;
+    const updates = planFill(sheet, cells, direction);
+    if (updates) this._writeCells(updates, 'fill', undefined, filledMerges(sheet, cells, direction));
+  }
 
-    // Rows hidden by the filter are neither source nor target
-    const rows = this._visibleRowsBetween(start.row, end.row);
-    const cols = Array.from({ length: end.col - start.col + 1 }, (_, i) => start.col + i);
-    const along = down ? rows : cols;
-    if (along.length === 0) return;
-    let source = along[0];
-    let targets = along.slice(1);
-    if (targets.length === 0) {
-      // A single row (column): copy from the one above (to the left)
-      const before = down ? this._selection.stepRows(source, -1) : source - 1;
-      if (before < 0 || before === source) return;
-      targets = [source];
-      source = before;
-    }
+  /** The sheet as `grid/fill.ts` reads it to plan what to write. */
+  private _fillSheet(): FillSheet {
+    return {
+      rows: this._dataRows,
+      cols: this.cols,
+      locale: this._loc,
+      isFilled: (row, col) => this._isCellFilled(row, col),
+      source: (key, inSource) => this._fillSource(key, inSource),
+      literalNumber: (cell) => this._literalNumber(cell),
+      merges: this._merges,
+    };
+  }
 
-    const updates: CellUpdate[] = [];
-    for (const target of targets) {
-      for (const cross of down ? cols : rows) {
-        const srcKey = down ? cellKey(source, cross) : cellKey(cross, source);
-        const dstKey = down ? cellKey(target, cross) : cellKey(cross, target);
-        const src = this._fillSource(srcKey, (r, c) =>
-          down ? r === source && cols.includes(c) : c === source && rows.includes(r)
-        );
-        const offset = target - source;
-        updates.push({
-          id: dstKey,
-          value: this._shiftFormula(src?.rawValue ?? '', down ? offset : 0, down ? 0 : offset),
-          format: src?.format ?? null,
-        });
-      }
-    }
-
-    const batch = this._buildCellBatch(updates, 'fill', this._snapshotSelection());
-    const vetted = batch && this._vetUserBatch(batch);
-    if (vetted) void this._runUserBatch(vetted);
+  /**
+   * Write cells as the user does (locked cells and invalid values are left out). Gives what is written, if anything.
+   *
+   * @param merges - The ranges to merge where they are written, in place of what is merged there; without them, that stays
+   */
+  private _writeCells(updates: CellUpdate[], operation: DataChangeOperation, selectionAfter?: SelectionSnapshot, merges?: SelectionRange[]): CommandBatch | null {
+    const placed = this._mergeCells.place(updates, merges);
+    if (!placed) return null;
+    const batch = this._buildCellBatch(placed.updates, operation, this._snapshotSelection());
+    const vetted = batch && this._vetUserBatch(batch, placed);
+    if (!vetted) return null;
+    if (selectionAfter) vetted.selectionAfter = selectionAfter;
+    if (placed.along.length > 0) this._executeUserBatch(vetted, placed.along);
+    else void this._runUserBatch(vetted);
+    return vetted;
   }
 
   /**
@@ -11754,31 +11074,18 @@ export class Y11nSpreadsheet extends LitElement {
     if (this.readOnly || this._pasteInProgress) return;
     const range = this._selection.range;
     const down = direction === 'down';
-    const rows = this._visibleRowsBetween(range.start.row, range.end.row);
-    const cols = Array.from({ length: range.end.col - range.start.col + 1 }, (_, i) => range.start.col + i);
-    const along = down ? rows : cols;
-    const cross = down ? cols : rows;
-
-    // The leading lines with data are the seed (hidden rows don't count)
-    let seeds = 0;
-    while (
-      seeds < along.length &&
-      cross.some((x) => (down ? this._isCellFilled(along[seeds], x) : this._isCellFilled(x, along[seeds])))
-    ) {
-      seeds++;
-    }
-    const seedEnd = along[seeds - 1];
-    if (down && seeds > 0 && seeds === along.length && this._fillDownToAdjacentData()) {
+    const { seeds, of, last } = seedLines(this._fillSheet(), range, direction);
+    if (down && seeds > 0 && seeds === of && this._fillDownToAdjacentData()) {
       this.updateComplete.then(() => this._focusActiveCell());
       return;
     }
-    if (seeds === 0 || seeds === along.length) {
+    if (seeds === 0 || seeds === of) {
       this._modeAnnouncement = this._t(down ? 'fillNeedsSeedsBelow' : 'fillNeedsSeedsRight');
       return;
     }
     const source: SelectionRange = {
       start: { ...range.start },
-      end: down ? { row: seedEnd, col: range.end.col } : { row: range.end.row, col: seedEnd },
+      end: down ? { row: last, col: range.end.col } : { row: range.end.row, col: last },
     };
     this._autoFill(source, { start: { ...range.start }, end: { ...range.end } });
     this.updateComplete.then(() => this._focusActiveCell());
@@ -11805,7 +11112,7 @@ export class Y11nSpreadsheet extends LitElement {
       const el = this.shadowRoot?.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
       const cellEl = el?.closest?.('[data-row]') as HTMLElement | null;
       if (!cellEl) return;
-      const next = this._fillTargetFor(
+      const next = fillTargetFor(
         source,
         parseInt(cellEl.dataset.row!, 10),
         parseInt(cellEl.dataset.col!, 10)
@@ -11854,130 +11161,26 @@ export class Y11nSpreadsheet extends LitElement {
    * false if there is nothing to fill.
    */
   private _fillDownToAdjacentData(): boolean {
-    const range = this._selection.range;
-    const { start, end } = range;
-    const filled = (r: number, c: number) => !this._isRowHidden(r) && this._isCellFilled(r, c);
-    for (const adj of [start.col - 1, end.col + 1]) {
-      if (adj < 0 || adj >= this.cols) continue;
-      let last = end.row;
-      for (let r = end.row + 1; r < this.rows; r++) {
-        if (this._isRowHidden(r)) continue;
-        if (!filled(r, adj)) break;
-        let blocked = false;
-        for (let c = start.col; c <= end.col && !blocked; c++) blocked = filled(r, c);
-        if (blocked) break;
-        last = r;
-      }
-      if (last > end.row) {
-        this._autoFill({ start: { ...start }, end: { ...end } }, { start: { ...start }, end: { row: last, col: end.col } });
-        return true;
-      }
-    }
-    return false;
+    const source = this._selection.range;
+    const target = fillDownTarget(this._fillSheet(), source);
+    if (target) this._autoFill({ start: { ...source.start }, end: { ...source.end } }, target);
+    return target !== null;
   }
 
-  /**
-   * The range a fill-handle drag from `source` to cell (row, col) covers, or
-   * null while the pointer is still inside the source.
-   */
-  private _fillTargetFor(source: SelectionRange, row: number, col: number): SelectionRange | null {
-    const below = row - source.end.row;
-    const above = source.start.row - row;
-    const right = col - source.end.col;
-    const left = source.start.col - col;
-    const vertical = Math.max(below, above, 0);
-    const horizontal = Math.max(right, left, 0);
-    if (vertical === 0 && horizontal === 0) return null;
-    if (vertical >= horizontal) {
-      return below > 0
-        ? { start: { ...source.start }, end: { row, col: source.end.col } }
-        : { start: { row, col: source.start.col }, end: { ...source.end } };
-    }
-    return right > 0
-      ? { start: { ...source.start }, end: { row: source.end.row, col } }
-      : { start: { row: source.start.row, col }, end: { ...source.end } };
-  }
-
-  /**
-   * Fill `target` (which contains `source` and extends it along one axis)
-   * from `source`, as the fill handle does. Each line of the source along
-   * the fill direction is handled separately:
-   *
-   * - series continue as `seriesFor()` describes: numbers by their linear
-   *   trend (1, 2 → 3, 4), single dates by a day, day and month names, and
-   *   text ending in a number (Item 1 → Item 2);
-   * - anything else repeats, with formulas' relative references shifted and
-   *   formats copied.
-   */
+  /** Fill `target`, which contains `source`, from `source` (see `planAutoFill()`), and select it. */
   private _autoFill(source: SelectionRange, target: SelectionRange): void {
     if (this.readOnly || this._pasteInProgress) return;
-    const vertical = target.start.row < source.start.row || target.end.row > source.end.row;
-    const along = vertical ? 'row' : 'col';
-    const cross = vertical ? 'col' : 'row';
-    // Positions along and across the fill, without rows hidden by the filter:
-    // a series continues on the visible rows as if the hidden ones weren't there
-    const positions = (axis: 'row' | 'col', from: number, to: number) =>
-      axis === 'row' ? this._visibleRowsBetween(from, to) : Array.from({ length: to - from + 1 }, (_, i) => from + i);
-    const span = positions(along, target.start[along], target.end[along]);
-    const linePositions = positions(along, source.start[along], source.end[along]);
-    const lineLength = linePositions.length;
-    const lineStart = span.indexOf(linePositions[0]);
-
-    const updates: CellUpdate[] = [];
-    for (const x of lineLength > 0 ? positions(cross, source.start[cross], source.end[cross]) : []) {
-      const keyAt = (p: number) => (vertical ? cellKey(p, x) : cellKey(x, p));
-      const line = linePositions.map((p) =>
-        this._fillSource(
-          keyAt(p),
-          // A formula on a row the filter hides is not part of what is filled from
-          (r, c) =>
-            r >= source.start.row &&
-            r <= source.end.row &&
-            c >= source.start.col &&
-            c <= source.end.col &&
-            !this._isRowHidden(r)
-        )
-      );
-      const series = seriesFor(
-        line.map((cell) => ({
-          raw: cell?.rawValue ?? '',
-          number: this._literalNumber(cell),
-          isDate: cell?.format?.numberFormat?.type === 'date',
-        })),
-        // The reader's day and month names continue first (tr Pazartesi → Salı)
-        this._loc ?? undefined
-      );
-      span.forEach((p, i) => {
-        const offset = i - lineStart;
-        if (offset >= 0 && offset < lineLength) return;
-        const srcIndex = ((offset % lineLength) + lineLength) % lineLength;
-        const src = line[srcIndex];
-        let value: string;
-        if (series) {
-          value = series(offset);
-        } else {
-          // Shift references by how far the cell actually moves
-          const shift = p - linePositions[srcIndex];
-          value = this._shiftFormula(src?.rawValue ?? '', vertical ? shift : 0, vertical ? 0 : shift);
-        }
-        updates.push({ id: keyAt(p), value, format: src?.format ?? null });
-      });
-    }
-
+    const sheet = this._fillSheet();
+    const updates = planAutoFill(sheet, source, target);
+    const down = target.start.row < source.start.row || target.end.row > source.end.row;
+    const merges = filledMerges(sheet, source, down ? 'down' : 'right', target);
     const selectionAfter: SelectionSnapshot = {
       anchor: { ...target.start },
       head: { ...target.end },
       active: { ...this._selection.activeCell },
     };
     this._modeAnnouncement = this._t('filled', { count: updates.length });
-    const batch = this._buildCellBatch(updates, 'fill', this._snapshotSelection());
-    const vetted = batch && this._vetUserBatch(batch);
-    if (vetted) {
-      vetted.selectionAfter = selectionAfter;
-      void this._runUserBatch(vetted);
-    } else {
-      this._restoreSelection(selectionAfter);
-    }
+    if (!this._writeCells(updates, 'fill', selectionAfter, merges)) this._restoreSelection(selectionAfter);
   }
 
   /** The number a cell holds as a literal (not a formula), or null. */
@@ -11987,12 +11190,6 @@ export class Y11nSpreadsheet extends LitElement {
     if (evaluated.type !== 'number') return null;
     const n = Number(evaluated.displayValue);
     return Number.isFinite(n) ? n : null;
-  }
-
-  /** Shift the relative references of a formula; non-formulas are returned as-is. */
-  private _shiftFormula(raw: string, rowOffset: number, colOffset: number): string {
-    if (!raw.startsWith('=') || (rowOffset === 0 && colOffset === 0)) return raw;
-    return this._clipboardManager.adjustFormulaReferences(raw, rowOffset, colOffset);
   }
 
   /**
@@ -12008,7 +11205,7 @@ export class Y11nSpreadsheet extends LitElement {
     const typed = this._editValue;
     const { start, end } = this._selection.range;
 
-    if (start.row === end.row && start.col === end.col) {
+    if (this._isOneCell({ start, end })) {
       this._commitEdit('keep');
       return;
     }
@@ -12021,23 +11218,26 @@ export class Y11nSpreadsheet extends LitElement {
     }
     // Validate the edited cell's value up front so the editor can stay open;
     // the other cells are validated individually when the batch is vetted.
-    if (!this._checkEditValue(originKey, value, 'keep')) return;
+    const kept = this._checkEditValue(originKey, value, 'keep', () => this._commitEditToSelection());
+    if (kept === false) return;
 
     this._isEditing = false;
     this._editingCellKey = null;
     this._validationMessage = '';
 
     const updates: CellUpdate[] = [];
-    for (const r of this._visibleRowsBetween(start.row, end.row)) {
+    for (const r of this._unfilteredRows(start.row, end.row)) {
       for (let c = start.col; c <= end.col; c++) {
-        const id = cellKey(r, c);
+        const at = this._merges.contentAt({ row: r, col: c });
+        if (!at) continue;
+        const id = cellKey(at.row, at.col);
         // A percent cell turns 13 into 13%. A choice keeps the exact label,
         // even when it looks like a reference that would otherwise move.
         const own = id === originKey ? edited : this._interpretInput(id, typed, asList);
-        const shift = typed.startsWith('=') && this._ruleAt(r, c)?.type !== 'list';
+        const shift = typed.startsWith('=') && this._input.ruleAt(at)?.type !== 'list';
         const update: CellUpdate = {
           id,
-          value: shift ? this._shiftFormula(own.value, r - origin.row, c - origin.col) : own.value,
+          value: shift ? shiftFormula(own.value, at.row - origin.row, at.col - origin.col) : own.value,
         };
         const format = own.format;
         if (format) update.format = format;
@@ -12056,84 +11256,26 @@ export class Y11nSpreadsheet extends LitElement {
   // ─── Scroll Handling ────────────────────────────────
 
   private _handleScroll(e: Event): void {
+    if (!this._place.isKnown) return;
     const target = e.target as HTMLElement;
     this._scrollTop = target.scrollTop;
     this._scrollLeft = target.scrollLeft;
   }
 
-  // ─── Find Bar ───────────────────────────────────────
-
-  private _handleFindInput(e: Event): void {
-    this._findQuery = (e.target as HTMLInputElement).value;
-    // Like browser find: jump to the first match at or after the active cell
-    this._findStep(1, true);
-  }
-
-  private _handleFindKeydown(e: KeyboardEvent): void {
-    const ctrl = e.ctrlKey || e.metaKey;
-    if (e.key === 'Enter' || e.key === 'F3') {
-      e.preventDefault();
-      this._findStep(e.shiftKey ? -1 : 1);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      this.closeFind();
-    } else if (ctrl && e.key.toLowerCase() === 'f') {
-      e.preventDefault();
-      this._findInput?.select();
-    } else {
-      return;
-    }
-    e.stopPropagation();
-  }
-
-  /**
-   * Move the active cell to the next (1) or previous (-1) match after the
-   * active cell, wrapping around. With `inclusive`, the active cell itself
-   * counts. Focus stays in the find input.
-   */
-  private _findStep(direction: 1 | -1, inclusive = false): void {
-    if (!this._findQuery) {
-      this._findStatus = '';
-      return;
-    }
-    // Cells in rows hidden by the filter can't be selected, so they don't count
-    const matches = this.findCells(this._findQuery).filter((key) => !this._isRowHidden(parseKey(key).row));
-    if (matches.length === 0) {
-      this._findStatus = this._t('noMatches');
-      return;
-    }
-    const active = this._selection.activeCell;
-    const current = active.row * this.cols + active.col;
-    const position = (key: string) => {
-      const { row, col } = parseKey(key);
-      return row * this.cols + col;
-    };
-    let index = -1;
-    if (direction === 1) {
-      index = matches.findIndex((k) => (inclusive ? position(k) >= current : position(k) > current));
-      if (index < 0) index = 0;
-    } else {
-      for (let i = matches.length - 1; i >= 0; i--) {
-        if (position(matches[i]) < current) {
-          index = i;
-          break;
-        }
-      }
-      if (index < 0) index = matches.length - 1;
-    }
-    const { row, col } = parseKey(matches[index]);
-    this._selection.moveTo(row, col);
-    this._ensureCellVisible(row, col);
-    this._dispatchSelectionChange();
-    this._findStatus = this._t('matchPosition', { index: index + 1, total: matches.length });
-  }
-
   // ─── Editor Input ───────────────────────────────────
 
   private _handleEditorInput(e: Event): void {
-    this._editValue = (e.target as HTMLInputElement).value;
+    this._editValue = (e.target as HTMLTextAreaElement).value;
     this._validationMessage = '';
     this._exitRefMode();
+  }
+
+  /** Enter from a touch keyboard or an input method. */
+  private _handleEditorBeforeInput(e: InputEvent): void {
+    if (!isEnterInput(e)) return;
+    e.preventDefault();
+    this._exitRefMode();
+    this._commitEdit('keep', () => this._moveOn(1, 0));
   }
 
   private _handleEditorBlur(e: FocusEvent): void {
@@ -12162,6 +11304,7 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _handleFormulaBarCommit(e: CustomEvent<{ value: string; cellRef: string }>): void {
+    if (this._validation.asking) return;
     if (this._pasteInProgress) {
       // The write would be refused: it waits for the paste, which applies it when done
       this._barCommitAfterPaste = { ...e.detail };
@@ -12170,7 +11313,7 @@ export class Y11nSpreadsheet extends LitElement {
     }
     if (!this._applyFormulaBarCommit(e.detail)) {
       // Rejected: drop the draft so it can't be committed into another cell later
-      this.shadowRoot?.querySelector<Y11nFormulaBar>('y11n-formula-bar')?.resetDraft();
+      this._formulaBar?.resetDraft();
     }
   }
 
@@ -12200,11 +11343,30 @@ export class Y11nSpreadsheet extends LitElement {
       this._modeAnnouncement = problem;
       return false;
     }
-    const message = value === oldValue ? null : this._validate(targetKey, value);
-    if (message) {
-      this._dispatchValidationError({ errors: [{ cellId: targetKey, value, message }], operation: 'edit' });
-      this._modeAnnouncement = this._t('invalidValue', { message });
+    const found = value === oldValue ? null : this._input.problem(targetKey, value);
+    if (found?.style === 'stop') {
+      this._dispatchValidationError({ errors: [{ cellId: targetKey, value, message: found.message }], operation: 'edit' });
+      this._modeAnnouncement = this._t('invalidValue', { message: problemText(found, this._l10n) });
       return false;
+    }
+    const accepted = this._accepted === `${targetKey}=${value}`;
+    this._accepted = null;
+    const bar = this._formulaBar;
+    // Enter keeps the focus in the bar; when it has left, the value is kept and the problem said
+    if (found?.style === 'warning' && !accepted && bar?.matches(':focus-within')) {
+      this._validation.ask(targetKey, detail.value, found, {
+        keep: () => {
+          this._accepted = `${targetKey}=${value}`;
+          this._applyFormulaBarCommit(detail);
+          this._focusActiveCell();
+        },
+        edit: () => bar.focusFormula(),
+        leave: (answered) => {
+          bar.resetDraft();
+          if (answered) this._focusActiveCell();
+        },
+      });
+      return true;
     }
 
     if (this._isEditing) {
@@ -12214,7 +11376,9 @@ export class Y11nSpreadsheet extends LitElement {
     }
 
     // An unchanged value is a successful no-op, not a rejection
-    return this._commitRawValue(targetKey, value, { validate: false, format }) || value === oldValue;
+    const written = this._commitRawValue(targetKey, value, { validate: false, format });
+    if (written && found && !accepted) this._noteKept(targetKey, found);
+    return written || value === oldValue;
   }
 
   // ─── Event Dispatching ──────────────────────────────
@@ -12224,7 +11388,8 @@ export class Y11nSpreadsheet extends LitElement {
   }
 
   private _dispatchSelectionChange(): void {
-    if (this._arrayCard && this._arrayCard.key !== this._getActiveCellKey()) this.closeCellValues(false);
+    this._statusNote = '';
+    this._valuesCard.selected(this._getActiveCellKey());
     const detail: SelectionChangeDetail = { range: this._selection.range };
     this.dispatchEvent(
       new CustomEvent('selection-change', { detail, bubbles: true, composed: true })
@@ -12262,111 +11427,44 @@ export class Y11nSpreadsheet extends LitElement {
   // ─── Virtual Rendering ──────────────────────────────
 
   /**
-   * Compute which rows and columns are visible based on scroll position.
-   * We add a buffer of extra rows/cols for smooth scrolling.
+   * The rows and columns to render. The active cell (the roving tab stop) and
+   * the reference cursor must be in the DOM wherever the view is.
    */
   private _getVisibleRange(): { rows: number[]; cols: number[] } {
-    const cellHeight = this._cellSize.height;
-    const cellWidth = this._cellSize.width;
-    const gridEl = this._grid;
-    const viewHeight =
-      gridEl?.clientHeight || cellHeight * Y11nSpreadsheet.INITIAL_VIEW_ROWS;
-    const viewWidth =
-      gridEl?.clientWidth || cellWidth * Y11nSpreadsheet.INITIAL_VIEW_COLS;
-
-    const buffer = 5;
-
-    // Rows are laid out by visible index: hidden (filtered-out) rows take no space
-    const visible = this._visibleRowList();
-    const rowCount = visible ? visible.length : this.rows;
-    const startRow = Math.max(0, Math.floor(this._scrollTop / cellHeight) - buffer);
-    const endRow = Math.min(rowCount, Math.ceil((this._scrollTop + viewHeight) / cellHeight) + buffer);
-    const startCol = Math.max(0, this._colAt(this._scrollLeft) - buffer);
-    const endCol = Math.min(this.cols, this._colAt(this._scrollLeft + viewWidth) + 1 + buffer);
-
-    // The active cell (roving tabindex target) and the reference cursor must
-    // always be in the DOM. Render them individually rather than stretching
-    // the window, which would render every row between the viewport and a
-    // far-away active cell after the user scrolls with the mouse.
-    const { row: activeRow, col: activeCol } = this._selection.activeCell;
-    const extraRows = [activeRow];
-    const extraCols = [activeCol];
-    // Frozen rows and columns are always on screen, those that start inside
-    // the viewport: the rest sit under its edge whatever the scroll, and a
-    // workbook freezing a million rows would otherwise render them all
-    for (let r = 0; r < this._frozenRowCount && this._rowTop(r) < viewHeight; r++) extraRows.push(r);
-    for (let c = 0; c < this._frozenColCount && this._colLeft(c) < viewWidth; c++) extraCols.push(c);
-    if (this._refMode) {
-      extraRows.push(this._refCursorRow);
-      extraCols.push(this._refCursorCol);
-    }
-
-    if (visible) {
-      const rows = new Set<number>();
-      for (let i = startRow; i < endRow; i++) rows.add(visible[i]);
-      for (const r of extraRows) if (!this._isRowHidden(r)) rows.add(r);
-      return { rows: [...rows].sort((a, b) => a - b), cols: windowWithExtras(startCol, endCol, extraCols) };
-    }
-    return {
-      rows: windowWithExtras(startRow, endRow, extraRows),
-      cols: windowWithExtras(startCol, endCol, extraCols),
-    };
+    const active = this._selection.activeCell;
+    return linesToRender(this._rowPane, this._colPane, this._refMode ? [active, this._refCell] : [active], this._merges);
   }
 
   private _ensureCellVisible(row: number, col: number): void {
-    const gridEl = this._grid;
-    if (!gridEl) return;
+    const { start, end } = this._merges.spanOf({ row, col });
+    const top = scrollToShow(this._rowPane, start.row, end.row, this._rowsSnap);
+    const left = scrollToShow(this._colPane, start.col, end.col);
+    if (top !== this._scrollTop || left !== this._scrollLeft) this._place.to(top, left);
+    this._place.shown();
+  }
 
-    const cellHeight = this._cellSize.height;
-    const cellWidth = this._cellSize.width;
-    const viewHeight =
-      gridEl.clientHeight || cellHeight * Y11nSpreadsheet.INITIAL_VIEW_ROWS;
-    const viewWidth =
-      gridEl.clientWidth || cellWidth * Y11nSpreadsheet.INITIAL_VIEW_COLS;
-    const dataViewportWidth = Math.max(
-      this._colWidth(col),
-      viewWidth - Y11nSpreadsheet.ROW_HEADER_WIDTH
-    );
-    // Subtract the sticky column header height so cells aren't scrolled
-    // behind it (mirrors how dataViewportWidth subtracts the row header).
-    const dataViewportHeight = Math.max(cellHeight, viewHeight - cellHeight);
+  /** Bring the active cell into view, also where it doesn't get the focus: now, and once its sheet is drawn, which can leave less room (scrollbars). */
+  private _goToActiveCell(col = this._selection.activeCell.col): void {
+    const show = () => this._ensureCellVisible(this._selection.activeCell.row, col);
+    show();
+    void this.updateComplete.then(show);
+  }
 
-    const cellTop = this._rowTop(row);
-    const cellBottom = cellTop + cellHeight;
-    const cellLeft = this._colLeft(col);
-    const cellRight = cellLeft + this._colWidth(col);
+  private readonly _place = new ScrollPlace(this._createScrolledGrid());
 
-    // Frozen rows/columns never need scrolling; the others must clear the
-    // frozen area, which covers the start of the viewport
-    const frozenHeight = this._frozenHeight;
-    const frozenWidth = this._frozenWidth;
-    let nextScrollTop = this._scrollTop;
-    if (row < this._frozenRowCount) {
-      // stays put
-    } else if (cellTop - frozenHeight < nextScrollTop) {
-      nextScrollTop = Math.max(0, cellTop - frozenHeight);
-    } else if (cellBottom > nextScrollTop + dataViewportHeight) {
-      nextScrollTop = cellBottom - dataViewportHeight;
-    }
-
-    let nextScrollLeft = this._scrollLeft;
-    if (col < this._frozenColCount) {
-      // stays put
-    } else if (cellLeft - frozenWidth < nextScrollLeft) {
-      nextScrollLeft = Math.max(0, cellLeft - frozenWidth);
-    } else if (cellRight > nextScrollLeft + dataViewportWidth) {
-      nextScrollLeft = cellRight - dataViewportWidth;
-    }
-
-    if (nextScrollTop !== this._scrollTop || nextScrollLeft !== this._scrollLeft) {
-      this._scrollTop = nextScrollTop;
-      this._scrollLeft = nextScrollLeft;
-      gridEl.scrollTop = nextScrollTop;
-      gridEl.scrollLeft = nextScrollLeft;
-      // The browser clamps to the scrollable size without firing a scroll
-      // event when the position doesn't change: keep the state in sync
-      this._scrollLeft = gridEl.scrollLeft;
-    }
+  private _createScrolledGrid(): ScrolledGrid {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const grid = this;
+    return {
+      get element() { return grid._grid; },
+      get updateComplete() { return grid.updateComplete; },
+      get top() { return grid._scrollTop; },
+      set top(top) { grid._scrollTop = top; },
+      get left() { return grid._scrollLeft; },
+      set left(left) { grid._scrollLeft = left; },
+      requestUpdate: () => grid.requestUpdate(),
+      showActive: () => grid._ensureCellVisible(grid._selection.activeCell.row, grid._selection.activeCell.col),
+    };
   }
 
   // ─── Cell Size ──────────────────────────────────────
@@ -12402,12 +11500,24 @@ export class Y11nSpreadsheet extends LitElement {
       if (this._cellSize !== this._renderedCellSize) this.requestUpdate();
     });
     this._cellSizeObserver.observe(probe);
-    this._viewObserver ??= new ResizeObserver(() => this._extensions.viewChanged());
+    this._viewObserver ??= new ResizeObserver(() => {
+      this._place.resized();
+      // The first render goes by a usual size, and the grid may be made larger later. A few more lines than are in view are there
+      const { rows, cols } = this._getVisibleRange();
+      if (Math.max(rows.length - this._renderedLines.rows, cols.length - this._renderedLines.cols) > BUFFER) this.requestUpdate();
+      this._extensions.viewChanged();
+    });
     if (this._grid) this._viewObserver.observe(this._grid);
     return true;
   }
 
   // ─── Editor Positioning ─────────────────────────────
+
+  /** Where a cell is in the view; merged ones as large as they are drawn. */
+  private _placeOfCell(cell: CellCoord): { x: ReturnType<typeof placeOf>; y: ReturnType<typeof placeOf> } {
+    const { start, end } = this._merges.spanOf(cell);
+    return { x: placeOf(this._colPane, start.col, end.col), y: placeOf(this._rowPane, start.row, end.row) };
+  }
 
   private _getEditorStyle(): Record<string, string> {
     if (!this._isEditing) return { display: 'none' };
@@ -12424,32 +11534,23 @@ export class Y11nSpreadsheet extends LitElement {
       };
     }
 
-    const { row, col } = this._selection.activeCell;
-    const cellHeight = this._cellSize.height;
-    const cellWidth = this._colWidth(col);
-    const headerWidth = Y11nSpreadsheet.ROW_HEADER_WIDTH;
-
     // Below the header row; frozen cells don't move with the scroll position
-    const top = cellHeight + this._rowTop(row) - (row < this._frozenRowCount ? 0 : this._scrollTop);
-    const left = headerWidth + this._colLeft(col) - (col < this._frozenColCount ? 0 : this._scrollLeft);
-
+    const { x, y } = this._placeOfCell(this._selection.activeCell);
     const styles: Record<string, string> = {
       display: 'block',
       position: 'absolute',
-      top: `${top}px`,
-      left: `${left}px`,
-      width: `${cellWidth}px`,
-      height: `${cellHeight}px`,
+      top: `${y.start}px`,
+      left: `${x.start}px`,
+      width: `${x.size}px`,
+      height: `${y.size}px`,
       'z-index': '10',
     };
     // A scrolling cell can slide under the headers and frozen panes: clip the
     // editor to what's left of the cell, so it never covers them
-    const clipTop = row < this._frozenRowCount ? 0 : Math.max(0, cellHeight + this._frozenHeight - top);
-    const clipLeft = col < this._frozenColCount ? 0 : Math.max(0, headerWidth + this._frozenWidth - left);
-    if (clipTop > 0 || clipLeft > 0) styles['clip-path'] = `inset(${clipTop}px 0 0 ${clipLeft}px)`;
+    if (y.covered > 0 || x.covered > 0) styles['clip-path'] = `inset(${y.covered}px 0 0 ${x.covered}px)`;
 
     // Inherit cell formatting into the editor (via inlineStyle for safety)
-    const fmtStyles = this._getCellStyles(row, col);
+    const fmtStyles = cellStyles(this._internalData.get(this._getActiveCellKey())?.format);
     for (const [k, v] of Object.entries(fmtStyles)) {
       if (!['justify-content', 'background-color', 'align-items', 'white-space', 'overflow-wrap'].includes(k)) {
         styles[k] = v;
@@ -12462,859 +11563,27 @@ export class Y11nSpreadsheet extends LitElement {
   /** Position the validation message just below the editor. */
   private _getValidationMessageStyle(): Record<string, string> {
     const editor = this._getEditorStyle();
-    const cellHeight = this._cellSize.height;
     return {
-      top: `${parseFloat(editor.top) + cellHeight}px`,
+      top: `${parseFloat(editor.top) + parseFloat(editor.height) + this._editorGrowth.extra - this._editorGrowth.up}px`,
       left: editor.left,
     };
   }
 
   // ─── Render ─────────────────────────────────────────
 
-  static styles = [
-    conditionalIconStyles,
-    css`
-    :host {
-      display: block;
-      height: 100%;
-      position: relative;
-      font-family: var(--ls-font-family, system-ui, -apple-system, sans-serif);
-      font-size: var(--ls-font-size, 13px);
-      color: var(--ls-text-color, #333);
-      --_cell-width: var(--ls-cell-width, 100px);
-      --_cell-height: var(--ls-cell-height, 28px);
-      --_header-bg: var(--ls-header-bg, #f3f3f3);
-      --_border-color: var(--ls-border-color, #e0e0e0);
-      --_selection-border: var(--ls-selection-border, 2px solid #1a73e8);
-      --_selection-bg: var(--ls-selection-bg, rgba(26, 115, 232, 0.2));
-      --_focus-ring: var(--ls-focus-ring, 2px solid #1a73e8);
-      --_editor-bg: var(--ls-editor-bg, #fff);
-      /* Background of frozen cells, which must be opaque over scrolled cells */
-      --_cell-bg: var(--ls-cell-bg, #fff);
-      --_frozen-line: var(--ls-frozen-line-color, #9aa0a6);
-      --_editor-shadow: var(--ls-editor-shadow, 0 2px 6px rgba(0,0,0,0.2));
-      --_row-header-width: 50px;
-    }
+  static styles = [conditionalIconStyles, gridStyles, tableStyles, pivotStyles, floatingStyles, chartStyles, slicerStyles, mergeStyles];
 
-    *,
-    *::before,
-    *::after {
-      box-sizing: border-box;
-    }
-
-    .ls-wrapper {
-      position: relative;
-      display: flex;
-      flex-direction: column;
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-    }
-
-    .ls-status {
-      flex: 0 0 auto;
-      display: flex;
-      justify-content: flex-end;
-      gap: 16px;
-      min-height: 22px;
-      padding: 2px 12px;
-      font-size: 12px;
-      color: var(--ls-status-color, #555);
-      background: var(--ls-status-bg, #f8fafc);
-      border-top: 1px solid var(--_border-color);
-      white-space: nowrap;
-      overflow: hidden;
-    }
-
-    .ls-validation-hint {
-      margin-right: auto;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .ls-grid-shell {
-      position: relative;
-      flex: 1 1 auto;
-      min-height: 0;
-      overflow: hidden;
-    }
-
-    /* Sized like a cell so the component can read the resolved px size */
-    .ls-size-probe {
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: var(--_cell-width);
-      height: var(--_cell-height);
-      visibility: hidden;
-      pointer-events: none;
-    }
-
-    .ls-grid {
-      display: grid;
-      grid-template-columns: var(--_row-header-width) repeat(var(--cols), var(--_cell-width));
-      align-content: start;
-      overflow: auto;
-      position: relative;
-      width: 100%;
-      height: round(down, 100%, var(--_cell-height));
-      scroll-snap-type: y mandatory;
-      outline: none;
-    }
-
-    .ls-header-row {
-      display: contents;
-    }
-
-    .ls-row {
-      display: contents;
-    }
-
-    /*
-     * Stacking, bottom to top: cells (focused/active: 1), frozen cells (2),
-     * cells frozen on both axes (3), row headers (4), frozen row headers (5),
-     * column headers (6), frozen column headers (7), the corner (8).
-     */
-    .ls-corner-header,
-    .ls-col-header {
-      position: sticky;
-      top: 0;
-      z-index: 6;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      height: var(--_cell-height);
-      background: var(--_header-bg);
-      border-right: 1px solid var(--_border-color);
-      border-bottom: 2px solid var(--_border-color);
-      font-weight: 600;
-      user-select: none;
-    }
-
-    .ls-corner-header {
-      position: sticky;
-      left: 0;
-      z-index: 8;
-      scroll-snap-align: start;
-    }
-
-    .ls-col-header,
-    .ls-row-header {
-      cursor: pointer;
-    }
-
-    /* Drag handle on a column header's right border */
-    .ls-col-resizer {
-      position: absolute;
-      top: 0;
-      right: -1px;
-      width: 7px;
-      height: 100%;
-      cursor: col-resize;
-      touch-action: none;
-      z-index: 1;
-    }
-
-    .ls-col-resizer:hover {
-      background: linear-gradient(to right, transparent 2px, var(--ls-resizer-color, #1a73e8) 2px, var(--ls-resizer-color, #1a73e8) 4px, transparent 4px);
-    }
-
-    .ls-col-header.in-selection,
-    .ls-row-header.in-selection {
-      background: var(--ls-header-selected-bg, #dbe7fb);
-    }
-
-    .ls-row-header {
-      position: sticky;
-      left: 0;
-      z-index: 4;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      height: var(--_cell-height);
-      background: var(--_header-bg);
-      border-right: 2px solid var(--_border-color);
-      border-bottom: 1px solid var(--_border-color);
-      font-weight: 600;
-      user-select: none;
-      scroll-snap-align: start;
-    }
-
-    .ls-cell {
-      display: flex;
-      align-items: center;
-      padding: 0 4px;
-      height: var(--_cell-height);
-      border-right: 1px solid var(--_border-color);
-      border-bottom: 1px solid var(--_border-color);
-      overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-      cursor: cell;
-      outline: none;
-      user-select: none;
-      position: relative;
-      /* Contain the fill handle's z-index, so it can't rise above frozen cells */
-      isolation: isolate;
-    }
-
-    .ls-cell.read-only-cell:not([aria-selected='true']) {
-      background: var(--ls-readonly-cell-bg, transparent);
-    }
-
-    /* On a protected sheet: the cells the user can change */
-    .ls-cell.unlocked-cell:not([aria-selected='true']) {
-      background: var(--ls-unlocked-cell-bg, transparent);
-    }
-
-    .ls-cell.fill-preview {
-      background: var(--ls-fill-preview-bg, rgba(26, 115, 232, 0.08));
-      outline: 1px dashed var(--ls-fill-preview-border, #1a73e8);
-      outline-offset: -1px;
-    }
-
-    .ls-fill-handle {
-      position: absolute;
-      right: 0;
-      bottom: 0;
-      width: 7px;
-      height: 7px;
-      background: var(--ls-fill-handle-color, #1a73e8);
-      border: 1px solid #fff;
-      cursor: crosshair;
-      touch-action: none;
-      z-index: 2;
-    }
-
-    .ls-cell:focus {
-      outline: var(--_focus-ring);
-      outline-offset: -2px;
-      z-index: 1;
-    }
-
-    .ls-cell[aria-selected="true"] {
-      background: var(--_selection-bg);
-    }
-
-    /*
-     * A cell with a fill of its own (a format or a conditional format) sets
-     * its background inline, which hides the selection tint: lay it over the fill
-     */
-    .ls-cell.has-fill[aria-selected='true'] {
-      box-shadow: inset 0 0 0 100vmax var(--_selection-bg);
-    }
-
-    /* The range a formula's result spills over, outlined while the active cell is in it */
-    .ls-cell.in-spill::after {
-      content: '';
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      border: 0 solid var(--ls-spill-border, #1a73e8);
-    }
-    .ls-cell.spill-top::after { border-top-width: 1px; }
-    .ls-cell.spill-bottom::after { border-bottom-width: 1px; }
-    .ls-cell.spill-left::after { border-left-width: 1px; }
-    .ls-cell.spill-right::after { border-right-width: 1px; }
-
-    /* A cell that holds several values: an icon that opens them */
-    .ls-array-button {
-      flex: none;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 16px;
-      height: 16px;
-      margin-right: 4px;
-      border-radius: 3px;
-      color: var(--ls-array-icon-color, #5f6368);
-      cursor: pointer;
-    }
-    .ls-array-button:hover {
-      background: var(--ls-array-icon-hover-bg, rgba(0, 0, 0, 0.08));
-    }
-
-    .ls-array-card {
-      position: absolute;
-      z-index: 20;
-      display: flex;
-      flex-direction: column;
-      background: var(--ls-filter-menu-bg, #fff);
-      border: 1px solid var(--_border-color);
-      border-radius: 4px;
-      box-shadow: var(--_editor-shadow);
-      font-size: 13px;
-      overflow: hidden;
-    }
-    .ls-array-card-head {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 8px;
-      border-bottom: 1px solid var(--_border-color);
-    }
-    .ls-array-card-title {
-      flex: 1;
-      min-width: 0;
-      font-weight: 600;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .ls-array-back,
-    .ls-array-close,
-    .ls-array-nested {
-      font: inherit;
-      color: inherit;
-      background: none;
-      border: 1px solid var(--_border-color);
-      border-radius: 3px;
-      padding: 1px 6px;
-      cursor: pointer;
-    }
-    .ls-array-close {
-      border-color: transparent;
-      font-size: 16px;
-      line-height: 1;
-    }
-    .ls-array-nested {
-      max-width: 100%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      text-align: left;
-    }
-    .ls-array-back:focus-visible,
-    .ls-array-close:focus-visible,
-    .ls-array-nested:focus-visible,
-    .ls-array-card-body:focus-visible {
-      outline: var(--_focus-ring);
-      outline-offset: -2px;
-    }
-    .ls-array-card-body {
-      overflow: auto;
-      padding: 6px 8px;
-      min-height: 0;
-    }
-    .ls-array-list {
-      margin: 0;
-      padding-left: 2.2em;
-    }
-    .ls-array-list li {
-      padding: 1px 0;
-    }
-    .ls-array-table {
-      border-collapse: collapse;
-    }
-    .ls-array-table th,
-    .ls-array-table td {
-      border: 1px solid var(--_border-color);
-      padding: 2px 6px;
-      text-align: left;
-      white-space: nowrap;
-    }
-    .ls-array-table th {
-      background: var(--_header-bg);
-      font-weight: 600;
-    }
-    .ls-array-blank,
-    .ls-array-more {
-      color: var(--ls-array-icon-color, #5f6368);
-      font-style: italic;
-    }
-    .ls-array-more {
-      margin: 6px 0 0;
-    }
-
-    .ls-cell.active-cell {
-      outline: var(--_selection-border);
-      outline-offset: -2px;
-      z-index: 1;
-    }
-
-    .ls-cell.ref-highlight {
-      outline: 2px dashed var(--ls-ref-highlight-border, #1a73e8);
-      outline-offset: -2px;
-      background: var(--ls-ref-highlight-bg, rgba(26, 115, 232, 0.15));
-      z-index: 1;
-    }
-
-    .ls-cell .cell-text {
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    /* Frozen panes: sticky (top/left set inline), opaque, above scrolled cells */
-    .ls-cell.frozen-row,
-    .ls-cell.frozen-col {
-      position: sticky;
-      z-index: 2;
-      background-color: var(--_cell-bg);
-    }
-
-    .ls-cell.frozen-row.frozen-col {
-      z-index: 3;
-    }
-
-    /* Translucent states are layered over the opaque background */
-    .ls-cell.frozen-row[aria-selected='true'],
-    .ls-cell.frozen-col[aria-selected='true'] {
-      background: linear-gradient(var(--_selection-bg), var(--_selection-bg)), var(--_cell-bg);
-    }
-
-    .ls-cell.frozen-row.read-only-cell:not([aria-selected='true']),
-    .ls-cell.frozen-col.read-only-cell:not([aria-selected='true']) {
-      background: linear-gradient(var(--ls-readonly-cell-bg, transparent), var(--ls-readonly-cell-bg, transparent)), var(--_cell-bg);
-    }
-
-    .ls-cell.frozen-row.unlocked-cell:not([aria-selected='true']),
-    .ls-cell.frozen-col.unlocked-cell:not([aria-selected='true']) {
-      background: linear-gradient(var(--ls-unlocked-cell-bg, transparent), var(--ls-unlocked-cell-bg, transparent)), var(--_cell-bg);
-    }
-
-    .ls-cell.frozen-row.fill-preview,
-    .ls-cell.frozen-col.fill-preview {
-      background: linear-gradient(var(--ls-fill-preview-bg, rgba(26, 115, 232, 0.08)), var(--ls-fill-preview-bg, rgba(26, 115, 232, 0.08))), var(--_cell-bg);
-    }
-
-    .ls-cell.frozen-row.ref-highlight,
-    .ls-cell.frozen-col.ref-highlight {
-      background: linear-gradient(var(--ls-ref-highlight-bg, rgba(26, 115, 232, 0.15)), var(--ls-ref-highlight-bg, rgba(26, 115, 232, 0.15))), var(--_cell-bg);
-    }
-
-    .ls-row-header.frozen-row {
-      z-index: 5;
-      /* Sticky snap areas would fight the scrolling rows' snap points */
-      scroll-snap-align: none;
-    }
-
-    .ls-col-header.frozen-col {
-      z-index: 7;
-    }
-
-    /* The freeze lines */
-    .frozen-row-edge {
-      border-bottom: 2px solid var(--_frozen-line);
-    }
-
-    .ls-cell.frozen-col-edge,
-    .ls-col-header.frozen-col-edge {
-      border-right: 2px solid var(--_frozen-line);
-    }
-
-    #editor {
-      position: absolute;
-      box-sizing: border-box;
-      padding: 0 4px;
-      border: var(--_selection-border);
-      background: var(--_editor-bg);
-      box-shadow: var(--_editor-shadow);
-      font-family: inherit;
-      font-size: inherit;
-      color: inherit;
-      outline: none;
-      z-index: 10;
-    }
-
-    .ls-validation-message {
-      position: absolute;
-      z-index: 11;
-      max-width: 280px;
-      padding: 4px 8px;
-      background: var(--ls-validation-bg, #fdecea);
-      color: var(--ls-validation-color, #8a1c12);
-      border: 1px solid var(--ls-validation-border, #d93025);
-      font-size: 12px;
-      white-space: normal;
-      pointer-events: none;
-    }
-
-    .ls-find {
-      position: absolute;
-      top: 4px;
-      right: 20px;
-      z-index: 20;
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      padding: 4px 6px;
-      background: var(--ls-find-bg, #fff);
-      border: 1px solid var(--_border-color);
-      border-radius: 4px;
-      box-shadow: var(--_editor-shadow);
-    }
-
-    .ls-find-input {
-      width: 160px;
-      padding: 2px 4px;
-      font: inherit;
-      border: 1px solid var(--_border-color);
-      border-radius: 2px;
-    }
-
-    .ls-find-input:focus-visible,
-    .ls-find-button:focus-visible {
-      outline: var(--_focus-ring);
-      outline-offset: 1px;
-    }
-
-    .ls-find-status {
-      min-width: 5em;
-      font-size: 12px;
-      color: var(--ls-find-status-color, #555);
-      text-align: center;
-    }
-
-    .ls-find-button {
-      min-width: 24px;
-      height: 24px;
-      padding: 0 4px;
-      font: inherit;
-      color: inherit;
-      background: transparent;
-      border: 1px solid transparent;
-      border-radius: 2px;
-      cursor: pointer;
-    }
-
-    .ls-find-button:hover {
-      background: var(--_header-bg);
-      border-color: var(--_border-color);
-    }
-
-    /* A validation dropdown and a filter button can share a cell. */
-    .ls-cell.filter-header,
-    .ls-cell.choice-cell {
-      padding-right: 26px;
-    }
-
-    .ls-cell.filter-header.choice-cell {
-      padding-right: 48px;
-    }
-
-    .ls-cell.filter-header .ls-choice-button {
-      right: 29px;
-    }
-
-    .ls-choice-button,
-    .ls-filter-button {
-      position: absolute;
-      top: 50%;
-      /* Clear of the fill handle in the corner */
-      right: 7px;
-      transform: translateY(-50%);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 16px;
-      height: 16px;
-      color: var(--ls-filter-button-color, #555);
-      background: var(--ls-filter-button-bg, #fff);
-      border: 1px solid var(--_border-color);
-      border-radius: 3px;
-      cursor: pointer;
-    }
-
-    .ls-choice-button:hover,
-    .ls-filter-button:hover {
-      border-color: var(--ls-filter-active-color, #1a73e8);
-    }
-
-    .ls-filter-button.filtered {
-      color: #fff;
-      background: var(--ls-filter-active-color, #1a73e8);
-      border-color: var(--ls-filter-active-color, #1a73e8);
-    }
-
-    /* Row numbers of a filtered table, which skip the hidden rows */
-    .ls-row-header.filtered-row {
-      color: var(--ls-filtered-row-header-color, #1a73e8);
-    }
-
-    .ls-choice-picker,
-    .ls-filter-menu {
-      position: absolute;
-      z-index: 20;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      padding: 8px;
-      overflow: auto;
-      background: var(--ls-filter-menu-bg, #fff);
-      border: 1px solid var(--_border-color);
-      border-radius: 4px;
-      box-shadow: var(--_editor-shadow);
-      font-size: 13px;
-    }
-
-    .ls-choice-picker select {
-      flex: 0 0 auto;
-      font: inherit;
-    }
-
-    .ls-choice-picker option {
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-      padding: 4px;
-    }
-
-    .ls-paste-special {
-      position: absolute;
-      top: 8px;
-      left: 50%;
-      transform: translateX(-50%);
-      z-index: 20;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      width: 220px;
-      /* A short or narrow grid: it scrolls rather than being cut off */
-      max-width: calc(100% - 16px);
-      max-height: calc(100% - 16px);
-      overflow: auto;
-      padding: 10px;
-      background: var(--ls-filter-menu-bg, #fff);
-      border: 1px solid var(--_border-color);
-      border-radius: 4px;
-      box-shadow: var(--_editor-shadow);
-      font-size: 13px;
-    }
-
-    .ls-paste-special-title {
-      font-weight: 600;
-    }
-
-    .ls-paste-special-group {
-      margin: 0;
-      padding: 4px 8px;
-      border: 1px solid var(--_border-color);
-      border-radius: 3px;
-    }
-
-    .ls-filter-row {
-      display: flex;
-      gap: 6px;
-    }
-
-    .ls-filter-row > button {
-      flex: 1 1 0;
-    }
-
-    .ls-filter-buttons {
-      justify-content: flex-end;
-    }
-
-    .ls-filter-action,
-    .ls-filter-ok {
-      min-height: 26px;
-      padding: 2px 8px;
-      font: inherit;
-      color: inherit;
-      text-align: left;
-      background: transparent;
-      border: 1px solid var(--_border-color);
-      border-radius: 3px;
-      cursor: pointer;
-    }
-
-    .ls-filter-row > button,
-    .ls-filter-ok {
-      text-align: center;
-    }
-
-    .ls-filter-action:hover:not(:disabled) {
-      background: var(--_header-bg);
-    }
-
-    .ls-filter-ok {
-      color: #fff;
-      background: var(--ls-filter-active-color, #1a73e8);
-      border-color: var(--ls-filter-active-color, #1a73e8);
-    }
-
-    .ls-filter-action:disabled,
-    .ls-filter-ok:disabled {
-      opacity: 0.5;
-      cursor: default;
-    }
-
-    .ls-filter-search {
-      padding: 3px 6px;
-      font: inherit;
-      border: 1px solid var(--_border-color);
-      border-radius: 3px;
-    }
-
-    .ls-filter-list {
-      display: flex;
-      flex-direction: column;
-      min-height: 60px;
-      max-height: 220px;
-      overflow: auto;
-      padding: 2px 0;
-      border: 1px solid var(--_border-color);
-      border-radius: 3px;
-    }
-
-    .ls-filter-option {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 2px 6px;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-
-    .ls-filter-option > span {
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .ls-filter-note {
-      font-size: 12px;
-      color: var(--ls-find-status-color, #555);
-    }
-
-    .ls-choice-picker :focus-visible,
-    .ls-filter-menu button:focus-visible,
-    .ls-filter-menu input:focus-visible {
-      outline: var(--_focus-ring);
-      outline-offset: 1px;
-    }
-
-    /*
-     * Conditional formats. Bars and icons are decorative (the cell's hidden
-     * label says what they mean); forced-colors mode drops fills, so there
-     * highlighted cells get an edge marker and scales and bars a meter line.
-     */
-    .ls-cf-bar {
-      position: absolute;
-      top: 3px;
-      bottom: 3px;
-      z-index: -1;
-      border-radius: 1px;
-      background-color: var(--ls-data-bar-color, #8fb8ea);
-      pointer-events: none;
-    }
-
-    .ls-cf-bar.negative {
-      background-color: var(--ls-data-bar-negative-color, #f0a1a1);
-    }
-
-    .ls-cf-icon {
-      display: inline-flex;
-      flex: 0 0 auto;
-      margin-right: 4px;
-    }
-
-    .ls-cf-meter {
-      display: none;
-    }
-
-    @media (forced-colors: active) {
-      .ls-cell.cf-highlight::before {
-        content: '';
-        position: absolute;
-        top: 0;
-        bottom: 0;
-        left: 0;
-        width: 3px;
-        background: Highlight;
-        forced-color-adjust: none;
-      }
-
-      .ls-cf-bar,
-      .ls-cf-meter {
-        display: block;
-        position: absolute;
-        top: auto;
-        bottom: 1px;
-        height: 3px;
-        z-index: 0;
-        border-radius: 0;
-        background: CanvasText;
-        forced-color-adjust: none;
-        pointer-events: none;
-      }
-
-      .ls-cf-meter {
-        left: 0;
-      }
-
-      /* Negative bars are dashed, so the sign survives without color */
-      .ls-cf-bar.negative {
-        background: repeating-linear-gradient(90deg, CanvasText 0 2px, transparent 2px 4px);
-      }
-    }
-
-    /*
-     * Co-editors (\`collaborators\`): an outline in their colour and a name tag
-     * inside the cell, so neither is clipped by headers or frozen panes. The
-     * tag carries who it is (never the colour alone); the cell's hidden
-     * label says it to screen readers.
-     */
-    .ls-presence {
-      position: absolute;
-      inset: 0;
-      z-index: 2;
-      border: 2px solid var(--_presence-color);
-      pointer-events: none;
-    }
-
-    .ls-presence-tag {
-      position: absolute;
-      top: 0;
-      right: 0;
-      max-width: 100%;
-      padding: 0 3px;
-      font-size: 10px;
-      line-height: 12px;
-      font-weight: 600;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      color: #fff;
-      background-color: var(--_presence-color);
-    }
-
-    @media (forced-colors: active) {
-      .ls-presence {
-        border-style: dashed;
-        border-color: CanvasText;
-      }
-
-      .ls-presence-tag {
-        border: 1px solid CanvasText;
-      }
-    }
-
-    /* Visually hidden live region for screen reader announcements */
-    /* Co-editors' changes (applyRemote()): a live region of its own, apart from the grid's two */
-    .sr-only,
-    .ls-remote-live {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      margin: -1px;
-      overflow: hidden;
-      clip: rect(0, 0, 0, 0);
-      border: 0;
-    }
-  `,
-    tableStyles,
-    pivotStyles,
-    chartStyles,
-  ];
+  /** Where the borders of the cells being drawn come from */
+  private _borders: BorderGrid | null = null;
 
   protected render() {
-    // Conditional formats evaluate formulas for the cells about to be drawn: within the budget
-    const budget = this._budgetMs;
-    this._cfDeadline = budget === null ? null : Date.now() + budget;
     this._renderedCellSize = this._cellSize;
     const { rows, cols } = this._getVisibleRange();
+    this._renderedLines = { rows: rows.length, cols: cols.length };
+    this._borders = borderGrid(this._internalData, this._rowAxis, this._colAxis);
     const activeCell = this._selection.activeCell;
     const at = `${this._activeSheetId}:${cellKey(activeCell.row, activeCell.col)}`;
+    if (this._spoken.at !== at) this._headingsHeardAt = null;
     if (this._spoken.at !== at) this._spoken = { at, cell: activeCell, from: at.startsWith(`${this._spoken.at.split(':')[0]}:`) ? this._spoken.cell : null };
     // Percent and date cells show as typed (15%, 2026-01-05), like the inline editor
     const activeRawValue = this._editTextFor(this._getCell(activeCell.row, activeCell.col));
@@ -13324,37 +11593,46 @@ export class Y11nSpreadsheet extends LitElement {
     const spilledFrom = this._formulaBarMode === 'raw' ? this._getCell(activeCell.row, activeCell.col)?.spilledFrom : undefined;
 
     return html`
-      <div class="ls-wrapper" lang="${this._loc ? this._loc.tag : nothing}">
+      <div class="ls-wrapper" @pointerdown="${this._lostEdit.end}" @focusout="${this._lostEdit.left}" lang="${this._loc ? this._loc.tag : nothing}">
         <y11n-formula-bar
           .l10n=${this._l10n}
           cell-ref="${this._getActiveCellRef()}"
           raw-value="${activeRawValue}"
           display-value="${activeDisplayValue}"
           placeholder="${spilledFrom !== undefined ? this._internalData.get(spilledFrom)?.rawValue ?? '' : ''}"
-          selection-label="${this._selectionName()}"
-          .names="${this._nameList()}"
+          selection-label="${this._names.ofSelection()}"
+          .names="${this._names.list()}"
           @name-box-commit="${this._handleNameBoxCommit}"
           @name-box-cancel="${() => this._focusActiveCell()}"
           .mode="${this._formulaBarMode}"
           .readOnly="${this.readOnly || this._isCellLocked(this._getActiveCellKey())}"
+          .maxFieldHeight=${(this._grid?.clientHeight ?? 0) / 2}
+          .lineBreaks=${!this.disabledShortcuts.includes('lineBreak')}
+          @formula-bar-line-break="${() => this._sayAgain(this._t('newLine'))}"
           @formula-bar-mode-change="${this._handleFormulaBarModeChange}"
           @formula-bar-commit="${this._handleFormulaBarCommit}"
         ></y11n-formula-bar>
 
         <div class="ls-grid-shell">
           <div class="ls-size-probe" aria-hidden="true"></div>
-          <input
+          <div class="ls-cell-probe" aria-hidden="true" @transitionend="${this._probe.themeChanged}"></div>
+          <textarea
             id="editor"
             part="editor"
+            rows="1"
+            enterkeyhint="done"
             style=${inlineStyle(this._getEditorStyle())}
             .value="${this._editValue}"
+            @beforeinput="${this._handleEditorBeforeInput}"
             @input="${this._handleEditorInput}"
+            @paste="${pasteLine}"
             @keydown="${this._handleEditorKeydown}"
             @blur="${this._handleEditorBlur}"
+            ?readonly=${this._validation.asking}
             aria-label="${this._t('cellEditor')}"
             aria-invalid="${this._validationMessage ? 'true' : nothing}"
             aria-describedby="${this._validationMessage ? 'editor-error' : nothing}"
-          />
+          ></textarea>
           ${this._isEditing && this._validationMessage
             ? html`<div
                 id="editor-error"
@@ -13363,48 +11641,14 @@ export class Y11nSpreadsheet extends LitElement {
                 style=${inlineStyle(this._getValidationMessageStyle())}
               >${this._validationMessage}</div>`
             : nothing}
-          ${this._findOpen ? this._renderFindBar() : nothing}
-          ${this._filterMenu && this._filter ? this._renderFilterMenu(this._filterMenu, this._filter) : nothing}
-          ${this._pasteSpecial ? this._renderPasteSpecial(this._pasteSpecial) : nothing}
-          ${this._arrayCard ? this._renderArrayCard(this._arrayCard) : nothing}
-          ${this._choicePicker
-            ? keyed(this._choicePicker, this._renderChoicePicker(this._choicePicker.key, this._choicePicker.rule))
-            : nothing}
-          ${this._nameManagerOpen
-            ? html`<y11n-name-manager
-                .l10n=${this._l10n}
-                .names=${this.getNames()}
-                .sheets=${this.sheets}
-                active-sheet="${this._activeState.name}"
-                selection-ref="${this._selectionReference()}"
-                .readOnly=${this.readOnly || this.structureProtected}
-                .status=${this._nameManagerStatus}
-                @name-save="${this._handleNameSave}"
-                @name-remove="${this._handleNameRemove}"
-                @name-go="${this._handleNameGo}"
-                @name-close="${() => this.closeNameManager(true)}"
-              ></y11n-name-manager>`
-            : nothing}
-          ${this._cfManagerOpen
-            ? html`<y11n-conditional-format-dialog
-                .l10n=${this._l10n}
-                .rules=${this._cfRules}
-                .selection=${this._selection.range}
-                .rows=${this.rows}
-                .cols=${this.cols}
-                .readOnly=${this.readOnly || this._activeState.protection !== null}
-                .status=${this._cfManagerStatus}
-                @cf-save="${this._handleCfSave}"
-                @cf-remove="${this._handleCfRemove}"
-                @cf-move="${this._handleCfMove}"
-                @cf-close="${() => this.closeConditionalFormatManager(true)}"
-              ></y11n-conditional-format-dialog>`
-            : nothing}
+          ${this._find.render()} ${this._filterMenu.render()} ${this._pasteSpecial.render()}
+          ${this._valuesCard.render()} ${this._choicePicker.render()}
+          ${this._names.render(this._handleNameSave)} ${this._cfManager.render()}
 
-          ${this._objectDialog?.render() ?? nothing}
+          ${this._dialogs.render()} ${this._lostEdit.render(notePlace(this._rowPane, activeCell.row, this._merges.spanOf(activeCell).end.row))}
 
           <div
-            class="ls-grid"
+            class="ls-grid ${this._rowsSnap ? '' : 'free-scroll'}"
             role="grid"
             aria-label="${this.gridLabel === 'Spreadsheet' ? this._t('gridLabel') : this.gridLabel}"
             aria-rowcount="${this.rows + 1}"
@@ -13413,12 +11657,14 @@ export class Y11nSpreadsheet extends LitElement {
             aria-multiselectable="true"
             style=${inlineStyle({
               '--cols': String(this.cols),
-              'grid-template-columns': this._gridTemplateColumns(),
+              ...this._defaultSizeStyles(),
+              'grid-template-columns': gridTemplateColumns(this._colAxis),
               ...this._scrollPadding(),
             })}
             tabindex="-1"
             @keydown="${this._handleGridKeydown}"
             @contextmenu="${this._handleContextMenu}"
+            @paste="${({ clipboardData: d }: ClipboardEvent) => (this._clipboardManager.given = d && { html: d.getData('text/html'), text: d.getData('text/plain') })}"
             @scroll="${this._handleScroll}"
             @focusin="${this._extensions.viewChanged}"
             @focusout="${this._extensions.viewChanged}"
@@ -13445,7 +11691,7 @@ export class Y11nSpreadsheet extends LitElement {
         ${this.hideStatusBar ? nothing : this._renderStatusBar()}
 
         <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-          ${this._getAnnouncement(activeCell)}
+          ${this._dialogs.shown || this._extensions.holdsFocus() ? this._announcement : (this._announcement = this._getAnnouncement(activeCell))}
         </div>
         <div class="sr-only" role="log" aria-live="assertive" aria-atomic="true">
           ${keyed(this._contextRequest, this._modeAnnouncement)}
@@ -13457,179 +11703,19 @@ export class Y11nSpreadsheet extends LitElement {
     `;
   }
 
-  private _renderFindBar() {
-    return html`
-      <div class="ls-find" role="search" aria-label="${this._t('findLabel')}">
-        <input
-          id="find-input"
-          class="ls-find-input"
-          type="text"
-          aria-label="${this._t('find')}"
-          aria-describedby="find-status"
-          placeholder="${this._t('find')}"
-          autocomplete="off"
-          spellcheck="false"
-          .value="${this._findQuery}"
-          @input="${this._handleFindInput}"
-          @keydown="${this._handleFindKeydown}"
-        />
-        <span id="find-status" class="ls-find-status" role="status">${this._findStatus}</span>
-        <button
-          type="button"
-          class="ls-find-button"
-          aria-label="${this._t('previousMatch')}"
-          title="${this._t('previousMatchTitle')}"
-          @click="${() => this._findStep(-1)}"
-        ><span aria-hidden="true">&#x2191;</span></button>
-        <button
-          type="button"
-          class="ls-find-button"
-          aria-label="${this._t('nextMatch')}"
-          title="${this._t('nextMatchTitle')}"
-          @click="${() => this._findStep(1)}"
-        ><span aria-hidden="true">&#x2193;</span></button>
-        <button
-          type="button"
-          class="ls-find-button"
-          aria-label="${this._t('closeFind')}"
-          title="${this._t('closeFindTitle')}"
-          @click="${() => this.closeFind()}"
-        ><span aria-hidden="true">&#x2715;</span></button>
-      </div>
-    `;
-  }
-
-  /**
-   * Place the filter menu (or the values popup) under its header cell,
-   * inside the grid area. On a grid smaller than the menu it takes the whole
-   * area and its content scrolls, so every control stays reachable.
-   */
-  private _getFilterMenuStyle(col: number, headerRow: number): Record<string, string> {
-    const h = this._cellSize.height;
-    const gridEl = this._grid;
-    const shellWidth = gridEl?.clientWidth ?? 0;
-    const shellHeight = gridEl?.clientHeight ?? 0;
-    const margin = 4;
-    const width = shellWidth ? Math.max(0, Math.min(260, shellWidth - 2 * margin)) : 260;
-    // The bottom of the header cell; frozen cells don't move with the scroll position
-    let top = h + this._rowTop(headerRow) + h - (headerRow < this._frozenRowCount ? 0 : this._scrollTop);
-    let left =
-      Y11nSpreadsheet.ROW_HEADER_WIDTH + this._colLeft(col) - (col < this._frozenColCount ? 0 : this._scrollLeft);
-    if (shellWidth) left = Math.max(margin, Math.min(left, shellWidth - width - margin));
-    // Room for 200px when the grid has it, moving up if needed; the whole height when it has not
-    const wanted = shellHeight ? Math.min(200, shellHeight - 2 * margin) : 200;
-    if (shellHeight && top + wanted > shellHeight - margin) top = shellHeight - wanted - margin;
-    top = Math.max(shellHeight ? margin : 0, top);
-    const styles: Record<string, string> = { top: `${top}px`, left: `${Math.max(0, left)}px`, width: `${width}px` };
-    if (shellHeight) styles['max-height'] = `${Math.max(0, shellHeight - top - margin)}px`;
+  /** The sheet's own default sizes, for the cells and row headers. */
+  private _defaultSizeStyles(): Record<string, string> {
+    const { defaultRowHeight, defaultColWidth } = this._activeState;
+    const styles: Record<string, string> = {};
+    if (defaultRowHeight !== null) styles['--_cell-height'] = `${defaultRowHeight}px`;
+    if (defaultColWidth !== null) styles['--_cell-width'] = `${defaultColWidth}px`;
     return styles;
   }
 
-  private _renderFilterMenu(menu: FilterMenuState, filter: FilterState) {
-    const col = menu.col;
-    const letter = colToLetter(col);
-    const header = this._getCellDisplay(filter.range.start.row, col);
-    const name = header ? this._t('filterColumnWithHeader', { col: letter, header }) : this._t('filterColumn', { col: letter });
-    const matches = this._filterMenuMatches(menu);
-    const shown = matches.slice(0, Y11nSpreadsheet.FILTER_MENU_MAX_VALUES);
-    const checkedCount = matches.reduce((n, v) => n + (menu.checked.has(v) ? 1 : 0), 0);
-    const allChecked = matches.length > 0 && checkedCount === matches.length;
-    const searching = menu.search.trim() !== '';
-    const item = (index: number) => ({
-      'data-filter-item': String(index),
-      tabindex: menu.focus === index ? 0 : -1,
-    });
-    return html`
-      <div
-        class="ls-filter-menu"
-        role="dialog"
-        aria-modal="true"
-        aria-label="${this._t('filterMenuLabel', { column: name })}"
-        style=${inlineStyle(this._getFilterMenuStyle(col, filter.range.start.row))}
-        @keydown="${this._handleFilterMenuKeydown}"
-      >
-        <div class="ls-filter-row">
-          <button
-            type="button"
-            class="ls-filter-action"
-            ?disabled=${this.readOnly}
-            @click="${() => this._sortFromFilterMenu('ascending')}"
-          >${this._t('sortAToZ')}</button>
-          <button
-            type="button"
-            class="ls-filter-action"
-            ?disabled=${this.readOnly}
-            @click="${() => this._sortFromFilterMenu('descending')}"
-          >${this._t('sortZToA')}</button>
-        </div>
-        <button
-          type="button"
-          class="ls-filter-action"
-          ?disabled=${!filter.criteria.has(col)}
-          @click="${this._clearColumnFromFilterMenu}"
-        >${this._t('clearColumnFilter', { col: letter })}</button>
-        <input
-          id="filter-search"
-          class="ls-filter-search"
-          type="search"
-          aria-label="${this._t('searchValues')}"
-          aria-describedby="filter-status"
-          placeholder="${this._t('searchPlaceholder')}"
-          autocomplete="off"
-          spellcheck="false"
-          .value="${menu.search}"
-          @input="${this._handleFilterSearchInput}"
-        />
-        <div class="ls-filter-list" role="group" aria-label="${this._t('valuesToShow')}">
-          <label class="ls-filter-option">
-            <input
-              type="checkbox"
-              data-filter-item="0"
-              tabindex="${item(0).tabindex}"
-              .checked=${allChecked}
-              .indeterminate=${checkedCount > 0 && !allChecked}
-              ?disabled=${matches.length === 0}
-              @change="${this._toggleAllFilterValues}"
-            />
-            <span>${this._t(searching ? 'selectAllSearchResults' : 'selectAllValues')}</span>
-          </label>
-          ${repeat(
-            shown,
-            (value) => value,
-            (value, i) => html`
-              <label class="ls-filter-option">
-                <input
-                  type="checkbox"
-                  data-filter-item="${i + 1}"
-                  tabindex="${item(i + 1).tabindex}"
-                  .checked=${menu.checked.has(value)}
-                  @change="${() => this._toggleFilterValue(value)}"
-                />
-                <span>${this._filterValueLabel(value)}</span>
-              </label>
-            `
-          )}
-        </div>
-        <div id="filter-status" class="ls-filter-note" role="status">${
-          matches.length === 0
-            ? this._t('noMatchingValues')
-            : matches.length > shown.length
-              ? this._t('valuesShownLimited', { shown: shown.length, total: matches.length })
-              : this._t('valuesSelected', { checked: checkedCount, total: matches.length })
-        }</div>
-        <div class="ls-filter-row ls-filter-buttons">
-          <button
-            type="button"
-            class="ls-filter-ok"
-            ?disabled=${checkedCount === 0}
-            @click="${this._applyFilterMenu}"
-          >${this._t('ok')}</button>
-          <button type="button" class="ls-filter-action" @click="${() => this._closeFilterMenu(true)}"
-            >${this._t('cancel')}</button
-          >
-        </div>
-      </div>
-    `;
+  /** Place a menu or popup under a cell. */
+  private _popupStyle(cell: CellCoord): Record<string, string> {
+    const { start, end } = this._merges.spanOf(cell);
+    return popupStyle(this._rowPane, this._colPane, start.row, start.col, end.row);
   }
 
   private _renderColumnSpacer(size: number) {
@@ -13655,13 +11741,14 @@ export class Y11nSpreadsheet extends LitElement {
           this.cols,
           (c) => {
             const name = this._extensions.columnHeading(c);
+            const edges = this._lines.heading('col', c);
             return html`
             <div
-              class="ls-col-header ${c >= range.start.col && c <= range.end.col ? 'in-selection' : ''} ${this._frozenClasses(-1, c)}"
-              style=${inlineStyle(c < this._frozenColCount ? { left: this._stickyLeft(c) } : {})}
+              class="ls-col-header ${c >= range.start.col && c <= range.end.col ? 'in-selection' : ''} ${this._frozenClasses(-1, c)} ${edges.classes}"
+              style=${inlineStyle(c < this._frozenColCount ? { left: stickyLeft(this._colAxis, c) } : {})}
               role="columnheader"
               aria-colindex="${c + 2}"
-              aria-label="${this._t('columnHeader', { col: colToLetter(c) })}${name ? `, ${name}` : ''}"
+              aria-label="${this._t('columnHeader', { col: colToLetter(c) })}${name ? `, ${name}` : ''}${edges.label}"
               aria-selected="${fullColumns && c >= range.start.col && c <= range.end.col ? 'true' : nothing}"
               data-header-col="${c}"
               @pointerdown="${this._handleHeaderPointerDown}"
@@ -13672,9 +11759,10 @@ export class Y11nSpreadsheet extends LitElement {
                 aria-hidden="true"
                 title="${this._t('resizeTitle')}"
                 data-resize-col="${c}"
-                @pointerdown="${this._handleResizerPointerDown}"
-                @dblclick="${this._handleResizerDblClick}"
+                @pointerdown="${this._resizer.start}"
+                @dblclick="${this._resizer.fit}"
               ></div>
+              ${edges.handle}
             </div>
           `;
           },
@@ -13691,7 +11779,7 @@ export class Y11nSpreadsheet extends LitElement {
       this.rows,
       (row) => ({ key: `r${row}`, row, gap: 0 }),
       // A gap is as tall as the visible rows in it: hidden rows take no space
-      (start, size) => ({ key: `g${start}`, row: start, gap: this._rowTop(start + size) - this._rowTop(start) })
+      (start, size) => ({ key: `g${start}`, row: start, gap: this._rowAxis.start(start + size) - this._rowAxis.start(start) })
     ).filter((seg) => seg.key.startsWith('r') || seg.gap > 0);
 
     return html`
@@ -13706,18 +11794,49 @@ export class Y11nSpreadsheet extends LitElement {
     `;
   }
 
+  /** A row's height as a style, when it isn't the default one. */
+  private _rowHeightStyle(row: number): Record<string, string> {
+    const axis = this._rowAxis;
+    const height = axis.size(row);
+    return height === axis.defaultSize ? {} : { height: `${height}px` };
+  }
+
+  /** What is in a cell beside its text, and so the text that fits: for drawing it and for fitting its row. A merged cell has what its first cell has. */
+  private _inCell(place: CellCoord, key: string, stored: CellData | undefined, merge: MergedCell | null) {
+    const at = merge?.anchor ?? place;
+    const cf = this._cf.resultFor(at.row, at.col);
+    const filter = filterHeaderAt(this._activeState.filters, place.row, place.col);
+    const locked = this._isCellLocked(key);
+    const writable = !this.readOnly && !locked;
+    const choice = writable && this._input.choicesAt(at) !== null;
+    const added = this._extensions.cell(at, stored);
+    const format = stored?.format;
+    const room = cellRoom(format, filter || choice ? (filter && choice ? 48 : 26) : 0);
+    const span = merge && mergedStyles(this._rowPane, this._colPane, merge);
+    const width = span ? parseFloat(span.width) : this._colWidth(place.col);
+    const text = this._texts.view(key, stored, {
+      width: width - room.left - room.right - (cf?.icon ? 20 : 2),
+      font: (cf?.format ? { ...format, ...cf.format } : format) ?? {},
+    });
+    const edges = merge ? mergedEdges(merge, this._borders!, this._rowAxis, this._colAxis) : edgesOf(place.row, place.col, this._borders!);
+    return { cf, filter, locked, writable, choice, added, look: { room, edges }, text, span, width };
+  }
+
   private _renderCell(row: number, c: number) {
+    const merge = this._merges.mergeAt({ row, col: c });
+    // What a merge covers is only room in the row
+    if (merge && (merge.display?.row !== row || merge.display.col !== c)) return this._renderColumnSpacer(1);
     const isSelected = this._selection.isCellSelected(row, c);
     const isActive = this._selection.isCellActive(row, c);
-    const isRefTarget = this._refMode && row === this._refCursorRow && c === this._refCursorCol;
-    const display = this._getCellDisplay(row, c);
-    const key = cellKey(row, c);
-    const locked = this._isCellLocked(key);
+    const isRefTarget = this._refMode && row === this._refCell.row && c === this._refCell.col;
+    const at = merge?.anchor ?? { row, col: c };
+    const key = cellKey(at.row, at.col);
     const stored = this._internalData.get(key);
-    const range = this._selection.range;
+    const { cf, filter, locked, writable, choice, added, look, text, span } = this._inCell({ row, col: c }, key, stored, merge);
+    const corner = this._merges.displayOf(this._selection.range.end);
     // Not on a locked cell: what it would fill starts there
     const showFillHandle =
-      !this.readOnly && !this._isEditing && !locked && row === range.end.row && c === range.end.col;
+      !this.readOnly && !this._isEditing && !locked && row === corner.row && c === corner.col;
     const preview = this._fillPreview;
     const inFillPreview =
       preview !== null &&
@@ -13727,42 +11846,49 @@ export class Y11nSpreadsheet extends LitElement {
       c >= preview.start.col &&
       c <= preview.end.col;
 
-    const cf = this._cf.resultFor(row, c);
-    const cellStyles = this._getCellStyles(row, c, cf?.format);
-    if (row < this._frozenRowCount) cellStyles.top = this._stickyTop(row);
-    if (c < this._frozenColCount) cellStyles.left = this._stickyLeft(c);
-    const filterHeader = this._isFilterHeader(row, c);
-    const filtered = filterHeader && this._filter!.criteria.has(c);
-    const array = this._internalData.get(key)?.array;
-    const rule = locked || this.readOnly ? undefined : this._ruleAt(row, c);
-    const hint = rule ? this._validationHint(rule, row, c) : '';
-    const choice = rule?.type === 'list';
+    const filterHeader = filter !== undefined;
+    const format = stored?.format;
+    const apart = saidApart(text);
+    const color = text.color && this._texts.colorOn(
+      text.color,
+      `${added?.classes ?? ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''}`,
+      cf?.format.backgroundColor ?? format?.backgroundColor ?? added?.style?.['background-color']
+    );
+    const styles = cellStyles(format, cf?.format, { ...look, color });
+    Object.assign(styles, span ?? this._rowHeightStyle(row));
+    if (row < this._frozenRowCount) styles.top = this._stickyTop(row);
+    if (c < this._frozenColCount) styles.left = stickyLeft(this._colAxis, c);
+    const filtered = filter?.criteria.has(c) === true;
+    const array = stored?.array;
+    const hint = writable ? this._validationHint(at, choice) : '';
     const hasPopup = filterHeader || !!array || choice;
-    const expanded = (filterHeader && this._filterMenu?.col === c) ||
-      this._arrayCard?.key === key || this._choicePicker?.key === key;
+    const expanded = (filterHeader && this._filterMenu.isOpenFor(filter, c)) ||
+      this._valuesCard.key === key || this._choicePicker.key === key;
     const presence = this._presenceAt(key);
-    const added = this._extensions.cell({ row, col: c }, stored);
-    if (added?.style) for (const [name, value] of Object.entries(added.style)) cellStyles[name] ??= value;
+    if (added?.style) for (const [name, value] of Object.entries(added.style)) styles[name] ??= value;
 
     return html`
       <div
-        class="ls-cell ${isActive ? 'active-cell' : ''} ${isRefTarget ? 'ref-highlight' : ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''} ${inFillPreview ? 'fill-preview' : ''} ${filterHeader ? 'filter-header' : ''} ${choice ? 'choice-cell' : ''} ${cf ? this._cfClasses(cf) : ''} ${cellStyles['background-color'] ? 'has-fill' : ''} ${array ? 'array-cell' : ''} ${added?.classes ?? ''} ${this._spillClasses(row, c)} ${this._frozenClasses(row, c)}"
+        class="ls-cell ${isActive ? 'active-cell' : ''} ${isRefTarget ? 'ref-highlight' : ''} ${stored?.readOnly ? 'read-only-cell' : ''} ${!locked && this._activeState.protection ? 'unlocked-cell' : ''} ${inFillPreview ? 'fill-preview' : ''} ${filterHeader ? 'filter-header' : ''} ${choice ? 'choice-cell' : ''} ${cf ? conditionalClasses(cf) : ''} ${styles['background-color'] ? 'has-fill' : ''} ${array ? 'array-cell' : ''} ${added?.classes ?? ''} ${merge ? 'merged-cell' : ''} ${this._spillClasses(row, c)} ${this._frozenClasses(row, c, merge)}"
         role="gridcell"
         aria-colindex="${c + 2}"
+        aria-colspan="${merge && merge.cols > 1 ? merge.cols : nothing}"
+        aria-rowspan="${merge && merge.rows > 1 ? merge.rows : nothing}"
         aria-selected="${isSelected}"
         aria-readonly="${this.readOnly || locked}"
         aria-current="${isActive ? 'true' : nothing}"
+        aria-invalid="${added?.invalid ? 'true' : nothing}"
         aria-haspopup="${hasPopup ? 'dialog' : nothing}"
         aria-expanded="${hasPopup ? String(expanded) : nothing}"
         data-row="${row}"
         data-col="${c}"
         data-key="${key}"
         tabindex="${isActive ? 0 : -1}"
-        style=${inlineStyle(cellStyles)}
+        style=${inlineStyle(styles)}
         @pointerdown="${this._handleCellPointerDown}"
         @dblclick="${this._handleCellDblClick}"
       >
-        ${cf ? this._renderCfGraphics(cf) : nothing}
+        ${cf ? conditionalGraphics(cf) : nothing}
         ${added?.graphic ?? nothing}
         ${array
           ? html`<span
@@ -13773,7 +11899,12 @@ export class Y11nSpreadsheet extends LitElement {
               @dblclick="${(e: Event) => e.stopPropagation()}"
             >${array.cols === 1 || array.rows === 1 ? LIST_ICON : ARRAY_ICON}</span>`
           : nothing}
-        <span class="cell-text ${cf && this._cfHidesValue(cf) ? 'sr-only' : ''}">${display}</span>
+        <span
+          class="cell-text ${textClasses(text)} ${cf && conditionalHidesValue(cf) ? 'sr-only' : ''}"
+          aria-hidden="${apart ? 'true' : nothing}"
+          title="${text.title ?? nothing}"
+        >${drawnText(text)}</span>
+        ${apart ? html`<span class="sr-only ls-spoken">${text.said}</span>` : nothing}
         ${array ? html`<span class="sr-only ls-array-label">, ${describeArray(array, this._l10n)}</span>` : nothing}
         ${hint ? html`<span class="sr-only">, ${hint}</span>` : nothing}
         ${choice
@@ -13815,21 +11946,33 @@ export class Y11nSpreadsheet extends LitElement {
     const inSelection = row >= range.start.row && row <= range.end.row;
     const fullRow = inSelection && range.start.col === 0 && range.end.col === this.cols - 1;
     // Row numbers of a filtered table are coloured, as in Excel, since they skip hidden rows
-    const filter = this._filter;
-    const filteredRow =
-      filter !== null && filter.criteria.size > 0 && row > filter.range.start.row && row <= filter.range.end.row;
+    const filteredRow = this._activeState.filters.some(
+      ({ criteria, range: { start, end } }) => criteria.size > 0 && row > start.row && row <= end.row
+    );
+    const height = this._rowHeightStyle(row);
+    const edges = this._lines.heading('row', row);
     return html`
       <div class="ls-row" role="row" aria-rowindex="${row + 2}">
         <div
-          class="ls-row-header ${inSelection ? 'in-selection' : ''} ${filteredRow ? 'filtered-row' : ''} ${this._frozenClasses(row, -1)}"
-          style=${inlineStyle(row < this._frozenRowCount ? { top: this._stickyTop(row) } : {})}
+          class="ls-row-header ${inSelection ? 'in-selection' : ''} ${filteredRow ? 'filtered-row' : ''} ${this._frozenClasses(row, -1)} ${edges.classes}"
+          style=${inlineStyle(row < this._frozenRowCount ? { ...height, top: this._stickyTop(row) } : height)}
           role="rowheader"
           aria-colindex="1"
-          aria-label="${this._t('rowHeader', { row: row + 1 })}"
+          aria-label="${this._t('rowHeader', { row: row + 1 })}${edges.label}"
           aria-selected="${fullRow ? 'true' : nothing}"
           data-header-row="${row}"
           @pointerdown="${this._handleHeaderPointerDown}"
-        >${row + 1}</div>
+        >${row + 1}
+          <div
+            class="ls-row-resizer"
+            aria-hidden="true"
+            title="${this._l10n.t(this._l10n.strings.sizes.resizeRow)}"
+            data-resize-row="${row}"
+            @pointerdown="${this._resizer.start}"
+            @dblclick="${this._resizer.fit}"
+          ></div>
+          ${edges.handle}
+        </div>
         ${repeat(
           layoutWithGaps<{ key: string; tpl: unknown }>(
             cols,
@@ -13845,9 +11988,10 @@ export class Y11nSpreadsheet extends LitElement {
     `;
   }
 
-  private _getAnnouncement(activeCell: CellCoord): string {
+  private _getAnnouncement(shown: CellCoord): string {
+    const activeCell = this._merges.anchorOf(shown);
     const ref = `${colToLetter(activeCell.col)}${activeCell.row + 1}`;
-    const display = this._getCellDisplay(activeCell.row, activeCell.col);
+    const display = this._saidText(activeCell);
     let base = display ? this._t('cellValue', { ref, value: display }) : ref;
     const { before, after, placed } = this._extensions.announce(activeCell, this._spoken.from) ?? {};
     if (before) base = `${before}, ${base}`;
@@ -13867,7 +12011,10 @@ export class Y11nSpreadsheet extends LitElement {
       base += `, ${this._t('spillsTo', { ref: coordToRef(end) })}`;
     } else if (cell?.displayValue === '#SPILL!' && cell.rawValue.startsWith('=')) {
       const needs = this._formulaEngine.blockedSpill(cellKey(activeCell.row, activeCell.col));
-      if (needs) {
+      const last = needs && { row: activeCell.row + needs.rows - 1, col: activeCell.col + needs.cols - 1 };
+      if (last && this._merges.intersecting({ start: activeCell, end: last }).length > 0) {
+        base += `, ${this._l10n.t(this._l10n.strings.merges.spillBlocked)}`;
+      } else if (needs) {
         base += `, ${this._t(
           activeCell.row + needs.rows > this.rows || activeCell.col + needs.cols > this.cols ? 'spillNoFit' : 'spillBlocked'
         )}`;
@@ -13875,43 +12022,24 @@ export class Y11nSpreadsheet extends LitElement {
     }
     const cf = this._cf.resultFor(activeCell.row, activeCell.col);
     if (cf && cf.labels.length > 0) base += `, ${cf.labels.join(', ')}`;
-    if (this._isFilterHeader(activeCell.row, activeCell.col)) {
-      base += `, ${this._t(this._filter!.criteria.has(activeCell.col) ? 'filterHeaderFilteredHint' : 'filterHeaderHint')}`;
+    const filterHeader = filterHeaderAt(this._activeState.filters, shown.row, shown.col);
+    if (filterHeader) {
+      base += `, ${this._t(filterHeader.criteria.has(shown.col) ? 'filterHeaderFilteredHint' : 'filterHeaderHint')}`;
     }
     const hint = this._activeValidationHint();
     if (hint) base += `, ${hint}`;
 
     const range = this._selection.range;
-    const selRows = range.end.row - range.start.row + 1;
-    const selCols = range.end.col - range.start.col + 1;
-    if (selRows > 1 || selCols > 1) {
-      const allRows = selRows === this.rows;
-      const allCols = selCols === this.cols;
-      if (allRows && !allCols) {
-        return this._t(selCols > 1 ? 'selectedColumns' : 'selectedColumn', {
-          base,
-          first: colToLetter(range.start.col),
-          last: colToLetter(range.end.col),
-        });
-      }
-      if (allCols && !allRows) {
-        return this._t(selRows > 1 ? 'selectedRows' : 'selectedRow', {
-          base,
-          first: range.start.row + 1,
-          last: range.end.row + 1,
-        });
-      }
-      return this._t('selectedRange', {
-        base,
-        rows: this._t('selectionRows', { count: selRows }),
-        cols: this._t('selectionColumns', { count: selCols }),
-      });
-    }
-
-    return base;
+    return this._isOneCell(range) ? base : selectionText(base, range, this, (key, params) => this._t(key, params));
   }
 
   protected updated(): void {
+    const { top, left } = this._scrollShift;
+    if ((top || left) && this._grid) {
+      this._scrollShift = { top: 0, left: 0 };
+      if (top) this._grid.scrollTop += top;
+      if (left) this._grid.scrollLeft += left;
+    }
     // The render's budget is over: a query from code later (getConditionalFormatResult) has none
     this._cfDeadline = null;
     if (this._cfTimedOut) {
@@ -13932,6 +12060,11 @@ export class Y11nSpreadsheet extends LitElement {
       );
     }
     if (this._isEditing && this._editor) {
+      const height = this._grid?.clientHeight ?? 0;
+      const top = parseFloat(this._editor.style.top);
+      this._editorGrowth = growField(this._editor, height / 2, Number.isFinite(top) ? height - top : Infinity);
+    }
+    if (this._isEditing && this._editor && !this._validation.asking) {
       this._editor.focus();
       if (this._refMode) {
         // Place cursor after the inserted reference

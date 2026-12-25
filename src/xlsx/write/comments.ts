@@ -1,0 +1,151 @@
+/**
+ * Writes comments as the threads Excel has since 2018, and for each thread
+ * the note it wants beside it: older versions, LibreOffice and openpyxl
+ * read only that. A note is drawn as a shape in VML, or Excel shows none.
+ */
+import { type CellCoord, type SheetComment, coordToRef } from '../../types.js';
+import { type CommentThread, MAX_COMMENT_LENGTH, commentThreads } from '../../comments/comment.js';
+import { THREAD_AUTHOR, commentGuid, guidFrom } from '../comments.js';
+import { COST, WORK } from '../budget.js';
+import { attributes, element, encodeXString, textElement } from './xml.js';
+import { NS } from './package.js';
+import type { BookWriting, SheetWriting } from './sheet.js';
+
+const GUID = /^\{?([0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12})\}?$/i;
+
+/** An id of ours that is a GUID already, as one in a file has it; null when it is none. */
+function guidOf(id: string): string | null {
+  const m = GUID.exec(id);
+  return m && m[1] === m[1].toUpperCase() ? `{${m[1]}}` : null;
+}
+
+const THREADS = 'http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments';
+const RELATIONS = 'http://schemas.microsoft.com/office/2017/10/relationships';
+const EXPLANATION =
+  '[Threaded comment]\n\nYour version of Excel allows you to read this threaded comment; however, any edits to it will get removed if the file is opened in a newer version of Excel. Learn more: https://go.microsoft.com/fwlink/?linkid=870924\n\n';
+
+interface BookComments {
+  person(author: SheetComment['author']): string;
+  ids: Set<string>;
+  /** Shapes so far: their numbers are unique in the file */
+  shapes: number;
+}
+
+const ofBook = new WeakMap<BookWriting, Promise<BookComments>>();
+
+/** Everyone who wrote a comment, written before the first sheet that has some. */
+async function peopleOf(book: BookWriting): Promise<BookComments> {
+  const ids = new Map<string, string>();
+  const key = ({ id, name }: SheetComment['author']) => JSON.stringify([id ?? null, name]);
+  let people = '';
+  const { pace } = book;
+  await pace.each(book.workbook.sheets, ({ comments = [] }) =>
+    pace.each(comments, ({ author }) => {
+      const by = key(author);
+      if (ids.has(by)) return;
+      const guid = guidFrom('person', by);
+      pace.budget.spend(COST.item);
+      ids.set(by, guid);
+      people += pace.budget.text(element('person', { displayName: encodeXString(author.name), id: guid, userId: encodeXString(author.id ?? author.name), providerId: 'None' }));
+    }, WORK.cell)
+  );
+  const path = 'xl/persons/person.xml';
+  await book.pkg.add(path, 'application/vnd.ms-excel.person+xml', element('personList', { xmlns: THREADS }, people));
+  book.pkg.relate(book.path, `${RELATIONS}/person`, path);
+  return { person: (author) => ids.get(key(author))!, ids: new Set(), shapes: 0 };
+}
+
+/** A time as files have it: in UTC without saying so, to a hundredth of a second or finer. */
+function fileTime(at: string): string {
+  const time = at.slice(0, -1);
+  return time.includes('.') ? time.padEnd(22, '0') : `${time}.00`;
+}
+
+function shapesXml(cells: readonly CellCoord[], first: number): string {
+  const blocks: number[] = [];
+  // Bound: one for 1024 comments
+  for (let block = Math.floor(first / 1024); block <= Math.floor((first + cells.length - 1) / 1024); block++) blocks.push(block);
+  const shapes = cells.map(({ row, col }, i) => {
+    const top = Math.max(0, row - 1);
+    return (
+      `<v:shape id="_x0000_s${first + i}" type="#_x0000_t202" style="position:absolute;margin-left:80pt;margin-top:5pt;width:144pt;height:80pt;z-index:1;visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto">` +
+      '<v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox>' +
+      `<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>${col + 1}, 15, ${top}, 10, ${col + 4}, 15, ${top + 5}, 4</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>${row}</x:Row><x:Column>${col}</x:Column></x:ClientData></v:shape>`
+    );
+  });
+  return (
+    '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">' +
+    `<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="${blocks.join(',')}"/></o:shapelayout>` +
+    '<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>' +
+    `${shapes.join('')}</xml>`
+  );
+}
+
+export async function writeComments(target: SheetWriting): Promise<void> {
+  const { sheet, book } = target;
+  const { pkg } = book;
+  const all = commentThreads(sheet.comments ?? []);
+  if (all.length === 0) return;
+  let known = ofBook.get(book);
+  if (!known) ofBook.set(book, (known = peopleOf(book)));
+  const people = await known;
+
+  const cells: CellCoord[] = [];
+  let authors = '';
+  let notes = '';
+  let threads = '';
+  for (let i = 0; i < all.length; ) {
+    if (book.pace.step(WORK.cell)) await book.pace.pause();
+    const { cell } = all[i];
+    const here: CommentThread[] = [];
+    // Bound: each thread once
+    for (; i < all.length && all[i].cell.row === cell.row && all[i].cell.col === cell.col; i++) here.push(all[i]);
+    // Later threads at the same cell follow as replies: a file has one there
+    const comments = here.flatMap((t) => [t.first, ...t.replies]);
+    const resolved = here.every((t) => t.resolved);
+    const ref = coordToRef(cell);
+    if (here.length > 1) target.add('comment-details', cell);
+    let root = '';
+    let text = EXPLANATION;
+    await book.pace.each(comments, (comment) => {
+      const own = guidOf(comment.id);
+      const id = own && !people.ids.has(own) ? own : commentGuid(sheet.id, comment.id);
+      people.ids.add(id);
+      if (comment.edited) target.add('comment-details', cell);
+      threads += target.text(element(
+        'threadedComment',
+        { ref, dT: fileTime(comment.at), personId: people.person(comment.author), id, parentId: root || undefined, done: root === '' && resolved ? true : undefined },
+        textElement('text', encodeXString(comment.text))
+      ));
+      // Whatever is longer than a note is cut off below
+      if (text.length < MAX_COMMENT_LENGTH) text += `${root ? 'Reply' : 'Comment'}:\n    ${comment.text}\n`;
+      root ||= id;
+      if (id !== own) {
+        book.pace.budget.spend(COST.item);
+        target.comments.push(comment.id);
+      }
+    }, WORK.cell);
+    authors += `<author>${THREAD_AUTHOR}${root}</author>`;
+    // With its shape
+    target.spend(1000);
+    notes += target.text(element('comment', { ref, authorId: cells.length, shapeId: 0, 'xr:uid': root }, `<text>${textElement('t', encodeXString(text.trimEnd().slice(0, MAX_COMMENT_LENGTH)))}</text>`));
+    cells.push(cell);
+  }
+
+  const revisions = { 'xmlns:mc': 'http://schemas.openxmlformats.org/markup-compatibility/2006', 'mc:Ignorable': 'xr', 'xmlns:xr': 'http://schemas.microsoft.com/office/spreadsheetml/2014/revision' };
+  const noteXml = `<comments${attributes({ xmlns: NS.main, ...revisions })}><authors>${authors}</authors><commentList>${notes}</commentList></comments>`;
+  const threadXml = element('ThreadedComments', { xmlns: THREADS, 'xmlns:x': NS.main }, threads);
+  const notePath = pkg.path('xl/comments#.xml');
+  await pkg.add(notePath, 'application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml', noteXml);
+  target.relate('comments', notePath);
+  const threadPath = pkg.path('xl/threadedComments/threadedComment#.xml');
+  await pkg.add(threadPath, 'application/vnd.ms-excel.threadedcomments+xml', threadXml);
+  target.relate(`${RELATIONS}/threadedComment`, threadPath);
+  // Each sheet's shapes have numbers from a block of 1024 of their own
+  const first = (Math.floor(people.shapes / 1024) + 1) * 1024 + 1;
+  people.shapes = first + cells.length;
+  const shapePath = pkg.path('xl/drawings/vmlDrawing#.vml');
+  await pkg.add(shapePath, 'application/vnd.openxmlformats-officedocument.vmlDrawing', shapesXml(cells, first), '');
+  target.element('legacyDrawing', element('legacyDrawing', { 'r:id': target.relate('vmlDrawing', shapePath) }));
+  target.relatedPart(noteXml, threadXml);
+}

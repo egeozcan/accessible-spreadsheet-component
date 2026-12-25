@@ -4,7 +4,10 @@
  * server). Only what a user authored is stored: no computed values, spills,
  * selection, scroll position or active sheet.
  */
+import { MAX_FONT_SIZE, MIN_FONT_SIZE, isFontSize } from '../formats/font-size.js';
 import type {
+  BorderStyle,
+  CellBorders,
   CellData,
   CellFormat,
   ConditionalFormatRule,
@@ -12,22 +15,33 @@ import type {
   NumberFormatOptions,
   SelectionRange,
   SheetChart,
+  SheetComment,
+  SheetMerge,
   SheetPivot,
   SheetProtection,
+  SheetScenario,
+  SheetSlicer,
   SheetSparkline,
   SheetTable,
+  SheetValidation,
   WorkbookCell,
 } from '../types.js';
+import { BORDER_SIDES, BORDER_STYLES } from '../formats/borders.js';
+import { MAX_FORMAT_CODE_LENGTH, formatCodeProblem } from '../formats/code.js';
+import { isStorableColor } from '../formats/color.js';
 
 // Moved to types.ts; kept here so existing imports keep working
 export type { WorkbookCell };
-import { MAX_COLS, MAX_FORMULA_LENGTH, MAX_ROWS, isValidName } from './parser.js';
+import { MAX_COLS, MAX_ROWS, MAX_STORED_FORMULA_LENGTH, isValidName } from './parser.js';
 import { foldCase } from './values.js';
 import { validateSheetName } from '../utils/sheet-names.js';
 import { normalizeConditionalRule } from '../utils/conditional-format.js';
 import { formatValidationProblems, hasOwn } from '../utils/json.js';
-import { hasObjects, objectsOf, readObjects, storeObjects } from '../sheet-objects.js';
-import { rangesOverlap } from '../objects/collection.js';
+import { type LineRange, normalizeLines } from '../utils/line-ranges.js';
+import { objectsOf, objectsVersion, readObjects, storeObjects } from '../sheet-objects.js';
+import { findObject, rangesOverlap } from '../objects/collection.js';
+import { headerAndData } from '../tables/table.js';
+import { type SheetFilter, sheetFilters, storeSheetFilters } from './sheet-filters.js';
 
 /** A defined name. `sheet` is the id of the sheet its unqualified references point to (null: none). */
 export interface WorkbookName {
@@ -36,10 +50,18 @@ export interface WorkbookName {
   sheet: string | null;
 }
 
+/**
+ * 1 is what 2.0 to 2.2 read; 2 (2.3) adds tables, pivot tables, charts and
+ * sparklines; 3 adds merged cells, validation, comments, slicers,
+ * scenarios, row heights, default sizes, hidden rows and columns, a filter
+ * per table, borders, fonts, indents and number format codes.
+ */
+export type WorkbookVersion = 1 | 2 | 3;
+
 export interface Workbook {
   format: 'y11n-workbook';
-  /** 2 when a sheet has tables, pivot tables, charts or sparklines (2.2 and older cannot read them), else 1 */
-  version: 1 | 2;
+  /** The oldest version that can say what is in it (`requiredVersion()`) */
+  version: WorkbookVersion;
   /** In tab order */
   sheets: WorkbookSheet[];
   names?: WorkbookName[];
@@ -72,8 +94,22 @@ export interface WorkbookSheet {
   frozenCols?: number;
   /** Column widths in px by column index */
   colWidths?: Record<string, number>;
-  /** The filter; which rows it hides is worked out again on load */
+  /** Row heights in px by row index: only those set by hand, the others follow from the cells */
+  rowHeights?: Record<string, number>;
+  /** Height in px of the rows without one of their own (default: the grid's `--ls-cell-height`) */
+  defaultRowHeight?: number;
+  /** Width in px of the columns without one of their own (default: the grid's `--ls-cell-width`) */
+  defaultColWidth?: number;
+  /** Rows hidden by hand, as sorted `[from, to]` pairs that neither overlap nor touch */
+  hiddenRows?: LineRange[];
+  hiddenCols?: LineRange[];
+  /**
+   * The filter; which rows it hides is worked out again on load. On exactly
+   * the header and data of a table it is the table's.
+   */
   filter?: { range: SelectionRange; columns: FilterColumn[] };
+  /** Filters of tables on a sheet with more than one filter: the table's id, and the columns with criteria */
+  tableFilters?: Array<{ table: string; columns: FilterColumn[] }>;
   conditionalFormats?: ConditionalFormatRule[];
   protection?: SheetProtection | null;
   tables?: SheetTable[];
@@ -81,20 +117,71 @@ export interface WorkbookSheet {
   pivots?: SheetPivot[];
   charts?: SheetChart[];
   sparklines?: SheetSparkline[];
+  merges?: SheetMerge[];
+  validations?: SheetValidation[];
+  comments?: SheetComment[];
+  slicers?: SheetSlicer[];
+  scenarios?: SheetScenario[];
   /** Opaque host data for this sheet, kept as is */
   meta?: Record<string, unknown>;
 }
 
 /** The newest version this release reads. What is written is the oldest that can say it (`requiredVersion()`). */
-export const WORKBOOK_VERSION = 2;
+export const WORKBOOK_VERSION = 3;
+
+/** Whether a format has something that version 2 doesn't know, or refuses: it reads font sizes from 6 to 96. */
+function isNewFormat(format: CellFormat): boolean {
+  return (
+    format.borders !== undefined || format.fontFamily !== undefined || format.indent !== undefined || format.numberFormat?.type === 'custom' ||
+    (format.fontSize !== undefined && (format.fontSize < 6 || format.fontSize > 96))
+  );
+}
+
+/** Whether any of a sheet's cells has a format of version 3, by the object that holds the cells */
+const NEW_CELLS = new WeakMap<WorkbookSheet['cells'], boolean>();
+
+/** Looked for once: sheets that didn't change share their cells with the workbook they come from. */
+function hasNewCells(cells: WorkbookSheet['cells']): boolean {
+  let found = NEW_CELLS.get(cells);
+  if (found === undefined) {
+    found = false;
+    for (const key in cells) {
+      const { format } = cells[key];
+      if (format && isNewFormat(format)) {
+        found = true;
+        break;
+      }
+    }
+    NEW_CELLS.set(cells, found);
+  }
+  return found;
+}
+
+function sheetVersion(sheet: WorkbookSheet): WorkbookVersion {
+  const objects = objectsVersion(objectsOf(sheet));
+  if (
+    objects === 3 ||
+    sheet.rowHeights ||
+    sheet.hiddenRows ||
+    sheet.hiddenCols ||
+    sheet.tableFilters ||
+    sheet.defaultRowHeight !== undefined ||
+    sheet.defaultColWidth !== undefined ||
+    sheet.protection?.allowComments ||
+    hasNewCells(sheet.cells)
+  ) {
+    return 3;
+  }
+  return objects;
+}
 
 /**
- * The version a workbook has to be saved as: 1 unless it has something
- * version 1 readers would drop. So a workbook without tables, pivot tables,
- * charts and sparklines stays readable by 2.2.
+ * The version a workbook has to be saved as: the oldest whose readers would
+ * drop nothing of it. So a workbook that uses nothing of 3.0 is stored as
+ * 2.3 stores it, and stays readable by it.
  */
-export function requiredVersion(sheets: readonly WorkbookSheet[]): 1 | 2 {
-  return sheets.some((sheet) => hasObjects(objectsOf(sheet))) ? 2 : 1;
+export function requiredVersion(sheets: readonly WorkbookSheet[]): WorkbookVersion {
+  return sheets.reduce<WorkbookVersion>((version, sheet) => (version === 3 ? 3 : (Math.max(version, sheetVersion(sheet)) as WorkbookVersion)), 1);
 }
 
 /** What `parseWorkbook()` accepts at most. */
@@ -108,11 +195,11 @@ export interface WorkbookLimits {
   cells: number;
   /** Characters in a cell's raw value */
   rawValueLength: number;
-  /** Characters in a formula (a cell's, a name's, a conditional format's) */
+  /** Characters in a formula (a cell's, a name's, a conditional format's). Users can enter 8,192; inserting rows makes some longer */
   formulaLength: number;
   names: number;
   conditionalFormatsPerSheet: number;
-  /** Tables, pivot tables, charts and sparkline groups on a sheet, of each kind (at most four times what a user may add) */
+  /** Tables, charts, merges, comments and other objects on a sheet, of each kind (at most four times what a user may add) */
   objectsPerSheet: number;
   /** Bytes of `meta` as JSON, for the workbook and for each sheet */
   metaBytes: number;
@@ -125,10 +212,10 @@ export const DEFAULT_WORKBOOK_LIMITS: Readonly<WorkbookLimits> = Object.freeze({
   cellsPerSheet: 250_000,
   cells: 1_000_000,
   rawValueLength: 32_767,
-  formulaLength: MAX_FORMULA_LENGTH,
+  formulaLength: MAX_STORED_FORMULA_LENGTH,
   names: 10_000,
   conditionalFormatsPerSheet: 1_000,
-  objectsPerSheet: 4_096,
+  objectsPerSheet: 40_000,
   metaBytes: 65_536,
 });
 
@@ -149,16 +236,19 @@ export class WorkbookError extends Error {
 const MAX_PROBLEMS = 100;
 const SHEET_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const CELL_KEY = /^\d+:\d+$/;
-const COLUMN_KEY = /^\d+$/;
+const LINE_KEY = /^\d+$/;
 /** A BCP-47 language tag, roughly: a language and subtags of letters and digits */
 const LANGUAGE_TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
-const NUMBER_TYPES = new Set(['number', 'currency', 'percent', 'scientific', 'date']);
+const NUMBER_TYPES = new Set(['number', 'currency', 'percent', 'scientific', 'date', 'custom']);
 const BOOLEAN_FORMAT_KEYS = ['bold', 'italic', 'underline', 'strikethrough', 'wrap'] as const;
-/**
- * Colours as CSS colour values only: hex, rgb()/hsl() with numbers, or a
- * keyword. They are set on other users' grids, so nothing else gets through.
- */
-const COLOR = /^(#[0-9a-fA-F]{3,8}|(rgba?|hsla?)\(\s*[-+0-9.%,\s/]*\)|[a-zA-Z]{1,32})$/;
+
+/** The deepest indent of a cell, in steps, as in Excel. */
+export const MAX_INDENT = 15;
+
+/** Font family names that can go into a style as they are: nothing that ends a declaration or loads anything. */
+export function isFontFamily(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 128 && value.trim() !== '' && /^[\p{L}\p{M}\p{N} \-,"']+$/u.test(value) && /^[^"']*(("[^"']*"|'[^"']*')[^"']*)*$/.test(value);
+}
 
 type Json = Record<string, unknown>;
 
@@ -175,9 +265,9 @@ export function isIndex(value: unknown, below: number): value is number {
   return Number.isInteger(value) && (value as number) >= 0 && (value as number) < below;
 }
 
-/** A custom column width in px, as stored. */
-export function isColumnWidth(width: unknown): width is number {
-  return typeof width === 'number' && Number.isFinite(width) && width > 0 && width <= 100_000;
+/** A column width or row height in px, as stored. */
+export function isLineSize(size: unknown): size is number {
+  return typeof size === 'number' && Number.isFinite(size) && size > 0 && size <= 100_000;
 }
 
 /** `"row:col"` inside a sheet of `rows` x `cols`. */
@@ -218,7 +308,7 @@ export function workbookValidators(lim: WorkbookLimits, problem: (path: string, 
   };
 
   const color = (value: unknown, path: string): string | undefined => {
-    if (typeof value !== 'string' || value.length > 64 || !COLOR.test(value.trim())) {
+    if (!isStorableColor(value)) {
       return problem(path, 'must be a CSS color (#rgb, #rrggbb, rgb(), hsl() or a color name)'), undefined;
     }
     return value;
@@ -228,7 +318,7 @@ export function workbookValidators(lim: WorkbookLimits, problem: (path: string, 
     if (!isObject(value)) return problem(path, 'must be an object'), undefined;
     const type = own(value, 'type');
     if (typeof type !== 'string' || !NUMBER_TYPES.has(type)) {
-      return problem(`${path}.type`, 'must be number, currency, percent, scientific or date'), undefined;
+      return problem(`${path}.type`, 'must be number, currency, percent, scientific, date or custom'), undefined;
     }
     const out: NumberFormatOptions = { type: type as NumberFormatOptions['type'] };
     const decimals = own(value, 'decimals');
@@ -251,7 +341,33 @@ export function workbookValidators(lim: WorkbookLimits, problem: (path: string, 
       const s = text(pattern, `${path}.datePattern`, 64);
       if (s !== undefined) out.datePattern = s;
     }
+    if (type === 'custom') {
+      const code = text(own(value, 'code'), `${path}.code`, MAX_FORMAT_CODE_LENGTH);
+      if (code === undefined) return undefined;
+      const wrong = code === '' ? { reason: 'empty', position: 0 } : formatCodeProblem(code);
+      if (wrong) return problem(`${path}.code`, `must be a number format code (${wrong.reason}, at character ${wrong.position + 1})`), undefined;
+      out.code = code;
+    }
     return out;
+  };
+
+  /** The lines around a cell; undefined when there are none left to store. */
+  const borders = (value: unknown, path: string): CellBorders | undefined => {
+    if (!isObject(value)) return problem(path, 'must be an object'), undefined;
+    const out: CellBorders = {};
+    for (const side of BORDER_SIDES) {
+      const edge = own(value, side);
+      if (edge === undefined) continue;
+      const style = isObject(edge) ? own(edge, 'style') : undefined;
+      if (!isObject(edge) || !(BORDER_STYLES as readonly unknown[]).includes(style)) {
+        problem(`${path}.${side}`, `must have a style: ${BORDER_STYLES.join(', ')}`);
+        continue;
+      }
+      const line = own(edge, 'color');
+      const c = line === undefined ? undefined : color(line, `${path}.${side}.color`);
+      out[side] = { style: style as BorderStyle, ...(c === undefined ? {} : { color: c }) };
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
   };
 
   const cellFormat = (value: unknown, path: string): CellFormat | undefined => {
@@ -281,8 +397,23 @@ export function workbookValidators(lim: WorkbookLimits, problem: (path: string, 
     }
     const size = own(value, 'fontSize');
     if (size !== undefined) {
-      if (typeof size === 'number' && Number.isFinite(size) && size >= 6 && size <= 96) out.fontSize = size;
-      else problem(`${path}.fontSize`, 'must be a number from 6 to 96');
+      if (isFontSize(size)) out.fontSize = size;
+      else problem(`${path}.fontSize`, `must be a number from ${MIN_FONT_SIZE} to ${MAX_FONT_SIZE}`);
+    }
+    const family = own(value, 'fontFamily');
+    if (family !== undefined) {
+      if (isFontFamily(family)) out.fontFamily = family;
+      else problem(`${path}.fontFamily`, 'must be font names of letters, digits, spaces, "-", "," and quotes, at most 128 characters');
+    }
+    const indent = own(value, 'indent');
+    if (indent !== undefined) {
+      if (isIndex(indent, MAX_INDENT + 1)) out.indent = indent;
+      else problem(`${path}.indent`, `must be a whole number from 0 to ${MAX_INDENT}`);
+    }
+    const lines = own(value, 'borders');
+    if (lines !== undefined) {
+      const b = borders(lines, `${path}.borders`);
+      if (b) out.borders = b;
     }
     const nf = own(value, 'numberFormat');
     if (nf !== undefined) {
@@ -364,13 +495,26 @@ export function workbookValidators(lim: WorkbookLimits, problem: (path: string, 
     return normalized;
   };
 
-  return { meta, text, color, numberFormat, cellFormat, range, cell, conditionalRule };
+  /** Hidden rows or columns on an axis of `count`, sorted and joined. */
+  const lines = (value: unknown, path: string, count: number): LineRange[] | undefined => {
+    if (!Array.isArray(value)) return problem(path, 'must be a list of [from, to] pairs'), undefined;
+    if (value.length > lim.cellsPerSheet) return problem(path, `must be at most ${lim.cellsPerSheet} entries`), undefined;
+    const pairs: LineRange[] = [];
+    value.forEach((pair: unknown, i) => {
+      const [from, to] = Array.isArray(pair) && pair.length === 2 ? (pair as unknown[]) : [];
+      if (isIndex(from, count) && isIndex(to, count) && from <= to) pairs.push([from, to]);
+      else problem(`${path}[${i}]`, 'must be a [from, to] pair inside the sheet');
+    });
+    return normalizeLines(pairs);
+  };
+
+  return { meta, text, color, numberFormat, borders, cellFormat, range, cell, conditionalRule, lines };
 }
 
 /**
  * Bring a saved workbook up to the current version, one version at a time
- * (`v → v + 1`). Version 2 only added fields (tables, pivot tables, charts,
- * sparklines), so this checks the version and returns the input as it is.
+ * (`v → v + 1`). Versions 2 and 3 only added fields and formats (see
+ * `WorkbookVersion`), so this checks the version and returns the input as it is.
  *
  * @throws {WorkbookError} If the version is unknown or newer than this release reads
  */
@@ -385,7 +529,7 @@ export function migrateWorkbook(json: unknown): unknown {
       { path: 'version', message: `version ${String(version)} is newer than this release reads (${WORKBOOK_VERSION})` },
     ]);
   }
-  // A later version that encodes something differently adds a step here: if (version === 2) json = v2ToV3(json); ...
+  // A later version that encodes something differently adds a step here: if (version === 3) json = v3ToV4(json); ...
   return json;
 }
 
@@ -412,13 +556,66 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
   const input = migrateWorkbook(json) as Json;
 
   const check = workbookValidators(lim, problem);
-  const { meta, text, range, cell, conditionalRule } = check;
+  const { meta, text, range, cell, conditionalRule, lines } = check;
 
   const out: Workbook = { format: 'y11n-workbook', version: 1, sheets: [] };
   const sheets = own(input, 'sheets');
   if (!Array.isArray(sheets) || sheets.length === 0) problem('sheets', 'must be a list of at least one sheet');
   else if (sheets.length > lim.sheets) problem('sheets', `must be at most ${lim.sheets} sheets`);
   done();
+
+  /** The sizes of rows or columns by index. */
+  const lineSizes = (value: unknown, path: string, count: number, line: string, size: string): Record<string, number> | undefined => {
+    if (value === undefined) return undefined;
+    if (!isObject(value)) return problem(path, `must be an object keyed by ${line} index`), undefined;
+    const entries = Object.entries(value);
+    if (entries.length > lim.cellsPerSheet) return problem(path, `must be at most ${lim.cellsPerSheet} entries`), undefined;
+    const sizes: Record<string, number> = {};
+    for (const [key, px] of entries) {
+      const at = `${path}[${JSON.stringify(key)}]`;
+      if (!LINE_KEY.test(key) || !isIndex(Number(key), count)) problem(at, `must be a ${line} of the sheet`);
+      else if (!isLineSize(px)) problem(at, `must be a positive ${size} in px`);
+      else sizes[String(Number(key))] = px;
+    }
+    return Object.keys(sizes).length > 0 ? sizes : undefined;
+  };
+
+  /** The columns of a filter that have criteria. */
+  const filterColumns = (columns: unknown, path: string, area: SelectionRange): FilterColumn[] => {
+    if (!Array.isArray(columns)) return problem(path, 'must be a list'), [];
+    const seen = new Set<number>();
+    const kept: FilterColumn[] = [];
+    columns.forEach((column: unknown, i) => {
+      const cpath = `${path}[${i}]`;
+      const col = isObject(column) ? own(column, 'col') : undefined;
+      const values = isObject(column) ? own(column, 'values') : undefined;
+      if (!Number.isInteger(col) || (col as number) < area.start.col || (col as number) > area.end.col || seen.has(col as number)) {
+        return problem(`${cpath}.col`, 'must be a column of the filter range, once');
+      }
+      if (!Array.isArray(values) || values.length > lim.cellsPerSheet || values.some((v) => typeof v !== 'string' || v.length > lim.rawValueLength)) {
+        return problem(`${cpath}.values`, 'must be a list of texts');
+      }
+      seen.add(col as number);
+      kept.push({ col: col as number, values: [...(values as string[])] });
+    });
+    return kept;
+  };
+
+  /** The filters of tables beside the sheet's `filter`, stored again the shortest way. */
+  const readTableFilters = (value: unknown, path: string, sheet: WorkbookSheet): void => {
+    if (!Array.isArray(value)) return problem(path, 'must be a list');
+    const filters: SheetFilter[] = sheetFilters(sheet);
+    value.slice(0, lim.objectsPerSheet).forEach((entry: unknown, i) => {
+      const fpath = `${path}[${i}]`;
+      const id = isObject(entry) ? own(entry, 'table') : undefined;
+      const table = typeof id === 'string' ? findObject(sheet.tables ?? [], id) : undefined;
+      if (!isObject(entry) || !table) return problem(`${fpath}.table`, 'must be the id of a table of the sheet');
+      if (filters.some((f) => f.table === table.id)) return problem(`${fpath}.table`, 'has a filter already');
+      const area = headerAndData(table);
+      filters.push({ table: table.id, range: area, columns: filterColumns(own(entry, 'columns') ?? [], `${fpath}.columns`, area) });
+    });
+    storeSheetFilters(sheet, filters);
+  };
 
   const ids = new Set<string>();
   const names: string[] = [];
@@ -481,19 +678,20 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
       } else problem(`${path}.${key}`, 'must be a whole number, at most the sheet size');
     }
 
-    const widths = own(value, 'colWidths');
-    if (widths !== undefined) {
-      if (!isObject(widths)) problem(`${path}.colWidths`, 'must be an object keyed by column index');
-      else {
-        const out: Record<string, number> = {};
-        for (const [key, width] of Object.entries(widths)) {
-          if (!COLUMN_KEY.test(key) || !isIndex(Number(key), C)) problem(`${path}.colWidths[${JSON.stringify(key)}]`, 'must be a column of the sheet');
-          else if (!isColumnWidth(width)) {
-            problem(`${path}.colWidths[${JSON.stringify(key)}]`, 'must be a positive width in px');
-          } else out[String(Number(key))] = width;
-        }
-        if (Object.keys(out).length > 0) sheet.colWidths = out;
-      }
+    const widths = lineSizes(own(value, 'colWidths'), `${path}.colWidths`, C, 'column', 'width');
+    if (widths) sheet.colWidths = widths;
+    const heights = lineSizes(own(value, 'rowHeights'), `${path}.rowHeights`, R, 'row', 'height');
+    if (heights) sheet.rowHeights = heights;
+    for (const key of ['defaultRowHeight', 'defaultColWidth'] as const) {
+      const size = own(value, key);
+      if (size === undefined) continue;
+      if (isLineSize(size)) sheet[key] = size;
+      else problem(`${path}.${key}`, 'must be a positive size in px');
+    }
+    for (const key of ['hiddenRows', 'hiddenCols'] as const) {
+      const given = own(value, key);
+      const hidden = given === undefined ? undefined : lines(given, `${path}.${key}`, key === 'hiddenRows' ? R : C);
+      if (hidden && hidden.length > 0) sheet[key] = hidden;
     }
 
     const filter = own(value, 'filter');
@@ -502,26 +700,7 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
       if (!isObject(filter)) problem(fpath, 'must be an object');
       else {
         const area = range(own(filter, 'range'), `${fpath}.range`, R, C);
-        const columns = own(filter, 'columns') ?? [];
-        if (!Array.isArray(columns)) problem(`${fpath}.columns`, 'must be a list');
-        else if (area) {
-          const seen = new Set<number>();
-          const kept: FilterColumn[] = [];
-          columns.forEach((column, i) => {
-            const cpath = `${fpath}.columns[${i}]`;
-            const col = isObject(column) ? own(column, 'col') : undefined;
-            const values = isObject(column) ? own(column, 'values') : undefined;
-            if (!Number.isInteger(col) || (col as number) < area.start.col || (col as number) > area.end.col || seen.has(col as number)) {
-              return problem(`${cpath}.col`, 'must be a column of the filter range, once');
-            }
-            if (!Array.isArray(values) || values.length > lim.cellsPerSheet || values.some((v) => typeof v !== 'string' || v.length > lim.rawValueLength)) {
-              return problem(`${cpath}.values`, 'must be a list of texts');
-            }
-            seen.add(col as number);
-            kept.push({ col: col as number, values: [...(values as string[])] });
-          });
-          sheet.filter = { range: area, columns: kept };
-        }
+        if (area) sheet.filter = { range: area, columns: filterColumns(own(filter, 'columns') ?? [], `${fpath}.columns`, area) };
       }
     }
 
@@ -553,9 +732,12 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
     else if (protection !== undefined) {
       if (!isObject(protection)) problem(`${path}.protection`, 'must be an object or null');
       else {
-        const allow = own(protection, 'allowFilter');
-        if (allow !== undefined && typeof allow !== 'boolean') problem(`${path}.protection.allowFilter`, 'must be true or false');
-        sheet.protection = typeof allow === 'boolean' ? { allowFilter: allow } : {};
+        sheet.protection = {};
+        for (const key of ['allowFilter', 'allowComments'] as const) {
+          const allow = own(protection, key);
+          if (typeof allow === 'boolean') sheet.protection[key] = allow;
+          else if (allow !== undefined) problem(`${path}.protection.${key}`, 'must be true or false');
+        }
       }
     }
 
@@ -573,6 +755,8 @@ export function parseWorkbook(json: unknown, limits: Partial<WorkbookLimits> = {
       if (objects.tables.slice(0, i).some((other) => rangesOverlap(other.range, table.range))) problem(tpath, 'overlaps another table');
     });
     storeObjects(sheet, objects);
+    const tableFilters = own(value, 'tableFilters');
+    if (tableFilters !== undefined) readTableFilters(tableFilters, `${path}.tableFilters`, sheet);
 
     const sheetMeta = meta(own(value, 'meta'), `${path}.meta`);
     if (sheetMeta) sheet.meta = sheetMeta;

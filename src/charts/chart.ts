@@ -1,26 +1,28 @@
 /** Charts as stored: checking them, and what rows, columns and renamed things do to them. */
-import type { ChartAnchor, ChartAxis, ChartSeriesOptions, ChartType, SheetChart } from '../types.js';
+import type { ChartAxis, ChartSeriesOptions, ChartType, SheetChart } from '../types.js';
+import { MAX_OBJECT_SIZE, fitAnchor, moveAnchor, readAnchor } from '../objects/anchor.js';
 import { field, isRecord } from '../objects/collection.js';
 import { fieldReader } from '../objects/fields.js';
 import type { NormalizeContext, ObjectKind } from '../objects/kind.js';
-import { type StructureChange, adjustFormulaForStructureChange, shiftIndex } from '../utils/references.js';
+import { type StructureChange, adjustFormulaForStructureChange } from '../utils/references.js';
 
 export const CHART_TYPES: readonly ChartType[] = ['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter', 'combo'];
 export const LEGEND_POSITIONS: ReadonlyArray<SheetChart['legend']> = ['auto', 'none', 'top', 'right', 'bottom'];
 /** Smallest and largest size of a chart, in px. */
 export const MIN_CHART_SIZE = 120;
-export const MAX_CHART_SIZE = 4000;
+export const MAX_CHART_SIZE = MAX_OBJECT_SIZE;
 export const DEFAULT_CHART_SIZE = { width: 480, height: 288 };
 export const MAX_CHART_SERIES = 64;
-const MAX_TITLE = 255;
-const MAX_ALT = 2000;
+/** Longest title of a chart or an axis and name of a series */
+export const MAX_CHART_TITLE = 255;
+export const MAX_CHART_ALT = 2000;
 
 function axis(value: unknown, path: string, ctx: NormalizeContext): ChartAxis | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) return ctx.problem(path, 'must be an object'), undefined;
   const read = fieldReader(value, ctx, path);
   const out: ChartAxis = {};
-  const title = read.text('title', MAX_TITLE);
+  const title = read.text('title', MAX_CHART_TITLE);
   if (title) out.title = title;
   const min = read.number('min', -1e300, 1e300, true);
   const max = read.number('max', -1e300, 1e300, true);
@@ -35,7 +37,7 @@ function series(value: unknown, path: string, ctx: NormalizeContext): ChartSerie
   if (!isRecord(value)) return ctx.problem(path, 'must be an object or null'), null;
   const read = fieldReader(value, ctx, path);
   const out: ChartSeriesOptions = {};
-  const name = read.text('name', MAX_TITLE);
+  const name = read.text('name', MAX_CHART_TITLE);
   if (name) out.name = name;
   if (field(value, 'type') !== undefined) out.type = read.oneOf('type', ['column', 'line', 'area']);
   if (field(value, 'axis') !== undefined) out.axis = read.oneOf('axis', ['primary', 'secondary']);
@@ -43,20 +45,6 @@ function series(value: unknown, path: string, ctx: NormalizeContext): ChartSerie
   if (color !== undefined) out.color = color;
   if (read.flag('trendline')) out.trendline = true;
   return Object.values(out).some((v) => v !== undefined) ? out : null;
-}
-
-function anchorOf(value: unknown, path: string, ctx: NormalizeContext): ChartAnchor | undefined {
-  if (!isRecord(value)) return ctx.problem(path, 'must be an object'), undefined;
-  const read = fieldReader(value, ctx, path);
-  const row = read.number('row', 0, ctx.rows - 1);
-  const col = read.number('col', 0, ctx.cols - 1);
-  const dx = read.number('dx', 0, 100_000, true) ?? 0;
-  const dy = read.number('dy', 0, 100_000, true) ?? 0;
-  const width = read.number('width', MIN_CHART_SIZE, MAX_CHART_SIZE);
-  const height = read.number('height', MIN_CHART_SIZE, MAX_CHART_SIZE);
-  if (row === undefined || col === undefined || width === undefined || height === undefined) return undefined;
-  if (!Number.isInteger(row) || !Number.isInteger(col)) return ctx.problem(path, 'must be at a cell of the sheet'), undefined;
-  return { row, col, dx, dy, width, height };
 }
 
 function normalize(input: unknown, ctx: NormalizeContext): SheetChart | null {
@@ -68,7 +56,7 @@ function normalize(input: unknown, ctx: NormalizeContext): SheetChart | null {
   const source = read.formula('source');
   const seriesIn = read.oneOf('seriesIn', ['auto', 'columns', 'rows'] as const, 'auto');
   const legend = read.oneOf('legend', LEGEND_POSITIONS, 'auto');
-  const anchor = anchorOf(field(input, 'anchor'), `${path}.anchor`, ctx);
+  const anchor = readAnchor(field(input, 'anchor'), `${path}.anchor`, ctx, MIN_CHART_SIZE);
   if (id === undefined || type === undefined || source === undefined || seriesIn === undefined || legend === undefined || !anchor) return null;
   const given = field(input, 'headers') ?? 'auto';
   let headers: SheetChart['headers'] = 'auto';
@@ -82,9 +70,9 @@ function normalize(input: unknown, ctx: NormalizeContext): SheetChart | null {
     const stacking = read.oneOf('stacking', ['stacked', 'percent'] as const);
     if (stacking) out.stacking = stacking;
   }
-  const title = read.text('title', MAX_TITLE);
+  const title = read.text('title', MAX_CHART_TITLE);
   if (title) out.title = title;
-  const alt = read.text('alt', MAX_ALT);
+  const alt = read.text('alt', MAX_CHART_ALT);
   if (alt) out.alt = alt;
   const axes = field(input, 'axes');
   if (axes !== undefined) {
@@ -107,18 +95,11 @@ function normalize(input: unknown, ctx: NormalizeContext): SheetChart | null {
   return out;
 }
 
-/** A chart stays when its cell is deleted (its data may be elsewhere): it moves to the first cell left. */
+/** A chart stays when its cell is deleted: its data may be elsewhere. */
 function adjust(chart: SheetChart, change: StructureChange, sheet: string): SheetChart {
-  const { anchor } = chart;
-  const isRow = change.axis === 'row';
-  const from = isRow ? anchor.row : anchor.col;
-  const moved = shiftIndex(from, change);
-  const to = moved ?? Math.max(0, change.index - 1);
+  const anchor = moveAnchor(chart.anchor, change);
   const source = adjustFormulaForStructureChange(chart.source, change, { formulaSheet: sheet });
-  if (to === from && source === chart.source && moved !== null) return chart;
-  const next = { ...anchor, [isRow ? 'row' : 'col']: to };
-  if (moved === null) next[isRow ? 'dy' : 'dx'] = 0;
-  return { ...chart, source, anchor: next };
+  return anchor === chart.anchor && source === chart.source ? chart : { ...chart, source, anchor };
 }
 
 export const CHARTS: ObjectKind<SheetChart> = {
@@ -127,11 +108,9 @@ export const CHARTS: ObjectKind<SheetChart> = {
   lastWriterWins: true,
   normalize,
   adjust,
-  // A chart is not on cells: when its corner is outside, it moves to the last row or column
   fit(chart, rows, cols) {
-    const { anchor } = chart;
-    if (anchor.row < rows && anchor.col < cols) return chart;
-    return { ...chart, anchor: { ...anchor, row: Math.min(anchor.row, rows - 1), col: Math.min(anchor.col, cols - 1), dx: 0, dy: 0 } };
+    const anchor = fitAnchor(chart.anchor, rows, cols);
+    return anchor === chart.anchor ? chart : { ...chart, anchor };
   },
   mapFormulas(chart, map) {
     const source = map(chart.source);

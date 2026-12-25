@@ -12,6 +12,9 @@ interface PlaygroundArgs {
   sheetTabs: boolean;
   hideStatusBar: boolean;
   rawInput: boolean;
+  autoFitRows: boolean;
+  overflowNumbers: 'fit' | 'clip';
+  cellMenu: 'all' | 'objects';
   gridLabel: string;
   toolbar: boolean;
   toolbarItems: string;
@@ -50,6 +53,20 @@ const meta: Meta<PlaygroundArgs> = {
       control: 'boolean',
       description: 'Stores typed values as typed, without recognising `15%`, `$1,200` or dates. Attribute: `raw-input`',
     },
+    autoFitRows: {
+      control: 'boolean',
+      description: 'Rows grow with wrapped and large text. Attribute: `auto-fit-rows="false"` turns it off',
+    },
+    overflowNumbers: {
+      control: 'inline-radio',
+      options: ['fit', 'clip'],
+      description: 'Numbers that do not fit their column are rounded or become `####` (`fit`), or are cut off (`clip`). Attribute: `overflow-numbers`',
+    },
+    cellMenu: {
+      control: 'inline-radio',
+      options: ['all', 'objects'],
+      description: 'Which cells have a menu of commands: all, or those of tables and pivot tables. Attribute: `cell-menu`',
+    },
     gridLabel: { control: 'text', description: 'Accessible name of the grid. Attribute: `grid-label`' },
     toolbar: {
       control: 'boolean',
@@ -80,6 +97,9 @@ export const Playground: StoryObj<PlaygroundArgs> = {
     sheetTabs: false,
     hideStatusBar: false,
     rawInput: false,
+    autoFitRows: true,
+    overflowNumbers: 'fit',
+    cellMenu: 'all',
     gridLabel: 'Spreadsheet',
     toolbar: true,
     toolbarItems: 'history font alignment number | sortAscending sortDescending filter | freeze find',
@@ -101,6 +121,9 @@ export const Playground: StoryObj<PlaygroundArgs> = {
       ?sheet-tabs=${args.sheetTabs}
       ?hide-status-bar=${args.hideStatusBar}
       ?raw-input=${args.rawInput}
+      auto-fit-rows=${ifDefined(args.autoFitRows ? undefined : 'false')}
+      overflow-numbers=${ifDefined(args.overflowNumbers === 'fit' ? undefined : args.overflowNumbers)}
+      cell-menu=${ifDefined(args.cellMenu === 'all' ? undefined : args.cellMenu)}
       grid-label=${ifDefined(args.gridLabel === 'Spreadsheet' ? undefined : args.gridLabel)}
     ></y11n-spreadsheet>
   `,

@@ -4,7 +4,7 @@
  * is a formula, `PIVOTBY` or `GROUPBY`, so it is always up to date: change an
  * amount in the table and the totals follow, with no refresh.
  *
- * Try it: Shift+F10 (or a right click) on a number of the pivot table offers
+ * Try it: the menu of a number in it (Shift+F10 or a right click) offers
  * "Show details", which lists the rows behind it on a new sheet, and "Change
  * pivot table", the same dialog the toolbar's Pivot table button opens. Every
  * field has a labelled select there, so nothing has to be dragged.

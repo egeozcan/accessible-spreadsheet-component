@@ -3,7 +3,8 @@
  * co-editors shown in `<y11n-spreadsheet>`.
  */
 import { html, type TemplateResult } from 'lit';
-import { type CellCoord, type Collaborator, coordToRef } from '../types.js';
+import { type CellCoord, type Collaborator, cellKey, coordToRef } from '../types.js';
+import { type MergeIndex, NO_MERGES } from '../merges/merge.js';
 import { inlineStyle } from '../directives/inline-style.js';
 import type { Localization } from '../i18n/messages.js';
 import type { SheetState } from './state-types.js';
@@ -27,25 +28,30 @@ export function presenceColor(id: string): string {
 export interface PresenceCache {
   from: Collaborator[];
   sheet: string;
+  merges: MergeIndex;
   at: Map<string, Collaborator[]>;
 }
 
-/** Build or reuse the per-cell lookup of collaborators on `sheetUid` (editing first). */
+/** Build or reuse the per-cell lookup of collaborators on `sheetUid` (editing first). Those in merged cells are on their anchor. */
 export function buildPresenceCache(
   cache: PresenceCache | null,
   collaborators: Collaborator[],
-  sheetUid: string
+  sheetUid: string,
+  merges: MergeIndex = NO_MERGES
 ): PresenceCache {
-  if (cache && cache.from === collaborators && cache.sheet === sheetUid) return cache;
+  if (cache && cache.from === collaborators && cache.sheet === sheetUid && cache.merges === merges) return cache;
   const at = new Map<string, Collaborator[]>();
   for (const c of collaborators ?? []) {
     if (c.sheet !== sheetUid) continue;
-    const list = at.get(c.activeCell);
+    const cell = merges.size > 0 ? parsePresenceKey(c.activeCell) : null;
+    const { row, col } = cell ? merges.anchorOf(cell) : { row: -1, col: -1 };
+    const key = cell ? cellKey(row, col) : c.activeCell;
+    const list = at.get(key);
     if (list) list.push(c);
-    else at.set(c.activeCell, [c]);
+    else at.set(key, [c]);
   }
   for (const list of at.values()) list.sort((a, b) => Number(!!b.editing) - Number(!!a.editing));
-  return { from: collaborators, sheet: sheetUid, at };
+  return { from: collaborators, sheet: sheetUid, merges, at };
 }
 
 /** Names as a list in the grid's language: `Ana, Bo, and Cem`. */

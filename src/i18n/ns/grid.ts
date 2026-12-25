@@ -129,16 +129,30 @@ export interface GridStrings {
   validationMinimum: Message;
   validationMaximum: Message;
   validationBetween: Message;
+  /** `max`: a number as the reader writes it */
+  textTooLong: Message;
+  formulaTooLong: Message;
+  /** A change that would rewrite a formula so that it is too long */
+  formulaWouldBeTooLong: Message;
+  /** Something of an object is not as a workbook can have it; a dialog says what where it can */
+  notStorable: Message;
+  /** At the field of a dialog */
+  fieldTooLong: Message;
 
   // ─── Sheets ───
   sheetAdded: Message;
   tooManySheets: Message;
+  noMoreRows: Message;
+  noMoreColumns: Message;
   sheetRenamed: Message;
   sheetDeleted: Message;
   /** Another sheet is shown */
   /** `what`: a table, chart, ... by name */
   undone: Message;
   redone: Message;
+  /** `what` of a paste or a fill, with whatever it brought along */
+  aPaste: Message;
+  aFill: Message;
   sheetShown: Message;
   sheetShownProtected: Message;
   /** Another sheet is shown while a formula is edited */
@@ -156,13 +170,22 @@ export interface GridStrings {
   nameChanged: Message;
   /** Refusal of a change of tables, pivot tables and charts */
   cannotChangeObjects: Message;
+  cannotChangeValidation: Message;
+  cannotChangeComments: Message;
   /** A dialog takes a moment to load */
   dialogLoading: Message;
   /** A dialog could not be loaded */
   dialogFailed: Message;
+  /** A dialog was loaded after the user had begun to type in a cell */
+  dialogTooLate: Message;
+  /** Another sheet was shown, or the workbook replaced, while it was loaded */
+  dialogNotOpened: Message;
   /** Name of the menu of things to insert (Alt+Shift+N) */
   insertMenu: Message;
+  /** Name of the menu of things to do with the data (Alt+Shift+D) */
+  dataMenu: Message;
   nameIsTable: Message;
+  nameTooLong: Message;
   nameDeleted: Message;
   nameNotCells: Message;
   /** A reference or name typed in the Name Box points outside the sheet */
@@ -206,6 +229,7 @@ export interface GridStrings {
   /** `{rule}` is the rule's description */
   cfAdded: Message;
   cfCancelled: Message;
+  cfTooMany: Message;
   cfNoneInSelection: Message;
   cfNothingCleared: Message;
   /** Whole sentence when nothing was cleared and `{kept}` (`cfKept`) explains why */
@@ -256,6 +280,8 @@ export interface GridStrings {
   /** A filter outcome followed by the calculation timeout warning. */
   filterWithCalculationStopped: Message;
   nothingToFilter: Message;
+  /** A sheet with several filters, and the active cell is in none of them */
+  whichFilter: Message;
   filterAdded: Message;
   filterCancelled: Message;
   filterUnchanged: Message;
@@ -314,6 +340,8 @@ export interface GridStrings {
 
   // ─── Editing ───
   editing: Message;
+  /** Alt+Enter, after the line break */
+  newLine: Message;
   editCommitted: Message;
   editCancelled: Message;
   /** Arrow keys started picking a reference into a formula */
@@ -362,9 +390,15 @@ export interface GridStrings {
   cutStale: Message;
   cutBusy: Message;
   pasteStale: Message;
+  /** `{keys}` is Ctrl+V or Cmd+V, which browsers let through */
+  pasteUnreadable: Message;
   pasteBusy: Message;
   editWaitsForPaste: Message;
   noFormatsToPaste: Message;
+  noValidationToPaste: Message;
+  noCommentsToPaste: Message;
+  pastedValidation: Message;
+  pastedComments: Message;
   pastedValues: Message;
   pastedValuesTransposed: Message;
   pastedFormats: Message;
@@ -378,6 +412,8 @@ export interface GridStrings {
   pasteAll: Message;
   pasteValues: Message;
   pasteFormats: Message;
+  pasteValidation: Message;
+  pasteComments: Message;
   transpose: Message;
 
   // ─── Fill ───
@@ -483,13 +519,22 @@ export const gridEn: GridStrings = {
   validationMinimum: 'Enter a number of at least {min}',
   validationMaximum: 'Enter a number of at most {max}',
   validationBetween: 'Enter a number from {min} to {max}',
+  textTooLong: 'A cell holds at most {max} characters',
+  formulaTooLong: 'A formula has at most {max} characters',
+  formulaWouldBeTooLong: 'Nothing changed: a formula would get longer than {max} characters',
+  notStorable: 'Nothing changed, as it couldn’t be saved with the workbook',
+  fieldTooLong: 'This can have at most {max} characters; it has {count}',
 
   sheetAdded: 'Added {name}',
   tooManySheets: 'A workbook holds at most {max} sheets. Delete one to add another.',
+  noMoreRows: 'The sheet can’t have more rows',
+  noMoreColumns: 'The sheet can’t have more columns',
   sheetRenamed: 'Renamed {previous} to {name}',
   sheetDeleted: 'Deleted {name}',
   undone: 'Undone: {what}',
   redone: 'Redone: {what}',
+  aPaste: 'paste',
+  aFill: 'fill',
   sheetShown: '{name}, sheet {position} of {total}',
   sheetShownProtected: '{name}, sheet {position} of {total}, protected',
   sheetStillEditing: '{name}, still editing {ref}',
@@ -502,10 +547,16 @@ export const gridEn: GridStrings = {
   nameAdded: 'Name added: {name}',
   nameChanged: 'Name changed: {name}',
   cannotChangeObjects: 'Cannot change tables, pivot tables or charts',
+  cannotChangeValidation: 'Cannot change data validation',
+  cannotChangeComments: 'Cannot change comments',
   dialogLoading: 'Loading…',
   dialogFailed: 'This could not be loaded. Try again',
+  dialogTooLate: 'The dialog was not opened, because you began to type',
+  dialogNotOpened: 'The dialog was not opened, because what it was for is no longer shown',
   insertMenu: 'Insert',
+  dataMenu: 'Data',
   nameIsTable: '{name} is the name of a table',
+  nameTooLong: 'A name has at most {max} characters',
   nameDeleted: 'Name deleted: {name}',
   nameNotCells: '{name} does not refer to cells',
   outsideSheet: '{name} is outside the sheet',
@@ -538,6 +589,7 @@ export const gridEn: GridStrings = {
 
   cfAdded: 'Conditional format added to {range}: {rule}',
   cfCancelled: 'Conditional format change cancelled',
+  cfTooMany: 'The sheet can’t have more conditional formats',
   cfNoneInSelection: 'No conditional formats in the selection',
   cfNothingCleared: 'Nothing cleared',
   cfNothingClearedWithKept: 'Nothing cleared. {kept}',
@@ -575,6 +627,7 @@ export const gridEn: GridStrings = {
   filterRemoved: 'Filter removed',
   filterWithCalculationStopped: '{summary}. {stopped}',
   nothingToFilter: 'Nothing to filter: select a table whose first row has its headers',
+  whichFilter: 'The sheet has several filters: go to a cell of the one you mean',
   filterAdded: 'Filter added to {range}. Press Alt+Down on a header cell for filter options',
   filterCancelled: 'Filter change cancelled',
   filterUnchanged: 'Filter unchanged',
@@ -620,6 +673,7 @@ export const gridEn: GridStrings = {
   columnsFitted: 'Columns {first} to {last} resized to fit their content',
 
   editing: 'Editing {ref}',
+  newLine: 'New line',
   editCommitted: 'Edit committed',
   editCancelled: 'Edit cancelled',
   refMode: 'Reference selection mode. Selecting {ref}',
@@ -651,10 +705,15 @@ export const gridEn: GridStrings = {
 
   cutStale: 'Cut not applied because the data changed',
   cutBusy: 'Cut not applied because another change is in progress',
+  pasteUnreadable: 'The browser doesn’t let this command read the clipboard. Press {keys} to paste',
   pasteStale: 'Paste not applied because rows, columns, the filter or data changed',
   pasteBusy: 'Paste not applied because another change is in progress',
   editWaitsForPaste: 'Still pasting. The edit stays open until the paste is done',
   noFormatsToPaste: 'The clipboard has no formats to paste',
+  noValidationToPaste: 'The copied cells have no data validation to paste',
+  noCommentsToPaste: 'The copied cells have no comments to paste',
+  pastedValidation: 'Pasted data validation',
+  pastedComments: 'Pasted comments',
   pastedValues: 'Pasted values',
   pastedValuesTransposed: 'Pasted values, transposed',
   pastedFormats: 'Pasted formats',
@@ -667,6 +726,8 @@ export const gridEn: GridStrings = {
   pasteAll: 'All',
   pasteValues: 'Values',
   pasteFormats: 'Formats',
+  pasteValidation: 'Validation',
+  pasteComments: 'Comments',
   transpose: 'Transpose',
 
   fillNeedsSeedsBelow: 'Select the cells to continue and the empty cells below them',
@@ -764,13 +825,22 @@ export const gridTr: GridStrings = {
   validationMinimum: '{min} veya daha büyük bir sayı girin',
   validationMaximum: '{max} veya daha küçük bir sayı girin',
   validationBetween: '{min} ile {max} arasında bir sayı girin',
+  textTooLong: 'Bir hücrede en çok {max} karakter olabilir',
+  formulaTooLong: 'Bir formülde en çok {max} karakter olabilir',
+  formulaWouldBeTooLong: 'Hiçbir şey değişmedi: bir formül {max} karakterden uzun olurdu',
+  notStorable: 'Hiçbir şey değişmedi, çünkü çalışma kitabıyla kaydedilemezdi',
+  fieldTooLong: 'Burada en çok {max} karakter olabilir; şimdi {count} karakter var',
 
   sheetAdded: '{name} eklendi',
   tooManySheets: 'Bir çalışma kitabında en çok {max} sayfa olabilir. Yeni bir sayfa eklemek için birini silin.',
+  noMoreRows: 'Sayfaya daha fazla satır eklenemez',
+  noMoreColumns: 'Sayfaya daha fazla sütun eklenemez',
   sheetRenamed: '{previous} sayfasının adı {name} olarak değiştirildi',
   sheetDeleted: '{name} silindi',
   undone: 'Geri alındı: {what}',
   redone: 'Yinelendi: {what}',
+  aPaste: 'yapıştırma',
+  aFill: 'doldurma',
   sheetShown: '{name}, {total} sayfanın {position}. sayfası',
   sheetShownProtected: '{name}, {total} sayfanın {position}. sayfası, korumalı',
   sheetStillEditing: '{name}, {ref} hâlâ düzenleniyor',
@@ -783,10 +853,16 @@ export const gridTr: GridStrings = {
   nameAdded: 'Ad eklendi: {name}',
   nameChanged: 'Ad değiştirildi: {name}',
   cannotChangeObjects: 'Tablolar, pivot tablolar ve grafikler değiştirilemez',
+  cannotChangeValidation: 'Veri doğrulama değiştirilemez',
+  cannotChangeComments: 'Yorumlar değiştirilemez',
   dialogLoading: 'Yükleniyor…',
   dialogFailed: 'Yüklenemedi. Yeniden deneyin',
+  dialogTooLate: 'Yazmaya başladığınız için pencere açılmadı',
+  dialogNotOpened: 'Pencerenin ilgili olduğu yer artık gösterilmediği için pencere açılmadı',
   insertMenu: 'Ekle',
+  dataMenu: 'Veri',
   nameIsTable: '{name} bir tablonun adı',
+  nameTooLong: 'Bir ad en çok {max} karakter olabilir',
   nameDeleted: 'Ad silindi: {name}',
   nameNotCells: '{name} hücrelere başvurmuyor',
   outsideSheet: '{name} sayfanın dışında',
@@ -819,6 +895,7 @@ export const gridTr: GridStrings = {
 
   cfAdded: '{range} aralığına koşullu biçim eklendi: {rule}',
   cfCancelled: 'Koşullu biçim değişikliği iptal edildi',
+  cfTooMany: 'Sayfaya daha fazla koşullu biçim eklenemez',
   cfNoneInSelection: 'Seçimde koşullu biçim yok',
   cfNothingCleared: 'Hiçbir şey temizlenmedi',
   cfNothingClearedWithKept: 'Hiçbir şey temizlenmedi. {kept}',
@@ -853,6 +930,7 @@ export const gridTr: GridStrings = {
   filterRemoved: 'Filtre kaldırıldı',
   filterWithCalculationStopped: '{summary}. {stopped}',
   nothingToFilter: 'Filtrelenecek bir şey yok: ilk satırında başlıklar olan bir tablo seçin',
+  whichFilter: 'Sayfada birden çok filtre var: istediğiniz filtrenin bir hücresine gidin',
   filterAdded: '{range} aralığına filtre eklendi. Filtre seçenekleri için bir başlık hücresinde Alt+Down tuşlarına basın',
   filterCancelled: 'Filtre değişikliği iptal edildi',
   filterUnchanged: 'Filtre değişmedi',
@@ -898,6 +976,7 @@ export const gridTr: GridStrings = {
   columnsFitted: '{first} ile {last} arasındaki sütunlar içeriklerine sığacak şekilde boyutlandırıldı',
 
   editing: '{ref} düzenleniyor',
+  newLine: 'Yeni satır',
   editCommitted: 'Düzenleme kaydedildi',
   editCancelled: 'Düzenleme iptal edildi',
   refMode: 'Başvuru seçme modu. {ref} seçiliyor',
@@ -929,10 +1008,15 @@ export const gridTr: GridStrings = {
 
   cutStale: 'Veriler değiştiği için kesme uygulanmadı',
   cutBusy: 'Başka bir değişiklik sürdüğü için kesme uygulanmadı',
+  pasteUnreadable: 'Tarayıcı bu komutun panoyu okumasına izin vermiyor. Yapıştırmak için {keys} tuşlarına basın',
   pasteStale: 'Satırlar, sütunlar, filtre veya veriler değiştiği için yapıştırma uygulanmadı',
   pasteBusy: 'Başka bir değişiklik sürdüğü için yapıştırma uygulanmadı',
   editWaitsForPaste: 'Yapıştırma sürüyor. Düzenleme, yapıştırma bitene kadar açık kalıyor',
   noFormatsToPaste: 'Panoda yapıştırılacak biçim yok',
+  noValidationToPaste: 'Kopyalanan hücrelerde yapıştırılacak veri doğrulama yok',
+  noCommentsToPaste: 'Kopyalanan hücrelerde yapıştırılacak yorum yok',
+  pastedValidation: 'Veri doğrulama yapıştırıldı',
+  pastedComments: 'Yorumlar yapıştırıldı',
   pastedValues: 'Değerler yapıştırıldı',
   pastedValuesTransposed: 'Değerler satırlar ve sütunlar yer değiştirerek yapıştırıldı',
   pastedFormats: 'Biçimler yapıştırıldı',
@@ -945,6 +1029,8 @@ export const gridTr: GridStrings = {
   pasteAll: 'Tümü',
   pasteValues: 'Değerler',
   pasteFormats: 'Biçimler',
+  pasteValidation: 'Doğrulama',
+  pasteComments: 'Yorumlar',
   transpose: 'İşlemi tersine çevir',
 
   fillNeedsSeedsBelow: 'Devam ettirilecek hücreleri ve altlarındaki boş hücreleri seçin',

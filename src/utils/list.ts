@@ -14,7 +14,7 @@ export type ListItem = string | number | boolean;
 function itemToFormula(item: ListItem): string {
   if (typeof item === 'number') return Number.isFinite(item) ? String(item) : '0';
   if (typeof item === 'boolean') return item ? 'TRUE' : 'FALSE';
-  return `"${item.replace(/"/g, '""')}"`;
+  return `"${item.replace(/"/g, () => '""')}"`;
 }
 
 /** One value of an array as it is written in an array constant. */
@@ -108,7 +108,7 @@ export function listToText(items: ListItem[], separator = ',', decimal = '.'): s
     .map((item) => {
       if (typeof item === 'boolean') return item ? 'TRUE' : 'FALSE';
       if (typeof item === 'number') return String(item).replace('.', decimal);
-      return needsQuotes(item, separator, decimal) ? `"${item.replace(/"/g, '""')}"` : item;
+      return needsQuotes(item, separator, decimal) ? `"${item.replace(/"/g, () => '""')}"` : item;
     })
     .join(`${separator} `);
 }
@@ -172,4 +172,13 @@ export function parseListText(text: string, separator = ',', decimal = '.'): Lis
 export function looksLikeList(text: string, separator = ',', decimal = '.'): boolean {
   if (text.startsWith('=') || !text.includes(separator)) return false;
   return parseListText(text, separator, decimal).length >= 2;
+}
+
+/** What a cell holds when its text is made a list, or its list text; null when it is neither. */
+export function listConversion(raw: string, toList: boolean): string | null {
+  const items = listItemsOf(raw);
+  if (!toList) return items && listToText(items);
+  if (items || raw === '' || raw.startsWith('=')) return null;
+  const parsed = parseListText(raw);
+  return parsed.length > 0 ? listToFormula(parsed) : null;
 }

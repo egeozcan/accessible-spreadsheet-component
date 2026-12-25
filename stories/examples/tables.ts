@@ -5,7 +5,7 @@
  *
  * Try it: type below the last row and the table grows, with the formula and
  * the format of its columns. Rename a column header and the formulas follow.
- * Shift+F10 (or a right click) on a cell of the table opens its commands: add
+ * The menu of a cell (Shift+F10 or a right click) has the table's commands: add
  * a row, turn on the totals row, change its style. The toolbar's Table button
  * opens the same dialog, and makes a table when the selection is not in one.
  */

@@ -5,6 +5,9 @@
  */
 import { type FormulaContext, dateSerialToDate, dateToSerial } from '../types.js';
 import type { LocaleDefinition } from '../locale/locale.js';
+import { parseFormatCode } from '../formats/code.js';
+import { canonicalizeFormatCode } from '../formats/localize.js';
+import { renderNumber, renderText } from '../formats/render.js';
 import { registerMathBuiltins } from './functions-math.js';
 import { registerStatsBuiltins } from './functions-stats.js';
 import { registerDistributionsBuiltins } from './functions-distributions.js';
@@ -28,7 +31,9 @@ import {
   toNumber,
   toText,
 } from './values.js';
-import { type Registrar, MAX_ARRAY_CELLS, asArray, checkArraySize } from './arrays.js';
+import { type Line, type ValueIndex, firstColumn, firstRow, flatLine, lineOf, merged, upTo } from './value-index.js';
+import { CHARS_PER_STEP, keep, tick } from './watch.js';
+import { type Registrar, MAX_ARRAY_CELLS, asArray, ascending, checkArraySize } from './arrays.js';
 
 // Moved to arrays.ts; kept here so existing imports keep working
 export { type Registrar, MAX_ARRAY_CELLS, asArray, checkArraySize };
@@ -68,22 +73,104 @@ function lookupCompare(a: unknown, b: unknown): number {
 }
 
 /**
- * Index of the last value <= `lookup` in an ascending list, stopping at the
+ * Where the last value <= `lookup` is in an ascending list, stopping at the
  * first larger value; values of a different kind are skipped. -1 if none.
  */
-function approximateMatch(values: unknown[], lookup: unknown): number {
+function approximateMatch(line: Line, lookup: unknown): number {
+  const { values, length, index } = line;
+  const key = ordered(lookup);
+  if (key === null) return -1;
+  if (index) return index.lastBelow(key, length);
   let match = -1;
-  for (let i = 0; i < values.length; i++) {
+  let i = 0;
+  for (; i < length; i++) {
+    tick();
     const cmp = lookupCompare(values[i], lookup);
     if (isNaN(cmp)) continue;
     if (cmp > 0) break;
     match = i;
   }
+  line.spent(i);
   return match;
 }
 
+/** The last value >= `lookup` of all, for descending lists; -1 if none. */
+function lastAtLeast(line: Line, lookup: unknown): number {
+  const { values, length, index } = line;
+  const key = ordered(lookup);
+  if (key === null) return -1;
+  if (index && line.whole) return index.lastAbove(key);
+  tick(length);
+  line.spent(length);
+  for (let i = length - 1; i >= 0; i--) if (lookupCompare(values[i], lookup) >= 0) return i;
+  return -1;
+}
+
+/** What approximate matches go by: a number, or a text without its case; null for what is never near anything. */
+function ordered(lookup: unknown): number | string | null {
+  if (typeof lookup === 'number') return isNaN(lookup) ? null : lookup;
+  return lookup === undefined || typeof lookup === 'boolean' ? null : foldText(String(lookup));
+}
+
+/** The first (or last) value of a list that is the same as `lookup` (`looseEquals`), or -1. */
+function sameMatch(line: Line, lookup: unknown, { wildcards = true, last = false } = {}): number {
+  const { values, length } = line;
+  const plain = !wildcards || typeof lookup !== 'string' || !compileWildcard(lookup);
+  const index = plain ? line.index : null;
+  if (index) return index.position(lookup, length, last);
+  let step = 0;
+  let found = -1;
+  for (; step < length && found === -1; step++) {
+    tick();
+    const i = last ? length - 1 - step : step;
+    if (looseEquals(values[i], lookup, wildcards)) found = i;
+  }
+  if (plain) line.spent(step);
+  return found;
+}
+
+/**
+ * XLOOKUP and XMATCH: where `lookup` is, or -1. `mode` is 0 for the same
+ * value, -1 and 1 for that or the next smaller or larger, 2 for wildcards;
+ * `last` looks from the end. The modes that say a list is sorted give the
+ * same answer there. A blank matches blank entries only, never 0.
+ */
+function modalMatch(line: Line, lookup: unknown, mode: number, last: boolean): number {
+  const same = sameMatch(line, lookup, { wildcards: mode === 2, last });
+  if (same !== -1 || mode === 0 || mode === 2) return same;
+  const { values, length, index } = line;
+  const key = ordered(lookup);
+  if (key !== null && index && line.whole) return index.nearest(key, mode === 1, last);
+  if (key === null && (lookup !== undefined || mode === 1)) return -1;
+  let best = -1;
+  for (let step = 0; step < length; step++) {
+    tick();
+    const i = last ? length - 1 - step : step;
+    if (lookup === undefined) {
+      // No blank entry: "exact or next smaller" falls back to the largest number (a blank sorts last)
+      if (typeof values[i] === 'number' && (best === -1 || (values[i] as number) > (values[best] as number))) best = i;
+      continue;
+    }
+    const cmp = lookupCompare(values[i], lookup);
+    if (mode === -1 ? cmp < 0 && (best === -1 || lookupCompare(values[i], values[best]) > 0) : cmp > 0 && (best === -1 || lookupCompare(values[i], values[best]) < 0)) best = i;
+  }
+  line.spent(length);
+  return best;
+}
+
+/** The criterion operand read last: one is tested against many cells */
+let lastOperand: { target: string; conventions: unknown; number: number } | null = null;
+
 /** The number a criterion operand stands for: 5, 1e3, 10%, $1,000, 1/1/2025, 14:30; NaN for plain text. */
 function criterionNumber(target: string): number {
+  const conventions = calcConventions();
+  if (lastOperand?.target !== target || lastOperand.conventions !== conventions) {
+    lastOperand = { target, conventions, number: operandNumber(target) };
+  }
+  return lastOperand.number;
+}
+
+function operandNumber(target: string): number {
   const plain = textNumber(target);
   if (!isNaN(plain) || target.trim() === '') return plain;
   try {
@@ -260,8 +347,10 @@ export function findSegment(seg: WildSegment, text: string[], start: number, lim
   if (seg.includes(null)) {
     // Segments with `?` are tried position by position; cap the work so one formula cannot stall the sheet
     if ((limit - start) * m > 10_000_000) throw new Error('#VALUE!');
-    for (let at = start; at + m <= limit; at++) if (segmentAt(seg, text, at)) return at;
-    return -1;
+    let at = start;
+    while (at + m <= limit && !segmentAt(seg, text, at)) at++;
+    tick(((at - start + 1) * m) / CHARS_PER_STEP);
+    return at + m <= limit ? at : -1;
   }
   const fail = new Array<number>(m).fill(0);
   for (let i = 1, k = 0; i < m; i++) {
@@ -269,12 +358,14 @@ export function findSegment(seg: WildSegment, text: string[], start: number, lim
     if (seg[i] === seg[k]) k++;
     fail[i] = k;
   }
-  for (let i = start, k = 0; i < limit; i++) {
+  let k = 0;
+  let i = start;
+  for (; i < limit && k < m; i++) {
     while (k > 0 && text[i] !== seg[k]) k = fail[k - 1];
     if (text[i] === seg[k]) k++;
-    if (k === m) return i - m + 1;
   }
-  return -1;
+  tick((i - start + m) / 10);
+  return k === m ? i - m : -1;
 }
 
 /**
@@ -290,6 +381,7 @@ export function wildcardMatches(tokens: WildcardToken[], value: string): boolean
   for (const seg of segments) needed += seg.length;
   if (value.length < needed && [...value].length < needed) return false;
   // One code point at a time, as the pattern is (folding the whole text would turn a final Σ into ς)
+  tick(value.length);
   const text = [...value].map(foldText);
   if (segments.length === 0) return tokens.length > 0 || text.length === 0; // only stars, or empty
   if (!leading && !trailing && segments.length === 1) {
@@ -334,11 +426,70 @@ export function cellMatchesCriteria(value: unknown, criteria: string): boolean {
   return matchesCriteria(value, criteria);
 }
 
+/** The same criterion over the same range is asked for again by formulas next to each other: so many results are kept. */
+const MAX_KEPT_CRITERIA = 16;
+
+/** Where a criterion of equality is met, by the index of a list; undefined for one of another kind, or with wildcards. */
+function equalTo({ length }: Line, index: ValueIndex, criteria: string): readonly number[] | undefined {
+  if (criteria === '=') return upTo(index.blank, length);
+  if (/^[<>]/.test(criteria)) return undefined;
+  const target = criteria.replace(/^=/, '');
+  const word = foldText(target.trim());
+  if (word === 'true' || word === 'false' || compileWildcard(target)) return undefined;
+  const number = target.trim() === '' ? NaN : criterionNumber(target);
+  const folded = foldText(target);
+  const texts = index.texts(folded);
+  if (!isNaN(number)) return upTo(merged(index.numbers(number), index.words(texts)), length);
+  return upTo(merged(texts, criteria === '' ? index.blank : index.spelling(folded)), length);
+}
+
+function scan(values: readonly unknown[], length: number, criteria: string, from = 0): number[] {
+  const found: number[] = [];
+  for (let i = from; i < length; i++) {
+    tick(2);
+    if (cellMatchesCriteria(values[i], criteria)) found.push(i);
+  }
+  return found;
+}
+
+/** The positions of the values that match a criterion, in order. A list that is asked about must not be changed any more. */
+export function matching(values: readonly unknown[], criteria: string): readonly number[] {
+  const line = lineOf(values);
+  const { length, notes, index } = line;
+  let found = index && equalTo(line, index, criteria);
+  if (!found && index) {
+    let kept = notes.criteria.get(criteria);
+    if (!kept) {
+      if (notes.criteria.size >= MAX_KEPT_CRITERIA) {
+        for (const { found } of notes.criteria.values()) keep(-8 * found.length);
+        notes.criteria.clear();
+      }
+      notes.criteria.set(criteria, (kept = { length: 0, found: [] }));
+    }
+    if (kept.length < length) {
+      // A new list: the one there was may be in use
+      const more = scan(values, length, criteria, kept.length);
+      keep(8 * more.length);
+      kept.found = kept.found.length === 0 ? more : more.length === 0 ? kept.found : kept.found.concat(more);
+      kept.length = length;
+    }
+    found = upTo(kept.found, length);
+  }
+  if (!found) {
+    found = scan(values, length, criteria);
+    line.spent(length);
+  }
+  tick(found.length);
+  return found;
+}
+
 /** The values of `other` placed on the shape of `range` from its top-left cell (blank outside `other`); `range` itself if there is no `other`. */
 function alignedTo(range: unknown, other: unknown): unknown[] {
   if (other === undefined) return toValueList(range);
   const [rows, cols] = rangeShape(range);
   const source = asArray(other);
+  if (source.rows === rows && source.cols === cols) return source.values;
+  tick(rows * cols);
   const out: unknown[] = new Array(rows * cols);
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) out[r * cols + c] = r < source.rows && c < source.cols ? source.get(r, c) : undefined;
@@ -362,24 +513,34 @@ function toValueList(arg: unknown): unknown[] {
 
 /**
  * Evaluate `(criteria_range, criteria)` pairs as used by SUMIFS/COUNTIFS/
- * AVERAGEIFS. Returns a mask of positions that satisfy every pair. Every
+ * AVERAGEIFS. Returns the positions that satisfy every pair, in order. Every
  * criteria range must have the same shape as `shapeOf`, otherwise #VALUE!.
  */
-function matchAllCriteria(pairs: unknown[], shapeOf: unknown): boolean[] {
+export function matchAllCriteria(pairs: unknown[], shapeOf: unknown): readonly number[] {
   if (pairs.length === 0 || pairs.length % 2 !== 0) throw new Error('#VALUE!');
   const [rows, cols] = rangeShape(shapeOf);
-  const size = rows * cols;
-  const mask = new Array<boolean>(size).fill(true);
+  const tests: Array<{ values: unknown[]; criteria: string }> = [];
   for (let p = 0; p < pairs.length; p += 2) {
-    const values = toValueList(pairs[p]);
     const [r, c] = rangeShape(pairs[p]);
     if (r !== rows || c !== cols) throw new Error('#VALUE!');
-    const criteria = criterionText(pairs[p + 1]);
-    for (let i = 0; i < size; i++) {
-      if (mask[i] && !cellMatchesCriteria(values[i], criteria)) mask[i] = false;
-    }
+    tests.push({ values: toValueList(pairs[p]), criteria: criterionText(pairs[p + 1]) });
   }
-  return mask;
+  // From the shortest list that is at hand, the other pairs only test what is in it
+  let first = -1;
+  let found: readonly number[] | undefined;
+  tests.forEach(({ values, criteria }, i) => {
+    const line = lineOf(values);
+    const { index } = line;
+    // The first is gone through below when there is no index of any
+    if (!index && i > 0) line.spent(line.length);
+    const equal = index && equalTo(line, index, criteria);
+    if (equal && (!found || equal.length < found.length)) [first, found] = [i, equal];
+  });
+  if (!found) [first, found] = [0, matching(tests[0].values, tests[0].criteria)];
+  return tests.reduce((left, { values, criteria }, i) => {
+    tick(2 * left.length);
+    return i === first ? left : left.filter((at) => cellMatchesCriteria(values[at], criteria));
+  }, found);
 }
 
 /**
@@ -520,6 +681,7 @@ function sortRank(v: unknown): number {
 }
 
 export function compareForSort(a: unknown, b: unknown, direction: number): number {
+  tick();
   const ra = sortRank(a);
   const rb = sortRank(b);
   // Blanks stay last in either direction
@@ -546,6 +708,7 @@ function intArg(v: unknown, fallback?: number): number {
 
 /** Key that is equal for values UNIQUE and HAS treat as the same. */
 function identityKey(v: unknown): string {
+  tick(2);
   if (v instanceof RangeValue) return 'a:' + v.rows + 'x' + v.cols + ':' + v.values.map(identityKey).join('\u0001');
   if (v === undefined || v === null) return 'b:';
   if (typeof v === 'number') return 'n:' + v;
@@ -553,43 +716,16 @@ function identityKey(v: unknown): string {
   return 's:' + foldText(String(v));
 }
 
-/**
- * A non-negative number with `decimals` places, rounded half up from its shortest decimal text
- * (`1.005` gives `1.01`), never in exponent notation: what en-US number formatting writes,
- * without depending on the runtime's locale data.
- */
-function fixedDecimal(abs: number, decimals: number): string {
-  const [mantissa, exponent = '0'] = String(abs).split('e');
-  const [whole, fraction = ''] = mantissa.split('.');
-  let digits = whole + fraction;
-  let point = whole.length + Number(exponent);
-  if (point < 0) {
-    digits = '0'.repeat(-point) + digits;
-    point = 0;
-  }
-  const keep = point + decimals;
-  digits = digits.padEnd(keep, '0');
-  if (digits.length > keep) {
-    const up = digits[keep] >= '5';
-    digits = digits.slice(0, keep);
-    if (up) {
-      const next = (BigInt(digits || '0') + 1n).toString().padStart(keep, '0');
-      point += next.length - keep;
-      digits = next;
-    }
-  }
-  const int = digits.slice(0, point).replace(/^0+(?=\d)/, '') || '0';
-  return decimals > 0 ? `${int}.${digits.slice(point)}` : int;
-}
-
 /** Pick rows (or columns) of an array by index. */
 function pickRows(arr: RangeValue, indices: number[]): RangeValue {
+  checkArraySize(indices.length, arr.cols);
   const values: unknown[] = [];
   for (const r of indices) for (let c = 0; c < arr.cols; c++) values.push(arr.get(r, c));
   return new RangeValue(values, indices.length, arr.cols);
 }
 
 function pickCols(arr: RangeValue, indices: number[]): RangeValue {
+  checkArraySize(arr.rows, indices.length);
   const values: unknown[] = [];
   for (let r = 0; r < arr.rows; r++) for (const c of indices) values.push(arr.get(r, c));
   return new RangeValue(values, arr.rows, indices.length);
@@ -643,6 +779,7 @@ function flattenOnce(arr: RangeValue, pad: unknown): RangeValue {
     colStart.push(cols);
     cols += w;
   }
+  checkArraySize(rows, cols);
   const values = new Array<unknown>(rows * cols).fill(pad);
   for (let r = 0; r < arr.rows; r++) {
     for (let c = 0; c < arr.cols; c++) {
@@ -664,6 +801,7 @@ function stack(arrays: unknown[], vertical: boolean): RangeValue {
   if (parts.length === 0) throw new Error('#VALUE!');
   if (!vertical) return transpose(stack(parts.map(transpose), true));
   const cols = Math.max(...parts.map((p) => p.cols));
+  checkArraySize(parts.reduce((sum, p) => sum + p.rows, 0), cols);
   const values: unknown[] = [];
   let rows = 0;
   for (const p of parts) {
@@ -688,6 +826,11 @@ function takeIndices(size: number, count: number | undefined, drop: boolean): nu
   return count > 0 ? all.slice(0, count) : all.slice(Math.max(0, size + count));
 }
 
+/** Before looking for one text in another: at worst every character of one is compared with every one of the other. */
+export function tickSearch(text: string, wanted: string): void {
+  tick(text.length / CHARS_PER_STEP + (text.length * wanted.length) / 1000);
+}
+
 /** Split text at any of the delimiters. */
 function splitText(text: string, delimiters: string[], ignoreCase: boolean): string[] {
   const delims = delimiters.filter((d) => d !== '');
@@ -698,6 +841,7 @@ function splitText(text: string, delimiters: string[], ignoreCase: boolean): str
   let start = 0;
   let i = 0;
   while (i < text.length) {
+    tick(needles.length);
     const hit = needles.find((d) => hay.startsWith(d, i));
     if (hit !== undefined) {
       out.push(text.slice(start, i));
@@ -711,23 +855,40 @@ function splitText(text: string, delimiters: string[], ignoreCase: boolean): str
   return out;
 }
 
-/** TEXT of a number with a canonical format code (`0`, `0.0`, `0.00`, `#,##0`, `#,##0.00`; others give the plain number). */
-function textOfNumber(num: number, fmt: string): string {
-  if (fmt === '0') {
-    // Round half away from zero to match Excel (Math.round rounds toward +Infinity)
-    return (Math.sign(num) * Math.round(Math.abs(num))).toString();
+/** A text that reads as a number, date or time, as VALUE takes it; null for any other. */
+function valueOfText(text: string): number | null {
+  const str = text.trim();
+  if (str === '') return null;
+  try {
+    return parseNumberText(str);
+  } catch {
+    // Not a number: a date or time text reads as its serial number
+    const parsed = parseDateText(str);
+    return parsed ? (parsed.date ?? 0) + (parsed.time ?? 0) : null;
   }
-  if (fmt === '0.00' || fmt === '0.0') {
-    const decimals = (fmt.split('.')[1] || '').length;
-    return num.toFixed(decimals);
-  }
-  if (fmt === '#,##0' || fmt === '#,##0.00') {
-    const decimals = fmt.includes('.') ? (fmt.split('.')[1] || '').length : 0;
-    const [intPart, frac] = fixedDecimal(Math.abs(num), decimals).split('.');
-    const sign = num < 0 || Object.is(num, -0) ? '-' : '';
-    return sign + intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (frac === undefined ? '' : '.' + frac);
-  }
-  return num.toString();
+}
+
+/**
+ * TEXT: a value shown with a number format code, written and shown in the
+ * calculation's locale (Turkish `#.##0,00`, `gg.aa.yyyy`). A code that can't
+ * be read gives the plain number.
+ */
+function textWithFormat(value: unknown, format: unknown): string {
+  // A logical value is text to a format, as in Excel
+  if (typeof value === 'boolean') value = value ? 'TRUE' : 'FALSE';
+  const number = typeof value === 'string' ? valueOfText(value) : Number(value);
+  const conventions = calcConventions();
+  const locale = conventions.canonical ? undefined : conventions.locale;
+  const code = String(format ?? '');
+  tick(code.length);
+  const stored = locale ? canonicalizeFormatCode(code, locale) : { code, problem: null };
+  const parsed = stored.problem ? null : parseFormatCode(stored.code);
+  if (number === null || Number.isNaN(number)) return parsed ? renderText(String(value), parsed).text : String(value);
+  if (!parsed) return locale ? localNumberText(String(number), locale) : String(number);
+  const shown = renderNumber(number, parsed, locale);
+  // A negative or too late date: #### in a cell, an error here
+  if (shown.unshowable) throw new Error('#VALUE!');
+  return shown.text;
 }
 
 export function registerPureBuiltins(reg: Registrar, now: () => number = localNowSerial): void {
@@ -757,7 +918,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     return sum(subset) / all;
   }, { arity: [2, 2] });
 
-  agg('SUM', (args) => args.reduce((sum: number, v) => sum + (looseNumber(v) || 0), 0), { propagate: true });
+  agg('SUM', (args) => args.reduce((sum: number, v) => sum + (looseNumber(v) || 0), 0), { propagate: true, total: (t) => t.sum });
 
   agg(
     'AVERAGE',
@@ -767,7 +928,13 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
       const sum = nums.reduce((s: number, v) => s + looseNumber(v), 0);
       return sum / nums.length;
     },
-    { propagate: true }
+    {
+      propagate: true,
+      total: ({ sum, count }) => {
+        if (count === 0) throw new Error('#DIV/0!');
+        return sum / count;
+      },
+    }
   );
 
   const extreme = (pick: (a: number, b: number) => number) => (args: unknown[]) => {
@@ -778,12 +945,10 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     }
     return result ?? 0;
   };
-  agg('MIN', extreme(Math.min), { propagate: true });
-  agg('MAX', extreme(Math.max), { propagate: true });
+  agg('MIN', extreme(Math.min), { propagate: true, total: (t) => (t.count > 0 ? t.min : 0) });
+  agg('MAX', extreme(Math.max), { propagate: true, total: (t) => (t.count > 0 ? t.max : 0) });
 
-  agg('COUNT', (args) =>
-    args.filter((v) => typeof v === 'number' || (!isNaN(looseNumber(v)) && String(v).trim() !== '')).length
-  );
+  agg('COUNT', (args) => args.filter((v) => typeof v === 'number' || (!isNaN(looseNumber(v)) && String(v).trim() !== '')).length, { total: (t) => t.count });
 
   agg('COUNTA', (args) => args.filter((v) => v !== '' && v !== null && v !== undefined).length, { allValues: true });
 
@@ -801,7 +966,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   agg(
     'MEDIAN',
     (args) => {
-      const nums = numericArgs(args).sort((a, b) => a - b);
+      const nums = ascending(numericArgs(args));
       if (nums.length === 0) throw new Error('#NUM!');
       const mid = Math.floor(nums.length / 2);
       return nums.length % 2 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
@@ -906,8 +1071,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     const sumArr = alignedTo(range, sumRange);
 
     let total = 0;
-    for (let i = 0; i < rangeArr.length; i++) {
-      if (!cellMatchesCriteria(rangeArr[i], criteriaStr)) continue;
+    for (const i of matching(rangeArr, criteriaStr)) {
       const v = sumArr[i];
       // An error in a summed cell is the result; text (even numeric-looking) and logicals are skipped
       if (isErrorCode(v)) throw new Error(v);
@@ -917,12 +1081,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
   });
 
   def('COUNTIF', 'an', (_ctx, range, criteria) => {
-    const criteriaStr = criterionText(criteria);
-    let count = 0;
-    for (const val of toValueList(range)) {
-      if (cellMatchesCriteria(val, criteriaStr)) count++;
-    }
-    return count;
+    return matching(toValueList(range), criterionText(criteria)).length;
   });
 
   def('AVERAGEIF', 'ana', (_ctx, range, criteria, avgRange?) => {
@@ -932,8 +1091,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
     let total = 0;
     let count = 0;
-    for (let i = 0; i < rangeArr.length; i++) {
-      if (!cellMatchesCriteria(rangeArr[i], criteriaStr)) continue;
+    for (const i of matching(rangeArr, criteriaStr)) {
       const v = avgArr[i];
       if (isErrorCode(v)) throw new Error(v);
       if (typeof v === 'number') {
@@ -947,10 +1105,8 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
   def('SUMIFS', 'a|an', (_ctx, sumRange, ...pairs) => {
     const sumValues = toValueList(sumRange);
-    const mask = matchAllCriteria(pairs, sumRange);
     let total = 0;
-    for (let i = 0; i < sumValues.length; i++) {
-      if (!mask[i]) continue;
+    for (const i of matchAllCriteria(pairs, sumRange)) {
       // An error in a summed cell is the result (Excel), not a silent 0
       const v = sumValues[i];
       if (isErrorCode(v)) throw new Error(v);
@@ -962,18 +1118,15 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
   def('COUNTIFS', '|an', (_ctx, ...pairs) => {
     if (pairs.length === 0) throw new Error('#VALUE!');
-    const mask = matchAllCriteria(pairs, pairs[0]);
-    return mask.filter(Boolean).length;
+    return matchAllCriteria(pairs, pairs[0]).length;
   });
 
   def('AVERAGEIFS', 'a|an', (_ctx, avgRange, ...pairs) => {
     const avgValues = toValueList(avgRange);
-    const mask = matchAllCriteria(pairs, avgRange);
     let total = 0;
     let count = 0;
-    for (let i = 0; i < avgValues.length; i++) {
+    for (const i of matchAllCriteria(pairs, avgRange)) {
       const v = avgValues[i];
-      if (!mask[i]) continue;
       if (isErrorCode(v)) throw new Error(v);
       if (typeof v === 'number') {
         total += v;
@@ -1008,48 +1161,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     const search = searchMode === undefined ? 1 : Math.trunc(looseNumber(searchMode));
     if (![1, -1, 2, -2].includes(search)) throw new Error('#VALUE!');
 
-    let best = -1;
-    for (let step = 0; step < keys.length; step++) {
-      const i = search < 0 ? keys.length - 1 - step : step;
-      const key = keys[i];
-      if (lookupValue === undefined) {
-        if (key === undefined) {
-          best = i;
-          break;
-        }
-        // No blank entry: "exact or next smaller" falls back to the largest number (a blank sorts last)
-        if (mode === -1 && typeof key === 'number' && (best === -1 || key > (keys[best] as number))) best = i;
-        continue;
-      }
-      if (mode === 2) {
-        if (looseEquals(key, lookupValue)) {
-          best = i;
-          break;
-        }
-        continue;
-      }
-      // lookupCompare orders numbers and text only; booleans match exactly
-      if (typeof lookupValue === 'boolean' || typeof key === 'boolean') {
-        if (key === lookupValue) {
-          best = i;
-          break;
-        }
-        continue;
-      }
-      const cmp = lookupCompare(key, lookupValue);
-      if (isNaN(cmp)) continue;
-      if (cmp === 0) {
-        best = i;
-        break;
-      }
-      const closer =
-        best === -1 ||
-        (mode === -1 ? lookupCompare(keys[i], keys[best]) > 0 : lookupCompare(keys[i], keys[best]) < 0);
-      if (((mode === -1 && cmp < 0) || (mode === 1 && cmp > 0)) && closer) {
-        best = i;
-      }
-    }
-
+    const best = modalMatch(lineOf(keys), lookupValue, mode, search < 0);
     if (best === -1) {
       if (ifNotFound instanceof ArgumentError) throw new Error(ifNotFound.code);
       if (ifNotFound !== undefined) return ifNotFound;
@@ -1074,23 +1186,12 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     // Excel convention: omitted or TRUE/1 = approximate match, FALSE/0 = exact match
     const isExact = exactMatch === false || exactMatch === 0;
 
-    const firstCol = tableRange.getCol(0);
-    if (isExact) {
-      for (let r = 0; r < firstCol.length; r++) {
-        if (looseEquals(firstCol[r], lookupValue)) {
-          if (tooFar) throw new Error('#REF!');
-          return tableRange.get(r, colIdx - 1);
-        }
-      }
-    } else {
-      // Approximate match: largest value <= lookupValue (data assumed sorted ascending)
-      const r = approximateMatch(firstCol, lookupValue);
-      if (r !== -1) {
-        if (tooFar) throw new Error('#REF!');
-        return tableRange.get(r, colIdx - 1);
-      }
-    }
-    throw new Error('#N/A');
+    const column = firstColumn(tableRange);
+    // Approximate match: largest value <= lookupValue (data assumed sorted ascending)
+    const r = isExact ? sameMatch(column, lookupValue) : approximateMatch(column, lookupValue);
+    if (r === -1) throw new Error('#N/A');
+    if (tooFar) throw new Error('#REF!');
+    return tableRange.get(r, colIdx - 1);
   });
 
   def('HLOOKUP', 'vann', (_ctx, lookupValue, tableRange, rowIndex, exactMatch?) => {
@@ -1104,22 +1205,11 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     const tooFar = rowIdx > tableRange.rows; // #REF!, but only once a match is found
     const isExact = exactMatch === false || exactMatch === 0;
 
-    const firstRow = tableRange.getRow(0);
-    if (isExact) {
-      for (let c = 0; c < firstRow.length; c++) {
-        if (looseEquals(firstRow[c], lookupValue)) {
-          if (tooFar) throw new Error('#REF!');
-          return tableRange.get(rowIdx - 1, c);
-        }
-      }
-    } else {
-      const c = approximateMatch(firstRow, lookupValue);
-      if (c !== -1) {
-        if (tooFar) throw new Error('#REF!');
-        return tableRange.get(rowIdx - 1, c);
-      }
-    }
-    throw new Error('#N/A');
+    const row = firstRow(tableRange);
+    const c = isExact ? sameMatch(row, lookupValue) : approximateMatch(row, lookupValue);
+    if (c === -1) throw new Error('#N/A');
+    if (tooFar) throw new Error('#REF!');
+    return tableRange.get(rowIdx - 1, c);
   });
 
   def('MATCH', 'van', (_ctx, lookupValue, rangeArg, matchType?) => {
@@ -1136,62 +1226,26 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
     const mt = matchType !== undefined ? looseNumber(matchType) : 1;
 
-    if (mt === 0) {
-      for (let i = 0; i < arr.length; i++) {
-        if (looseEquals(arr[i], lookupValue)) return i + 1;
-      }
-      throw new Error('#N/A');
-    } else if (mt === 1) {
-      // Largest value <= lookupValue (data assumed sorted ascending)
-      const match = approximateMatch(arr, lookupValue);
-      if (match === -1) throw new Error('#N/A');
-      return match + 1;
-    } else {
-      // mt === -1: Smallest value >= lookupValue (data assumed sorted descending)
-      let lastMatch = -1;
-      for (let i = 0; i < arr.length; i++) {
-        if (lookupCompare(arr[i], lookupValue) >= 0) {
-          lastMatch = i;
-        }
-      }
-      if (lastMatch === -1) throw new Error('#N/A');
-      return lastMatch + 1;
-    }
+    const line = lineOf(arr);
+    let found: number;
+    if (mt === 0) found = sameMatch(line, lookupValue);
+    // Largest value <= lookupValue (data assumed sorted ascending)
+    else if (mt === 1) found = approximateMatch(line, lookupValue);
+    // Smallest value >= lookupValue (data assumed sorted descending)
+    else found = lastAtLeast(line, lookupValue);
+    if (found === -1) throw new Error('#N/A');
+    return found + 1;
   });
 
   def('XMATCH', 'vann', (_ctx, lookupValue, lookupArray, matchMode?, searchMode?) => {
     if (isErrorCode(lookupValue)) throw new Error(lookupValue);
     // a blank lookup value stays blank: it matches blank entries only, never 0
-    const keys = flattenDeep(lookupArray);
+    const line = flatLine(lookupArray);
     const mode = intArg(matchMode, 0);
     if (mode !== 0 && mode !== -1 && mode !== 1 && mode !== 2) throw new Error('#VALUE!');
     const search = intArg(searchMode, 1);
     if (![1, -1, 2, -2].includes(search)) throw new Error('#VALUE!');
-    let best = -1;
-    for (let step = 0; step < keys.length; step++) {
-      const i = search < 0 ? keys.length - 1 - step : step;
-      const key = keys[i];
-      if (lookupValue === undefined) {
-        if (key === undefined) return i + 1;
-        if (mode === -1 && typeof key === 'number' && (best === -1 || key > (keys[best] as number))) best = i;
-        continue;
-      }
-      if (mode === 2) {
-        if (looseEquals(key, lookupValue)) return i + 1;
-        continue;
-      }
-      if (typeof lookupValue === 'boolean' || typeof key === 'boolean') {
-        if (key === lookupValue) return i + 1;
-        continue;
-      }
-      const cmp = lookupCompare(key, lookupValue);
-      if (isNaN(cmp)) continue;
-      if (cmp === 0) return i + 1;
-      const closer =
-        best === -1 ||
-        (mode === -1 ? lookupCompare(keys[i], keys[best]) > 0 : lookupCompare(keys[i], keys[best]) < 0);
-      if (((mode === -1 && cmp < 0) || (mode === 1 && cmp > 0)) && closer) best = i;
-    }
+    const best = modalMatch(line, lookupValue, mode, search < 0);
     if (best === -1) throw new Error('#N/A');
     return best + 1;
   });
@@ -1365,6 +1419,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
 
     // Excel: empty search string → return text unchanged
     if (old === '') return s;
+    tickSearch(s, old);
 
     if (instance !== undefined) {
       const nth = Math.trunc(looseNumber(instance));
@@ -1372,6 +1427,7 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
       let count = 0;
       let searchFrom = 0;
       while (searchFrom < s.length) {
+        tick(old.length / CHARS_PER_STEP);
         const idx = s.indexOf(old, searchFrom);
         if (idx === -1) break;
         count++;
@@ -1391,36 +1447,19 @@ export function registerPureBuiltins(reg: Registrar, now: () => number = localNo
     const searchStr = toText(search);
     const startNum = start !== undefined ? looseNumber(start) : 1;
     if (!(startNum >= 1) || startNum - 1 > s.length) throw new Error('#VALUE!');
+    tickSearch(s, searchStr);
     const idx = s.indexOf(searchStr, startNum - 1);
     if (idx === -1) throw new Error('#VALUE!');
     return idx + 1; // 1-indexed
   });
 
-  def('TEXT', 'nt', (_ctx, value, format) => {
-    const num = looseNumber(value);
-    const fmt = String(format);
-
-    if (isNaN(num)) return String(value);
-    const conventions = calcConventions();
-    if (conventions.canonical) return textOfNumber(num, fmt);
-    // The format code in the locale's separators (Turkish `#.##0,00`), and so is the text
-    const { locale } = conventions;
-    return localNumberText(textOfNumber(num, canonicalNumberText(fmt, locale).replace(/\u0000/g, '')), locale);
-  });
+  def('TEXT', 'nt', (_ctx, value, format) => textWithFormat(value, format));
 
   def('VALUE', 'n', (_ctx, text) => {
     if (typeof text === 'number') return text;
-    if (typeof text === 'boolean') throw new Error('#VALUE!');
-    const str = String(text).trim();
-    if (str === '') throw new Error('#VALUE!');
-    try {
-      return parseNumberText(str);
-    } catch {
-      // Not a number: a date or time text reads as its serial number
-      const parsed = parseDateText(str);
-      if (parsed) return (parsed.date ?? 0) + (parsed.time ?? 0);
-      throw new Error('#VALUE!');
-    }
+    const number = typeof text === 'boolean' ? null : valueOfText(String(text));
+    if (number === null) throw new Error('#VALUE!');
+    return number;
   });
 
   /**

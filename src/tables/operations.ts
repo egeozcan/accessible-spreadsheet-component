@@ -1,8 +1,8 @@
 /**
  * What the table operations do to a workbook, in one place for the grid,
  * `applyOperations()` and the transforms of `collab/operations.ts`: each
- * asks `applyTableOperation()` for the tables, the filter, the header cell
- * and the formula rewrite, and carries them out on its own data.
+ * asks `applyTableOperation()` for the tables, the header cell and the
+ * formula rewrite, and carries them out on its own data.
  */
 import type { SelectionRange, SheetTable } from '../types.js';
 import type { Operation, RemovedTable, TableOperation } from '../collab/operation-types.js';
@@ -21,8 +21,6 @@ export interface TableSheet {
   rows: number;
   cols: number;
   tables: readonly SheetTable[];
-  /** The filter's range, if the sheet has a filter */
-  filter: SelectionRange | null;
   cell(row: number, col: number): HeaderCell | undefined;
 }
 
@@ -37,8 +35,6 @@ export interface FormulaRewrite {
 export interface TableChange {
   /** The sheet's tables afterwards */
   tables: readonly SheetTable[];
-  /** The filter's new range, when it follows the table */
-  filter?: SelectionRange;
   /** A header cell to write */
   header?: { row: number; col: number; rawValue: string };
   formulas?: FormulaRewrite;
@@ -51,7 +47,6 @@ export function tableSheet(sheet: SheetView): TableSheet {
     rows: sheet.rows,
     cols: sheet.cols,
     tables: sheet.objects().tables,
-    filter: sheet.filter(),
     cell: (row, col) => sheet.cell(`${row}:${col}`),
   };
 }
@@ -98,8 +93,8 @@ export function removedTable(table: SheetTable, sheet: Pick<TableSheet, 'name' |
   };
 }
 
-/** The formula rewrite of an operation on the sheet called `sheetName`; none for `setTable`. */
-export function formulaRewrite(op: TableOperation, sheetName: string): FormulaRewrite | undefined {
+/** The formula rewrite of an operation on the sheet called `sheetName`; none for `setTable`. A formula that would get longer than `limit` is left as it is. */
+export function formulaRewrite(op: TableOperation, sheetName: string, limit?: number): FormulaRewrite | undefined {
   /** Brackets without a name mean the table the formula is in */
   const isInside = (at: FormulaCell | null, range: SelectionRange): boolean =>
     at !== null && at.row !== undefined && at.col !== undefined && foldCase(at.sheet) === foldCase(sheetName) && inRange(range, at.row, at.col);
@@ -113,14 +108,14 @@ export function formulaRewrite(op: TableOperation, sheetName: string): FormulaRe
     case 'renameTable':
       return op.from === op.to
         ? undefined
-        : { mentions: using(op.from), rewrite: (formula) => renameTableInFormula(formula, op.from, op.to) };
+        : { mentions: using(op.from), rewrite: (formula) => renameTableInFormula(formula, op.from, op.to, limit) };
     case 'renameTableColumn':
       return {
         mentions: using(op.tableName),
-        rewrite: (formula, at) => renameColumnInFormula(formula, op.tableName, op.from, op.to, isInside(at, op.range)),
+        rewrite: (formula, at) => renameColumnInFormula(formula, op.tableName, op.from, op.to, isInside(at, op.range), limit),
       };
     case 'removeTable':
-      return { mentions: using(op.was.name), rewrite: (formula, at) => structsToReferences(formula, op.was, at) };
+      return { mentions: using(op.was.name), rewrite: (formula, at) => structsToReferences(formula, op.was, at, limit) };
   }
 }
 
@@ -165,13 +160,7 @@ export function applyTableOperation(op: TableOperation, sheet: TableSheet, taken
     if (end.row >= sheet.rows || end.col >= sheet.cols) return `the range of table "${table.name}" is outside the sheet`;
     if (sheet.tables.some((t) => t.id !== table.id && rangesOverlap(t.range, table.range))) return `table "${table.name}" would overlap another table`;
     if (!(before && foldCase(before.name) === foldCase(table.name)) && taken(table.name)) return `there is already a name "${table.name}"`;
-    const change: TableChange = { tables: withObject(sheet.tables, table) };
-    // A filter on exactly the table's header and data stays on them
-    if (before && sheet.filter && sameRange(sheet.filter, headerAndData(before))) {
-      const range = headerAndData(table);
-      if (!sameRange(range, sheet.filter)) change.filter = range;
-    }
-    return change;
+    return { tables: withObject(sheet.tables, table) };
   }
   const table = findObject(sheet.tables, op.table);
   if (!table) return `there is no table "${op.table}"`;

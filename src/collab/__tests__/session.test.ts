@@ -179,4 +179,44 @@ describe('CollabSession', () => {
     expect(raw(w, 0, '0:0')).toBe('');
     expect(raw(w, 0, '4:3')).toBe('');
   });
+
+  it('has one merge in effect for everyone when two people merge over each other, and undo of the other', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const [a, b] = w.clients;
+    const at = (r1: number, c1: number, r2: number, c2: number) => ({ start: { row: r1, col: c1 }, end: { row: r2, col: c2 } });
+    a.grid.mergeCells(at(10, 0, 10, 2));
+    b.grid.mergeCells(at(10, 1, 12, 1));
+    await w.settle();
+    converged(w);
+    expect(a.grid.getWorkbook().sheets[0].merges).toHaveLength(2);
+    const [[only], [same]] = w.clients.map((c) => c.grid.getMergedRanges());
+    expect(same).toEqual(only);
+    expect(a.grid.getMergedRanges()).toHaveLength(1);
+    // The one that lost is in effect once the other is taken back
+    const [winner, loser] = only.end.row === 10 ? [a, b] : [b, a];
+    expect(winner.grid.undo()).toBe(true);
+    await w.settle();
+    converged(w);
+    expect(loser.grid.getMergedRanges()).toHaveLength(1);
+    expect(loser.grid.getMergedRanges()).not.toEqual([only]);
+    expect(winner.grid.getMergedRanges()).toEqual(loser.grid.getMergedRanges());
+  });
+
+  it('keeps what a co-editor writes under a merge, and says so', async () => {
+    const w = await world(INITIAL, ['Ana', 'Bo']);
+    const [a, b] = w.clients;
+    b.grid.fromCSV('late', { start: { row: 1, col: 1 } });
+    a.grid.mergeCells({ start: { row: 1, col: 0 }, end: { row: 1, col: 1 } });
+    w.sequencer.process();
+    await w.settle();
+    converged(w);
+    // Ana's clearing was sent last
+    expect(raw(w, 0, '1:1')).toBe('');
+    b.grid.fromCSV('again', { start: { row: 1, col: 1 } });
+    await w.settle();
+    expect(raw(w, 0, '1:0')).toBe('Pen');
+    expect(raw(w, 0, '1:1')).toBe('again');
+    expect(a.grid.describeCell({ row: 1, col: 0 })).toContain('hides 1 value');
+    converged(w);
+  });
 });

@@ -1,4 +1,4 @@
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, type PropertyValues, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { inlineStyle } from '../directives/inline-style.js';
@@ -34,6 +34,8 @@ import { canonicalizeFormula, localizeFormula } from '../utils/formula-locale.js
 import { DEFAULT_LOCALIZATION, type Localization, type Message } from '../i18n/messages.js';
 import type { ConditionalDialogStrings } from '../i18n/ns/conditionalDialog.js';
 import { conditionalIcon, conditionalIconStyles } from './conditional-icons.js';
+import { type Follows, type MoveText, followTyped } from './follow.js';
+import { lostControl, showWhole } from './modal.js';
 
 /** Detail for the dialog's `cf-save` event: a new rule (`id: null`) or a changed one. */
 export interface ConditionalFormatSaveDetail {
@@ -410,7 +412,7 @@ function conditionFrom(
  * @fires cf-close - The dialog was dismissed
  */
 @customElement('y11n-conditional-format-dialog')
-export class Y11nConditionalFormatDialog extends LitElement {
+export class Y11nConditionalFormatDialog extends LitElement implements Follows {
   /** The rules in priority order */
   @property({ attribute: false }) rules: readonly ConditionalFormatRule[] = [];
   /** The grid's selection: the range a new rule starts with */
@@ -709,8 +711,17 @@ export class Y11nConditionalFormatDialog extends LitElement {
     this.requestUpdate();
   }
 
-  protected updated(): void {
+  /** What has the focus while it is drawn again */
+  private _focused: Element | null | undefined;
+
+  protected update(changed: PropertyValues): void {
+    this._focused = this.shadowRoot?.activeElement;
+    super.update(changed);
+  }
+
+  protected updated(changed: PropertyValues): void {
     const pending = this._pendingFocus;
+    if (!pending && changed.has('readOnly') && lostControl(this._focused)) this.focusInitial();
     if (!pending) return;
     this._pendingFocus = null;
     const root = this.renderRoot;
@@ -898,6 +909,17 @@ export class Y11nConditionalFormatDialog extends LitElement {
   }
 
   // ─── Form ──────────────────────────────────────────────
+
+  follow(move: MoveText): void {
+    const { _draft: draft } = this;
+    if (!draft) return;
+    const { range, value, value2, formula } = draft;
+    const of = { at: parseA1Range(range) };
+    followTyped(this.shadowRoot!, () => this.updateComplete, () =>
+      // What a cell is compared with is text (`Q4`) unless it starts with `=` (`operandFrom()`), like what it contains
+      this._set({ range: move(range, 'cells'), value: move(value, 'text', of), value2: move(value2, 'text', of), formula: move(formula, 'formula', of) })
+    );
+  }
 
   private _set(changes: Partial<Draft>): void {
     if (this._draft) this._draft = { ...this._draft, ...changes };
@@ -1301,6 +1323,7 @@ export class Y11nConditionalFormatDialog extends LitElement {
         aria-labelledby="cf-title"
         lang="${this.l10n.explicit ? this.l10n.tag : nothing}"
         @keydown="${this._handleKeydown}"
+        @focusin="${showWhole}"
       >
         ${this._draft ? this._renderForm(this._draft) : this._renderList()}
       </div>

@@ -192,6 +192,20 @@ describe('Phase B: number to text', () => {
     expect(valueIn(en())('=TEXT(1234.5,"#,##0.00")')).toBe('1,234.50');
   });
 
+  it('TEXT takes Turkish date codes, conditions and colors', () => {
+    const t = valueIn(tr());
+    expect(t('=TEXT(45000.75,"GG.AA.YYYY")')).toBe('15.03.2023');
+    expect(t('=TEXT(45000.75,"SS:dd:nn")')).toBe('18:00:00');
+    expect(t('=TEXT(45000.75,"g aaaa yyyy gggg")')).toBe('15 Mart 2023 Çarşamba');
+    expect(t('=TEXT(1.5,"[s]:dd")')).toBe('36:00');
+    expect(t('=TEXT(0.75,"s:dd ÖÖ/ÖS")')).toBe('6:00 ÖS');
+    expect(t('=TEXT(1500,"[>=999,5][Kırmızı]0,0.""B"";0")')).toBe('1,5B');
+    expect(t('=TEXT(0.126,"%0,0")')).toBe('%12,6');
+    expect(t('=TEXT("15.03.2023","yyyy")')).toBe('2023');
+    // A negative date has no text
+    expect(t('=TEXT(-1,"yyyy")')).toBe('#VALUE!');
+  });
+
   it('FIXED and DOLLAR write Turkish separators and the lira', () => {
     const t = valueIn(tr());
     expect(t('=FIXED(1234.567,2)')).toBe('1.234,57');

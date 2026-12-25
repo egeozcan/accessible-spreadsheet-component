@@ -6,9 +6,10 @@
  * selection.
  *
  * Without `items` it shows everything it has: undo and redo, the clipboard,
- * fonts, alignment, number formats, conditional formatting, rows and
- * columns, sorting and filtering, lists, AutoSum, frozen panes, find and
- * the name manager.
+ * fonts, borders, alignment, merged cells, number formats, conditional
+ * formatting, rows and columns, sorting and filtering, lists, AutoSum, data
+ * validation, what-if analysis, tables, charts, slicers, comments, frozen
+ * panes, find and the name manager.
  *
  * Try it: select the salaries and choose Currency, or click a cell of the
  * table and press Filter. Left and Right move along the toolbar, Tab leaves

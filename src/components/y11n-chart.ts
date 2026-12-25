@@ -7,7 +7,8 @@ import { type ChartGeometry, type ChartMark, type ChartOptions, layoutChart, mar
 import { type PointAt, movePoint } from '../charts/navigate.js';
 import { DASHES, PATTERNS, SERIES_COLORS, lookOf } from '../charts/palette.js';
 import { inlineStyle } from '../directives/inline-style.js';
-import { type Localization, type Message, type MessageParams, resolveLocalization } from '../i18n/messages.js';
+import { type ChartLocalization, chartLocalizer } from '../i18n/chart-messages.js';
+import type { Message, MessageParams } from '../i18n/localize.js';
 import type { ChartsStrings } from '../i18n/ns/charts.js';
 import type { SpreadsheetStringsOverride } from '../i18n/strings.js';
 
@@ -70,7 +71,7 @@ export class Y11nChart extends LitElement {
   /** Out of sight: nothing is drawn until it isn't */
   @property({ type: Boolean }) idle = false;
   /** The grid's own localization; `locale` and `strings` are for pages */
-  @property({ attribute: false }) l10n: Localization | null = null;
+  @property({ attribute: false }) l10n: ChartLocalization | null = null;
 
   @state() private _size = { width: 480, height: 240 };
   /** The point the keyboard is on */
@@ -81,10 +82,12 @@ export class Y11nChart extends LitElement {
   @state() private _proxy = 0;
   @state() private _plotFocused = false;
   private _focusNext: 'point' | 'plot' | 'table' | null = null;
+  /** What had the focus before an update, which can take it away: the data of a chart may go at any time */
+  private _held: Element | null = null;
   private _observer: ResizeObserver | null = null;
   private _observed: Element | null = null;
   private _drawn: ChartGeometry | null = null;
-  private _own: Localization | null = null;
+  private _own: ChartLocalization | null = null;
   private readonly _uid = `ls-chart-${++ids}`;
 
   static styles = css`
@@ -483,8 +486,8 @@ export class Y11nChart extends LitElement {
     }
   `;
 
-  private get _l(): Localization {
-    return this.l10n ?? (this._own ??= resolveLocalization(this.locale, this.strings));
+  private get _l(): ChartLocalization {
+    return this.l10n ?? (this._own ??= chartLocalizer.resolve(this.locale, this.strings));
   }
 
   private _t(key: Text, params?: MessageParams): string {
@@ -527,6 +530,7 @@ export class Y11nChart extends LitElement {
   }
 
   protected willUpdate(changed: PropertyValues<this>): void {
+    this._held = this.hasUpdated ? (this.shadowRoot?.activeElement ?? null) : null;
     if (changed.has('locale') || changed.has('strings')) this._own = null;
     const known = changed as Map<PropertyKey, unknown>;
     if (known.has('data') || known.has('options')) {
@@ -555,13 +559,23 @@ export class Y11nChart extends LitElement {
     }
     const next = this._focusNext;
     this._focusNext = null;
-    if (!next) return;
+    if (!next) {
+      if (this._held && !this._held.isConnected) this._focusLeft();
+      return;
+    }
     // Focusing changes what is drawn (the hint, the values): once this update is over
     queueMicrotask(() => {
       if (next === 'point') this.renderRoot.querySelectorAll<HTMLElement>('.point')[this._proxy]?.focus();
       else if (next === 'plot') this.focus();
       else this.renderRoot.querySelector<HTMLElement>('.table')?.focus();
     });
+  }
+
+  /** The element with the focus is gone: go to what is left, or out of the chart. */
+  private _focusLeft(): void {
+    this._plotFocused = false;
+    this.focus();
+    if (!this.shadowRoot?.activeElement) this._fire('chart-leave');
   }
 
   private _fire(name: string, detail?: unknown): void {

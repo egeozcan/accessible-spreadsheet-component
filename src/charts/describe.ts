@@ -1,19 +1,19 @@
 /** A chart in words: the generated description, and a point as it is read. */
 import type { SheetSparkline } from '../types.js';
-import type { Localization } from '../i18n/messages.js';
+import type { ChartLocalization } from '../i18n/chart-messages.js';
 import type { ChartData } from './data.js';
 import { valueText } from './format.js';
 import { type ChartOptions, isRound, seriesName } from './geometry.js';
 import { extremeOf } from './navigate.js';
 import { trendOf } from './scale.js';
 
-const localeOf = (l10n: Localization) => (l10n.explicit ? l10n.locale : null);
+const localeOf = (l10n: ChartLocalization) => (l10n.explicit ? l10n.locale : null);
 /** Series named, and told the direction of, in a description. */
 const NAMED = 8;
 const DIRECTIONS = 4;
 
 /** Text of a value of a series; words for a gap or an error. */
-export function pointValue(data: ChartData, series: number, point: number, l10n: Localization): string {
+export function pointValue(data: ChartData, series: number, point: number, l10n: ChartLocalization): string {
   const s = data.series[series];
   const t = l10n.strings.charts;
   const value = s?.values[point] ?? null;
@@ -23,7 +23,7 @@ export function pointValue(data: ChartData, series: number, point: number, l10n:
 }
 
 /** The label of a point; in a scatter chart its place on the horizontal axis. */
-export function categoryText(data: ChartData, point: number, l10n: Localization): string {
+export function categoryText(data: ChartData, point: number, l10n: ChartLocalization): string {
   const x = data.x?.[point];
   if (typeof x !== 'number') return data.categories[point] || String(point + 1);
   const text = valueText(x, data.xFormat, localeOf(l10n));
@@ -33,7 +33,7 @@ export function categoryText(data: ChartData, point: number, l10n: Localization)
 }
 
 /** The share of a slice, as text; null when it isn't one. */
-export function shareText(data: ChartData, options: ChartOptions, series: number, point: number, l10n: Localization): string | null {
+export function shareText(data: ChartData, options: ChartOptions, series: number, point: number, l10n: ChartLocalization): string | null {
   if (!isRound(options.type)) return null;
   const values = data.series[series]?.values ?? [];
   const value = values[point] ?? null;
@@ -42,7 +42,7 @@ export function shareText(data: ChartData, options: ChartOptions, series: number
 }
 
 /** A point as it is read: `Q3, Revenue: €1,200, 3 of 4`. */
-export function describePoint(data: ChartData, options: ChartOptions, series: number, point: number, l10n: Localization): string {
+export function describePoint(data: ChartData, options: ChartOptions, series: number, point: number, l10n: ChartLocalization): string {
   const t = l10n.strings.charts;
   const text = pointValue(data, series, point, l10n);
   const share = shareText(data, options, series, point, l10n);
@@ -57,7 +57,7 @@ export function describePoint(data: ChartData, options: ChartOptions, series: nu
 }
 
 /** What the chart shows, in a few sentences. */
-export function describeChart(data: ChartData, options: ChartOptions, l10n: Localization, left?: { series: number; points: number }): string {
+export function describeChart(data: ChartData, options: ChartOptions, l10n: ChartLocalization, left?: { series: number; points: number }): string {
   const t = l10n.strings.charts;
   const { type } = options;
   const shown = type === 'pie' ? data.series.slice(0, 1) : data.series;
@@ -134,7 +134,7 @@ export function describeChart(data: ChartData, options: ChartOptions, l10n: Loca
 }
 
 /** A sparkline in words, for its cell. */
-export function describeSparkline(values: ReadonlyArray<number | null>, type: SheetSparkline['type'], write: (value: number) => string, l10n: Localization): string {
+export function describeSparkline(values: ReadonlyArray<number | null>, type: SheetSparkline['type'], write: (value: number) => string, l10n: ChartLocalization): string {
   const t = l10n.strings.charts;
   const known = values.filter((v): v is number => v !== null);
   if (known.length === 0) return l10n.t(t.sparklineEmpty);
@@ -147,7 +147,7 @@ export function describeSparkline(values: ReadonlyArray<number | null>, type: Sh
 }
 
 /** What a chart is called: its title, the name of its only series, or its type. */
-export function chartTitle(data: ChartData | null, options: ChartOptions, l10n: Localization): string {
+export function chartTitle(data: ChartData | null, options: ChartOptions, l10n: ChartLocalization): string {
   if (options.title) return options.title;
   return (data?.series.length === 1 && seriesName(data, options, 0)) || l10n.t(l10n.strings.charts.types[options.type]);
 }

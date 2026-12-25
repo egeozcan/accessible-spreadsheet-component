@@ -49,6 +49,28 @@ export interface ObjectKind<T extends { id: string } = { id: string }> {
    * written for. The same object when nothing changes.
    */
   mapFormulas(object: T, map: (formula: string, at?: { row: number; col: number }) => string): T;
+  /**
+   * The object after a sort on its sheet, for kinds that go with a cell's
+   * content: `rowAfter` tells the row a cell's content is in now. The same
+   * object when it isn't moved. Kinds without this stay in place.
+   */
+  permute?(object: T, rowAfter: RowAfterSort): T;
+}
+
+/** The row a cell's content went to with a sort; its own row when it stayed. */
+export type RowAfterSort = (row: number, col: number) => number;
+
+/** What a sort did: the row `order[i]` went to `targets[i]`, in the columns of `range`. */
+export interface SortMove {
+  range: SelectionRange;
+  targets: readonly number[];
+  order: readonly number[];
+}
+
+/** Made once for a sort, asked for every cell. */
+export function rowsAfterSort({ range, targets, order }: SortMove): RowAfterSort {
+  const to = new Map(order.map((from, i) => [from, targets[i]]));
+  return (row, col) => (col >= range.start.col && col <= range.end.col ? (to.get(row) ?? row) : row);
 }
 
 /** An object id: 1 to 64 letters, digits, `_` or `-`. */

@@ -40,7 +40,7 @@ const FUNCTIONS: Record<PivotSummary, string> = {
   shareOfCount: 'LAMBDA(x,y,ROWS(x)/ROWS(y))',
 };
 
-const text = (s: string) => `"${s.replace(/"/g, '""')}"`;
+const text = (s: string) => `"${s.replace(/"/g, () => '""')}"`;
 const literal = (v: PivotItem) => (typeof v === 'string' ? text(v) : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : String(v));
 const stack = (parts: string[]) => (parts.length === 1 ? parts[0] : `HSTACK(${parts.join(',')})`);
 
@@ -107,6 +107,14 @@ export function detailsFormula(model: PivotModel, source: PivotSource, groups: R
   const rows = conditions.length > 0 ? `FILTER(${source.whole('data')},${conditions.join('*')})` : source.whole('data');
   // A blank cell in an array would show as 0
   return `=LET(rows,VSTACK(${source.whole('header')},${rows}),IF(rows="","",rows))`;
+}
+
+/** A formula for the distinct values of a field in the rows that the filters of the other fields keep; an error when there are none. */
+export function remainingItemsFormula(model: PivotModel, source: PivotSource, field: string): string {
+  const cells = (name: string) => source.reference(columnOf(source, name), false);
+  const others = (model.filters ?? []).filter((f) => columnOf(source, f.field) !== columnOf(source, field));
+  const rows = others.length > 0 ? `FILTER(${cells(field)},${others.map((f) => condition(f, cells(f.field))).join('*')})` : cells(field);
+  return `=UNIQUE(${rows})`;
 }
 
 // ─── Reading ────────────────────────────────────────────

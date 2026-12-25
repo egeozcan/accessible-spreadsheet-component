@@ -1,0 +1,185 @@
+/**
+ * What files have that no part reads: known things are reported by what they
+ * are, everything else by its name in the file, so nothing is lost in
+ * silence. A part that learns to read one of these claims it
+ * (`SheetPart.elements`, `extensions`, `relations`), and this is never asked.
+ */
+import type { Report, XlsxReportCode } from '../report.js';
+import { type SheetReading, own, parseRange } from './sheet.js';
+import { type XmlNode, type XmlReader, boolAttr, descend } from './xml.js';
+import type { PackageReader, Relation } from './package.js';
+
+type Children = 'children';
+/** What an element is about; `children`: one for each of its children. Null: nothing is missing without it. */
+const ELEMENTS: Readonly<Record<string, XlsxReportCode | [XlsxReportCode, Children] | null>> = {
+  dimension: null,
+  pageMargins: null,
+  phoneticPr: null,
+  dataConsolidate: null,
+  sheetCalcPr: null,
+  ignoredErrors: null,
+  cellWatches: null,
+  // Reported with the part they belong to
+  legacyDrawing: null,
+  legacyDrawingHF: 'print-setup',
+  drawingHF: 'print-setup',
+  sortState: 'sort-state',
+  hyperlinks: ['hyperlinks', 'children'],
+  printOptions: 'print-setup',
+  pageSetup: 'print-setup',
+  headerFooter: 'print-setup',
+  rowBreaks: 'print-setup',
+  colBreaks: 'print-setup',
+  customSheetViews: 'view-options',
+  picture: 'images',
+  oleObjects: ['controls', 'children'],
+  controls: ['controls', 'children'],
+  customProperties: 'custom-data',
+  protectedRanges: 'protection-options',
+  webPublishItems: 'custom-data',
+  smartTags: 'custom-data',
+};
+
+/** The same for extensions, by the first eight digits of their address, a random one. */
+const EXTENSIONS: Readonly<Record<string, XlsxReportCode | [XlsxReportCode, Children] | null>> = {
+  '78C0D931': ['conditional-formats', 'children'],
+  '05C60535': ['sparklines', 'children'],
+  FC87AEE6: 'protection-options',
+  '01252117': null,
+  // Timelines: counted in their own parts
+  '7E03D99C': null,
+  // Of the workbook: settings of Excel itself, and caches of slicers and timelines
+  '140A7094': null,
+  '7626C862': null, // LibreOffice: how it reads references
+  '79F54976': null,
+  B58B0392: null,
+  '7523E5D3': null,
+  BBE1A952: null,
+  '46BE6895': null,
+  D0CA8CA8: null,
+  FCE2AD5D: 'queries',
+};
+
+const extension = ({ uri = '' }: XmlNode['attrs']): string => uri.slice(1, 9).toUpperCase();
+
+type Add = SheetReading['add'];
+
+function tell(what: XlsxReportCode | null | undefined, name: string, add: Add): void {
+  if (what === null) return;
+  if (what === undefined) add('unknown', { name });
+  else add(what);
+}
+
+/** Say what the element at hand is about and go past it, without putting it together: nothing says how large it is. */
+async function leave(reader: XmlReader, sheet: SheetReading, table: typeof ELEMENTS, key: string): Promise<void> {
+  const what = own(table, key);
+  if (!Array.isArray(what)) {
+    tell(what, reader.name, (code, place) => sheet.add(code, place));
+    return reader.leave();
+  }
+  await reader.inside(() => {
+    const { name, attrs } = reader;
+    const range = parseRange((attrs.ref ?? attrs.sqref)?.split(' ', 1)[0]);
+    if (range || name !== 'extLst') sheet.add(what[0], range?.start);
+    return reader.leave();
+  });
+}
+
+/** An element of a worksheet no part reads. */
+export async function leaveElement(reader: XmlReader, sheet: SheetReading): Promise<void> {
+  if (reader.name !== 'sheetPr') return leave(reader, sheet, ELEMENTS, reader.name);
+  await reader.inside(() => {
+    if (reader.name === 'tabColor') sheet.add('view-options');
+    if (reader.name === 'pageSetUpPr' && boolAttr(reader.attrs.fitToPage)) sheet.add('print-setup');
+    return reader.leave();
+  });
+}
+
+/** An extension of a worksheet no part reads. What is in it tells what it is. */
+export async function leaveExtension(reader: XmlReader, sheet: SheetReading): Promise<void> {
+  const uri = extension(reader.attrs);
+  let first = true;
+  await reader.inside(() => {
+    if (!first) return reader.leave();
+    first = false;
+    return leave(reader, sheet, EXTENSIONS, uri);
+  });
+}
+
+/** Parts that need no word of their own: what they belong to has been reported, or nothing is missing. */
+const QUIET = new Set([
+  'vmlDrawing', 'printerSettings', 'image', 'ctrlProp', 'oleObject', 'package', 'control', 'calcChain', 'externalLink', 'externalLinkPath', 'pivotCacheDefinition', 'person',
+  'slicerCache', 'timelineCache', 'thumbnail', 'extended-properties', 'vbaProjectSignature', 'vbaProjectSignatureAgile', 'vbaProjectSignatureV3', 'sheetMetadata', 'theme', 'styles', 'sharedStrings',
+]);
+const REPORTED: Readonly<Record<string, XlsxReportCode>> = {
+  queryTable: 'queries',
+  connections: 'queries',
+  powerPivotData: 'queries',
+  customProperty: 'custom-data',
+  classificationlabels: 'custom-data',
+  vbaProject: 'macros',
+  'custom-properties': 'properties',
+};
+
+/** Parts related to a worksheet that no part of the converter reads. */
+export async function leaveRelations(sheet: SheetReading, claimed: ReadonlySet<string>): Promise<void> {
+  const { pkg, pace } = sheet.book;
+  await pace.each(sheet.relations, async (relation) => {
+    const { type, target, external } = relation;
+    if (external || claimed.has(type)) return;
+    if (type === 'timeline') {
+      const root = await pkg.xml(target, []);
+      await pace.each(root?.children ?? [], (item) => void (item.name === 'extLst' || sheet.add('slicers', { name: item.attrs.caption ?? item.attrs.name })));
+    } else await leaveRelation(relation, pkg, (code) => sheet.add(code));
+  });
+}
+
+async function leaveRelation({ type, target }: Relation, pkg: PackageReader, add: (code: XlsxReportCode) => void): Promise<void> {
+  const code = own(REPORTED, type);
+  if (code) add(code);
+  // Values of pictures in cells and of linked data: reported with the cells
+  if (code || QUIET.has(type) || /^(rd|richValue|FeaturePropertyBag)/i.test(type)) await pkg.markAll(target);
+}
+
+/** Elements of the workbook itself that are read, or don't matter here. */
+const WORKBOOK = new Set([
+  'fileVersion', 'workbookPr', 'AlternateContent', 'revisionPtr', 'bookViews', 'workbookProtection', 'sheets', 'definedNames', 'calcPr', 'fileRecoveryPr', 'externalReferences', 'pivotCaches',
+  'functionGroups', 'oleSize',
+]);
+
+/** What the workbook has beside its sheets. */
+export async function leaveWorkbook(root: XmlNode, relations: readonly Relation[], packageRelations: readonly Relation[], pkg: PackageReader, report: Report): Promise<void> {
+  const add: Add = (code, place) => report.add(code, undefined, place);
+  const { pace } = pkg;
+  await pace.each(root.children, async (node) => {
+    if (node.name === 'extLst') {
+      await pace.each(node.children, ({ attrs, children: [content] }) => {
+        const what = own(EXTENSIONS, extension(attrs));
+        if (content) tell(Array.isArray(what) ? undefined : what, content.name, add);
+      });
+    } else if (node.name === 'customWorkbookViews') add('view-options');
+    else if (node.name === 'fileSharing') add('protection-options');
+    else if (!WORKBOOK.has(node.name)) add('unknown', { name: node.name });
+  });
+  if (boolAttr(descend(root, 'calcPr')?.attrs.iterate)) add('iteration');
+  await pace.each([...relations, ...packageRelations], async (relation) => {
+    const { type, target, external } = relation;
+    if (external || pkg.seen.has(target.toLowerCase())) return;
+    if (type === 'customXml') {
+      const text = (await pkg.text(target)) ?? '';
+      add(text.slice(0, 1000).includes('DataMashup') ? 'queries' : 'custom-data');
+      await pkg.markAll(target);
+    } else if (type === 'core-properties') {
+      const properties = await pkg.xml(target);
+      if (properties?.children.some((p) => ['title', 'subject', 'keywords', 'description', 'category'].includes(p.name) && p.text.trim() !== '')) add('properties');
+    } else await leaveRelation(relation, pkg, add);
+  });
+}
+
+/** At the very end: parts of the file nothing led to, or nobody knows. */
+export async function leaveUnseen(pkg: PackageReader, report: Report): Promise<void> {
+  await pkg.pace.each(pkg.unseen(), (name) => {
+    if (name === '[Content_Types].xml' || name.endsWith('/') || /(^|\/)_rels\/[^/]*\.rels$/.test(name)) return;
+    report.add('unknown', undefined, { name });
+  });
+}

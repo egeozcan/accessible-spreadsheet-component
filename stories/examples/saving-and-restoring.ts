@@ -1,7 +1,8 @@
 /**
  * `getData()` returns a copy of the cells and `setData()` replaces them, so
  * saving a grid is turning that `Map` into text and back. `toCSV()` and
- * `fromCSV()` do the same for delimited text.
+ * `fromCSV()` do the same for delimited text. For all sheets with their
+ * filters, rules and comments use `getWorkbook()` and `loadWorkbook()`.
  *
  * Try it: change some cells, press Save, press Clear, then Restore.
  */

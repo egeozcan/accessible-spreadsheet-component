@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ClipboardManager } from '../controllers/clipboard-manager.js';
+import { styleToFormat } from '../controllers/clipboard-format.js';
 import { computeSelectionFormat } from '../components/y11n-toolbar.js';
 import { formatsEqual } from '../types.js';
 import type { CellFormat, SelectionRange } from '../types.js';
@@ -15,7 +16,7 @@ describe('Cell Format Utilities', () => {
   beforeEach(() => {
     manager = new ClipboardManager();
     formatToInlineStyle = (fmt) => (manager as any)._formatToInlineStyle(fmt);
-    parseStyleToFormat = (style) => (manager as any)._parseStyleToFormat(style);
+    parseStyleToFormat = styleToFormat;
   });
 
   describe('_formatToInlineStyle', () => {
@@ -93,7 +94,7 @@ describe('Cell Format Utilities', () => {
     });
   });
 
-  describe('_parseStyleToFormat', () => {
+  describe('styleToFormat', () => {
     it('returns undefined for empty string', () => {
       expect(parseStyleToFormat('')).toBeUndefined();
     });
@@ -609,12 +610,12 @@ describe('_sanitizeFormat', () => {
     expect((manager as any)._sanitizeFormat({ fontSize: 0 })).toBeUndefined();
   });
 
-  it('fontSize boundary: 200 is accepted', () => {
-    expect((manager as any)._sanitizeFormat({ fontSize: 200 })).toEqual({ fontSize: 200 });
+  it('fontSize boundary: 545 is accepted', () => {
+    expect((manager as any)._sanitizeFormat({ fontSize: 545 })).toEqual({ fontSize: 545 });
   });
 
-  it('fontSize boundary: 201 is rejected', () => {
-    expect((manager as any)._sanitizeFormat({ fontSize: 201 })).toBeUndefined();
+  it('fontSize boundary: 546 is rejected', () => {
+    expect((manager as any)._sanitizeFormat({ fontSize: 546 })).toBeUndefined();
   });
 
   it('accepts a fully valid format object', () => {

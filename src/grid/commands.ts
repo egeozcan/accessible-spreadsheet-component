@@ -3,15 +3,17 @@
  * they write, what a user's checks leave of them, and what of a proposal is
  * still to be written when it is confirmed.
  */
-import type { CellFormat } from '../types.js';
-import { compactOperations, followBatch, freshOperations } from '../collab/batch.js';
+import { type FollowContext, compactOperations, followBatch, freshOperations, writtenFields } from '../collab/batch.js';
 import { type LwwOperation, type Operation, isSequenced, operationFields } from '../collab/operation-types.js';
+import { transformOperation } from '../collab/operations.js';
 import { OBJECT_KEYS, type SheetObject, type SheetObjects, withList } from '../sheet-objects.js';
 import { findObject, withObject } from '../objects/collection.js';
 import type { Command, SheetView, WorkbookView } from '../objects/command.js';
 import { headerText, headerValue } from '../tables/columns.js';
+import { writtenFormat } from '../utils/cells.js';
 import { jsonEqual } from '../utils/json.js';
 import type { CellDelta, CommandBatch } from './state-types.js';
+import type { DataChangeOperation } from '../types.js';
 
 export type CommandSource = 'user' | 'programmatic' | 'undo' | 'redo';
 
@@ -23,10 +25,12 @@ export interface CommandRun {
   announce?: string | (() => string);
   /** Undo and redo: the recorded batch the command was made of */
   batch?: CommandBatch;
-  /** What was proposed last */
-  sent?: Operation[];
+  /** Undo shows the sheet it was made on, though it changes another */
+  stays?: boolean;
   /** Its cells were checked with the user's own batch */
   vetted?: boolean;
+  /** What the user did, when it is more than the command: undo names that */
+  operation?: DataChangeOperation;
   /** Called once it has been made (at once, or when the server confirms it) */
   done?: () => void;
 }
@@ -58,9 +62,9 @@ export function writtenCells(ops: readonly Operation[], sheet: SheetView): CellD
       const cell = sheet.cell(write.key);
       const before = cell?.rawValue ?? '';
       const delta: CellDelta = { id: write.key, before, after: write.value ?? before };
-      if (write.format !== undefined) {
+      if (write.format !== undefined || write.borders !== undefined) {
         delta.formatBefore = cell?.format;
-        delta.formatAfter = (write.format as CellFormat | null) ?? undefined;
+        delta.formatAfter = writtenFormat(cell?.format, write);
       }
       deltas.push(delta);
     }
@@ -92,23 +96,31 @@ export function withVettedCells(ops: readonly Operation[], sheet: SheetView, vet
 
 /**
  * What of a confirmed proposal to apply here: a field written here since it
- * was sent is left out, as that write reaches the server after it.
+ * was sent (`newer`, as the operations it was written with) is left out, as
+ * that write reaches the server after it.
  */
-export function withoutNewer(ops: readonly Operation[], newer: ReadonlySet<string>, view: WorkbookView): Operation[] {
-  if (newer.size === 0) return [...ops];
+export function withoutNewer(ops: readonly Operation[], newer: readonly Operation[], view: WorkbookView, context: FollowContext): Operation[] {
+  if (newer.length === 0) return [...ops];
   const out: Operation[] = [];
   const fields: LwwOperation[] = [];
+  let since = newer;
+  let written = writtenFields(since);
   for (const op of ops) {
-    if (isSequenced(op)) {
-      out.push(op);
-      if (op.type !== 'renameTableColumn') continue;
-      const { start } = op.range;
-      const key = `${start.row}:${start.col + op.column}`;
-      const write: LwwOperation = { type: 'setCells', sheet: op.sheet, cells: [{ key, value: view.sheet(op.sheet)?.cell(key)?.rawValue ?? '' }] };
-      if (newer.has(operationFields(write)[0][0])) fields.push(write);
+    if (!isSequenced(op)) {
+      for (const [field, single] of operationFields(op)) if (!written.has(field)) fields.push(single);
       continue;
     }
-    for (const [field, single] of operationFields(op)) if (!newer.has(field)) fields.push(single);
+    out.push(op);
+    if (op.type === 'structure' || op.type === 'sort') {
+      // They were written to the cells as they were before it
+      since = since.flatMap((own) => (isSequenced(own) ? [] : (transformOperation(own, op, context) ?? [])));
+      written = writtenFields(since);
+    }
+    if (op.type !== 'renameTableColumn') continue;
+    const { start } = op.range;
+    const key = `${start.row}:${start.col + op.column}`;
+    const write: LwwOperation = { type: 'setCells', sheet: op.sheet, cells: [{ key, value: view.sheet(op.sheet)?.cell(key)?.rawValue ?? '' }] };
+    if (written.has(operationFields(write)[0][0])) fields.push(write);
   }
   return [...out, ...compactOperations(fields)];
 }

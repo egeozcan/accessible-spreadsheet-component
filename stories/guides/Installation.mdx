@@ -46,9 +46,13 @@ Simple settings can be written as HTML attributes. Everything can be set as a Ja
 | `sheetTabs` | `sheet-tabs` | `false` | Shows the sheet tabs even with one sheet |
 | `hideStatusBar` | `hide-status-bar` | `false` | Hides the status bar under the grid |
 | `rawInput` | `raw-input` | `false` | Stores typed values as typed (no `15%` or date recognition) |
+| `autoFitRows` | `auto-fit-rows` | `true` | Rows grow with wrapped and large text; `auto-fit-rows="false"` turns it off |
+| `overflowNumbers` | `overflow-numbers` | `'fit'` | What a number that doesn't fit its column becomes: rounded or `####` (`'fit'`), or cut off (`'clip'`) |
+| `cellMenu` | `cell-menu` | `'all'` | Which cells have a menu of commands: `'all'`, or `'objects'` for those of tables and pivot tables |
 | `gridLabel` | `grid-label` | `'Spreadsheet'` | The grid's accessible name |
 | `data` | – | empty | The cells: a `Map` (see the next page) |
 | `functions` | – | `{}` | Custom formula functions |
+| `currentUser` | – | – | Who writes comments: `{ id, name }` |
 | `validateCell` | – | – | A function that accepts or rejects typed values |
 
 The [Playground](?path=/story/examples-playground--playground) lets you change the attributes and shows the markup.

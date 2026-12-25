@@ -1,6 +1,7 @@
 /** Numbers of a chart as text: like the cells they come from, and shorter along an axis. */
 import { type NumberFormatOptions, formatNumber } from '../types.js';
 import { localNumberText, numberToText } from '../engine/values.js';
+import { numberFormatKind } from '../formats/options.js';
 import type { LocaleDefinition } from '../locale/locale.js';
 import type { Scale } from './scale.js';
 
@@ -21,11 +22,17 @@ const COMPACT = [
 /** The texts of a scale's ticks: no more decimals than the steps need, `1.5M` for large numbers. */
 export function tickTexts(scale: Scale, format: NumberFormatOptions | null | undefined, locale: LocaleDefinition | null): string[] {
   const { ticks, decimals } = scale;
-  if (format?.type === 'date') return ticks.map((t) => formatNumber(t, format, locale ?? undefined));
-  if (format?.type === 'percent') return ticks.map((t) => valueText(t, { type: 'percent', decimals: Math.max(0, decimals - 2) }, locale));
+  const kind = numberFormatKind(format);
+  if (format?.type === 'custom') {
+    // In the source's own code, unless it rounds ticks to the same text
+    const texts = ticks.map((t) => formatNumber(t, format, locale ?? undefined));
+    if (kind === 'date' || new Set(texts).size === texts.length) return texts;
+  }
+  if (format && kind === 'date') return ticks.map((t) => formatNumber(t, format, locale ?? undefined));
+  if (kind === 'percent') return ticks.map((t) => valueText(t, { type: 'percent', decimals: Math.max(0, decimals - 2) }, locale));
   const largest = Math.max(...ticks.map(Math.abs), 0);
   const smallest = Math.min(...ticks.filter((t) => t !== 0).map(Math.abs));
-  if (format?.type === 'scientific' || largest >= 1e15 || (largest > 0 && largest < 1e-4)) {
+  if (kind === 'scientific' || largest >= 1e15 || (largest > 0 && largest < 1e-4)) {
     return ticks.map((t) => (t === 0 ? '0' : valueText(t, { type: 'scientific', decimals: 1 }, locale)));
   }
   // Without a format the cells show no separators either: years stay 2021

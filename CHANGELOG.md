@@ -5,7 +5,120 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.4.0] - 2026-12-25
+
+### Added
+
+- **Number format codes** (README: Cell formats): the number format type `custom` takes a code as Excel writes it (`{ type: 'custom', code: '#,##0.00;[Red](#,##0.00)' }`), with sections, conditions, colors, fractions, scaling, elapsed time and locale tags. `TEXT` understands the same codes. `formatCodeProblem()`, `parseFormatCode()`, `renderNumber()`, `renderText()`, `formatCodeOf()`, `optionsForCode()`, `numberFormatKind()`, `builtinFormatCode()`, `builtinFormatId()`, `localizeFormatCode()`, `canonicalizeFormatCode()`.
+- **Borders, fonts and indents** (README: Cell formats): `borders`, `fontFamily` and `indent` in a cell format, `setSelectionBorders()`, `borderPreset()`, `mergeFormat()`, and the toolbar items `borders` and `fontFamily`.
+- **The Format cells dialog** (README: Cell formats): Ctrl+1, `openFormatDialog()`, More formats… in the toolbar. A user's format changes fire the cancelable `before-format-change`, and `announceCellDescription()` (Alt+Shift+H twice) says how a cell is formatted; `describeCell()` returns that text.
+- **Row heights** (README: Row heights): dragged, typed or fitted; `setRowHeight()`, `setRowHeights()`, `getRowHeight()`, `getRowHeights()`, `fitRowsToContent()`, `setDefaultSizes()`, `getDefaultSizes()`, `openSizeDialog()`, the events `before-row-resize` and `row-resize`. Rows grow with wrapped and large text (`autoFitRows`).
+- **Hidden rows and columns** (README: Hidden rows and columns): Ctrl+9, Ctrl+Shift+9, the menu and the gap in the headers; `hideRows()`, `unhideRows()`, `hideColumns()`, `unhideColumns()`, `isRowHidden()`, `isColumnHidden()`, the events `before-visibility-change` and `visibility-change`.
+- **A filter per table** (README: Filters), beside one on a plain range: `getFilters()`, and `{ table }` for the other filter methods.
+- **Merged cells** (README: Merged cells), from the toolbar, the cell menu or code, one cell to the keyboard and to screen readers: `mergeCells()`, `unmergeCells()`, `getMergedRanges()`, `mergeAt()`, `mergeSelection()`, `unmergeSelection()`, the events `before-merge-change` and `merge-change`. Copies, pastes and fills carry them, tables in pasted HTML arrive with theirs, and a merged cell with values under it says so. `effectiveMerges()` for code that reads a workbook itself.
+- **Slicers** (README: Slicers) for tables and pivot tables, on any sheet: `addSlicer()`, `getSlicers()`, `updateSlicer()`, `removeSlicer()`, `getSlicerSelection()`, `setSlicerSelection()`, `openSlicerDialog()`, `focusSlicer()`, the events `before-slicer-change` and `slicer-change`. Alt+Shift+J goes through charts and slicers.
+- **Line breaks in cells** (README: Line breaks in cells): Alt+Enter in the inline editor and the formula bar. `<y11n-formula-bar>` has `maxFieldHeight`, `lineBreaks` and the event `formula-bar-line-break`.
+- **Data validation stored in the workbook** (README: Data validation): lists, numbers, dates, times, text lengths and formulas, with input messages and three kinds of refusal; `addValidation()`, `updateValidation()`, `removeValidation()`, `clearValidation()`, `getValidations()`, `getInvalidCells()`, `goToInvalidCell()`, `openValidationDialog()`, the events `before-validation-change` and `validation-change`.
+- **Comments** (README: Comments) in threads: `currentUser`, `commentsInReadOnly`, `addComment()`, `replyToComment()`, `updateComment()`, `removeComment()`, `resolveComment()`, `getComments()`, `openComments()` (Shift+F2), `openAllComments()`, the events `before-comment-change` and `comment-change`, and `allowComments` in a sheet's protection.
+- **What-if analysis** (README: What-if analysis): goal seek (`goalSeek()`, `openGoalSeek()`), data tables (`=TABLE()`, `insertDataTable()`, `openDataTableDialog()`) and scenarios (`addScenario()`, `updateScenario()`, `removeScenario()`, `showScenario()`, `getScenarios()`, `openScenarioManager()`, the events `before-scenario-change` and `scenario-change`), in a Data menu (Alt+Shift+D, `openDataMenu()`).
+- **Excel files** (README: Excel files): the entry `y11n-spreadsheet/xlsx` with `readXlsx()` and `writeXlsx()`, which report what is not carried over. `keepDetails` stores what Excel has no place for in the file as well; read there what that means for files you pass on. `limits.memory` and `limits.work` bound what a file, or a workbook to write, may cost, the same on every machine, and `limits.time` (60 seconds) how long it may take.
+- **A menu of commands on every cell** (README: Cell menu): right click, Shift+F10 or the Menu key.
+- Paste Special pastes validation rules or comments only. The validation rules, comments and merges that come along with pasted cells fire their own `before-…-change` with `action: 'paste'`, and canceling it leaves only that part out. HTML copied to and pasted from other programs has borders, fonts, indents and Excel's number formats.
+- `HeadlessWorkbook`: `evaluateWith()`, `goalSeek()`, `validate()`, `hiddenRows()`, `numberFormat()`, `functionNames()`; rendered sheets have their row heights, column widths, hidden lines and merged ranges, rendered cells their borders and spans.
+- `HeadlessWorkbook.load()` and `FormulaEngine` take `maxBytes` and `maxSteps`: what formulas may take and do in all, estimated alike on every machine, where `deadline` depends on its speed. `deadline` can be a function now, and ends functions that calculate for long, too. Past them evaluation ends with `EvalLimitError`, an `EvalTimeoutError`.
+- Operations `setRowHeights`, `setHidden` and `setDefaultSizes`, `borders` in the writes of `setCells`, and the new objects in `setObject` and `removeObject`.
+- Toolbar items `validation`, `whatIf`, `comments`, `merge` and `slicer`, and the actions `formatCells`, `validation`, `whatIf`, `comments`, `mergeCenter`, `mergeCells`, `mergeAcross`, `unmerge` and `slicer`. `column-resize` has `defaultWidth`.
+- `disabledShortcuts` leaves Ctrl+1, Ctrl+9, Ctrl+Shift+9, Shift+F2 or Alt+Shift+D to the page, and turns off Alt+Enter while editing. `gridLabel` names the grid.
+- `CollabSession`: `error` and the option `onError` for a transaction or snapshot that this version can't read. `flush()` finishes a large paste at once, and `loadWorkbook()` takes `preserveEdit`.
+- The message namespaces `format`, `menu`, `sizes`, `merges`, `slicers`, `validation`, `comments` and `whatif`, in English and Turkish.
+
+### Changed
+
+What users of a grid from 2.3 see without a change to the page, and how to keep it as it was:
+
+- A right click, Shift+F10 or the Menu key opens the grid's menu on every cell, not only in tables and pivot tables. `cell-menu="objects"` keeps the browser's menu elsewhere; Shift with a right click always opens it.
+- A number that doesn't fit its column is rounded, shown in scientific notation or replaced by `####`, where it was cut off. `overflow-numbers="clip"` cuts it off again.
+- Rows are as tall as their wrapped or large text needs. Wrapped text used to be cut off at the height of the row. `auto-fit-rows="false"` keeps every row at its height.
+- Ctrl+1, Ctrl+9, Ctrl+Shift+9, Shift+F2 and Alt+Shift+D (the Data menu) are the grid's while it has the focus, and Alt+Enter while a cell is edited. In some browsers Ctrl+1 and Ctrl+9 switch tabs. List those you want back in `disabledShortcuts`.
+- A cell that wraps its text shows the line breaks in it, which used to be spaces, and Alt+Enter while editing starts a new line, where it used to commit. `disabled-shortcuts="lineBreak"` makes it commit again.
+- Tables pasted from other programs keep their merged cells.
+- Numbers are rounded as Excel rounds them, from their 15 decimal digits, with a 5 away from zero: 1.005 with two decimals is `1.01`, where it was `1.00`, and 1.45 with one is `1.5`, where it was `1.4`. This is for every number format, in the grid, in `HeadlessWorkbook` and in the text of `TEXT`; the values stay as they are.
+- A toolbar without `items` shows the new controls, and its number format list ends with More formats….
+
+What your code may notice:
+
+- The workbook format has a version 3, written only for a workbook that uses something new (README: Saving and loading workbooks); others are stored as before. **2.3 and older refuse a version 3 workbook and the new operations** (`OPERATIONS_VERSION` is 3). When co-editing, upgrade the server first, then the clients.
+- A sheet can have several filters, so `setFilter()` on a table's range no longer replaces the filter elsewhere, `getFilter()` is `null` when the active cell is in none of several, and `setColumnFilter()` then throws a `RangeError` unless it is told which. `filter-change` has `table` for a table's filter.
+- `SUBTOTAL` with the codes 101 to 111, and the options of `AGGREGATE` that say so, leave out rows hidden by hand.
+- `TEXT` gives what Excel gives in more cases, in every workbook, so formulas that worked around it or compare its text can have other results: percent (`TEXT(0.5,"0%")` is `50%`, not `0.5`), date and time codes (`TEXT(46000,"d mmm yy")` is `9 Dec 25`, not `46000`), leading zeros (`TEXT(5,"000")` is `005`, not `5`), scaling, fractions, scientific and currency codes and sections. `TEXT(1.005,"0.00")` is `1.01`, not `1.00`; `TEXT(TRUE,"0")` is `TRUE`, not `1`; `TEXT(-0.1,"0")` is `-0`, not `0`.
+- In a workbook whose `calcLocale` is Turkish, `TEXT` reads date codes in Turkish (`gg.aa.yyyy`), as a Turkish Excel does. English ones (`dd.mm.yyyy`), which it used to read, are not date codes there any more: change them in stored formulas. Workbooks without a `calcLocale` are not affected.
+- The inline editor (`#editor`, `part="editor"`) and the field of the formula bar (`.formula-input`) are `<textarea>` elements, where they were `<input>`. Selectors such as `input.formula-input` in your tests or scripts no longer match.
+- `VSTACK`, `HSTACK`, `CHOOSEROWS`, `CHOOSECOLS`, `TOROW` and `TOCOL` give `#NUM!` for more than 10 million values, as other functions do, where they could end the program.
+- A time is rounded to the second in every format, as `HOUR` and `MINUTE` round it: `TEXT(0.7083333, "h:mm")` is `17:00`, where it was `16:59`.
+- `sort()` returns `false` and moves nothing over cells that aren't merged alike in every row, and a formula shows `#SPILL!` when its results would cover merged cells.
+- `filter-change` has `sheet` when a slicer filtered a table on another sheet than the one shown.
+- `format-change` can have `borders` and `unlocked`, and its `cellIds` then include the cells beside the selection.
+- What a workbook can't store is refused where it is set, and not only when the workbook is loaded (README: Saving and loading workbooks). 2.3 took these silently: `setCellFormat()` and `setRangeFormat()` with an `indent`, `fontSize` or `decimals` out of range, a color such as `var(--x)` or a cell outside the sheet; `setData()` and its siblings with texts over 32,767 or formulas over 32,768 characters, `fromCSV()` and `defineName()` with formulas over 8,192; `addSheet()`, `setSheetMeta()`, `setNames()`, `setFilter()`, `setColumnWidths()` and conditional formats outside the limits. They throw a `RangeError` now; the `data` property logs an error and keeps the previous cells. Users are told when a text is too long.
+- Renaming a sheet, a name, a table or a column is refused when it would make a formula longer than 8,192 characters, the most that can be entered. Formulas that inserted rows and columns or a sort make longer are kept: `parseWorkbook()` and `parseOperations()` accept up to 32,768 characters now (`formulaLength` of `DEFAULT_WORKBOOK_LIMITS`; it was 8,192).
+- An unreadable or longer format code, a border or a font family that isn't one is refused by `parseWorkbook()`.
+- The bundle is larger, gzipped: `index.js` with everything it loads at once 442 kB (287 kB in 2.3), `y11n-spreadsheet/engine` 169 kB (142 kB) and `standalone.js` 490 kB (315 kB); `y11n-spreadsheet/chart` is smaller, 39 kB (50 kB). The dialogs, the drawing of charts and the converter are separate files that load when first used, except in `standalone.js`, which has all but the converter.
+
+### Fixed
+
+- Ctrl+V pastes what is on the clipboard also where the browser doesn't let the page read it: what was copied elsewhere since, not an older copy of the grid.
+- Pasted HTML whose style sheet has rules nested thousands deep no longer crashes the tab in Chromium.
+- Formulas with thousands of brackets that aren't closed no longer block a grid with a locale.
+- A grid larger than about 590 px high or 1,450 px wide, or made larger later, drew nothing below row 20 or right of column N until it was scrolled or something else changed.
+- The keyboard focus was lost when a co-editor deleted the row, column or sheet of the cell being edited. It goes to the active cell.
+- When code showed another sheet, loaded a workbook or set `readOnly` while a popup or dialog was open, or the focus was on a button for sheets, the focus could be lost. It goes to the active cell or what opened the popup, or stays in the dialog, and is not taken from a control outside.
+- A grid in a hidden tab panel, or out of the document for a while, lost its scroll position or was blank when it was shown again after code had loaded a workbook, changed the sheet or gone to a cell.
+- A chart moved with the keyboard, and a chart jumped to from far away, could end up outside the window or the visible part of the grid.
+- The find bar ran out of a window 320 px wide, and dialogs could draw their buttons over their fields in small ones.
+- `registerFunction()` left conditional formats as they were until something else was drawn.
+- `CUMIPMT` and `CUMPRINC` over a million periods took as many steps; they are calculated at once now. Differences are in the last digits.
+- `=SUM(A$1:A2)` or `=COUNTIF(A$1:A2, A2)` filled down thousands of rows recalculates many times faster.
+- `MATCH`, `XMATCH`, `VLOOKUP`, `HLOOKUP`, `XLOOKUP` and `LOOKUP`, repeated over the same long range, look values up in an index instead of going through the range for each: 50,000 lookups in 50,000 texts take about a second.
+- A function in an array inside a cell (`=MAP({1},LAMBDA(a,HSTACK(SUM,2)))`) ended the recalculation with an exception. It is shown as an error.
+- Undoing deleted rows or columns, or a sort, left `#REF!` in a formula that the change broke when an equal formula had taken its place.
+- Inserting a column into a table showed an empty header until the workbook was loaded again.
+- A header typed into an unlocked cell of a protected sheet could not be undone, nor anything done before it.
+
+In co-editing (the first five left grids with different content and no error):
+
+- An edit open while an own row, column or sort change was confirmed was committed half typed, and sent for the cell it had been in before. It goes on now, and follows its cell.
+- A paste or fill of more than 500 cells went to the wrong rows for others when a co-editor's change arrived while it was applied.
+- Rows or columns inserted or deleted by code while a change was in flight, after a `resync`, moved that change here but not on the server.
+- A change refused after a `resync` put back the value from before the reload, over a co-editor's.
+- A session that couldn't read a transaction went on without it. It stops and says so (`error`, `onError`). **2.3 clients and servers do not**: update all of them together (README: Collaboration).
+- What a listener changed in answer to a change was sent before that change.
+- Any change by others between Ctrl+X and Ctrl+V made the paste a copy, whose formulas are adjusted. Only a write into the cut cells does now.
+- A large paste or fill that ended took the selection and the focus back from what the user had gone on to do.
+- `setCellFormat()` from code committed an open edit, and formats given by code while a large paste was applied were lost.
+- `confirmTransaction()` threw for a sheet whose name was taken by code while it was proposed.
+- In collaborative mode, a second Ctrl+Z was applied at once while the undo of a row, column or sort change waited for the server, to cells that then moved: values came back in other cells, or the grids ended up different. Ctrl+Z right after an insertion that still waited undid the change before it. Steps are now taken in order.
+- The undo of deleted rows or columns was computed again when the server confirmed it. A formula changed meanwhile left the grid with other content than everyone else. What was sent is what is applied.
+- Messages that arrived while a session waited for a snapshot were dropped, and with them changes that the snapshot didn't have.
+- What was typed on in the formula bar after a co-editor deleted its row, column or sheet replaced the value of another cell. It goes nowhere until the user does something else, and lost text is said to be lost.
+- Dialogs, the filter menu and other popups kept to the coordinates they were opened for: after a co-editor inserted or deleted rows or columns, a chart got its old source back, a conditional format, a name or a table was saved for the wrong cells. They follow now, or close and say why.
+- A dialog that took a while to load opened over what the user had begun to type in a cell, and committed it half typed. With `collaborative`, so did a table or pivot table when the server confirmed it.
+- A snapshot handed to `CollabSession.resync()` after a newer one put the grid back to the older.
+- The keyboard focus was lost when the data of the chart it was in went, for example with its rows. It goes to the chart's first button.
+- A sheet name being typed was replaced when a co-editor renamed that sheet, and text in the formula bar was dropped when an own large paste over its cell ended.
+- A formula typed only half way, with a quote or bracket still open, did not follow the rows, columns and sheets it refers to, and was stored with the wrong references.
+- What stays open over a co-editor's change (the choice picker, a list of rules or comments, a card of values) keeps the focus, the caret and what was picked in it.
+- After a sort, a deletion or a filter by others the active cell could be on a hidden row: the focus was lost, and Tab didn't reach the cells any more. The active cell is always one that is shown.
+- The focus was lost when a co-editor deleted the sheet whose tab had it. A name being typed for that sheet is said to be lost.
+- Why the keys do nothing after a co-editor's change ended an edit is shown over the grid too (`part="lost-edit-note"`), not only announced.
+- `loadWorkbook()` took the focus out of the formula bar, and the next keys with it, when nothing had been typed there.
+- A dialog still loading when the user changed sheets opened on the other sheet. It is dropped, and the user hears so.
+- An edit made while an own row or column change or a sort waited for the server was undone after it, though it was made later. An edit undone meanwhile can be redone (README: Collaboration has the limits). Undoing everything gives the workbook as it was at the start.
+- `goTo()`, `goToCollaborator()` and `goToInvalidCell()` from a button of the page didn't scroll to a cell far away, and `undo()` and `redo()` from there not at all.
+- `canRedo` was `false` for an edit undone while the redo of a row or column change or a sort waited.
+- With `collaborative`, a row, column, sort, sheet or name change asked for while another one waited for the server acted on the cells as they were before that one: deleting two rows one after the other deleted a wrong one, a sort after an inserted column left a column behind, and text typed meanwhile in an empty column was not sorted along. It comes out as with a server that answers at once now, or is not done and says why (README: Collaboration).
+- Who went to another sheet while their row, column or sort waited was taken back to the one it was on when the server confirmed it, and what they typed next went there. They stay where they are.
+- Two rows added to a table one right after the other, with one free row below it, took what was under that row into the table. The second is not added, and that is said.
+- When others deleted the last row or column of what was selected, the selection took in the next one. It gets smaller now.
+- Undo waited without a word, and for good, behind a change that nobody answered. It says that it waits; turning `collaborative` off makes what waits, and a session that stopped refuses it.
 
 ## [2.3.0] - 2026-12-23
 

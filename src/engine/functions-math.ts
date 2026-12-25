@@ -1,6 +1,8 @@
 /** Math and trigonometry built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
 import { ArgumentError, type Registrar, asArray, checkArraySize, numericArgs, power } from './functions.js';
+import { RangeReader, SKIP, ascending } from './arrays.js';
 import { RangeValue, flattenDeep, isErrorCode, looseNumber, toBoolean, toNumber, toText } from './values.js';
+import { tick } from './watch.js';
 
 /** An optional numeric argument: omitted (undefined) means `fallback`. */
 const optional = (v: unknown, fallback: number): number => (v === undefined ? fallback : toNumber(v));
@@ -151,12 +153,16 @@ function checkMatrixWork(n: number, cubes = 1): void {
   if (n * n * n * cubes > MAX_MATRIX_WORK) throw new Error('#NUM!');
 }
 
+/** Operations of a matrix function that take as long as a step */
+const PER_STEP = 50;
+
 function determinant(m: number[][]): number {
   const n = m.length;
   checkMatrixWork(n);
   const a = m.map((row) => [...row]);
   let det = 1;
   for (let c = 0; c < n; c++) {
+    tick(((n - c) * (n - c)) / PER_STEP);
     let p = c;
     for (let r = c + 1; r < n; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
     if (a[p][c] === 0) return 0;
@@ -183,6 +189,7 @@ function inverse(m: number[][]): number[][] {
   if (scale === 0) throw new Error('#NUM!');
   const a = m.map((row, i) => [...row, ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
   for (let c = 0; c < n; c++) {
+    tick((2 * n * n) / PER_STEP);
     let p = c;
     for (let r = c + 1; r < n; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
     if (Math.abs(a[p][c]) <= 1e-12 * scale) throw new Error('#NUM!');
@@ -284,7 +291,7 @@ function summarize(fn: number, args: unknown[], ignoreErrors: boolean): unknown 
 
 function medianOf(nums: number[]): number {
   if (nums.length === 0) throw new Error('#NUM!');
-  const s = [...nums].sort((a, b) => a - b);
+  const s = ascending(nums);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
@@ -292,7 +299,10 @@ function medianOf(nums: number[]): number {
 /** Most frequent value (the first to reach the top count); no repeats is #N/A. */
 function modeOf(nums: number[]): number {
   const counts = new Map<number, number>();
-  for (const n of nums) counts.set(n, (counts.get(n) ?? 0) + 1);
+  for (const n of nums) {
+    tick();
+    counts.set(n, (counts.get(n) ?? 0) + 1);
+  }
   let top = 0;
   for (const c of counts.values()) top = Math.max(top, c);
   if (top < 2) throw new Error('#N/A');
@@ -304,7 +314,7 @@ function modeOf(nums: number[]): number {
  * (1-based) and needs k between 1/(n+1) and n/(n+1). Otherwise #NUM!.
  */
 function percentile(nums: number[], k: number, exclusive: boolean): number {
-  const s = [...nums].sort((a, b) => a - b);
+  const s = ascending(nums);
   const n = s.length;
   if (n === 0) throw new Error('#NUM!');
   let idx: number;
@@ -631,6 +641,7 @@ export function registerMathBuiltins(reg: Registrar): void {
       const values: unknown[] = [];
       for (let r = 0; r < A.rows; r++) {
         for (let c = 0; c < B.cols; c++) {
+          tick(A.cols / PER_STEP);
           let sum = 0;
           for (let k = 0; k < A.cols; k++) sum += left[r][k] * right[k][c];
           values.push(sum);
@@ -726,35 +737,44 @@ export function registerMathBuiltins(reg: Registrar): void {
 
   // ─── SUBTOTAL and AGGREGATE ──────────────────────────
 
-  // Both sets of codes skip filtered rows. There is no separate manual row hiding.
+  const readers = (args: unknown[], skip: number) => args.map((arg) => (arg instanceof RangeReader ? arg.read(skip) : arg));
+
+  // Both sets of codes leave out filtered rows and cells with subtotals; 101 to 111 also rows hidden by hand
   def(
     'SUBTOTAL',
     'ns',
     (_ctx, functionNum, ...args) => {
       const fn = Math.trunc(toNumber(functionNum));
       if (!((fn >= 1 && fn <= 11) || (fn >= 101 && fn <= 111))) throw new Error('#VALUE!');
-      return summarize(fn % 100, args, false);
+      const skip = SKIP.filtered | SKIP.subtotals | (fn > 100 ? SKIP.hidden : 0);
+      return summarize(fn % 100, readers(args, skip), false);
     },
     { arity: [2, 254] }
   );
 
-  // AGGREGATE(function_num, options, ...): options 2, 3, 6, 7 ignore error values.
-  // Hidden rows are treated as visible, so options 1, 3, 5, 7 ignore nothing more.
+  // AGGREGATE(function_num, options, ...): options 2, 3, 6, 7 ignore error values, 1, 3, 5, 7 rows that
+  // are hidden (by a filter or by hand), and 0 to 3 cells with subtotals and aggregates. Only references
+  // have rows: in a computed array nothing is hidden.
   def(
     'AGGREGATE',
-    'nnx',
-    (_ctx, functionNum, option, ...args) => {
+    'nny',
+    (_ctx, functionNum, option, ...given) => {
       const fn = Math.trunc(toNumber(functionNum));
       const opt = Math.trunc(toNumber(option));
       if (fn < 1 || fn > 19 || opt < 0 || opt > 7) throw new Error('#VALUE!');
       const ignoreErrors = opt === 2 || opt === 3 || opt === 6 || opt === 7;
+      const skip = (opt % 2 ? SKIP.filtered | SKIP.hidden : 0) | (opt < 4 ? SKIP.subtotals | SKIP.aggregates : 0);
+      // The k of 14 to 19 is an ordinary argument, a reference to a cell too
+      const args = fn < 14 ? readers(given, skip) : [...readers(given.slice(0, 1), skip), ...readers(given.slice(1), 0)];
       if (fn <= 11) return summarize(fn, args, ignoreErrors);
       if (fn === 12) return medianOf(collectNumbers(args, ignoreErrors));
       if (fn === 13) return modeOf(collectNumbers(args, ignoreErrors));
 
       // 14-19 take an array and one more argument (k, or quart)
       if (args.length !== 2) throw new Error('#VALUE!');
-      const [array, kArg] = args;
+      const [array, kGiven] = args;
+      const kArg = kGiven instanceof RangeValue && kGiven.values.length === 1 ? (kGiven.values[0] ?? 0) : kGiven;
+      if (isErrorCode(kArg)) throw new Error(kArg);
       if (kArg instanceof ArgumentError) throw new Error(kArg.code);
       const nums = collectNumbers([array], ignoreErrors);
       const pick = (kValue: unknown): unknown => {
@@ -763,12 +783,12 @@ export function registerMathBuiltins(reg: Registrar): void {
         case 14: {
           const kk = Math.trunc(k);
           if (kk < 1 || kk > nums.length) throw new Error('#NUM!');
-          return [...nums].sort((a, b) => b - a)[kk - 1];
+          return ascending(nums)[nums.length - kk];
         }
         case 15: {
           const kk = Math.trunc(k);
           if (kk < 1 || kk > nums.length) throw new Error('#NUM!');
-          return [...nums].sort((a, b) => a - b)[kk - 1];
+          return ascending(nums)[kk - 1];
         }
         case 16:
           return percentile(nums, k, false);
@@ -795,6 +815,7 @@ export function registerMathBuiltins(reg: Registrar): void {
             try {
               return pick(kv);
             } catch (e) {
+              if (!isErrorCode((e as Error).message)) throw e;
               return (e as Error).message;
             }
           }),

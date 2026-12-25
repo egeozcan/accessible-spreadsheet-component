@@ -6,6 +6,7 @@ import formulas from './examples/formulas.js';
 import readOnly from './examples/read-only.js';
 import events from './examples/events.js';
 import savingAndRestoring from './examples/saving-and-restoring.js';
+import excelFiles from './examples/excel-files.js';
 import turkish from './examples/turkish.js';
 
 const meta: Meta = {
@@ -58,6 +59,12 @@ export const SavingAndRestoring: StoryObj = {
   name: 'Saving and restoring',
   render: savingAndRestoring,
   parameters: example('saving-and-restoring'),
+};
+
+export const ExcelFiles: StoryObj = {
+  name: 'Excel files',
+  render: excelFiles,
+  parameters: example('excel-files'),
 };
 
 export const Turkish: StoryObj = {

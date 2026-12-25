@@ -258,10 +258,10 @@ describe('parseFormula', () => {
     expect(() => parseFormula(cells + '+' + '('.repeat(200) + '1' + ')'.repeat(200))).not.toThrow();
   });
 
-  it('refuses formulas longer than 8192 characters', () => {
-    const long = 'A1+' + '"' + 'x'.repeat(8190) + '"';
+  it('refuses formulas longer than 32768 characters, which is more than can be entered', () => {
+    const long = 'A1+' + '"' + 'x'.repeat(32_766) + '"';
     expect(() => parseFormula(long)).toThrow('Formula is too long');
-    expect(parseFormula('"' + 'x'.repeat(8190) + '"')).toEqual({ t: 'str', v: 'x'.repeat(8190) });
+    expect(parseFormula('"' + 'x'.repeat(32_766) + '"')).toEqual({ t: 'str', v: 'x'.repeat(32_766) });
   });
 });
 

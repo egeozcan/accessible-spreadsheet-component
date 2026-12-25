@@ -2,6 +2,7 @@
 import { parseDateText } from './functions-datetime.js';
 import { type Registrar, parseNumberText } from './functions.js';
 import { flattenDeep, isErrorCode, toNumber, toText } from './values.js';
+import { tick } from './watch.js';
 
 function fail(code: string): never {
   throw new Error(code);
@@ -33,6 +34,7 @@ function paymentTiming(type: unknown): number {
  */
 function solveRate(f: (r: number) => number, guess: number): number {
   const at = (r: number) => {
+    tick();
     const y = f(r);
     return Number.isFinite(y) ? y : NaN;
   };
@@ -116,16 +118,19 @@ function principalOf(r: number, n: number, per: number, pv: number, fv: number, 
   return paymentOf(r, n, pv, fv, t) - interestOf(r, n, per, pv, fv, t);
 }
 
-/** Sum of a per-period function over periods start..end, validated as CUMIPMT/CUMPRINC are. */
+/**
+ * Interest and principal paid in the periods start..end together, for
+ * CUMIPMT and CUMPRINC: what is repaid grows by (1 + r) with each payment,
+ * so its sum over any number of them is that of a geometric series.
+ */
 function cumulative(
   rate: unknown,
   nper: unknown,
   pv: unknown,
   start: unknown,
   end: unknown,
-  type: unknown,
-  per: (r: number, n: number, p: number, pv: number, fv: number, t: number) => number
-): number {
+  type: unknown
+): { interest: number; principal: number } {
   const r = toNumber(rate);
   const n = Math.trunc(toNumber(nper));
   const p = toNumber(pv);
@@ -135,10 +140,23 @@ function cumulative(
   if (r <= 0 || n <= 0 || p <= 0) fail('#NUM!');
   if (s < 1 || e < s || e > n) fail('#NUM!');
   if (t !== 0 && t !== 1) fail('#NUM!');
-  if (!Number.isSafeInteger(e) || e - s > 5_000_000) fail('#NUM!'); // bounded work, and k++ must advance
-  let total = 0;
-  for (let k = s; k <= e; k++) total += per(r, n, k, p, 0, t);
-  return total;
+  if (!Number.isFinite(growth(r, n))) fail('#NUM!');
+  const factor = Math.log1p(r);
+  const payment = (r * p) / Math.expm1(-n * factor);
+  /** Repaid from one period to another when payments are at the end of each */
+  const repaid = (from: number, to: number) => (-p * Math.exp((to - n) * factor) * Math.expm1((from - to - 1) * factor)) / Math.expm1(-n * factor);
+  let principal: number;
+  let interest: number;
+  if (t === 0) {
+    principal = repaid(s, e);
+    interest = (e - s + 1) * payment - principal;
+  } else {
+    // At the start of each: the first one is without interest, the others are a period's interest less
+    const from = Math.max(s, 2);
+    interest = e < from ? 0 : ((e - from + 1) * payment - repaid(from, e)) / (1 + r);
+    principal = ((e - s + 1) * payment) / (1 + r) - interest;
+  }
+  return { interest, principal };
 }
 
 // ─── Date-weighted cash flows (XNPV, XIRR) ───
@@ -260,7 +278,10 @@ export function registerFinancialBuiltins(reg: Registrar): void {
       if (!hasBothSigns(flows)) fail('#NUM!');
       const g = guess === undefined ? 0.1 : toNumber(guess);
       return solveRate(
-        (r) => flows.reduce((sum, c, i) => sum + c / Math.pow(1 + r, i), 0),
+        (r) => {
+          tick(flows.length);
+          return flows.reduce((sum, c, i) => sum + c / Math.pow(1 + r, i), 0);
+        },
         g
       );
     },
@@ -276,7 +297,10 @@ export function registerFinancialBuiltins(reg: Registrar): void {
       if (!hasBothSigns(amounts)) fail('#NUM!');
       const g = guess === undefined ? 0.1 : toNumber(guess);
       return solveRate(
-        (r) => amounts.reduce((sum, c, i) => sum + c / Math.pow(1 + r, days[i]), 0),
+        (r) => {
+          tick(amounts.length);
+          return amounts.reduce((sum, c, i) => sum + c / Math.pow(1 + r, days[i]), 0);
+        },
         g
       );
     },
@@ -398,7 +422,7 @@ export function registerFinancialBuiltins(reg: Registrar): void {
     'CUMIPMT',
     'n',
     (_ctx, rate, nper, pv, start, end, type) =>
-      cumulative(rate, nper, pv, start, end, type, (r, n, p, v, f, t) => interestOf(r, n, p, v, f, t)),
+      cumulative(rate, nper, pv, start, end, type).interest,
     { arity: [6, 6] }
   );
 
@@ -406,7 +430,7 @@ export function registerFinancialBuiltins(reg: Registrar): void {
     'CUMPRINC',
     'n',
     (_ctx, rate, nper, pv, start, end, type) =>
-      cumulative(rate, nper, pv, start, end, type, (r, n, p, v, f, t) => principalOf(r, n, p, v, f, t)),
+      cumulative(rate, nper, pv, start, end, type).principal,
     { arity: [6, 6] }
   );
 

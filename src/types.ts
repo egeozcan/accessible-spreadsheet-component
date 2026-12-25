@@ -1,6 +1,7 @@
-import type { LocaleDefinition } from './locale/locale.js';
 import type { Operation, Transaction } from './collab/operation-types.js';
-import { numberToText } from './engine/values.js';
+
+export { formatGeneral, formatNumber } from './formats/number.js';
+export { dateSerialToDate, dateToSerial } from './utils/date-serial.js';
 
 /**
  * A zero-indexed cell coordinate.
@@ -36,22 +37,57 @@ export interface CellFormat {
   verticalAlign?: 'top' | 'middle' | 'bottom';
   /**
    * Wrap long text onto multiple lines instead of truncating it with an
-   * ellipsis. Rows keep their fixed height (`--ls-cell-height`), so only the
-   * lines that fit are visible.
+   * ellipsis. A row without a height of its own grows to show all of them,
+   * unless the grid's `autoFitRows` is off.
    */
   wrap?: boolean;
   /** Font size in pixels */
   fontSize?: number;
+  /** Font family names, as in CSS: letters, digits, spaces, `-`, `,` and quotes only (`"Times New Roman", serif`) */
+  fontFamily?: string;
+  /** Indent from the edge the text is aligned to, in steps from 0 to 15 */
+  indent?: number;
+  /** Lines around the cell. A line between two cells may be set on either of them */
+  borders?: CellBorders;
   /** Numeric display format (e.g. currency, percent) */
   numberFormat?: NumberFormatOptions;
 }
 
 /**
- * Available preset number format types. `date` renders a date serial number
- * (days since 1899-12-30, as returned by `DATE()`, `TODAY()` and `NOW()`)
- * using `datePattern`.
+ * A number too wide for its column: `fit` rounds it, or shows `####` where
+ * that could be misread, as Excel does; `clip` cuts its text off.
  */
-export type NumberFormatType = 'number' | 'currency' | 'percent' | 'scientific' | 'date';
+export type OverflowNumbers = 'fit' | 'clip';
+
+/** How a border line is drawn, from the lightest to the heaviest: `hair`, `dotted`, `dashed`, `thin`, `medium`, `double`, `thick`. */
+export type BorderStyle = 'thin' | 'medium' | 'thick' | 'dashed' | 'dotted' | 'double' | 'hair';
+
+/** The four sides of a cell. */
+export type BorderSide = 'top' | 'right' | 'bottom' | 'left';
+
+/** The lines of a range: around it, and between its rows and columns. */
+export type RangeEdge = BorderSide | 'insideHorizontal' | 'insideVertical';
+
+/** What a command does to the lines of a range: one that is left out stays, `null` removes it. */
+export type RangeBorderChange = Partial<Record<RangeEdge, BorderEdge | null>>;
+
+/** One line of a cell's borders. */
+export interface BorderEdge {
+  style: BorderStyle;
+  /** CSS color. Default: the grid's text color */
+  color?: string;
+}
+
+/** The lines around a cell; a side that is left out has none. */
+export type CellBorders = Partial<Record<BorderSide, BorderEdge>>;
+
+/**
+ * Available number format types. `date` renders a date serial number
+ * (days since 1899-12-30, as returned by `DATE()`, `TODAY()` and `NOW()`)
+ * using `datePattern`; `custom` renders with a number format code in `code`,
+ * as Excel writes them (`#,##0.00;[Red]-#,##0.00`).
+ */
+export type NumberFormatType = 'number' | 'currency' | 'percent' | 'scientific' | 'date' | 'custom';
 
 /** Options for number formatting */
 export interface NumberFormatOptions {
@@ -68,6 +104,12 @@ export interface NumberFormatOptions {
    * e.g. `'DD/MM/YYYY'` or `'YYYY-MM-DD HH:mm'`.
    */
   datePattern?: string;
+  /**
+   * The number format code of the 'custom' type, at most 255 characters,
+   * always in its en-US form (`0.00`, `yyyy-mm-dd`) whatever the reader's
+   * locale. A code that can't be read shows the plain number.
+   */
+  code?: string;
 }
 
 /**
@@ -394,7 +436,36 @@ export interface SortDetail {
 export interface ColumnResizeDetail {
   /** The columns whose width changes, with their new width in px */
   columns: Array<{ col: number; width: number }>;
+  /** The new width of the columns that have none of their own, when that is what changes */
+  defaultWidth?: number;
   /** What triggered the resize */
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
+}
+
+/**
+ * Detail for `row-resize` (after row heights changed, also on undo/redo) and
+ * the cancelable `before-row-resize` (before a user's resize). Rows that only
+ * became as tall as their text needs are not reported: that is each reader's own.
+ */
+export interface RowResizeDetail {
+  /** The rows whose height changes, with the height set in px, or null for one that fits its content again */
+  rows: Array<{ row: number; height: number | null }>;
+  /** The new height of the rows that have none of their own, when that is what changes */
+  defaultHeight?: number;
+  /** What triggered the resize */
+  source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
+}
+
+/**
+ * Detail for `visibility-change` (after rows or columns were hidden or shown
+ * by hand, also on undo/redo) and the cancelable `before-visibility-change`
+ * (before the user does). Filters fire `filter-change` instead.
+ */
+export interface VisibilityChangeDetail {
+  axis: 'row' | 'col';
+  /** All rows (or columns) hidden by hand after the change, as `[from, to]` pairs, both ends included */
+  hidden: Array<[from: number, to: number]>;
+  /** What triggered the change */
   source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }
 
@@ -428,6 +499,17 @@ export interface FilterInfo {
   columns: FilterColumn[];
   /** Rows the filter hides, ascending */
   hiddenRows: number[];
+  /** Id of the table it filters; left out for a filter on a plain range */
+  table?: string;
+}
+
+/** Which filter of a sheet with several is meant (`getFilter()`, `removeFilter()`, ...). */
+export interface FilterTarget {
+  /**
+   * Name or id of a table: its filter. `null`: the one on a plain range.
+   * Left out: the filter the active cell is in, else the only one on the sheet.
+   */
+  table?: string | null;
 }
 
 /** A table as `getTables()` gives it. */
@@ -496,6 +578,40 @@ export interface AddChartOptions extends Partial<Omit<SheetChart, 'id' | 'anchor
 /** What `updateChart()` takes. A property that is `undefined` is removed. */
 export type ChartChanges = Omit<AddChartOptions, 'sheet'>;
 
+/** What `addSlicer()` takes: what it filters, and how it is shown. */
+export interface AddSlicerOptions {
+  /** Name or id of the table it filters, on any sheet; or `pivot` */
+  table?: string;
+  /** Name or id of the pivot table it filters */
+  pivot?: string;
+  /** Name of the column */
+  field: string;
+  /** Default: the name of the column */
+  title?: string;
+  /** The cell its top left corner is in. Default: beside what it filters, or below the slicers there */
+  cell?: CellCoord;
+  /** Size in px */
+  width?: number;
+  height?: number;
+  /** How many values are side by side (1) */
+  columns?: number;
+  sort?: SortDirection;
+  /** Name of the sheet it is on. Default: the one shown */
+  sheet?: string;
+}
+
+/** What `updateSlicer()` takes; `title: undefined` gives it the name of its column again. */
+export type SlicerChanges = Partial<Pick<AddSlicerOptions, 'title' | 'cell' | 'width' | 'height' | 'columns' | 'sort'>>;
+
+/** Detail for the cancelable `before-slicer-change`: what the user is about to do to slicers. Choosing values fires `before-filter` or `before-pivot-change`. */
+export interface BeforeSlicerChangeDetail {
+  action: 'create' | 'change' | 'move' | 'remove';
+  /** Name of the sheet */
+  sheet: string;
+  /** Id of the slicer; the first one of several that are created */
+  id: string;
+}
+
 /** What `addSparklines()` takes. */
 export interface AddSparklinesOptions extends Partial<Omit<SheetSparkline, 'id' | 'range' | 'source'>> {
   /** The cells to draw in */
@@ -525,14 +641,82 @@ export interface BeforePivotChangeDetail {
   pivot: string;
 }
 
+/** Detail for the cancelable `before-scenario-change`: what the user is about to do. */
+export interface BeforeScenarioChangeDetail {
+  action: 'create' | 'change' | 'remove';
+  /** Name of the sheet */
+  sheet: string;
+  /** Id of the scenario; undefined for a new one */
+  id?: string;
+  /** Its name, or what a new one is to be called */
+  name: string;
+}
+
+/** Detail for the cancelable `before-validation-change`: what the user is about to do to the rules of cells. */
+export interface BeforeValidationChangeDetail {
+  /** `paste`: cells get the rules of the copied ones, or lose theirs */
+  action: 'set' | 'remove' | 'paste';
+  /** Name of the sheet */
+  sheet: string;
+  /** The cells it is about */
+  ranges: SelectionRange[];
+  /** The rule as it will be; undefined when it is removed */
+  validation?: SheetValidation;
+  /** For `paste`: the pasted rules as they will be; none when the cells only lose theirs */
+  validations?: SheetValidation[];
+}
+
+/** Detail for the cancelable `before-comment-change`: what the user is about to do to comments. */
+export interface BeforeCommentChangeDetail {
+  action: 'add' | 'edit' | 'remove' | 'resolve' | 'reopen' | 'paste';
+  /** Name of the sheet */
+  sheet: string;
+  /**
+   * The comments it is about, as they are; the new one for `add` (its `parent`
+   * says when it is a reply). Without the replies that go with a removed thread.
+   * For `paste`, the first comments of the pasted threads as they will be
+   */
+  comments: SheetComment[];
+  /** For `paste`: the first comments of the user's own threads that these replace */
+  removed?: SheetComment[];
+  /** What the text will be, for `edit` */
+  text?: string;
+}
+
+/** Detail for the cancelable `before-merge-change`: the user is about to merge cells or to take merged ones apart. */
+export interface BeforeMergeChangeDetail {
+  /** `paste`: cells pasted or filled into `range` bring their merges, in place of those there */
+  action: 'merge' | 'unmerge' | 'paste';
+  /** Name of the sheet */
+  sheet: string;
+  range: SelectionRange;
+  /** For `paste`: the ranges that will be merged; none when merged cells are only taken apart */
+  merges?: SelectionRange[];
+  /** How many values merging clears; the user was asked when there are any, but not for a paste */
+  cleared: number;
+}
+
+/** Merged cells around a cell, from `mergeAt()`. */
+export interface MergedRange {
+  range: SelectionRange;
+  /** The top left cell, which has the value */
+  anchor: CellCoord;
+  /** The first visible cell, which is shown in place of them all; null when they are all hidden */
+  display: CellCoord | null;
+  /** How many visible rows and columns they cover */
+  rows: number;
+  cols: number;
+}
+
 /**
- * Detail for `table-change`, `pivot-change` and `chart-change` (charts and
- * sparklines): fired when a sheet's list of them changed, whoever changed
- * it. Read them with `getTables()`, `getPivotTables()`, `getCharts()` and
- * `getSparklines()`.
+ * Detail for `table-change`, `pivot-change`, `chart-change` (charts and
+ * sparklines), `validation-change`, `comment-change` and `scenario-change`: fired when a sheet's list of them
+ * changed, whoever changed it. Read them with `getTables()`,
+ * `getPivotTables()`, `getCharts()`, `getSparklines()`, `getValidations()`,
+ * `getComments()` and `getScenarios()`.
  */
 export interface ObjectsChangeDetail {
-  list: 'tables' | 'pivots' | 'charts' | 'sparklines';
+  list: 'tables' | SharedObjectKind;
   /** Name of the sheet they are on */
   sheet: string;
   source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
@@ -548,8 +732,12 @@ export interface FilterChangeDetail {
   range: SelectionRange | null;
   /** Columns with criteria, in column order */
   columns: FilterColumn[];
-  /** Rows the filter hides, ascending */
+  /** Rows this filter hides, ascending. Another filter of the sheet, or the user, may hide more */
   hiddenRows: number[];
+  /** Name of the sheet, when it is not the one shown (a slicer filters it from another) */
+  sheet?: string;
+  /** Id of the table it filters; left out for a filter on a plain range */
+  table?: string;
   /** What triggered the change */
   source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }
@@ -803,8 +991,105 @@ export interface SheetSparkline {
   axis: 'own' | 'group';
 }
 
+/** Cells merged into one: the top left one (the anchor) has the value, the format and the comment. */
+export interface SheetMerge {
+  id: string;
+  /** Two cells at least. Of merges that overlap (two people merged at once), the one with the lowest id is in effect */
+  range: SelectionRange;
+}
+
+export type SheetValidationType = 'any' | 'list' | 'whole' | 'decimal' | 'date' | 'time' | 'textLength' | 'custom';
+
+/** How a value is compared with `formula1` (and `formula2`, for the two that take a range). */
+export type SheetValidationOperator =
+  | 'between'
+  | 'notBetween'
+  | 'equal'
+  | 'notEqual'
+  | 'greaterThan'
+  | 'lessThan'
+  | 'greaterThanOrEqual'
+  | 'lessThanOrEqual';
+
+/**
+ * What may be entered in cells, stored in the workbook (`ValidationRule` is
+ * a host's own rule, which is not). Formulas are relative to the first cell
+ * of the first range, as a conditional format's are.
+ */
+export interface SheetValidation {
+  id: string;
+  /** Where it applies. Of rules that overlap (two people set them at once), the one with the lowest id counts */
+  ranges: SelectionRange[];
+  type: SheetValidationType;
+  /** For `whole`, `decimal`, `date`, `time` and `textLength`: `between` when left out */
+  operator?: SheetValidationOperator;
+  /** With its `=`: the limit, the condition of `custom`, or where a list has its values */
+  formula1?: string;
+  /** The upper limit of `between` and `notBetween` */
+  formula2?: string;
+  /** The values of a list, when it isn't given by `formula1` */
+  values?: string[];
+  /** Whether a blank cell, and a rule whose source is blank, is let through. Default: true */
+  ignoreBlank?: boolean;
+  /** Whether a list is offered in the cell. Default: true */
+  dropdown?: boolean;
+  /** Shown while the cell is active */
+  prompt?: { title?: string; text: string };
+  /** What happens to a value that breaks the rule. Default: `stop` */
+  error?: { style: 'stop' | 'warning' | 'information'; title?: string; text?: string };
+}
+
+/** One comment. A thread is a comment without `parent` and those that name it. */
+export interface SheetComment {
+  id: string;
+  cell: CellCoord;
+  /** `id` is the host's for the person, when it has one */
+  author: { id?: string; name: string };
+  /** Plain text */
+  text: string;
+  /** When it was written: ISO 8601, in UTC */
+  at: string;
+  /** When it was last changed */
+  edited?: string;
+  /** For a reply: the id of the thread's first comment */
+  parent?: string;
+  /** On a thread's first comment */
+  resolved?: true;
+}
+
+/** Buttons that filter a table or a pivot table by one of its fields. */
+export interface SheetSlicer {
+  id: string;
+  /** What it filters. Kept when that is deleted, since undoing the deletion brings it back */
+  source: { table: string } | { pivot: string; sheet: string };
+  /** The field, as a formula: `=Sales[Region]`, or its header cell for a pivot table over plain cells (`=Data!$B$1`) */
+  field: string;
+  /** In place of the field's name */
+  title?: string;
+  anchor: ChartAnchor;
+  /** Columns the values are shown in */
+  columns: number;
+  sort: SortDirection;
+}
+
+/** A cell a scenario fills in. */
+export interface ScenarioCell {
+  cell: CellCoord;
+  /** What is written into it: a literal or a formula, as `CellData.rawValue` */
+  value: string;
+}
+
+/** A named set of input values for a sheet, to be shown in its cells or compared with others. */
+export interface SheetScenario {
+  id: string;
+  name: string;
+  comment?: string;
+  /** At most 32, each cell once */
+  cells: ScenarioCell[];
+}
+
 /** The sheet objects one writer replaces as a whole, last writer wins (`setObject`). */
-export type SharedObjectKind = 'pivots' | 'charts' | 'sparklines';
+export type SharedObjectKind = 'pivots' | 'charts' | 'sparklines' | 'merges' | 'validations' | 'comments' | 'slicers' | 'scenarios';
 
 /** What the conditional-format rules give one cell, from `getConditionalFormatResult()`. */
 export interface ConditionalFormatResult {
@@ -969,6 +1254,8 @@ export interface SheetsChangeDetail {
 export interface SheetProtection {
   /** Whether users can still filter (and sort, where every moved cell is unlocked). Default: true */
   allowFilter?: boolean;
+  /** Whether users can still write comments. Default: false */
+  allowComments?: boolean;
 }
 
 /** Detail for the `protection-change` event, fired after protection changed (never by a user). */
@@ -1090,13 +1377,18 @@ export interface PresenceChangeDetail {
 }
 
 /**
- * Detail for the `format-change` event, fired when cell formatting is modified.
+ * Detail for the `format-change` event, fired when cell formatting is
+ * modified, and the cancelable `before-format-change` before a user modifies it.
  */
 export interface FormatChangeDetail {
   /** Cell keys that were affected */
   cellIds: string[];
   /** The format properties that were applied (empty object for clear) */
   format: CellFormat;
+  /** The lines drawn around and inside the selection; `cellIds` has the cells beside it too */
+  borders?: RangeBorderChange;
+  /** Whether the cells were unlocked (true) or locked for when the sheet is protected */
+  unlocked?: boolean;
   /** What triggered the format change */
   source: 'user' | 'undo' | 'redo' | 'programmatic' | 'remote';
 }
@@ -1125,7 +1417,7 @@ export function keptCellFlags(cell: CellData): Pick<CellData, 'format' | 'readOn
 
 /**
  * Compare two CellFormat objects for deep equality (key-order independent).
- * Deep-compares the `numberFormat` sub-object.
+ * Deep-compares the `numberFormat` and `borders` sub-objects.
  *
  * @param a - First format (or undefined)
  * @param b - Second format (or undefined)
@@ -1141,6 +1433,7 @@ export function formatsEqual(a: CellFormat | undefined, b: CellFormat | undefine
     if (k === 'numberFormat') {
       return numberFormatEqual(a.numberFormat, b.numberFormat);
     }
+    if (k === 'borders') return bordersEqual(a.borders, b.borders);
     return a[k] === b[k];
   });
 }
@@ -1152,153 +1445,14 @@ function numberFormatEqual(a: NumberFormatOptions | undefined, b: NumberFormatOp
     && a.decimals === b.decimals
     && a.currencySymbol === b.currencySymbol
     && a.thousandsSep === b.thousandsSep
-    && a.datePattern === b.datePattern;
+    && a.datePattern === b.datePattern
+    && a.code === b.code;
 }
 
-/**
- * Format a numeric value according to the given number format options.
- *
- * @param value - The numeric value to format
- * @param opts - Formatting options (type, decimals, currency symbol, thousands separator)
- * @param locale - How the reader writes numbers (separators, percent and currency
- *   placement); without it, the canonical en-US text. Date patterns are not localised.
- * @returns The formatted string representation
- */
-export function formatNumber(value: number, opts: NumberFormatOptions, locale?: LocaleDefinition): string {
-  const decimals = clampDecimals(opts.decimals);
-  const local = (text: string) => (locale ? localizeDigits(text, locale) : text);
-  switch (opts.type) {
-    case 'percent': {
-      const text = local(stripNegZero((value * 100).toFixed(decimals)));
-      if (locale?.percent !== 'prefix') return text + '%';
-      return text.startsWith('-') ? `-%${text.slice(1)}` : `%${text}`;
-    }
-    case 'scientific': {
-      const text = value.toExponential(decimals);
-      return locale ? text.replace('.', locale.number.decimal) : text;
-    }
-    case 'currency': {
-      const symbol = opts.currencySymbol ?? '$';
-      const useSep = opts.thousandsSep !== false;
-      const abs = Math.abs(value);
-      const formatted = useSep ? addThousandsSep(abs.toFixed(decimals)) : abs.toFixed(decimals);
-      // Suppress negative sign when the formatted value rounds to zero
-      const sign = value < 0 && parseFloat(formatted) !== 0 ? '-' : '';
-      if (!locale) return `${sign}${symbol}${formatted}`;
-      const placement = /\p{L}/u.test(symbol) ? locale.currency.alphabetic : locale.currency.sign;
-      const space = placement.space ? '\u00a0' : '';
-      return placement.position === 'before'
-        ? `${sign}${symbol}${space}${local(formatted)}`
-        : `${sign}${local(formatted)}${space}${symbol}`;
-    }
-    case 'number': {
-      const useSep = opts.thousandsSep !== false;
-      const fixed = stripNegZero(value.toFixed(decimals));
-      return local(useSep ? addThousandsSep(fixed) : fixed);
-    }
-    case 'date':
-      return formatDateSerial(value, opts.datePattern ?? 'YYYY-MM-DD');
-  }
-}
-
-/**
- * Decimal places as `toFixed`/`toExponential` accept them: a whole number from
- * 0 to 20 (2 when missing or not a number), so a format from saved data can
- * never make them throw.
- */
-function clampDecimals(decimals: number | undefined): number {
-  if (typeof decimals !== 'number' || Number.isNaN(decimals)) return 2;
-  return Math.min(20, Math.max(0, Math.trunc(decimals)));
-}
-
-/** Milliseconds timestamp of the date-serial epoch (serial 0 = 1899-12-30), in UTC. */
-const DATE_SERIAL_EPOCH_MS = Date.UTC(1899, 11, 30);
-const MS_PER_DAY = 86_400_000;
-
-/**
- * Convert a date serial number (days since 1899-12-30; the fraction is the
- * time of day) to a `Date` whose UTC fields hold the wall-clock date and time.
- * Read it with `getUTCFullYear()`, `getUTCHours()`, etc.
- *
- * @param serial - Date serial number
- * @returns The corresponding date, truncated to the second
- */
-export function dateSerialToDate(serial: number): Date {
-  // Round to the millisecond to absorb float drift (0.75 → exactly 18:00),
-  // then truncate to the second so 23:59:59.9 never displays as the next day.
-  const ms = Math.round(serial * MS_PER_DAY);
-  return new Date(DATE_SERIAL_EPOCH_MS + Math.floor(ms / 1000) * 1000);
-}
-
-/**
- * Convert wall-clock date/time fields to a date serial number. Uses UTC
- * arithmetic so daylight-saving and historical timezone offsets never shift
- * the result.
- *
- * @param year - Full year (e.g. 2024; 0-99 are not remapped)
- * @param month - 0-indexed month
- * @param day - Day of month (overflow rolls into the next month)
- * @param hours - Hours (default 0)
- * @param minutes - Minutes (default 0)
- * @param seconds - Seconds (default 0)
- * @returns The date serial number
- */
-export function dateToSerial(
-  year: number,
-  month: number,
-  day: number,
-  hours = 0,
-  minutes = 0,
-  seconds = 0
-): number {
-  const d = new Date(0);
-  d.setUTCFullYear(year, month, day);
-  d.setUTCHours(hours, minutes, seconds, 0);
-  return (d.getTime() - DATE_SERIAL_EPOCH_MS) / MS_PER_DAY;
-}
-
-/** Render a date serial number with a `YYYY-MM-DD`-style pattern. */
-function formatDateSerial(serial: number, pattern: string): string {
-  if (!Number.isFinite(serial)) return String(serial);
-  const d = dateSerialToDate(serial);
-  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
-  const tokens: Record<string, string> = {
-    YYYY: pad(d.getUTCFullYear(), 4),
-    YY: pad(d.getUTCFullYear() % 100),
-    MM: pad(d.getUTCMonth() + 1),
-    M: String(d.getUTCMonth() + 1),
-    DD: pad(d.getUTCDate()),
-    D: String(d.getUTCDate()),
-    HH: pad(d.getUTCHours()),
-    H: String(d.getUTCHours()),
-    mm: pad(d.getUTCMinutes()),
-    ss: pad(d.getUTCSeconds()),
-  };
-  return pattern.replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|ss/g, (t) => tokens[t]);
-}
-
-/**
- * A number without a format as the reader writes it: the engine's canonical
- * text (`1234.5`, `1.5e-7`) with the locale's decimal separator, ungrouped.
- */
-export function formatGeneral(value: number, locale: LocaleDefinition): string {
-  return numberToText(value).replace('.', locale.number.decimal);
-}
-
-/** Canonical number text (`1,234.5`) with the locale's separators (`1.234,5`). */
-function localizeDigits(text: string, locale: LocaleDefinition): string {
-  return text.replace(/[.,]/g, (c) => (c === '.' ? locale.number.decimal : locale.number.group));
-}
-
-/** Remove negative sign from "-0", "-0.00", etc. produced by toFixed */
-function stripNegZero(s: string): string {
-  return s === '-0' || parseFloat(s) === 0 && s.startsWith('-') ? s.slice(1) : s;
-}
-
-function addThousandsSep(numStr: string): string {
-  const [intPart, decPart] = numStr.split('.');
-  const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return decPart !== undefined ? `${withCommas}.${decPart}` : withCommas;
+function bordersEqual(a: CellBorders | undefined, b: CellBorders | undefined): boolean {
+  return (['top', 'right', 'bottom', 'left'] as const).every(
+    (side) => a?.[side]?.style === b?.[side]?.style && a?.[side]?.color === b?.[side]?.color
+  );
 }
 
 /**

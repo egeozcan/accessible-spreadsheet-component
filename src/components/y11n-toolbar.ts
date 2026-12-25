@@ -7,6 +7,9 @@ import type { Y11nSpreadsheet } from '../y11n-spreadsheet.js';
 import { DEFAULT_LOCALIZATION, resolveLocalization, type Localization, type Message } from '../i18n/messages.js';
 import type { SpreadsheetStringsOverride } from '../i18n/strings.js';
 import type { ToolbarStrings } from '../i18n/ns/toolbar.js';
+import type { BorderPreset } from '../formats/borders.js';
+import { BORDER_MENU, FONTS, borderIcon } from './format/pickers.js';
+import type { FormatTab } from './y11n-format-dialog.js';
 
 /**
  * What the Conditional formatting menu asks for: a one-step rule for the
@@ -32,14 +35,18 @@ export interface FormatActionDetail {
     | 'textAlign'
     | 'verticalAlign'
     | 'wrap'
+    | 'fontFamily'
     | 'fontSize'
+    | 'borders'
     | 'numberFormat'
     | 'clearFormat';
   /**
    * The new value for the action: true/false for toggles, a color, an
-   * alignment, a font size, or for `numberFormat` the format (undefined for
-   * General). Except for the four text-style toggles and `clearFormat`,
-   * `{ [action]: value }` is a `CellFormat`.
+   * alignment, a font (undefined for the grid's own), a font size, for
+   * `borders` a preset (`'all'`, `'none'`, `'bottom'`, ...), or for
+   * `numberFormat` the format (undefined for General). Except for the four
+   * text-style toggles, `borders` and `clearFormat`, `{ [action]: value }` is
+   * a `CellFormat`.
    */
   value?: string | number | boolean | NumberFormatOptions;
 }
@@ -55,8 +62,13 @@ export type ToolbarAction =
   | 'copy'
   | 'paste'
   | 'pasteSpecial'
+  | 'formatCells'
   | 'decreaseDecimals'
   | 'increaseDecimals'
+  | 'mergeCenter'
+  | 'mergeCells'
+  | 'mergeAcross'
+  | 'unmerge'
   | 'insertRowAbove'
   | 'insertRowBelow'
   | 'insertColumnLeft'
@@ -70,10 +82,14 @@ export type ToolbarAction =
   | 'reapplyFilter'
   | 'list'
   | 'autoSum'
+  | 'validation'
+  | 'comments'
+  | 'whatIf'
   | 'table'
   | 'pivotTable'
   | 'chart'
   | 'sparklines'
+  | 'slicer'
   | 'freeze'
   | 'freezeFirstRow'
   | 'freezeFirstColumn'
@@ -84,6 +100,8 @@ export type ToolbarAction =
 /** Detail for the `toolbar-action` event dispatched by the toolbar. */
 export interface ToolbarActionDetail {
   action: ToolbarAction;
+  /** For `formatCells`: the tab of the dialog that is asked for */
+  tab?: FormatTab;
 }
 
 /** A control of the toolbar: a button, a group of buttons, a select or a menu. */
@@ -98,12 +116,15 @@ export type ToolbarItem =
   | 'italic'
   | 'underline'
   | 'strikethrough'
+  | 'fontFamily'
   | 'fontSize'
   | 'textColor'
   | 'backgroundColor'
+  | 'borders'
   | 'textAlign'
   | 'verticalAlign'
   | 'wrap'
+  | 'merge'
   | 'numberFormat'
   | 'decreaseDecimals'
   | 'increaseDecimals'
@@ -118,10 +139,14 @@ export type ToolbarItem =
   | 'reapplyFilter'
   | 'list'
   | 'autoSum'
+  | 'validation'
+  | 'comments'
+  | 'whatIf'
   | 'table'
   | 'pivotTable'
   | 'chart'
   | 'sparklines'
+  | 'slicer'
   | 'freeze'
   | 'find'
   | 'names';
@@ -143,13 +168,13 @@ export type ToolbarGroup =
 export const TOOLBAR_GROUPS: Readonly<Record<ToolbarGroup, readonly ToolbarItem[]>> = {
   history: ['undo', 'redo'],
   clipboard: ['cut', 'copy', 'paste', 'pasteSpecial'],
-  font: ['bold', 'italic', 'underline', 'strikethrough', 'fontSize', 'textColor', 'backgroundColor'],
-  alignment: ['textAlign', 'verticalAlign', 'wrap'],
+  font: ['bold', 'italic', 'underline', 'strikethrough', 'fontFamily', 'fontSize', 'textColor', 'backgroundColor', 'borders'],
+  alignment: ['textAlign', 'verticalAlign', 'wrap', 'merge'],
   number: ['numberFormat', 'decreaseDecimals', 'increaseDecimals'],
   styles: ['conditionalFormat', 'clearFormat'],
   cells: ['insert', 'delete', 'autoFit'],
-  data: ['sortAscending', 'sortDescending', 'filter', 'reapplyFilter', 'list', 'autoSum'],
-  objects: ['table', 'pivotTable', 'chart', 'sparklines'],
+  data: ['sortAscending', 'sortDescending', 'filter', 'reapplyFilter', 'list', 'autoSum', 'validation', 'whatIf'],
+  objects: ['table', 'pivotTable', 'chart', 'sparklines', 'slicer', 'comments'],
   view: ['freeze', 'find', 'names'],
 };
 
@@ -173,8 +198,8 @@ const GROUP_LABELS: Record<ToolbarGroup, keyof ToolbarStrings> = {
   view: 'groupView',
 };
 
-/** A menu item: its action and the message that labels it; null for a separator. */
-type MenuEntry<T extends string> = { action: T; label: keyof ToolbarStrings; disabled?: boolean } | null;
+/** A menu item: its action and the message that labels it, or its text; null for a separator. */
+type MenuEntry<T extends string> = { action: T; label: keyof ToolbarStrings | { text: string }; disabled?: boolean } | null;
 
 const CONDITIONAL_MENU: Array<MenuEntry<ConditionalFormatMenuAction>> = [
   { action: 'duplicates', label: 'highlightDuplicates' },
@@ -198,6 +223,14 @@ const INSERT_MENU: Array<MenuEntry<ToolbarAction>> = [
   null,
   { action: 'insertColumnLeft', label: 'insertColumnLeft' },
   { action: 'insertColumnRight', label: 'insertColumnRight' },
+];
+
+const MERGE_MENU: Array<MenuEntry<ToolbarAction>> = [
+  { action: 'mergeCenter', label: 'mergeCenter' },
+  { action: 'mergeCells', label: 'mergeCells' },
+  { action: 'mergeAcross', label: 'mergeAcross' },
+  null,
+  { action: 'unmerge', label: 'unmerge' },
 ];
 
 const DELETE_MENU: Array<MenuEntry<ToolbarAction>> = [
@@ -250,6 +283,8 @@ const SYNC_EVENTS = [
   'table-change',
   'pivot-change',
   'chart-change',
+  'slicer-change',
+  'merge-change',
   'workbook-load',
   'locale-change',
 ];
@@ -280,6 +315,7 @@ const ICONS = {
   increaseDecimals: svg`<path d="M2 7.25h.01" stroke-width="2"/><ellipse cx="6" cy="4.5" rx="1.75" ry="2.75" stroke-width="1.25"/><ellipse cx="11.25" cy="4.5" rx="1.75" ry="2.75" stroke-width="1.25"/><path d="M3 12.5h7.5M8 10l2.5 2.5L8 15"/>`,
   conditionalFormat: svg`<path d="M2 3h12v2.5H2zM2 6.75h8v2.5H2zM2 10.5h4.5V13H2z" fill="currentColor" stroke="none"/>`,
   clearFormat: svg`<path d="M3 3h8M7 3v9.5M10.5 10.5l3.5 3.5M14 10.5L10.5 14"/>`,
+  merge: svg`<rect x="2" y="3" width="12" height="10" rx="1"/><path d="M4 8h2.75M5.25 6.25L7 8 5.25 9.75M12 8H9.25M10.75 6.25L9 8l1.75 1.75" stroke-width="1.25"/>`,
   insert: svg`<rect x="2" y="2" width="12" height="5" rx="1"/><path d="M8 9.5v5M5.5 12h5"/>`,
   delete: svg`<rect x="2" y="2" width="12" height="5" rx="1"/><path d="M5.75 9.75l4.5 4.5M10.25 9.75l-4.5 4.5"/>`,
   autoFit: svg`<path d="M2 2v12M14 2v12M4.5 8h7M6.5 6l-2 2 2 2M9.5 6l2 2-2 2"/>`,
@@ -288,16 +324,22 @@ const ICONS = {
   filter: svg`<path d="M2 3h12L9.5 8.5v4l-3 1.5V8.5z"/>`,
   reapplyFilter: svg`<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2v3.5H10"/>`,
   list: svg`<path d="M6 4h8M6 8h8M6 12h8"/><path d="M2.5 4h.01M2.5 8h.01M2.5 12h.01" stroke-width="2.25"/>`,
+  comments: svg`<path d="M2.5 3h11v8h-6l-3 2.5V11h-2z"/><path d="M5 6h6M5 8.5h4" stroke-width="1.25"/>`,
+  validation: svg`<rect x="2" y="3.5" width="12" height="9" rx="1"/><path d="M5 8l2 2 4-4"/>`,
+  whatIf: svg`<path d="M4.5 8h3L11 3.5M7.5 8H11M7.5 8l3.5 4.5"/><circle cx="3" cy="8" r="1.5"/><circle cx="12.25" cy="3" r="1.25"/><circle cx="12.25" cy="8" r="1.25"/><circle cx="12.25" cy="13" r="1.25"/>`,
   freeze: svg`<path d="M2.75 2.75h10.5v2.5H2.75zM2.75 6.75h2.5v6.5h-2.5z" fill="currentColor" stroke="none" opacity="0.45"/><rect x="2" y="2" width="12" height="12" rx="1"/><path d="M2 6h12M6 2v12"/>`,
   find: svg`<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>`,
   table: svg`<rect x="2" y="2.5" width="12" height="11" rx="1"/><path d="M2.5 3h11v3h-11z" fill="currentColor" stroke="none"/><path d="M2 9.75h12M6 6v7.5M10 6v7.5" stroke-width="1.25"/>`,
   pivotTable: svg`<rect x="2" y="2.5" width="12" height="11" rx="1"/><path d="M2.5 3h11v3h-7.5v7h-3.5z" fill="currentColor" stroke="none"/><path d="M8.5 11h3V8.25M10 9.5l1.5-1.5L13 9.5" stroke-width="1.25"/>`,
+  slicer: svg`<rect x="2" y="2" width="12" height="12" rx="1"/><path d="M4.5 5h7M4.5 8h7M4.5 11h4"/>`,
   chart: svg`<path d="M2 2v12h12"/><path d="M4.5 9h2v5h-2zM8 5h2v9H8zM11.5 7h2v7h-2z" fill="currentColor" stroke="none"/>`,
   sparklines: svg`<rect x="1.5" y="4" width="13" height="8" rx="1"/><path d="M3.5 9.5L6 7l2 2 2.5-3 2 1.5" stroke-width="1.25"/>`,
   names: svg`<path d="M2.5 2.5h5l6 6-5 5-6-6z"/><circle cx="5.5" cy="5.5" r="0.75" fill="currentColor"/>`,
 };
 
-const icon = (name: keyof typeof ICONS) => html`<svg
+const icon = (name: keyof typeof ICONS) => drawing(ICONS[name]);
+
+const drawing = (paths: TemplateResult) => html`<svg
   class="icon"
   viewBox="0 0 16 16"
   width="16"
@@ -309,7 +351,7 @@ const icon = (name: keyof typeof ICONS) => html`<svg
   stroke-width="1.5"
   stroke-linecap="round"
   stroke-linejoin="round"
->${ICONS[name]}</svg>`;
+>${paths}</svg>`;
 
 const caret = html`<svg class="caret" viewBox="0 0 10 10" width="8" height="8" aria-hidden="true" focusable="false">
   <path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" />
@@ -397,6 +439,8 @@ export class Y11nToolbar extends LitElement {
   @property({ type: String }) textAlign: 'left' | 'center' | 'right' = 'left';
   @property({ type: String }) verticalAlign: 'top' | 'middle' | 'bottom' = 'middle';
   @property({ type: Boolean }) wrap = false;
+  /** The selection's font; empty for the grid's own */
+  @property({ type: String, attribute: 'font-family' }) fontFamily = '';
   @property({ type: Number }) fontSize = 13;
   /** The selection's number format; undefined for General */
   @property({ attribute: false }) numberFormat: NumberFormatOptions | undefined = undefined;
@@ -413,6 +457,8 @@ export class Y11nToolbar extends LitElement {
 
   /** Items the target grid does not allow now (`isCommandAllowed()`), such as writing to locked cells */
   @state() private _disallowed: ReadonlySet<string> = new Set();
+  /** The borders used last, which the Borders button draws */
+  @state() private _borders: BorderPreset = 'bottom';
   /** The menu that is open */
   @state() private _menu: string | null = null;
   /** Whether the open menu is aligned to the right edge of its button (no room on the right) */
@@ -695,6 +741,10 @@ export class Y11nToolbar extends LitElement {
       width: 52px;
     }
 
+    .font-family-select {
+      width: 104px;
+    }
+
     .number-format-select {
       width: 96px;
     }
@@ -710,6 +760,11 @@ export class Y11nToolbar extends LitElement {
 
     .menu-button {
       gap: 3px;
+    }
+
+    .split .menu-button {
+      min-width: 24px;
+      padding: 0 4px;
     }
 
     .menu {
@@ -877,6 +932,7 @@ export class Y11nToolbar extends LitElement {
     this.textAlign = format.textAlign ?? 'left';
     this.verticalAlign = format.verticalAlign ?? 'middle';
     this.wrap = format.wrap ?? false;
+    this.fontFamily = format.fontFamily ?? '';
     this.fontSize = format.fontSize ?? 13;
     this.numberFormat = format.numberFormat;
     this.readOnly = grid.readOnly;
@@ -927,10 +983,21 @@ export class Y11nToolbar extends LitElement {
       grid.toggleFormat(action);
     } else if (action === 'clearFormat') {
       grid.clearSelectionFormat();
+    } else if (action === 'borders') {
+      grid.setSelectionBorders(value as BorderPreset);
     } else {
       grid.formatSelection({ [action]: value });
     }
     this._queueSync();
+  }
+
+  /** Whether the Number format select was changed by stepping through it: "More formats…" then waits for Enter. */
+  private _steppedOnto = false;
+
+  private _moreFormats(): void {
+    // A command, not a format: the select goes back to what the selection has
+    this.requestUpdate();
+    this._act('formatCells', 'number');
   }
 
   private _conditional(action: ConditionalFormatMenuAction): void {
@@ -942,8 +1009,8 @@ export class Y11nToolbar extends LitElement {
     else grid.applyConditionalFormatPreset(action);
   }
 
-  private _act(action: ToolbarAction): void {
-    const proceed = this._fire<ToolbarActionDetail>('toolbar-action', { action });
+  private _act(action: ToolbarAction, tab?: FormatTab): void {
+    const proceed = this._fire<ToolbarActionDetail>('toolbar-action', tab ? { action, tab } : { action });
     const grid = this._gridFor(proceed);
     if (!grid) return;
     switch (action) {
@@ -965,11 +1032,26 @@ export class Y11nToolbar extends LitElement {
       case 'pasteSpecial':
         void grid.openPasteSpecial();
         break;
+      case 'formatCells':
+        void grid.openFormatDialog(tab);
+        break;
       case 'decreaseDecimals':
         grid.changeDecimals(-1);
         break;
       case 'increaseDecimals':
         grid.changeDecimals(1);
+        break;
+      case 'mergeCenter':
+        void grid.mergeSelection('center');
+        break;
+      case 'mergeCells':
+        void grid.mergeSelection('cells');
+        break;
+      case 'mergeAcross':
+        void grid.mergeSelection('across');
+        break;
+      case 'unmerge':
+        grid.unmergeSelection();
         break;
       case 'insertRowAbove':
         grid.insertRowsAtSelection('above');
@@ -1029,6 +1111,15 @@ export class Y11nToolbar extends LitElement {
       case 'table':
         void grid.openTableDialog();
         break;
+      case 'comments':
+        void grid.openAllComments();
+        break;
+      case 'validation':
+        void grid.openValidationDialog();
+        break;
+      case 'whatIf':
+        grid.openDataMenu('whatIf');
+        break;
       case 'pivotTable':
         void grid.openPivotDialog();
         break;
@@ -1037,6 +1128,9 @@ export class Y11nToolbar extends LitElement {
         break;
       case 'sparklines':
         void grid.openSparklineDialog();
+        break;
+      case 'slicer':
+        void grid.openSlicerDialog();
         break;
       case 'names':
         void grid.openNameManager();
@@ -1208,23 +1302,32 @@ export class Y11nToolbar extends LitElement {
   private _renderMenu<T extends string>(
     item: ToolbarItem,
     labelKey: keyof ToolbarStrings,
-    iconName: keyof typeof ICONS,
+    iconName: keyof typeof ICONS | null,
     entries: Array<MenuEntry<T>>,
     choose: (action: T) => void,
-    disabled: boolean
+    disabled: boolean,
+    /** What a button in front of the menu's does, which repeats the last choice */
+    face?: { label: string; content: TemplateResult; press: () => void }
   ) {
     const open = this._menu === item && !disabled;
     const label = this._t(labelKey);
     return html`
       <div
-        class="tip menu-wrapper ${open ? 'open' : ''}"
+        class="tip menu-wrapper ${face ? 'split' : ''} ${open ? 'open' : ''}"
         title="${disabled ? label : nothing}"
         @focusout=${this._handleMenuFocusout}
       >
+        ${face
+          ? this._tip(
+              face.label,
+              disabled,
+              html`<button type="button" data-item="${item}" aria-label="${face.label}" title="${face.label}" ?disabled=${disabled} @click=${face.press}>${face.content}</button>`
+            )
+          : nothing}
         <button
           class="menu-button"
           type="button"
-          data-item="${item}"
+          data-item="${face ? `${item}-menu` : item}"
           aria-label="${label}"
           aria-haspopup="menu"
           aria-expanded="${open}"
@@ -1232,7 +1335,7 @@ export class Y11nToolbar extends LitElement {
           ?disabled=${disabled}
           @click=${() => (this._menu === item ? this._closeMenu(false) : void this._openMenu(item, 'first', !this._pointer))}
           @keydown=${(e: KeyboardEvent) => this._handleMenuButtonKeydown(e, item)}
-        >${icon(iconName)}${caret}</button>
+        >${face ? nothing : icon(iconName!)}${caret}</button>
         ${open
           ? html`<div
               class="menu ${this._menuAtEnd ? 'at-end' : ''} ${this._menuAbove ? 'above' : ''}"
@@ -1255,7 +1358,7 @@ export class Y11nToolbar extends LitElement {
                         this._closeMenu((this.renderRoot as ShadowRoot).activeElement !== null);
                         choose(entry.action);
                       }}
-                    >${this._t(entry.label)}</button>`
+                    >${typeof entry.label === 'string' ? this._t(entry.label) : entry.label.text}</button>`
               )}
             </div>`
           : nothing}
@@ -1306,7 +1409,7 @@ export class Y11nToolbar extends LitElement {
     labelKey: keyof ToolbarStrings,
     content: unknown,
     onClick: () => void,
-    options: { disabled?: boolean; pressed?: boolean; shortcut?: string; className?: string } = {}
+    options: { disabled?: boolean; pressed?: boolean; shortcut?: string; className?: string; popup?: 'menu' } = {}
   ) {
     const label = this._t(labelKey);
     const title = options.shortcut ? this._t('withShortcut', { label, shortcut: options.shortcut }) : label;
@@ -1319,6 +1422,7 @@ export class Y11nToolbar extends LitElement {
         type="button"
         data-item="${item}"
         aria-pressed="${options.pressed ?? nothing}"
+        aria-haspopup="${options.popup ?? nothing}"
         aria-label="${label}"
         title="${title}"
         ?disabled=${disabled}
@@ -1388,6 +1492,22 @@ export class Y11nToolbar extends LitElement {
           pressed: this.strikethrough,
           className: 'strikethrough-btn',
         });
+      case 'fontFamily': {
+        const { fontFamily } = this;
+        const fonts = fontFamily === '' || FONTS.includes(fontFamily) ? FONTS : [fontFamily, ...FONTS];
+        return this._tip(this._t('fontFamily'), d, html`<select
+          class="font-family-select"
+          data-item="${item}"
+          .value=${live(fontFamily)}
+          ?disabled=${d}
+          aria-label="${this._t('fontFamily')}"
+          title="${this._t('fontFamily')}"
+          @change=${(e: Event) => this._format('fontFamily', (e.target as HTMLSelectElement).value || undefined)}
+        >
+          <option value="" ?selected=${fontFamily === ''}>${this._t('defaultFont')}</option>
+          ${fonts.map((name) => html`<option value=${name} ?selected=${fontFamily === name}>${name}</option>`)}
+        </select>`);
+      }
       case 'fontSize':
         return this._tip(this._t('fontSize'), d, html`<select
           class="font-size-select"
@@ -1432,6 +1552,23 @@ export class Y11nToolbar extends LitElement {
             @change=${(e: Event) => this._format('backgroundColor', (e.target as HTMLInputElement).value)}
           />
         </div>`;
+
+      case 'borders': {
+        const nameOf = (preset: BorderPreset) => this._l10n.t(this._l10n.strings.format.presetNames[preset]);
+        const draw = (preset: BorderPreset) => {
+          this._borders = preset;
+          this._format('borders', preset);
+        };
+        return this._renderMenu<BorderPreset | 'more'>(
+          item,
+          'borders',
+          null,
+          [...BORDER_MENU.map((preset) => preset && { action: preset, label: { text: nameOf(preset) } }), null, { action: 'more', label: 'moreBorders' }],
+          (choice) => (choice === 'more' ? this._act('formatCells', 'border') : draw(choice)),
+          d,
+          { label: this._t('applyBorders', { borders: nameOf(this._borders) }), content: drawing(borderIcon(this._borders)), press: () => draw(this._borders) }
+        );
+      }
 
       case 'textAlign':
         return html`<div class="button-group" role="group" aria-label="${this._t('textAlignment')}">
@@ -1487,14 +1624,27 @@ export class Y11nToolbar extends LitElement {
           aria-label="${this._t('numberFormat')}"
           title="${this._t('numberFormat')}"
           @change=${(e: Event) => {
-            const chosen = formats.find(([value]) => value === (e.target as HTMLSelectElement).value);
+            const { value } = e.target as HTMLSelectElement;
+            const chosen = formats.find(([type]) => type === value);
             if (chosen) this._format('numberFormat', chosen[2]);
+            else if (value === 'more' && !this._steppedOnto) this._moreFormats();
           }}
+          @keydown=${(e: KeyboardEvent) => {
+            // Arrows and letters step through a closed select (on a Mac they open it)
+            this._steppedOnto = !['Enter', ' '].includes(e.key) && !/mac/i.test(navigator.platform);
+            if (e.key !== 'Enter' || (e.target as HTMLSelectElement).value !== 'more') return;
+            e.preventDefault();
+            this._moreFormats();
+          }}
+          @pointerdown=${() => (this._steppedOnto = false)}
+          @blur=${() => this.requestUpdate()}
         >
           ${formats.map(
             ([value, label]) =>
               html`<option value=${value} ?selected=${(this.numberFormat?.type ?? 'general') === value}>${this._t(label)}</option>`
           )}
+          ${this.numberFormat?.type === 'custom' ? html`<option value="custom" selected>${this._t('formatCustom')}</option>` : nothing}
+          <option value="more">${this._t('moreFormats')}</option>
         </select>`);
       }
       case 'decreaseDecimals':
@@ -1521,6 +1671,8 @@ export class Y11nToolbar extends LitElement {
           disabled: d,
         });
 
+      case 'merge':
+        return this._renderMenu(item, 'merge', 'merge', MERGE_MENU, (action) => this._act(action), d);
       case 'insert':
         return this._renderMenu(item, 'insertMenu', 'insert', INSERT_MENU, (action) => this._act(action), d);
       case 'delete':
@@ -1562,6 +1714,15 @@ export class Y11nToolbar extends LitElement {
           shortcut: 'Alt+=',
           className: 'sum-btn',
         });
+      case 'comments':
+        return this._button(item, 'comments', icon('comments'), () => this._act('comments'));
+      case 'validation':
+        return this._button(item, 'validation', icon('validation'), () => this._act('validation'), { disabled: d });
+      case 'whatIf':
+        return this._button(item, 'whatIf', icon('whatIf'), () => this._act('whatIf'), {
+          shortcut: this._findTarget()?.disabledShortcuts?.includes('dataMenu') ? undefined : 'Alt+Shift+D',
+          popup: 'menu',
+        });
 
       case 'freeze':
         return this._renderMenu<ToolbarAction>(
@@ -1588,6 +1749,8 @@ export class Y11nToolbar extends LitElement {
         return this._button(item, 'chart', icon('chart'), () => this._act('chart'), { disabled: d });
       case 'sparklines':
         return this._button(item, 'sparklines', icon('sparklines'), () => this._act('sparklines'), { disabled: d });
+      case 'slicer':
+        return this._button(item, 'slicer', icon('slicer'), () => this._act('slicer'), { disabled: d });
       case 'names':
         return this._button(item, 'nameManager', icon('names'), () => this._act('names'), { shortcut: 'Ctrl+F3' });
     }
@@ -1645,7 +1808,10 @@ export function computeSelectionFormat(
     'textAlign',
     'verticalAlign',
     'wrap',
+    'fontFamily',
     'fontSize',
+    'indent',
+    'borders',
     'numberFormat',
   ] as const;
   const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);

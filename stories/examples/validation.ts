@@ -1,5 +1,6 @@
 /**
- * Three ways to control what users enter:
+ * Three ways to control from code what users enter (rules that are stored in
+ * the workbook, which users can make too, are under "Data validation"):
  *
  * - `readOnly: true` on a cell locks that cell (here the header row, the
  *   Total column and the grand total)

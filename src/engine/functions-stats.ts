@@ -1,6 +1,8 @@
 /** Statistics built-ins (values only; lazy or reference-taking functions live in formula-engine.ts). */
-import { type Registrar, asArray, cellMatchesCriteria, criterionText, numericArgs } from './functions.js';
+import { ascending } from './arrays.js';
+import { type Registrar, asArray, matchAllCriteria, numericArgs } from './functions.js';
 import { RangeValue, flattenDeep, isErrorCode, toNumber } from './values.js';
+import { tick } from './watch.js';
 
 /** Numbers in range or array arguments: text, booleans and blanks are skipped, an error is thrown. */
 function rangeNumbers(...args: unknown[]): number[] {
@@ -21,10 +23,6 @@ function aValue(v: unknown): number {
   return 0;
 }
 
-function ascending(xs: number[]): number[] {
-  return [...xs].sort((a, b) => a - b);
-}
-
 /**
  * The numbers of a reference or array in ascending order. A range value is immutable and shared
  * within one evaluation, so queries lifted over an array (LARGE(r, SEQUENCE(n))) sort it once.
@@ -34,6 +32,7 @@ function sortedNumbers(arg: unknown): number[] {
   if (arg instanceof RangeValue) {
     const cached = sortedCache.get(arg);
     if (cached) return cached;
+    tick(arg.values.length);
     const sorted = ascending(rangeNumbers(arg));
     sortedCache.set(arg, sorted);
     return sorted;
@@ -187,34 +186,23 @@ function percentRank(sorted: number[], x: number, significance: number, exclusiv
 /** Values that occur most often (numbers only), in order of first appearance; #N/A if none repeats. */
 function modesOf(xs: number[]): number[] {
   const counts = new Map<number, number>();
-  for (const x of xs) counts.set(x, (counts.get(x) ?? 0) + 1);
+  for (const x of xs) {
+    tick();
+    counts.set(x, (counts.get(x) ?? 0) + 1);
+  }
   let best = 0;
   for (const c of counts.values()) best = Math.max(best, c);
   if (best < 2) throw new Error('#N/A');
   return [...counts].filter(([, c]) => c === best).map(([v]) => v);
 }
 
-/** Values of a range (or a single value) that satisfy every (criteria_range, criteria) pair. */
-function matchingValues(target: unknown, pairs: unknown[]): unknown[] {
-  if (pairs.length === 0 || pairs.length % 2 !== 0) throw new Error('#VALUE!');
-  const shape = asArray(target);
-  const keep = shape.values.map(() => true);
-  for (let p = 0; p < pairs.length; p += 2) {
-    const criteriaRange = asArray(pairs[p]);
-    if (criteriaRange.rows !== shape.rows || criteriaRange.cols !== shape.cols) throw new Error('#VALUE!');
-    const criteria = criterionText(pairs[p + 1]);
-    criteriaRange.values.forEach((v, i) => {
-      if (keep[i] && !cellMatchesCriteria(v, criteria)) keep[i] = false;
-    });
-  }
-  return shape.values.filter((_, i) => keep[i]);
-}
-
 /** Largest (or smallest) numeric value among the values matching the criteria; 0 if none. */
 function conditionalExtreme(pick: (a: number, b: number) => number) {
   return (_ctx: unknown, target: unknown, ...pairs: unknown[]): number => {
+    const { values } = asArray(target);
     let result: number | undefined;
-    for (const v of matchingValues(target, pairs)) {
+    for (const i of matchAllCriteria(pairs, target)) {
+      const v = values[i];
       if (isErrorCode(v)) throw new Error(v);
       if (typeof v === 'number') result = result === undefined ? v : pick(result, v);
     }
@@ -318,6 +306,7 @@ export function registerStatsBuiltins(reg: Registrar): void {
   def('FREQUENCY', 'aa', (_ctx, data, bins) => {
     const values = rangeNumbers(data);
     const edges = ascending(rangeNumbers(bins));
+    tick(values.length);
     const counts = new Array<number>(edges.length + 1).fill(0);
     for (const x of values) {
       // First bin whose edge is >= x (binary search; the edges are sorted)

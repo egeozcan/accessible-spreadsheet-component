@@ -34,7 +34,7 @@ test.describe('Dynamic arrays', () => {
     // The selection moved down onto a spilled value
     await expect(spreadsheet.liveRegion).toHaveText('C2: 4, spilled from C1');
     await expect(spreadsheet.cell(2, 2)).toHaveClass(/in-spill/);
-    await expect(page.locator('y11n-formula-bar').locator('input.formula-input')).toHaveAttribute('placeholder', '=A1:A3*2');
+    await expect(page.locator('y11n-formula-bar').locator('.formula-input')).toHaveAttribute('placeholder', '=A1:A3*2');
 
     await page.keyboard.press('ArrowUp');
     await expect(spreadsheet.liveRegion).toHaveText('C1: 2, spills to C3');

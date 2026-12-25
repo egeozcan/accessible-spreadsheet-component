@@ -56,6 +56,16 @@ test.describe('Strict Content-Security-Policy', () => {
     await expect(page.locator('y11n-spreadsheet').locator('[role="tab"]')).toHaveCount(3);
     await expect(page.locator('y11n-toolbar').locator('.indicator').first()).toBeAttached();
 
+    // Borders (a line between two cells is drawn by the upper one), fonts, indents and number formats
+    const cell = (row: number, col: number) => page.locator('y11n-spreadsheet').locator(`[data-row="${row}"][data-col="${col}"]`);
+    const look = (row: number, col: number, property: string) => cell(row, col).evaluate((el, name) => getComputedStyle(el).getPropertyValue(name), property);
+    expect(await look(1, 3, 'border-bottom-color')).toBe('rgb(192, 0, 0)');
+    expect(await look(1, 3, 'border-bottom-width')).toBe('3px');
+    expect(await look(3, 3, 'font-family')).toMatch(/^Georgia/);
+    expect(parseFloat(await look(3, 3, 'padding-left'))).toBeGreaterThan(15);
+    await expect(cell(2, 3).locator('.cell-filler')).toBeAttached();
+    await expect(cell(4, 3).locator('.cell-text')).toContainText('###');
+
     // Co-editors' outlines in their colour (set through a custom property) with their name tags
     const presence = page.locator('y11n-spreadsheet').locator('[data-row="0"][data-col="0"] .ls-presence');
     await expect(presence.locator('.ls-presence-tag')).toHaveText('Ana');
@@ -66,6 +76,64 @@ test.describe('Strict Content-Security-Policy', () => {
     await grid.locator('[data-key="0:3"]').press('Alt+ArrowDown');
     await expect(page.getByRole('listbox', { name: /D1/ })).toBeVisible();
     await page.keyboard.press('Escape');
+
+    // The input message of a rule, a list of it, the mark of an invalid cell, and the warning
+    await expect(cell(1, 2).locator('.ls-invalid-mark')).toBeAttached();
+    await cell(5, 4).click();
+    const message = page.locator('y11n-spreadsheet').locator('.ls-input-message');
+    await expect(message).toContainText('Pick one');
+    expect(await message.evaluate((el) => (el as HTMLElement).style.left)).toMatch(/px$/);
+    await page.keyboard.press('Alt+ArrowDown');
+    await expect(page.getByRole('listbox', { name: /E6/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.locator('y11n-spreadsheet').evaluate((el) => {
+      const sheet = el as unknown as { getValidations(): { id: string; type: string }[]; updateValidation(id: string, changes: object): boolean };
+      sheet.updateValidation(sheet.getValidations().find((rule) => rule.type === 'list')!.id, { error: { style: 'warning' } });
+    });
+    await page.keyboard.type('Cup');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('alertdialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // The preview of a comment and its card
+    await cell(6, 4).locator('.ls-comment-mark').hover();
+    await expect(page.locator('y11n-spreadsheet').locator('.ls-comment-preview')).toContainText('A comment');
+    await cell(6, 4).locator('.ls-comment-mark').click();
+    await expect(page.getByRole('dialog', { name: 'Comments on E7' })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // The editor grows with the lines typed
+    const sheet = page.locator('y11n-spreadsheet');
+    await cell(8, 1).click();
+    await page.keyboard.type('a');
+    for (const line of ['b', 'c']) {
+      await page.keyboard.press('Alt+Enter');
+      await page.keyboard.type(line);
+    }
+    expect((await sheet.locator('#editor').boundingBox())!.height).toBeGreaterThan(40);
+    await page.keyboard.press('Escape');
+
+    // The menu of a cell, and the Format cells dialog on each of its tabs
+    await cell(2, 1).click({ button: 'right' });
+    await expect(sheet.locator('y11n-menu [role="menu"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Control+1');
+    await expect(sheet.locator('y11n-format-dialog [role="dialog"]')).toBeVisible();
+    for (const tab of await sheet.locator('y11n-format-dialog [role="tab"]').all()) await tab.click();
+    await page.keyboard.press('Escape');
+    await expect(sheet.locator('y11n-format-dialog')).toHaveCount(0);
+
+    // Merged cells, and the question before values are lost
+    const merged = await cell(8, 3).boundingBox();
+    expect(Math.round(merged!.height)).toBe(2 * Math.round((await cell(7, 3).boundingBox())!.height));
+    expect(await cell(8, 3).evaluate((el) => (el as HTMLElement).style.marginBottom)).toMatch(/^-.*px$/);
+    await expect(cell(14, 0).locator('.ls-hides-mark')).toBeAttached();
+    await cell(6, 0).click();
+    await page.keyboard.press('Shift+ArrowRight');
+    await sheet.evaluate((el) => void (el as unknown as { mergeSelection(): unknown }).mergeSelection());
+    await expect(sheet.locator('y11n-merge-dialog [role="alertdialog"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet.locator('y11n-merge-dialog')).toHaveCount(0);
 
     // The rule manager lists the rules with their swatches
     await page.locator('y11n-spreadsheet').evaluate((el) =>
@@ -81,7 +149,7 @@ test.describe('Strict Content-Security-Policy', () => {
     });
     await page.waitForTimeout(200);
 
-    // Tables, pivot tables, charts and sparklines, and their dialogs, which are loaded when they are needed
+    // Tables, pivot tables, charts, sparklines and slicers, and their dialogs, which are loaded when they are needed
     const host = page.locator('y11n-spreadsheet');
     await host.evaluate((el) => {
       const sheet = el as unknown as { closeConditionalFormatManager(): void; activateSheet(name: string): void };
@@ -93,6 +161,8 @@ test.describe('Strict Content-Security-Policy', () => {
     await expect(host.locator('.ls-sparkline')).toHaveCount(4);
     const place = await host.locator('.ls-chart').first().evaluate((el) => (el as HTMLElement).style.width);
     expect(place).toBe('200px');
+    await expect(host.locator('y11n-slicer [role="option"]')).toHaveCount(4);
+    expect(await host.locator('y11n-slicer [role="option"]').nth(1).evaluate((el) => (el as HTMLElement).style.left)).toBe('50%');
     await host.locator('y11n-chart .plot').first().focus();
     await page.keyboard.press('ArrowRight');
     await expect(host.locator('y11n-chart .tip').first()).toBeVisible();
@@ -101,6 +171,12 @@ test.describe('Strict Content-Security-Policy', () => {
       ['openTableDialog', 'y11n-table-dialog'],
       ['openPivotDialog', 'y11n-pivot-dialog'],
       ['openSparklineDialog', 'y11n-sparkline-dialog'],
+      ['openSlicerDialog', 'y11n-slicer-dialog'],
+      ['openGoalSeek', 'y11n-goal-seek-dialog'],
+      ['openDataTableDialog', 'y11n-data-table-dialog'],
+      ['openScenarioManager', 'y11n-scenario-dialog'],
+      ['openValidationDialog', 'y11n-validation-dialog'],
+      ['openAllComments', 'y11n-comments-dialog'],
     ]) {
       await host.evaluate((el, method) => void (el as unknown as Record<string, () => unknown>)[method](), open);
       await expect(host.locator(`${tag} [role="dialog"]`)).toBeVisible();

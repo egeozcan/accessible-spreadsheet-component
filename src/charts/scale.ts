@@ -45,7 +45,8 @@ export function valueScale(low: number, high: number, options: { min?: number; m
     // Both bounds were given for other data and leave nothing between them
     if (lo >= hi) hi = lo + pad;
   }
-  const step = roundStep((hi - lo) / Math.max(1, count));
+  // Far from 0, numbers are too far apart for finer steps
+  const step = roundStep(Math.max((hi - lo) / Math.max(1, count), Math.max(Math.abs(lo), Math.abs(hi)) * 1e-12));
   const min = options.min ?? Math.floor(lo / step + 1e-9) * step;
   const max = options.max ?? Math.ceil(hi / step - 1e-9) * step;
   const decimals = decimalsOf(step);

@@ -38,6 +38,12 @@ describe('value axes', () => {
     );
   });
 
+  it('has different ticks for large values close together', () => {
+    const { ticks } = valueScale(-999999999998.8398, -999999999998.8394);
+    expect(new Set(ticks).size).toBe(ticks.length);
+    expect(valueScale(999999999999.9958, 999999999999.996)).toMatchObject({ min: 999999999999, max: 1000000000000 });
+  });
+
   it('keeps the bounds it is given', () => {
     expect(valueScale(0, 100, { min: 13, max: 87 })).toMatchObject({ min: 13, max: 87 });
     expect(valueScale(5, 6, { min: 90 }).max).toBeGreaterThan(90);

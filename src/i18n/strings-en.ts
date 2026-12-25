@@ -9,9 +9,17 @@ import { sheetTabsEn } from './ns/sheetTabs.js';
 import { formulaBarEn } from './ns/formulaBar.js';
 import { sheetNamesEn } from './ns/sheetNames.js';
 import { collabEn } from './ns/collab.js';
+import { mergesEn } from './ns/merges.js';
+import { slicersEn } from './ns/slicers.js';
 import { tablesEn } from './ns/tables.js';
 import { pivotEn } from './ns/pivot.js';
 import { chartsEn } from './ns/charts.js';
+import { whatifEn } from './ns/whatif.js';
+import { formatEn } from './ns/format.js';
+import { menuEn } from './ns/menu.js';
+import { sizesEn } from './ns/sizes.js';
+import { commentsEn } from './ns/comments.js';
+import { validationEn } from './ns/validation.js';
 
 export const enStrings: SpreadsheetStrings = {
   grid: gridEn,
@@ -26,4 +34,12 @@ export const enStrings: SpreadsheetStrings = {
   tables: tablesEn,
   pivot: pivotEn,
   charts: chartsEn,
+  merges: mergesEn,
+  slicers: slicersEn,
+  whatif: whatifEn,
+  format: formatEn,
+  menu: menuEn,
+  sizes: sizesEn,
+  comments: commentsEn,
+  validation: validationEn,
 };

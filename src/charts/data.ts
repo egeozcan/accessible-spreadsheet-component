@@ -1,4 +1,5 @@
 /** From the cells of a chart's source to its series and categories. */
+import { numberFormatKind } from '../formats/options.js';
 import type { NumberFormatOptions, SheetChart } from '../types.js';
 import { isErrorCode } from '../engine/values.js';
 import { MAX_CHART_SERIES } from './chart.js';
@@ -34,8 +35,9 @@ export interface ChartSource {
   /** As the reader sees it */
   text(row: number, col: number): string;
   format(row: number, col: number): NumberFormatOptions | null;
-  /** Whether a filter hides the row */
+  /** Whether a row is hidden, by a filter or by hand */
   hidden?(row: number): boolean;
+  hiddenCol?(col: number): boolean;
   /** Rows and columns that are totals, and what each is named, when the source is a pivot table */
   readonly groups?: ChartGroups;
 }
@@ -93,7 +95,7 @@ export function guessHeaders(source: ChartSource): { row: boolean; col: boolean 
     }
     return found;
   };
-  const isDate = (r: number, c: number) => typeof source.value(r, c) === 'number' && source.format(r, c)?.type === 'date';
+  const isDate = (r: number, c: number) => typeof source.value(r, c) === 'number' && numberFormatKind(source.format(r, c)) === 'date';
   let col = cols > 1 && named(rows - 1, (i) => source.value(i + 1, 0), (i) => isDate(i + 1, 0));
   const from = col ? 1 : 0;
   const row = rows > 1 && named(cols - from, (i) => source.value(0, i + from), (i) => isDate(0, i + from));
@@ -102,7 +104,7 @@ export function guessHeaders(source: ChartSource): { row: boolean; col: boolean 
   return { row, col };
 }
 
-/** Read a chart's series. Hidden rows and a pivot table's totals are left out; anything but a number is a gap. */
+/** Read a chart's series. Hidden rows and columns and a pivot table's totals are left out; anything but a number is a gap. */
 export function readChart(source: ChartSource, chart: Pick<SheetChart, 'type' | 'seriesIn' | 'headers'>, names: { series(n: number): string }): ReadChart {
   const { groups } = source;
   const headers = groups ? { row: true, col: true } : chart.headers === 'auto' ? guessHeaders(source) : chart.headers;
@@ -112,7 +114,7 @@ export function readChart(source: ChartSource, chart: Pick<SheetChart, 'type' | 
   const lines = (from: number, count: number, keep: (i: number) => boolean) =>
     Array.from({ length: Math.max(0, count - from) }, (_, i) => i + from).filter(keep);
   const rows = groups ? groups.rows.map((r) => r.at) : lines(first.row, source.rows, (r) => !source.hidden?.(r));
-  const cols = groups ? groups.columns.map((c) => c.at) : lines(first.col, source.cols, () => true);
+  const cols = groups ? groups.columns.map((c) => c.at) : lines(first.col, source.cols, (c) => !source.hiddenCol?.(c));
   const across = chart.seriesIn === 'rows' || (chart.seriesIn === 'auto' && !groups && cols.length > rows.length);
 
   let series = across ? rows : cols;

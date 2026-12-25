@@ -19,7 +19,7 @@ import { type TableTotal, totalFormula } from './totals.js';
 const at = (row: number, col: number) => `${row}:${col}`;
 
 /** Why a range can't be (or become) a table. */
-export type TableRangeProblem = 'outside' | 'tooSmall' | 'overlap' | 'spill' | 'tooMany';
+export type TableRangeProblem = 'outside' | 'tooSmall' | 'overlap' | 'merged' | 'spill' | 'tooMany';
 
 /** What stands in the way of a table at `range`, or null. `except` is the table being resized. */
 export function tableRangeProblem(
@@ -32,8 +32,9 @@ export function tableRangeProblem(
   const sheet = view.sheet(sheetId);
   if (!sheet || range.end.row >= sheet.rows || range.end.col >= sheet.cols) return 'outside';
   if (range.end.row - range.start.row < (totalsRow ? 2 : 1)) return 'tooSmall';
-  const { tables } = sheet.objects();
+  const { tables, merges } = sheet.objects();
   if (tables.some((t) => t.id !== except && rangesOverlap(t.range, range))) return 'overlap';
+  if (merges.some((m) => rangesOverlap(m.range, range))) return 'merged';
   if (except === undefined && tables.length >= TABLES.limit) return 'tooMany';
   const old = except === undefined ? undefined : findObject(tables, except)?.range;
   for (let row = range.start.row; row <= range.end.row; row++) {
@@ -203,11 +204,11 @@ export function growTableTo(sheetId: string, tableId: string, to: CellCoord): Co
   };
 }
 
-/** Give a table without a totals row more rows, or more columns on its right. */
+/** Give a table without a totals row more rows, if the one below it is free, or more columns on its right. */
 export function growTable(sheetId: string, tableId: string, by: { rows?: number; cols?: number }): Command {
   return onTable(sheetId, tableId, (sheet, table, view) => {
     const { rows = 0, cols = 0 } = by;
-    if (rows > 0 && table.totalsRow) return null;
+    if (rows > 0 && (table.totalsRow || !totalsRowIsFree(view, sheet, table))) return null;
     const { start, end } = table.range;
     return resizeOperations(view, sheet, table, { start, end: { row: end.row + rows, col: end.col + cols } });
   });
@@ -315,7 +316,9 @@ export function totalsRowIsFree(view: WorkbookView, sheet: SheetView, table: She
   const { start, end } = table.range;
   const row = end.row + 1;
   const range = { start: { row, col: start.col }, end: { row, col: end.col } };
-  return row < sheet.rows && !sheet.objects().tables.some((t) => rangesOverlap(t.range, range)) && isBlankRange(view, sheet, range);
+  const { tables, merges } = sheet.objects();
+  // Merged cells can't be in a table, blank or not
+  return row < sheet.rows && ![...tables, ...merges].some((other) => rangesOverlap(other.range, range)) && isBlankRange(view, sheet, range);
 }
 
 /** Turn the totals row on (with a label and a total of the last column, as Excel does) or off. */
@@ -354,11 +357,17 @@ function totalWrite(sheet: SheetView, table: SheetTable, col: number, row: numbe
 
 /** What the totals row says for a column. */
 export function setTotal(sheetId: string, tableId: string, column: string, total: TableTotal): Command {
-  return onTable(sheetId, tableId, (sheet, table) => {
+  const plan = (sheet: SheetView, table: SheetTable) => {
     const i = columnIndex(columnsOf(sheet, table), column);
     if (i < 0 || !table.totalsRow) return null;
     return writeCells(sheetId, [totalWrite(sheet, table, table.range.start.col + i, table.range.end.row, total)]);
-  });
+  };
+  return onTable(sheetId, tableId, plan, { renamed: (op) => setTotal(sheetId, tableId, nameAfter(op, tableId, column), total) });
+}
+
+/** A column's name after a column was renamed. */
+function nameAfter(op: RenameTableColumnOperation, tableId: string, column: string): string {
+  return op.table === tableId && foldCase(op.from) === foldCase(column) ? op.to : column;
 }
 
 /**
@@ -366,7 +375,7 @@ export function setTotal(sheetId: string, tableId: string, column: string, total
  * name another column has gets a number, a blank one the default name.
  */
 export function renameColumns(sheetId: string, tableId: string, names: ReadonlyArray<{ from: string; to: string }>): Command {
-  return onTable(sheetId, tableId, (sheet, table) => {
+  const plan = (sheet: SheetView, table: SheetTable) => {
     const current = columnsOf(sheet, table);
     const wanted = [...current];
     for (const { from, to } of names) {
@@ -410,6 +419,9 @@ export function renameColumns(sheetId: string, tableId: string, names: ReadonlyA
       waiting.delete(free);
     }
     return ops.length > 0 ? ops : null;
+  };
+  return onTable(sheetId, tableId, plan, {
+    renamed: (op) => renameColumns(sheetId, tableId, names.map(({ from, to }) => ({ from: nameAfter(op, tableId, from), to }))),
   });
 }
 

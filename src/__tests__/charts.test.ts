@@ -104,7 +104,7 @@ describe('charts on a sheet', () => {
   it('is reached with Alt+Shift+J, one after the other, and says that there are none', async () => {
     const el = await mount(SALES);
     await press(el, 'J', { altKey: true, shiftKey: true, code: 'KeyJ' });
-    expect(said(el)).toBe('There are no charts on this sheet');
+    expect(said(el)).toBe('There are no charts or slicers on this sheet');
     const lower = el.addChart({ source: 'A1:C4', cell: { row: 9, col: 0 } });
     const upper = el.addChart({ source: 'A1:C4', cell: { row: 1, col: 4 } });
     for (const id of [upper, lower, upper]) {
@@ -445,5 +445,31 @@ describe('sparklines', () => {
     value('save').click();
     await el.updateComplete;
     expect(el.getSparklines()).toMatchObject([{ type: 'column', range: range(1, 3, 3, 3) }]);
+  });
+});
+
+describe('a chart whose data goes while the focus is on its points', () => {
+  it('keeps the focus, on its first button', async () => {
+    const { el, id } = await withChart();
+    const chart = await focusChart(el, id);
+    expect(focused(chart)?.classList.contains('plot')).toBe(true);
+    el.updateChart(id, { source: '=#REF!' });
+    await el.updateComplete;
+    await chart.updateComplete;
+    await wait();
+    expect(inner(chart, '.plot')).toBeNull();
+    expect(focused(chart)).toBe(inner(chart, 'button'));
+  });
+
+  it('gives it to the grid when it has none', async () => {
+    const { el, id } = await withChart();
+    const chart = await focusChart(el, id);
+    el.setSheetProtection(el.activeSheet, {});
+    el.updateChart(id, { source: '=#REF!' });
+    await el.updateComplete;
+    await chart.updateComplete;
+    await wait();
+    await el.updateComplete;
+    expect(el.shadowRoot!.activeElement?.getAttribute('role')).toBe('gridcell');
   });
 });

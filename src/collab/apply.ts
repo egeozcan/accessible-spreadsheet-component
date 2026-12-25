@@ -22,22 +22,26 @@ import {
   shiftIndex,
 } from '../utils/references.js';
 import { adjustRulesForStructureChange, mapRuleFormulas } from '../utils/conditional-format.js';
-import { filterAfterStructureChange, frozenAfterStructureChange, widthsAfterStructureChange } from '../utils/structure.js';
+import { sortedCell, writtenFormat } from '../utils/cells.js';
+import { type LineRange, fitLines } from '../utils/line-ranges.js';
+import { frozenAfterStructureChange, hiddenAfterStructureChange, sizesAfterStructureChange } from '../utils/structure.js';
+import { filtersAfterStructureChange, filtersAfterTableChange, sheetFilters, storeSheetFilters } from '../engine/sheet-filters.js';
 import { functionTest, type Operation, type SortOperation, type StructureOperation, type Transaction } from './operations.js';
 import { CellGrid, splitKey } from './cell-grid.js';
 import type { TableOperation } from './operation-types.js';
-import { findObject, withObject, withoutObject } from '../objects/collection.js';
+import { type ObjectOperation, eachRun, objectsAfterRun } from './object-runs.js';
+import { findObject } from '../objects/collection.js';
 import {
-  type SheetObject,
   type SheetObjects,
   adjustSheetObjects,
   mapSheetObjectFormulas,
-  objectKind,
   objectsOf,
+  permuteSheetObjects,
+  storeList,
   storeObjects,
   withList,
 } from '../sheet-objects.js';
-import { type FormulaRewrite, applyTableOperation, filterOnTable, insertedHeaders } from '../tables/operations.js';
+import { type FormulaRewrite, applyTableOperation, insertedHeaders } from '../tables/operations.js';
 import { sameTableName } from '../tables/table.js';
 
 export interface ApplyOptions {
@@ -61,13 +65,13 @@ interface Draft {
 /**
  * The workbook after the transactions, in order. Each operation that does
  * not fit is skipped (see `ApplyOptions.onSkip`). Operations on a local
- * sheet's content (cells, structure, sort, widths, frozen panes, conditional
- * formats) are ignored, as they are never replicated; its meta, name,
+ * sheet's content (cells, structure, sort, sizes, hidden lines, frozen panes,
+ * conditional formats, objects) are ignored, as they are never replicated; its meta, name,
  * position and removal apply.
  *
  * Structural operations rewrite formulas on every sheet, the defined names
  * and conditional formats exactly as the grid does, and move frozen panes,
- * column widths and the filter with the content.
+ * sizes, hidden lines and filters with the content.
  *
  * @param workbook - A valid workbook (`parseWorkbook()`); it is not changed
  * @param transactions - Accepted transactions (`parseOperations()`), oldest first
@@ -212,12 +216,12 @@ export function applyOperations(
         rows: sheet.rows,
         cols: sheet.cols,
         tables: sheet.tables ?? [],
-        filter: sheet.filter?.range ?? null,
         cell: (row, col) => (cells ? cells.get(row, col) : sheet.cells[`${row}:${col}`]),
       },
       (name) => isTable(name) || names.some((n) => sameTableName(n.name, name))
     );
     if (typeof change === 'string') return skip(op, change);
+    const filters = sheetFilters(sheet);
     // Formulas first: where they are in the table is where it was
     if (change.formulas) rewriteTableUses(change.formulas);
     const d = draft(sheet.id).sheet;
@@ -227,10 +231,18 @@ export function applyOperations(
       const grid = cellsOf(sheet.id);
       grid.set(row, col, { ...grid.get(row, col), rawValue });
     }
-    if (change.filter && d.filter) {
-      const { start, end } = change.filter;
-      d.filter = { range: change.filter, columns: d.filter.columns.filter((c) => c.col >= start.col && c.col <= end.col) };
-    }
+    // Filters of the sheet as it was, on its tables as they are now
+    if (filters.length > 0) storeSheetFilters(d, filtersAfterTableChange(filters, change.tables));
+  };
+
+  /** Consecutive operations on the objects of one list. */
+  const applyObjects = (run: readonly ObjectOperation[]): void => {
+    // Each is reported when the sheet isn't there, or is local
+    const [sheet] = run.map((op) => sheetOf(op, true));
+    if (!sheet) return;
+    const objects = objectsOf(sheet);
+    const next = objectsAfterRun(objects, run, sheet, skip);
+    if (next !== objects) storeList(draft(sheet.id).sheet, run[0].list, next[run[0].list]);
   };
 
   const sheetOf = (op: Operation & { sheet: string }, content: boolean): WorkbookSheet | undefined => {
@@ -241,7 +253,7 @@ export function applyOperations(
     return sheet;
   };
 
-  const apply = (op: Operation): void => {
+  const apply = (op: Exclude<Operation, ObjectOperation>): void => {
     switch (op.type) {
       case 'setCells': {
         const sheet = sheetOf(op, true);
@@ -255,8 +267,11 @@ export function applyOperations(
           }
           const cell: WorkbookCell = { ...(cells.get(row, col) ?? { rawValue: '' }) };
           if (write.value !== undefined) cell.rawValue = write.value;
-          if (write.format === null) delete cell.format;
-          else if (write.format !== undefined) cell.format = jsonClone(write.format);
+          if (write.format !== undefined || write.borders !== undefined) {
+            const format = writtenFormat(cell.format, write);
+            if (format) cell.format = format;
+            else delete cell.format;
+          }
           if (cell.rawValue === '' && !keepsEmptyCell(cell)) cells.delete(row, col);
           else cells.set(row, col, cell);
         }
@@ -265,19 +280,41 @@ export function applyOperations(
       case 'setColumnWidths': {
         const sheet = sheetOf(op, true);
         if (!sheet) return;
-        const widths: Record<string, number> = { ...draft(sheet.id).sheet.colWidths };
+        const widths = new Map(sizesOf(sheet.colWidths));
         for (const { col, width } of op.columns) {
-          if (col >= sheet.cols) {
-            skip(op, `column ${col} is outside the sheet`);
-            continue;
-          }
-          if (width === null) delete widths[String(col)];
-          else widths[String(col)] = width;
+          if (col >= sheet.cols) skip(op, `column ${col} is outside the sheet`);
+          else if (width === null) widths.delete(col);
+          else widths.set(col, width);
         }
+        setSizes(draft(sheet.id).sheet, 'colWidths', widths);
+        return;
+      }
+      case 'setRowHeights': {
+        const sheet = sheetOf(op, true);
+        if (!sheet) return;
+        const heights = new Map(sizesOf(sheet.rowHeights));
+        for (const { row, height } of op.rows) {
+          if (row >= sheet.rows) skip(op, `row ${row} is outside the sheet`);
+          else if (height === null) heights.delete(row);
+          else heights.set(row, height);
+        }
+        setSizes(draft(sheet.id).sheet, 'rowHeights', heights);
+        return;
+      }
+      case 'setHidden': {
+        const sheet = sheetOf(op, true);
+        if (!sheet) return;
+        setHidden(draft(sheet.id).sheet, op.axis, fitLines(op.ranges, op.axis === 'row' ? sheet.rows : sheet.cols));
+        return;
+      }
+      case 'setDefaultSizes': {
+        const sheet = sheetOf(op, true);
+        if (!sheet) return;
         const d = draft(sheet.id).sheet;
-        if (Object.keys(widths).length > 0) {
-          d.colWidths = Object.fromEntries(Object.entries(widths).sort((a, b) => Number(a[0]) - Number(b[0])));
-        } else delete d.colWidths;
+        for (const [key, size] of [['defaultRowHeight', op.rowHeight], ['defaultColWidth', op.colWidth]] as const) {
+          if (size === null) delete d[key];
+          else if (size !== undefined) d[key] = size;
+        }
         return;
       }
       case 'setFrozen': {
@@ -301,23 +338,6 @@ export function applyOperations(
         const d = draft(sheet.id).sheet;
         if (op.meta) d.meta = jsonClone(op.meta);
         else delete d.meta;
-        return;
-      }
-      case 'setObject':
-      case 'removeObject': {
-        const sheet = sheetOf(op, true);
-        if (!sheet) return;
-        const objects = objectsOf(sheet);
-        const list: readonly SheetObject[] = objects[op.list];
-        if (op.type === 'setObject' && objectKind(op.list).fit(op.object, sheet.rows, sheet.cols) !== op.object) {
-          return skip(op, `object "${op.object.id}" is outside the sheet`);
-        }
-        const next = op.type === 'setObject' ? withObject<SheetObject>(list, jsonClone(op.object)) : withoutObject(list, op.id);
-        if (next === list) {
-          if (op.type === 'removeObject') skip(op, `there is no object "${op.id}"`);
-          return;
-        }
-        setObjects(sheet.id, withList(objects, op.list, next));
         return;
       }
       case 'setTable':
@@ -456,25 +476,14 @@ export function applyOperations(
       axis === 'row' ? Math.min(frozenAfterStructureChange(frozenRows, change), s.rows - 1) : Math.min(frozenRows, s.rows - 1),
       axis === 'col' ? Math.min(frozenAfterStructureChange(frozenCols, change), s.cols - 1) : Math.min(frozenCols, s.cols - 1)
     );
-    if (axis === 'col' && s.colWidths) {
-      const widths = widthsAfterStructureChange(new Map(Object.entries(s.colWidths).map(([c, w]) => [Number(c), w])), change);
-      if (widths.size > 0) s.colWidths = Object.fromEntries([...widths].sort((a, b) => a[0] - b[0]).map(([c, w]) => [String(c), w]));
-      else delete s.colWidths;
-    }
+    const sizes = axis === 'row' ? 'rowHeights' : 'colWidths';
+    if (s[sizes]) setSizes(s, sizes, sizesAfterStructureChange(new Map(sizesOf(s[sizes])), change));
+    const hidden = axis === 'row' ? s.hiddenRows : s.hiddenCols;
+    if (hidden) setHidden(s, axis, hiddenAfterStructureChange(hidden, change, size));
     const objects = objectsOf(s);
     const objectsAfter = adjustSheetObjects(objects, change, name);
-    if (s.filter) {
-      const moved = filterAfterStructureChange(
-        { range: s.filter.range, criteria: new Map(s.filter.columns.map((c) => [c.col, c.values])), hidden: new Set<number>() },
-        change
-      );
-      if (moved) {
-        s.filter = {
-          range: filterOnTable(s.filter.range, objects.tables, objectsAfter.tables) ?? moved.range,
-          columns: [...moved.criteria].sort((a, b) => a[0] - b[0]).map(([col, values]) => ({ col, values })),
-        };
-      } else delete s.filter;
-    }
+    const filters = sheetFilters(s);
+    if (filters.length > 0) storeSheetFilters(s, filtersAfterStructureChange(filters, change, objects.tables, objectsAfter.tables));
     const rules = s.conditionalFormats ?? [];
     const rulesAfter = adjustRulesForStructureChange(rules, change, name);
     if (rulesAfter !== rules) setRules(s.id, rulesAfter);
@@ -513,21 +522,25 @@ export function applyOperations(
       if (src === target) return;
       for (let c = range.start.col; c <= range.end.col; c++) {
         const source = cells.get(src, c);
-        let after: WorkbookCell | undefined;
+        let moved: WorkbookCell | undefined;
         if (source) {
-          after = { ...source };
-          if (source.rawValue.startsWith('=')) after.rawValue = shiftFormulaReferences(source.rawValue, target - src, 0);
+          moved = { ...source };
+          if (source.rawValue.startsWith('=')) moved.rawValue = shiftFormulaReferences(source.rawValue, target - src, 0);
         }
-        writes.push([target, c, after]);
+        const after = sortedCell<WorkbookCell>(moved, cells.get(target, c), () => ({ rawValue: '' }));
+        writes.push([target, c, after && (after.rawValue !== '' || keepsEmptyCell(after)) ? after : undefined]);
       }
     });
     for (const [row, col, cell] of writes) {
       if (cell) cells.set(row, col, cell);
       else cells.delete(row, col);
     }
+    const objects = objectsOf(sheet);
+    const objectsAfter = permuteSheetObjects(objects, op);
+    if (objectsAfter !== objects) setObjects(sheet.id, objectsAfter);
   };
 
-  for (const tx of list) for (const op of tx.ops) apply(op);
+  for (const { ops } of list) eachRun(ops, apply, applyObjects);
 
   if (!sheetsOwned && !namesOwned) return workbook;
   const out: Workbook = { ...workbook, sheets };
@@ -545,4 +558,20 @@ function setFrozen(sheet: WorkbookSheet, rows: number, cols: number): void {
   else delete sheet.frozenRows;
   if (cols > 0) sheet.frozenCols = cols;
   else delete sheet.frozenCols;
+}
+
+/** Stored sizes of rows or columns by index. */
+function sizesOf(sizes: Record<string, number> = {}): Array<[number, number]> {
+  return Object.entries(sizes).map(([line, size]) => [Number(line), size]);
+}
+
+function setSizes(sheet: WorkbookSheet, key: 'colWidths' | 'rowHeights', sizes: ReadonlyMap<number, number>): void {
+  if (sizes.size === 0) delete sheet[key];
+  else sheet[key] = Object.fromEntries([...sizes].sort((a, b) => a[0] - b[0]).map(([line, size]) => [String(line), size]));
+}
+
+function setHidden(sheet: WorkbookSheet, axis: 'row' | 'col', lines: readonly LineRange[]): void {
+  const key = axis === 'row' ? 'hiddenRows' : 'hiddenCols';
+  if (lines.length > 0) sheet[key] = [...lines];
+  else delete sheet[key];
 }

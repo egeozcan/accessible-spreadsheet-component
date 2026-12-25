@@ -8,6 +8,7 @@ import {
   type FormulaFunctionOptions,
   type GridData,
   type NumberFormatOptions,
+  type SheetMerge,
   type SheetTable,
   cellKey,
   colToLetter,
@@ -55,10 +56,19 @@ import {
 } from './values.js';
 import { sameValue } from './functions-logical-info.js';
 import { ArgumentError, MAX_ARRAY_CELLS, type Registrar, asArray, checkArraySize, power, registerPureBuiltins, transpose } from './functions.js';
-import { type ArrayLayout, type SpillFormats, layoutFormat } from './arrays.js';
+import { type ArrayLayout, RangeReader, SKIP, type SpillFormats, type Totals, layoutFormat } from './arrays.js';
+import { type FormulaShape, type ShapeSources, formulaShape } from './array-shape.js';
+import { arrayBytes, resultBytes } from './memory.js';
+import { callBytes, callSteps } from './steps.js';
+import { dropIndexes, growsFrom, totalsOf } from './value-index.js';
+import { CHARS_PER_STEP, type Watch, room, swapWatch, tick } from './watch.js';
+import { cellId, idCol, idRow, idSheet } from './cell-id.js';
+import { Overlay, type RangeTemplate, type Reach, type Replacement, type Size, type SpillReach, sameSize, spilledIds } from './overlay.js';
 import { type AggregateFunction, type GroupRequest, computeGroups, numberList, pivotCell } from './group.js';
 import { renameSheetInFormula } from '../utils/references.js';
 import { calcConventionsFor } from './calc-locale.js';
+import { effectiveMerges } from '../merges/merge.js';
+import { RangeIndex } from '../objects/range-index.js';
 import { TableLookup } from '../tables/lookup.js';
 import { resolveStruct } from '../tables/structured-refs.js';
 
@@ -120,8 +130,35 @@ const MAX_SPILL_CELLS = 250_000;
 
 /** Parsed formulas kept for reuse */
 const AST_CACHE_LIMIT = 20_000;
+/** And characters they have: long ones take hundreds of kB each */
+const AST_CACHE_CHARS = 4_000_000;
+/** Rows from which a range is worth starting from one read before */
+const MIN_HEAD = 32;
+/** Values of ranges kept while a pass lasts: past it all of them are read again */
+const MAX_RANGE_VALUES = MAX_ARRAY_CELLS;
+/** Steps between two looks at the clock: a fraction of a millisecond, though what is counted may take a hundred times as long */
+const STEPS_UNSEEN = 1000;
+/**
+ * Cells from which a range is large: the formulas in it are computed before
+ * its values are put together, so that ranges that are read for each other
+ * (`=SUM(A2:J900000)` in A1, `=SUM(A3:J900000)` in A2, ...) don't all wait in
+ * memory. 64 smaller ones may.
+ */
+const LARGE_RANGE = 50_000;
+/** Bytes a formula takes with its result, about, each cell or range it reads, and each cell that is read */
+const FORMULA = 900;
+const EDGE = 80;
+const TARGET = 220;
+
+const ONE_CELL: Size = { rows: 1, cols: 1 };
 
 const MAX_LAMBDA_DEPTH = 256;
+
+/** How often a what-if evaluation starts again because a spill turned out larger or smaller */
+const MAX_OVERLAY_ROUNDS = 50;
+
+/** Formulas whose shape is kept (`_formulaShape`) */
+const SHAPE_CACHE_LIMIT = 20_000;
 
 /**
  * Thrown when resolving a reference would exceed MAX_EVAL_DEPTH. `id` is the
@@ -135,11 +172,6 @@ class EvalDepthError extends Error {
   }
 }
 
-/**
- * Thrown when evaluation passes the `deadline` given to `new FormulaEngine({ deadline })`
- * or `HeadlessWorkbook.load(wb, { deadline })`. Never caught by formula error handlers
- * (`IFERROR`, `IFNA`, etc.).
- */
 /** A range read larger than any array may be (`#NUM!` to formulas). */
 class RangeTooLargeError extends Error {
   constructor() {
@@ -147,10 +179,26 @@ class RangeTooLargeError extends Error {
   }
 }
 
+/**
+ * Thrown when evaluation passes the `deadline` given to `new FormulaEngine({ deadline })`
+ * or `HeadlessWorkbook.load(wb, { deadline })`. Never caught by formula error handlers
+ * (`IFERROR`, `IFNA`, etc.).
+ */
 export class EvalTimeoutError extends Error {
   constructor(message = 'Formula evaluation exceeded its deadline') {
     super(message);
     this.name = 'EvalTimeoutError';
+  }
+}
+
+/** Thrown when formulas take more than `maxBytes` or `maxSteps`. It ends an evaluation as a deadline does. */
+export class EvalLimitError extends EvalTimeoutError {
+  constructor(
+    readonly limit: 'bytes' | 'steps',
+    readonly most: number
+  ) {
+    super(`The formulas take more than about ${most} ${limit}`);
+    this.name = 'EvalLimitError';
   }
 }
 
@@ -176,7 +224,7 @@ interface CellResult {
   volatile?: boolean;
 }
 
-type ArgKind = 'n' | 't' | 'v' | 'a' | 'b' | 'r' | 'x' | 's';
+type ArgKind = 'n' | 't' | 'v' | 'a' | 'b' | 'r' | 'x' | 's' | 'y';
 
 interface FunctionEntry {
   fn?: FormulaFunction;
@@ -188,6 +236,8 @@ interface FunctionEntry {
   propagate?: boolean;
   /** An aggregate that sees text and booleans from references and arrays too (`Registrar.agg`) */
   allValues?: boolean;
+  /** An aggregate of numbers, from what is known of a range that has grown */
+  total?: (totals: Totals) => number;
   arity?: [number, number];
   volatile?: boolean;
   /** Registered by the host, so it replaces a built-in of the same name */
@@ -409,6 +459,7 @@ class RangeNodeIndex {
 }
 
 interface CachedRange {
+  key: string;
   top: number;
   left: number;
   bottom: number;
@@ -446,6 +497,15 @@ interface Pass {
   memo: Map<number, CellResult>;
   /** Values of ranges read in this pass, grouped by sheet id for targeted spill invalidation */
   ranges: Map<number, Map<string, CachedRange>>;
+  /** The longest range read from each top, by sheet, top, left and right: `=SUM(A$1:A2)` filled down is each time the last one and a row more */
+  heads: Map<string, CachedRange>;
+  /** How many values they have */
+  rangeValues: number;
+  /** With a limit: bytes the ranges take, with what finds values in them, and those of results kept only here */
+  bytes: number;
+  resultBytes: number;
+  /** commit: the row after the last one that a spill covered in this pass, also one that left again */
+  spillEnd: number;
   /** commit: cells that must be recomputed rather than read from the cache */
   stale: Set<number> | null;
   /** commit: cells computed in this pass, whose display values are written at the end */
@@ -475,29 +535,52 @@ interface Pass {
    * are read from here.
    */
   pureSpills: Array<{ anchor: number; rows: number; cols: number }>;
+  /** pure: cells that are read as something else (`evaluateWith()`, `TABLE`) */
+  overlay: Overlay<Pass> | null;
 }
 
+function newPass(mode: Pass['mode'], committed: boolean, overlay: Overlay<Pass> | null = null): Pass {
+  return {
+    mode,
+    committed,
+    memo: new Map(),
+    ranges: new Map(),
+    heads: new Map(),
+    rangeValues: 0,
+    bytes: 0,
+    resultBytes: 0,
+    spillEnd: 0,
+    stale: null,
+    touched: new Set(),
+    changed: new Map(),
+    seq: 0,
+    started: new Map(),
+    shapeChanges: [],
+    claimed: new Map(),
+    growths: new Map(),
+    selfFeeding: new Set(),
+    bounded: new Set(),
+    untrimmed: null,
+    pureSpills: [],
+    overlay,
+  };
+}
+
+/** A cell for `evaluateWith()`: its key (`"row:col"`) and the name of its sheet (default: the active one). */
+export interface EngineCell {
+  key: string;
+  sheet?: string;
+}
+
+/** A cell that `evaluateWith()` reads as something else: as a value, or as raw text (a literal or a formula). */
+export type CellOverride = EngineCell & ({ value: string | number | boolean | null } | { rawValue: string });
+
 const SUBTOTAL = new Set(['SUBTOTAL']);
+const TOTALS = new Set(['SUBTOTAL', 'AGGREGATE']);
 const COMPARISONS = new Set(['=', '<>', '<', '>', '<=', '>=']);
 
 /** Stands in for the sheet of a defined name whose sheet was removed: references without a sheet name are #REF! on it. */
 const NO_SHEET: EngineSheet = { id: 0, name: '', data: new Map(), rows: MAX_ROWS, cols: MAX_COLS, used: null };
-
-function cellId(sheet: EngineSheet, row: number, col: number): number {
-  return (sheet.id * MAX_ROWS + row) * MAX_COLS + col;
-}
-
-function idCol(id: number): number {
-  return id % MAX_COLS;
-}
-
-function idRow(id: number): number {
-  return Math.floor(id / MAX_COLS) % MAX_ROWS;
-}
-
-function idSheet(id: number): number {
-  return Math.floor(Math.floor(id / MAX_COLS) / MAX_ROWS);
-}
 
 function parseKinds(spec: string): { kinds: ArgKind[]; repeat: ArgKind[] } {
   const [head, tail] = spec.split('|');
@@ -529,11 +612,38 @@ export interface FormulaEngineOptions {
   calcLocale?: string;
   /**
    * Optional Unix epoch timestamp (ms, e.g. `Date.now() + 5000`) after which
-   * evaluation aborts with `EvalTimeoutError`.
+   * evaluation aborts with `EvalTimeoutError`. A function is asked for it
+   * again each time, for a moment that moves (time others take not counted).
    */
-  deadline?: number;
-  /** Zero-based rows excluded by the filter on the named sheet. Call `recalculateFilters` after a change. */
-  filteredRows?: (sheet: string) => ReadonlySet<number> | undefined;
+  deadline?: number | (() => number);
+  /**
+   * About how many bytes the formulas may take together, with their results
+   * (spilled values, arrays in a cell, texts) and the notes of which cells
+   * they read. Past it a recalculation aborts with `EvalLimitError`, an
+   * `EvalTimeoutError`: running out of memory can't be caught.
+   */
+  maxBytes?: number;
+  /**
+   * How much the engine may compute in all, in steps: a part of a formula, a
+   * cell that is read for a range, a value a function is given (`callSteps()`), what it does with them (`tick()`).
+   * Past it evaluation aborts with `EvalLimitError`. Where a deadline depends
+   * on the machine, this is the same everywhere: a step is something like
+   * 0.1 µs. What custom functions do is not counted.
+   */
+  maxSteps?: number;
+  /** Zero-based rows excluded by the filters on the named sheet. Call `recalculateFilters` after a change. */
+  filteredRows?: (sheet: string) => RowSet | undefined;
+  /**
+   * Zero-based rows hidden by hand on the named sheet, which only
+   * `SUBTOTAL` 101 to 111 and some options of `AGGREGATE` leave out. Call
+   * `recalculateFilters` after a change.
+   */
+  hiddenRows?: (sheet: string) => RowSet | undefined;
+}
+
+/** Rows of a sheet: a `Set` of them, or whatever can tell. */
+export interface RowSet {
+  has(row: number): boolean;
 }
 
 /** A sheet as `FormulaEngine.replaceSheets()` takes it. */
@@ -561,6 +671,9 @@ export class FormulaEngine {
   private _lambdaDepth = 0;
 
   private readonly _tables = new TableLookup((id) => this._sheetsById.get(id)?.data);
+  /** Merged cells by sheet id, which nothing spills into */
+  private readonly _merges = new Map<number, { list: readonly SheetMerge[]; index: RangeIndex }>();
+  private _mergesChanged = false;
   /** Formula cells that looked up a table: the folded names they used, `''` for brackets without a name */
   private _tableReaders: Map<number, Set<string>> = new Map();
 
@@ -576,7 +689,8 @@ export class FormulaEngine {
   /** The cell whose dependencies are being recorded */
   private _tracking: number | null = null;
   private readonly _filteredRows: FormulaEngineOptions['filteredRows'];
-  /** Formula cell → sheets whose row visibility it reads through SUBTOTAL. */
+  private readonly _hiddenRows: FormulaEngineOptions['hiddenRows'];
+  /** Formula cell → sheets whose row visibility it reads through SUBTOTAL or AGGREGATE. */
   private _filterReaders = new Map<number, Set<number>>();
 
   /** Results of formula cells, valid for the formula text they were computed from */
@@ -590,8 +704,16 @@ export class FormulaEngine {
    */
   private _wholeReaders: Map<number, { rows: number; cols: number }> = new Map();
   /** Cached result of `_spillReach()`; null when spills changed */
-  private _reach: { rows: number; rowsBy: number; rowsNext: number; cols: number; colsBy: number; colsNext: number } | null =
-    null;
+  private _reach: SpillReach | null = null;
+  /** Counts what changes the dependency graph or the results of formulas: a `Reach` is of one version */
+  private _version = 0;
+  /** What the cells replaced last can change, for the next evaluation that replaces the same ones */
+  private _lastReach: { key: string; reach: Reach } | null = null;
+  /** Formulas with TABLE: the cells it replaces, and the formulas it knew that may spill differently then */
+  private _dataTables: Map<number, { inputs: number[]; spillers: ReadonlySet<number> }> = new Map();
+  private _shapes: Map<string, FormulaShape> = new Map();
+  /** Whether a cell with several values was ever shown: single references may then give arrays */
+  private _holdsArrays = false;
   /** The formula cell being computed (innermost), whatever the kind of pass */
   private _current: number | null = null;
   /** Formula cells whose result is volatile (NOW, TODAY, ...): recomputed by every recalculation */
@@ -605,14 +727,43 @@ export class FormulaEngine {
 
   private _pass: Pass | null = null;
   private _asts: Map<string, Node | Error> = new Map();
+  private _astChars = 0;
   /** Number formats of pivot tables, by sheet and cell */
   private _spillFormats = new Map<number, ReadonlyMap<string, SpillFormats>>();
   /** The calculation locale's conventions, current while this engine evaluates */
   private _conventions: CalcConventions;
-  private _deadline: number | null;
-  private _deadlineSteps = 0;
+  private _deadline: number | (() => number) | null;
+  /** Steps until the next look at the clock */
+  private _untilLook = 0;
   private _onTimeout: 'throw' | 'busy' = 'throw';
   private _timedOut = false;
+  private readonly _maxBytes: number;
+  private readonly _maxSteps: number;
+  private _steps = 0;
+  /** While results are written into the sheets and the notes about them: what that takes is counted, but ends nothing */
+  private _writing = false;
+  /** Whether a recalculation was given up before its end, so that the next one has to start from nothing */
+  private _givenUp = false;
+  /** Told by the built-in functions what they do (`tick()`) */
+  private readonly _watch: Watch = {
+    steps: (steps) => this._count(steps),
+    room: (bytes) => this._room(bytes),
+    keep: (bytes) => {
+      if (this._pass) this._pass.bytes += bytes;
+      this._room(0);
+    },
+  };
+  /** Bytes each formula takes, counted when there is a limit, and their sum */
+  private _bytes = new Map<number, number>();
+  private _bytesTotal = 0;
+  /**
+   * With a limit: bytes of the arrays that the formulas being computed hold.
+   * What evaluating a part of a formula made is gone when it is done, but for
+   * its result (`_evalHeld()`), and that of a formula with the formula.
+   */
+  private _live = 0;
+  /** Passes that wait for the one that is running (what-if evaluations): what they keep is there too */
+  private readonly _waiting: Pass[] = [];
   /** Cells left #BUSY! by a recalculation that ran out of time; the next one recomputes everything */
   private _busyCells = new Set<number>();
   /** Those of them that were spilling, which keep their place among the spills */
@@ -633,7 +784,10 @@ export class FormulaEngine {
   constructor(options: FormulaEngineOptions = {}) {
     this._conventions = calcConventionsFor(options.calcLocale);
     this._deadline = options.deadline ?? null;
+    this._maxBytes = options.maxBytes ?? Infinity;
+    this._maxSteps = options.maxSteps ?? Infinity;
     this._filteredRows = options.filteredRows;
+    this._hiddenRows = options.hiddenRows;
     this._active = this._createSheet('Sheet1', new Map());
     this._registerBuiltins(options.now);
     this._builtinFunctionNames = new Set(this._functions.keys());
@@ -648,10 +802,22 @@ export class FormulaEngine {
    *   `#BUSY!` and is volatile, so the next recalculation tries it again.
    *   `timedOut` says whether that happened.
    */
-  setDeadline(deadline: number | null, onTimeout: 'throw' | 'busy' = 'throw'): void {
+  setDeadline(deadline: number | (() => number) | null, onTimeout: 'throw' | 'busy' = 'throw'): void {
     this._deadline = deadline;
     this._onTimeout = onTimeout;
     this._timedOut = false;
+  }
+
+  /** Compute something by a deadline of its own, or by the one that is set when that is earlier (`EvalTimeoutError`). */
+  before<T>(deadline: number, work: () => T): T {
+    const outer = this._deadline;
+    this._deadline = Math.min(deadline, this._ends);
+    try {
+      return work();
+    } finally {
+      this._deadline = outer;
+      this._timedOut = false;
+    }
   }
 
   /** Whether the deadline set by the last `setDeadline()` has passed during evaluation. */
@@ -664,15 +830,87 @@ export class FormulaEngine {
     return this._busyCells.size > 0;
   }
 
+  /** When the deadline is, now */
+  private get _ends(): number {
+    const deadline = this._deadline;
+    return typeof deadline === 'function' ? deadline() : (deadline ?? Infinity);
+  }
+
+  /** Whether what formulas do is counted at all */
+  private get _counts(): boolean {
+    return this._deadline !== null || this._maxSteps < Infinity;
+  }
+
+  /** Count one step; `force`: look at the clock whatever was counted since the last time. */
   private _checkDeadline(force = false): void {
+    if (force) this._untilLook = 0;
+    this._count(1);
+  }
+
+  /**
+   * Everything the engine and its built-in functions do goes through here:
+   * it ends with the steps there may be, and every so many of them it looks
+   * at the clock. So no loop may go on for long without a word to it. What
+   * is found while something is written (`_write()`) has to wait for the next
+   * call after it: only computing can be given up.
+   */
+  private _count(steps: number): void {
+    this._steps += steps;
+    this._untilLook -= steps;
+    if (this._writing) return;
+    if (this._steps > this._maxSteps) throw new EvalLimitError('steps', this._maxSteps);
     if (this._deadline === null) return;
     // Once passed, every check fails at once: with 'busy' the cells left are not evaluated at all
     if (this._timedOut) throw new EvalTimeoutError();
-    if (!force && (++this._deadlineSteps & 0xff) !== 0) return;
-    if (Date.now() > this._deadline) {
+    if (this._untilLook > 0) return;
+    this._untilLook = STEPS_UNSEEN;
+    if (Date.now() > this._ends) {
       this._timedOut = true;
       throw new EvalTimeoutError();
     }
+  }
+
+  /**
+   * Do something that must not be left half done: writing results and spills
+   * into the sheets, and the notes of what depends on what. Nothing in it
+   * evaluates a formula, and no limit ends it.
+   */
+  private _write<T>(work: () => T): T {
+    const outer = this._writing;
+    this._writing = true;
+    try {
+      return work();
+    } finally {
+      this._writing = outer;
+    }
+  }
+
+  /**
+   * Say that so many more bytes are about to be taken. Ranges are only kept
+   * so that they need not be read again: they go first.
+   */
+  private _room(bytes: number): void {
+    if (this._maxBytes === Infinity || this._writing) return;
+    const passes = this._pass ? [...this._waiting, this._pass] : this._waiting;
+    let held = this._bytesTotal + TARGET * this._cellDependents.size + this._live + bytes;
+    let kept = this._lastReach?.reach.bytes ?? 0;
+    for (const pass of passes) {
+      held += pass.resultBytes;
+      kept += pass.bytes + (pass.overlay?.reach?.bytes ?? 0);
+    }
+    if (held + kept <= this._maxBytes) return;
+    for (const pass of passes) {
+      this._dropRanges(pass);
+      if (pass.overlay?.reach) dropTemplates(pass.overlay.reach);
+    }
+    if (this._lastReach) dropTemplates(this._lastReach.reach);
+    dropIndexes();
+    if (held > this._maxBytes) throw new EvalLimitError('bytes', this._maxBytes);
+  }
+
+  /** Something else that is done with the cells of this engine (formatting, filters), counted like its own work. */
+  count(steps: number): void {
+    this._count(steps);
   }
 
   /** Whether a passed deadline turns the cells left into `#BUSY!` rather than aborting. */
@@ -716,7 +954,7 @@ export class FormulaEngine {
     const upper = functionKey(name);
     const kinds = (options.args ?? []).map((k) => PUBLIC_KINDS[k] ?? 'a');
     this._functions.set(upper, {
-      fn,
+      fn: (...args) => ownArray(fn(...args)),
       kinds,
       repeat: [kinds.length ? kinds[kinds.length - 1] : 'a'],
       volatile: options.volatile,
@@ -725,6 +963,9 @@ export class FormulaEngine {
     if (options.volatile) this._volatileNames.add(upper);
     else if (!this._builtinFunctionNames.has(upper)) this._volatileNames.delete(upper);
     this._asts.clear();
+    this._astChars = 0;
+    this._shapes.clear();
+    this._version++;
     // Which formulas are volatile depends on the functions
     this._volatility.clear();
     for (const result of this._results.values()) delete result.volatile;
@@ -748,6 +989,7 @@ export class FormulaEngine {
       this.registerFunction(name, fn);
     }
     this._volatility.clear();
+    this._shapes.clear();
   }
 
   /** Names of all registered functions (upper case), built-in and custom. */
@@ -812,6 +1054,7 @@ export class FormulaEngine {
     this._sheets = this._sheets.filter((s) => s !== sheet);
     this._sheetsByName.delete(foldCase(name));
     this._tables.set(sheet.id, []);
+    this._merges.delete(sheet.id);
     this._spillFormats.delete(sheet.id);
     this._sheetsById.delete(sheet.id);
     if (this._active === sheet) this._active = this._sheets[0];
@@ -882,6 +1125,7 @@ export class FormulaEngine {
     this._sheetsById.clear();
     this._nextSheetId = 1;
     this._tables.clear();
+    this._merges.clear();
     for (const sheet of sheets) {
       this._createSheet(sheet.name, sheet.data);
       this.setSheetSize(sheet.rows ?? MAX_ROWS, sheet.cols ?? MAX_COLS, sheet.name);
@@ -931,6 +1175,7 @@ export class FormulaEngine {
     const s = this._sheet(sheet);
     const sameMap = s.data === data;
     s.data = data;
+    this._version++;
     if (sameMap) this._updateUsed(s, changedKeys);
     else s.used = null;
     for (const key of changedKeys) {
@@ -950,7 +1195,8 @@ export class FormulaEngine {
    */
   replaceSheet(data: GridData, sheet?: string): Set<string> {
     const s = this._sheet(sheet);
-    if (this._precedents.size === 0 && this._results.size === 0) {
+    // Nothing to go on from, or a recalculation that wasn't finished
+    if ((this._precedents.size === 0 && this._results.size === 0) || this._busyCells.size > 0 || this._givenUp) {
       s.data = data;
       s.used = null;
       const changed = this.recalculate();
@@ -1003,16 +1249,17 @@ export class FormulaEngine {
         } else if (cell.rawValue.startsWith('=')) {
           const { row, col } = parseKey(key);
           roots.push(cellId(s, row, col));
-        }
+        } else if (cell.spill || cell.array) this._releaseAnchor(s, key, cell, pass);
       }
       for (const id of this._volatileCells) roots.push(id);
       for (const id of this._movedWholeReaders(pass)) roots.push(id);
       this._runCommit(pass, this._closure(roots));
-      return this._finishCommit(pass, s);
+      return this._write(() => this._finishCommit(pass, s));
     });
   }
 
   private _setResult(id: number, result: CellResult): void {
+    this._version++;
     this._results.set(id, result);
     const sid = idSheet(id);
     let set = this._sheetResults.get(sid);
@@ -1022,6 +1269,9 @@ export class FormulaEngine {
 
   private _deleteResult(id: number): void {
     if (!this._results.delete(id)) return;
+    this._version++;
+    this._bytesTotal -= this._bytes.get(id) ?? 0;
+    this._bytes.delete(id);
     const sid = idSheet(id);
     const set = this._sheetResults.get(sid);
     if (set) {
@@ -1047,11 +1297,17 @@ export class FormulaEngine {
 
   /** Forget every cached result, dependency and spill (the next recalculation rebuilds them). */
   private _reset(): void {
+    this._version++;
+    this._holdsArrays = false;
+    this._shapes.clear();
+    this._dataTables.clear();
     this._precedents.clear();
     this._cellDependents.clear();
     this._sheetCellDepTargets.clear();
     this._rangeNodes.clear();
     this._results.clear();
+    this._bytes.clear();
+    this._bytesTotal = 0;
     this._sheetResults.clear();
     this._volatileCells.clear();
     this._wholeReaders.clear();
@@ -1077,6 +1333,7 @@ export class FormulaEngine {
    */
   defineName(name: string, formula: string, sheet?: string): void {
     if (!isValidName(name)) throw new Error(`Invalid name: ${name}`);
+    this._shapes.clear();
     this._names.set(foldCase(name), {
       name,
       formula: formula.startsWith('=') ? formula : '=' + formula,
@@ -1086,6 +1343,7 @@ export class FormulaEngine {
 
   /** Remove a defined name. Returns whether it existed. */
   removeName(name: string): boolean {
+    this._shapes.clear();
     return this._names.delete(foldCase(name));
   }
 
@@ -1111,12 +1369,14 @@ export class FormulaEngine {
   setNameFormula(name: string, formula: string): boolean {
     const def = this._names.get(foldCase(name));
     if (!def) return false;
+    this._shapes.clear();
     def.formula = formula.startsWith('=') ? formula : '=' + formula;
     return true;
   }
 
   /** Apply a rewrite to the formula of every defined name, in place. */
   mapNameFormulas(rewrite: (formula: string) => string): void {
+    this._shapes.clear();
     for (const def of this._names.values()) def.formula = rewrite(def.formula);
   }
 
@@ -1128,6 +1388,7 @@ export class FormulaEngine {
    */
   setNames(names: Array<{ name: string; formula: string; sheet?: string }>): void {
     this._names.clear();
+    this._shapes.clear();
     for (const n of names) {
       if (n.sheet === undefined || this.hasSheet(n.sheet)) {
         this.defineName(n.name, n.formula, n.sheet);
@@ -1154,6 +1415,19 @@ export class FormulaEngine {
     this._tables.set(this._sheet(sheet).id, tables);
   }
 
+  /**
+   * Set the merged cells of a sheet (`WorkbookSheet.merges`). As in Excel a
+   * formula can't spill into them, nor from one: `#SPILL!`. The next
+   * `recalculateAffected()` or `recalculate()` takes them into account.
+   */
+  setMerges(merges: readonly SheetMerge[], sheet?: string): void {
+    const { id } = this._sheet(sheet);
+    if ((this._merges.get(id)?.list ?? []) === merges || (merges.length === 0 && !this._merges.has(id))) return;
+    if (merges.length > 0) this._merges.set(id, { list: merges, index: new RangeIndex(effectiveMerges(merges).map((m) => m.range)) });
+    else this._merges.delete(id);
+    this._mergesChanged = true;
+  }
+
   /** The table with a name, ignoring case, with its sheet and column names. */
   findTable(name: string): { table: SheetTable; sheet: string; columns: readonly string[] } | null {
     const entry = this._tables.byName(foldCase(name));
@@ -1161,16 +1435,17 @@ export class FormulaEngine {
     return sheet ? { table: entry.table, sheet: sheet.name, columns: this._tables.columns(entry) } : null;
   }
 
-  /** The formulas that looked up a table that changed, and those whose spill is or was blocked by one. */
+  /** The formulas that looked up a table that changed, and those whose spill is or was blocked by one or by merged cells. */
   private _changedTableReaders(): number[] {
     const changed = this._tables.takeChanges();
-    if (changed.size === 0) return [];
+    if (changed.size === 0 && !this._mergesChanged) return [];
+    this._mergesChanged = false;
     const roots: number[] = [];
     for (const [id, names] of this._tableReaders) {
       if (names.has('')) roots.push(id);
       else for (const name of names) if (changed.has(name)) { roots.push(id); break; }
     }
-    // Where a table now is, nothing may spill; where one was, it may again
+    // Where a table or a merge now is, nothing may spill; where one was, it may again
     for (const id of this._blocked.keys()) roots.push(id);
     for (const id of this._spills.keys()) roots.push(id);
     return roots;
@@ -1224,6 +1499,45 @@ export class FormulaEngine {
     let result = this._results.get(id);
     if (!result || result.raw !== raw) result = this._evaluateRaw(raw, undefined, s.name, { row, col });
     return result.error !== undefined ? { error: result.error } : toCellValue(result.value);
+  }
+
+  /**
+   * What cells would give if others held something else, without changing
+   * anything: what a goal seek, a scenario or a data table asks. Whatever
+   * the given cells can't change is read as the last recalculation left it
+   * (a volatile formula is not rolled again); the rest is computed for this
+   * call only. The column names of tables are those of the stored header
+   * cells. The deadline applies (`EvalTimeoutError`).
+   *
+   * @param overrides - Cells to read as something else
+   * @param target - The cell wanted, or several, which costs less than one call each
+   * @returns Their values as `cellValue()` gives them
+   */
+  evaluateWith(overrides: readonly CellOverride[], target: EngineCell): CellValue;
+  evaluateWith(overrides: readonly CellOverride[], target: readonly EngineCell[]): CellValue[];
+  evaluateWith(overrides: readonly CellOverride[], target: EngineCell | readonly EngineCell[]): CellValue | CellValue[] {
+    const many = Array.isArray(target) ? (target as readonly EngineCell[]) : null;
+    const values = this.readWith(overrides, (valueOf) => (many ?? [target as EngineCell]).map(valueOf));
+    return many ? values : values[0];
+  }
+
+  /**
+   * Compute something with cells that hold something else, without changing
+   * anything: what the validation of typed values needs, whose rules are
+   * formulas of their own. Within `read`, `evaluateArray()` and the function
+   * it is given see the workbook as it would be. `read` can be called more
+   * than once, so it only computes.
+   */
+  readWith<T>(overrides: readonly CellOverride[], read: (valueOf: (cell: EngineCell) => CellValue) => T): T {
+    const at = ({ key, sheet }: EngineCell) => ({ sheet: this._sheet(sheet), ...parseKey(key) });
+    const replaced = overrides.map((given): Replacement =>
+      'rawValue' in given ? { ...at(given), cell: { rawValue: given.rawValue } } : replacement(at(given), given.value ?? undefined)
+    );
+    const valueOf = (cell: EngineCell) => {
+      const { sheet, row, col } = at(cell);
+      return toCellValue(this._valueAt(sheet, row, col));
+    };
+    return this._inPass('pure', () => this._readOver(this._newOverlay(null), replaced, () => read(valueOf)), true);
   }
 
   /**
@@ -1380,6 +1694,8 @@ export class FormulaEngine {
     const busySpilling = this._busySpilling;
     this._busyCells = new Set();
     this._busySpilling = new Set();
+    this._mergesChanged = false;
+    this._givenUp = false;
     this._reset();
     return this._inPass('commit', (pass) => {
       const stale = new Set<number>();
@@ -1395,7 +1711,7 @@ export class FormulaEngine {
             const id = cellId(sheet, row, col);
             // One that was spilling when a recalculation ran out of time lost its spill, not its place
             if (cell.spill || busySpilling.has(id)) stale.add(id);
-          }
+          } else if (cell.spill || cell.array) this._releaseAnchor(sheet, key, cell, pass);
         }
       }
       for (const sheet of this._sheets) {
@@ -1407,7 +1723,7 @@ export class FormulaEngine {
         }
       }
       this._runCommit(pass, stale);
-      return this._finishCommit(pass);
+      return this._write(() => this._finishCommit(pass));
     });
   }
 
@@ -1428,6 +1744,7 @@ export class FormulaEngine {
     // So too after a recalculation ran out of time: what it left unfinished
     // lost its spills and its place among them, which only a full pass restores.
     if (
+      this._givenUp ||
       this._busyCells.size > 0 ||
       (this._precedents.size === 0 && this._results.size === 0 && this._sheets.some((sh) => sh.data.size > 0))
     ) {
@@ -1460,20 +1777,21 @@ export class FormulaEngine {
       // The change may have moved the end of the used part of the workbook
       for (const id of this._movedWholeReaders(pass)) roots.push(id);
       this._runCommit(pass, this._closure(roots));
-      return this._finishCommit(pass, s);
+      return this._write(() => this._finishCommit(pass, s));
     });
   }
 
   /**
-   * Recompute formulas that read the given sheets' filters, and their dependents.
-   * Keep the values (including volatile inputs) on which the filters were based.
+   * Recompute formulas that read which rows of the given sheets are filtered
+   * out or hidden by hand (`SUBTOTAL`, `AGGREGATE`), and their dependents.
+   * Keeps the values (including volatile inputs) on which the filters were based.
    * Returns whether a recalculation ran. See `changes` for the changed cells.
    */
   recalculateFilters(sheets: string[]): boolean {
     const changed = new Set(sheets.map((name) => this._sheet(name).id));
     // A previous timeout may have left a formula without its dependencies or its spill.
     // During a load the original deadline still applies to the filter pass.
-    if (this._busyCells.size && !this._timedOut) {
+    if (this._givenUp || (this._busyCells.size && !this._timedOut)) {
       this.recalculate();
       return true;
     }
@@ -1494,7 +1812,7 @@ export class FormulaEngine {
       'commit',
       (pass) => {
         this._runCommit(pass, this._closure(roots));
-        this._finishCommit(pass);
+        this._write(() => this._finishCommit(pass));
       },
       true
     );
@@ -1559,43 +1877,69 @@ export class FormulaEngine {
     // Coercions read the conventions of the engine evaluating now; put back the caller's
     // (another engine's, when a custom function of it called this one) when done
     const outer = swapCalcConventions(this._conventions);
+    const outerWatch = swapWatch(this._counts ? this._watch : null);
     try {
       return this._inOwnPass(mode, fn, committed);
     } finally {
+      swapWatch(outerWatch);
       swapCalcConventions(outer);
     }
   }
 
+  /**
+   * Runs what only computes on the workbook as the last recalculation left it
+   * (`evaluateCommitted()`, `evaluateArray()`, `cellValue()`), and reads each
+   * range once for all of it, over any number of calls: for asking something
+   * for many cells one by one. Take a new one when what is stored changed; a
+   * recalculation makes it start again by itself.
+   */
+  reader(): <T>(read: () => T) => T {
+    let kept: { pass: Pass; version: number } | null = null;
+    return (read) =>
+      this._inPass(
+        'pure',
+        (pass) => {
+          // Within something else (a custom function), which has a pass of its own
+          if (pass.mode !== 'pure' || !pass.committed || pass.overlay) return read();
+          if (kept?.version !== this._version) kept = { pass: newPass('pure', true), version: this._version };
+          this._pass = kept.pass;
+          try {
+            return read();
+          } catch (e) {
+            // What was cut short is not known
+            kept = null;
+            throw e;
+          } finally {
+            this._pass = pass;
+          }
+        },
+        true
+      );
+  }
+
+  private _noteArrays(): void {
+    if (this._holdsArrays) return;
+    this._holdsArrays = true;
+    this._version++;
+  }
+
   private _inOwnPass<T>(mode: Pass['mode'], fn: (pass: Pass) => T, committed: boolean): T {
-    // A recalculation under a 'busy' deadline always runs, to mark what it cannot finish
-    if (!(this._onTimeout === 'busy' && mode === 'commit')) this._checkDeadline(true);
     if (this._pass) {
+      this._checkDeadline(true);
       // Reentrant call (e.g. a custom function evaluating something): share the pass
       return fn(this._pass);
     }
-    const pass: Pass = {
-      mode,
-      committed,
-      memo: new Map(),
-      ranges: new Map(),
-      stale: null,
-      touched: new Set(),
-      changed: new Map(),
-      seq: 0,
-      started: new Map(),
-      shapeChanges: [],
-      claimed: new Map(),
-      growths: new Map(),
-      selfFeeding: new Set(),
-      bounded: new Set(),
-      untrimmed: null,
-      pureSpills: [],
-    };
-    this._pass = pass;
     try {
-      return fn(pass);
+      // A recalculation under a 'busy' deadline always runs, to mark what it cannot finish
+      if (!(this._onTimeout === 'busy' && mode === 'commit')) this._checkDeadline(true);
+      if (mode !== 'pure') this._version++;
+      return fn((this._pass = newPass(mode, committed)));
+    } catch (e) {
+      if (mode === 'commit') this._givenUp = true;
+      throw e;
     } finally {
       this._pass = null;
+      this._live = 0;
     }
   }
 
@@ -1603,14 +1947,14 @@ export class FormulaEngine {
   private _runCommit(pass: Pass, stale: Set<number>): void {
     for (let round = 0; round < MAX_SPILL_ROUNDS && stale.size > 0; round++) {
       pass.stale = stale;
-      pass.ranges.clear();
+      this._dropRanges(pass);
       for (const id of stale) pass.memo.delete(id);
       pass.shapeChanges = [];
 
       for (const id of stale) {
         if (this._onTimeout === 'busy') {
           // Checked before every cell, as one cell can take long; past it, the cells left become #BUSY!
-          if (!this._timedOut && this._deadline !== null && Date.now() > this._deadline) this._timedOut = true;
+          if (!this._timedOut && Date.now() > this._ends) this._timedOut = true;
         } else {
           this._checkDeadline();
         }
@@ -1625,48 +1969,49 @@ export class FormulaEngine {
           this._clearDeps(id);
           this._deleteResult(id);
           this._volatileCells.delete(id);
-          this._materialize(id, sheet, row, col, { raw: '' }, pass);
-          if (cell && (cell.spill || cell.array) && cell.spilledFrom === undefined) {
-            // A value written over the formula in place: it no longer spills or holds an array
-            delete cell.spill;
-            delete cell.array;
-            this._markChanged(pass, sheet, cellKey(row, col));
-          }
+          this._write(() => this._materialize(id, sheet, row, col, { raw: '' }, pass));
+          if (cell && (cell.spill || cell.array) && cell.spilledFrom === undefined) this._releaseAnchor(sheet, cellKey(row, col), cell, pass);
           continue;
         }
         this._deferring(id, () => this._computeCell(id, sheet, row, col, cell.rawValue));
       }
 
-      // Cells that read a cell before a spill started (or stopped) covering it saw the wrong value
-      const again: number[] = [];
-      for (const change of pass.shapeChanges) {
-        this._eachDependent(change.id, (dep) => {
-          const started = pass.started.get(dep);
-          if (started === undefined || started < change.seq) again.push(dep);
-        });
-      }
-      // A spill that left a cell may have made room for one that was blocked there
-      if (this._blocked.size > 0) {
-        for (const [blockedId, size] of this._blocked) {
-          const sid = idSheet(blockedId);
-          const top = idRow(blockedId);
-          const left = idCol(blockedId);
-          for (const change of pass.shapeChanges) {
-            if (!change.released || idSheet(change.id) !== sid) continue;
-            const row = idRow(change.id);
-            const col = idCol(change.id);
-            if (row >= top && row < top + size.rows && col >= left && col < left + size.cols) {
-              again.push(blockedId);
-              break;
-            }
+      stale = this._write(() => this._unsettled(pass, stale));
+    }
+    pass.stale = null;
+  }
+
+  /** The cells to compute again after a round of a recalculation, because of the spills written in it. */
+  private _unsettled(pass: Pass, stale: ReadonlySet<number>): Set<number> {
+    // Cells that read a cell before a spill started (or stopped) covering it saw the wrong value
+    const again: number[] = [];
+    for (const change of pass.shapeChanges) {
+      this._eachDependent(change.id, (dep) => {
+        const started = pass.started.get(dep);
+        if (started === undefined || started < change.seq) again.push(dep);
+      });
+    }
+    // A spill that left a cell may have made room for one that was blocked there
+    if (this._blocked.size > 0) {
+      for (const [blockedId, size] of this._blocked) {
+        const sid = idSheet(blockedId);
+        const top = idRow(blockedId);
+        const left = idCol(blockedId);
+        for (const change of pass.shapeChanges) {
+          if (!change.released || idSheet(change.id) !== sid) continue;
+          const row = idRow(change.id);
+          const col = idCol(change.id);
+          if (row >= top && row < top + size.rows && col >= left && col < left + size.cols) {
+            again.push(blockedId);
+            break;
           }
         }
       }
-      // Spills written in this round may have moved the end of the used part of the workbook
-      for (const id of this._movedWholeReaders(pass)) again.push(id);
-      stale = again.length ? this._closure(again) : new Set();
     }
-    pass.stale = null;
+    // Spills written in this round may have moved the end of the used part of the workbook
+    for (const id of this._movedWholeReaders(pass)) again.push(id);
+    for (const id of this._uninformedDataTables(stale)) again.push(id);
+    return again.length ? this._closure(again) : new Set();
   }
 
   /** The whole-column readers whose extent is no longer the one they were computed with. */
@@ -1740,7 +2085,7 @@ export class FormulaEngine {
         try {
           if (target === null) return compute();
           const sheet = this._sheetsById.get(idSheet(target));
-          const cell = sheet?.data.get(cellKey(idRow(target), idCol(target)));
+          const cell = sheet && this._cellAt(sheet, idRow(target), idCol(target));
           if (sheet && cell?.rawValue.startsWith('=') && !pass.memo.has(target)) {
             this._computeCell(target, sheet, idRow(target), idCol(target), cell.rawValue);
           }
@@ -1755,7 +2100,7 @@ export class FormulaEngine {
             // merely depend on it so they can handle the error (e.g. IFERROR).
             for (const id of deferred.slice(cycleStart)) {
               const sheet = this._sheetsById.get(idSheet(id));
-              const raw = sheet?.data.get(cellKey(idRow(id), idCol(id)))?.rawValue ?? '';
+              const raw = (sheet && this._cellAt(sheet, idRow(id), idCol(id)))?.rawValue ?? '';
               this._memoize(id, { raw, error: '#CIRC!' });
             }
             deferred.length = cycleStart;
@@ -1788,6 +2133,7 @@ export class FormulaEngine {
     try {
       const ast = this._parse(rawValue);
       const value = this._value(ast, { sheet, row, col, scope: null });
+      if (blanks && value === undefined) return { raw: rawValue, full: new RangeValue([undefined], 1, 1) };
       const result = this._makeResult(rawValue, value);
       return blanks && value instanceof RangeValue && value.rows * value.cols > 0 && value.values.includes(undefined) ? { raw: rawValue, full: value } : result;
     } catch (e) {
@@ -1812,6 +2158,7 @@ export class FormulaEngine {
       pass.started.set(id, ++pass.seq);
     }
     this._evalDepth++;
+    const held = this._live;
     const outerCurrent = this._current;
     this._current = id;
     const outerVolatile = this._usedVolatile;
@@ -1828,6 +2175,7 @@ export class FormulaEngine {
         result = { raw, error: '#SPILL!' };
       }
       if (volatile || this._usedVolatile) result.volatile = true;
+      if (commit) this._countBytes(id, result);
     } catch (e) {
       if (e instanceof EvalTimeoutError && this._timeoutIsBusy) {
         // Out of time: shown as busy, and tried again by the next recalculation
@@ -1845,11 +2193,13 @@ export class FormulaEngine {
       this._usedVolatile = outerVolatile;
       this._current = outerCurrent;
       this._evalDepth--;
+      this._live = held;
       this._tracking = previousTracking;
       if (owns) this._evaluating.delete(id);
     }
     if (commit) {
-      this._materialize(id, sheet, row, col, result, pass);
+      // Out of the reach of any limit: what is computed is written as a whole
+      this._write(() => this._materialize(id, sheet, row, col, result, pass));
     } else if (result.full) {
       // Nothing is written in this pass, but the result is what the sheet would show
       if (this._spillBlocked(id, sheet, row, col, result.full)) {
@@ -1858,8 +2208,22 @@ export class FormulaEngine {
         pass.pureSpills.push({ anchor: id, rows: result.full.rows, cols: result.full.cols });
       }
     }
+    if (!commit && this._maxBytes < Infinity) {
+      pass.resultBytes += FORMULA + raw.length + resultBytes(result);
+      this._room(0);
+    }
     this._memoize(id, result);
     return result;
+  }
+
+  /** Count what a formula and its result take in place of the last one, before the result is written anywhere. */
+  private _countBytes(id: number, result: CellResult): void {
+    if (this._maxBytes === Infinity) return;
+    const read = this._precedents.get(id);
+    const bytes = FORMULA + result.raw.length + resultBytes(result) + EDGE * (read ? read.cells.size + 4 * read.nodes.size : 0);
+    this._bytesTotal += bytes - (this._bytes.get(id) ?? 0);
+    this._bytes.set(id, bytes);
+    this._room(0);
   }
 
   /** The result of the formula cell `id`, computing it if this pass has not yet. */
@@ -1868,7 +2232,10 @@ export class FormulaEngine {
     const memoized = pass.memo.get(id);
     if (memoized) return memoized;
     if (this._evaluating.has(id)) throw new Error('#CIRC!');
-    if ((pass.committed || pass.mode === 'commit') && !pass.stale?.has(id)) {
+    if (pass.overlay) {
+      const unaffected = this._unaffectedResult(pass.overlay, id, sheet, row, col, raw);
+      if (unaffected) return unaffected;
+    } else if ((pass.committed || pass.mode === 'commit') && !pass.stale?.has(id)) {
       const cached = this._results.get(id);
       // Filter changes and display reads keep the last committed volatile inputs.
       if (cached && cached.raw === raw && (pass.committed || !cached.volatile)) {
@@ -1888,8 +2255,12 @@ export class FormulaEngine {
       } catch (e) {
         ast = e instanceof Error ? e : new Error('#ERROR!');
       }
-      if (this._asts.size >= AST_CACHE_LIMIT) this._asts.clear();
+      if (this._asts.size >= AST_CACHE_LIMIT || this._astChars > AST_CACHE_CHARS) {
+        this._asts.clear();
+        this._astChars = 0;
+      }
       this._asts.set(raw, ast);
+      this._astChars += raw.length;
     }
     if (ast instanceof Error) throw ast;
     return ast;
@@ -1921,6 +2292,7 @@ export class FormulaEngine {
       const first = value.values[0];
       if (value.rows * value.cols === 1) {
         // A 1×1 array is its element; an element that is an array stays in the cell
+        if (first instanceof RangeValue) this._noteArrays();
         return isErrorCode(first) ? { raw, error: first } : { raw, value: first ?? 0 };
       }
       // A blank in a result is 0, for the cell that shows it and for whatever reads that cell
@@ -1997,6 +2369,7 @@ export class FormulaEngine {
         if (this._ghosts.get(ghost) !== id) {
           this._ghosts.set(ghost, id);
           pass.claimed.set(ghost, id);
+          pass.spillEnd = Math.max(pass.spillEnd, row + r + 1);
           pass.shapeChanges.push({ id: ghost, seq: ++pass.seq });
         }
         const display = this._toDisplay(full.get(r, c));
@@ -2030,10 +2403,18 @@ export class FormulaEngine {
     this._invalidateRanges(pass, sheet.id, row, col, row + maxRows - 1, col + maxCols - 1);
   }
 
+  private _dropRanges(pass: Pass): void {
+    pass.ranges.clear();
+    pass.heads.clear();
+    pass.rangeValues = 0;
+    pass.bytes = 0;
+  }
+
   /** Drop cached ranges on `sheetId` that overlap `[top..bottom, left..right]`. */
   private _invalidateRanges(pass: Pass, sheetId: number, top: number, left: number, bottom: number, right: number): void {
     const map = pass.ranges.get(sheetId);
     if (!map || map.size === 0) return;
+    this._count(map.size);
     for (const [key, entry] of map) {
       if (entry.top <= bottom && entry.bottom >= top && entry.left <= right && entry.right >= left) {
         map.delete(key);
@@ -2093,14 +2474,26 @@ export class FormulaEngine {
     if (row + full.rows > sheet.rows || col + full.cols > sheet.cols) return true;
     if (full.rows * full.cols > MAX_SPILL_CELLS) return true;
     const end = { row: row + full.rows - 1, col: col + full.cols - 1 };
+    const overlay = this._pass?.overlay;
+    if (overlay?.known) {
+      // Of two that are new, the one computed first has the place
+      for (const other of this._pass!.pureSpills) {
+        if (other.anchor === id || idSheet(other.anchor) !== sheet.id) continue;
+        const [r, c] = [idRow(other.anchor), idCol(other.anchor)];
+        if (r <= end.row && r + other.rows > row && c <= end.col && c + other.cols > col) return true;
+      }
+    }
     // As in Excel, nothing spills into, or inside, a table
     if (this._tables.size > 0 && this._tables.overlaps(sheet.id, { start: { row, col }, end })) return true;
+    // ... nor into, or out of, merged cells
+    const merges = this._merges.get(sheet.id);
+    if (merges && merges.index.anyIn({ start: { row, col }, end }) >= 0) return true;
     for (let r = 0; r < full.rows; r++) {
       for (let c = 0; c < full.cols; c++) {
         if (r === 0 && c === 0) continue;
-        const owner = this._ghosts.get(cellId(sheet, row + r, col + c));
+        const owner = this._spillOwner(cellId(sheet, row + r, col + c));
         if (owner !== undefined && owner !== id) return true;
-        const cell = sheet.data.get(cellKey(row + r, col + c));
+        const cell = this._cellAt(sheet, row + r, col + c);
         if (cell && cell.rawValue !== '') return true;
       }
     }
@@ -2122,12 +2515,384 @@ export class FormulaEngine {
     this._markChanged(pass, sheet, key);
   }
 
+  /** A value written over a formula in place no longer spills or holds an array. */
+  private _releaseAnchor(sheet: EngineSheet, key: string, cell: CellData, pass: Pass): void {
+    delete cell.spill;
+    delete cell.array;
+    this._markChanged(pass, sheet, key);
+  }
+
+  // ─── What-if evaluation ─────────────────────────────
+
+  /** @param table - The cell of the TABLE formula it is for (-1 when it is in none), or null */
+  private _newOverlay(table: number | null): Overlay<Pass> {
+    const pass = this._pass!;
+    const outer = pass.overlay;
+    const commit = pass.mode === 'commit';
+    return new Overlay(
+      outer ? outer.base : commit ? pass : null,
+      outer ? outer.baseEvaluating : this._evaluating,
+      new Set(this._evaluating),
+      outer ? outer.known : commit || pass.committed,
+      table
+    );
+  }
+
+  /**
+   * The values of cells with others replaced, errors as their codes. Every
+   * call of one overlay replaces the same cells.
+   */
+  private _valuesOver(
+    overlay: Overlay<Pass>,
+    replacements: readonly Replacement[],
+    targets: ReadonlyArray<{ sheet: EngineSheet; row: number; col: number }>
+  ): unknown[] {
+    return this._readOver(overlay, replacements, () => targets.map(({ sheet, row, col }) => this._valueAt(sheet, row, col)));
+  }
+
+  /** What `read` gives with cells replaced. It is called again when it reached cells whose spills weren't known. */
+  private _readOver<T>(overlay: Overlay<Pass>, replacements: readonly Replacement[], read: () => T): T {
+    const outer = this._pass!;
+    this._waiting.push(outer);
+    try {
+      return this._readAgain(outer, overlay, replacements, read);
+    } finally {
+      this._waiting.pop();
+    }
+  }
+
+  private _readAgain<T>(outer: Pass, overlay: Overlay<Pass>, replacements: readonly Replacement[], read: () => T): T {
+    const evaluating = this._evaluating;
+    // Within another what-if evaluation (a data table that a goal seek goes through), on top of that
+    const replaced = new Map(outer.overlay?.replaced);
+    for (const r of replacements) replaced.set(cellId(r.sheet, r.row, r.col), r);
+    overlay.replace(replaced);
+    for (let round = 1; ; round++) {
+      const pass = newPass('pure', false, overlay);
+      for (const [id, { cell, value }] of replaced) {
+        if (value === undefined) continue;
+        if (value instanceof RangeValue) this._noteArrays();
+        pass.memo.set(id, isErrorCode(value) ? { raw: cell.rawValue, error: value } : { raw: cell.rawValue, value });
+      }
+      this._pass = pass;
+      this._evaluating = overlay.evaluating;
+      try {
+        const settled = !overlay.known || this._settleSpills(overlay) || round >= MAX_OVERLAY_ROUNDS;
+        if (!settled) continue;
+        const { reach } = overlay;
+        const values = read();
+        // Cells computed on the way (in the recalculation) can be affected too, and spill
+        if (!overlay.known || this._reachOf(overlay) === reach || round >= MAX_OVERLAY_ROUNDS) return values;
+      } finally {
+        this._pass = outer;
+        this._evaluating = evaluating;
+      }
+    }
+  }
+
+  /** A cell's value, an error as its code. Reference chains of any length are followed. */
+  private _valueAt(sheet: EngineSheet, row: number, col: number): unknown {
+    let value: unknown;
+    const { error } = this._deferring(null, () => {
+      try {
+        value = this._readCell(sheet, row, col);
+        return { raw: '' };
+      } catch (e) {
+        if (isControlError(e)) throw e;
+        return { raw: '', error: toErrorCode(e) };
+      }
+    });
+    return error ?? value;
+  }
+
+  /** Do something in the recalculation a what-if evaluation is part of, with the cells as they are. */
+  private _inBase<T>(overlay: Overlay<Pass>, fn: (base: Pass) => T): T {
+    const { _pass: pass, _evaluating: evaluating } = this;
+    this._waiting.push(pass!);
+    this._pass = overlay.base;
+    this._evaluating = overlay.baseEvaluating;
+    try {
+      return fn(overlay.base!);
+    } finally {
+      this._waiting.pop();
+      this._pass = pass;
+      this._evaluating = evaluating;
+    }
+  }
+
+  /** The result of a formula cell that the replaced cells don't change; null for one they may change. */
+  private _unaffectedResult(overlay: Overlay<Pass>, id: number, sheet: EngineSheet, row: number, col: number, raw: string): CellResult | null {
+    if (!overlay.known || this._reachOf(overlay).affected.has(id)) return null;
+    const { base } = overlay;
+    if (!base) {
+      const cached = this._results.get(id);
+      return cached?.raw === raw ? cached : null;
+    }
+    const result = base.memo.get(id) ?? this._inBase(overlay, () => this._deferring(null, () => this._pull(id, sheet, row, col, raw)));
+    // What it depends on may only be known now that it was computed
+    return this._reachOf(overlay).affected.has(id) ? null : result;
+  }
+
+  /** What the replaced cells can change, by the dependencies known now. */
+  private _reachOf(overlay: Overlay<Pass>): Reach {
+    if (overlay.reach?.version === this._version) return overlay.reach;
+    const ids = [...overlay.replaced.keys()];
+    const formulas = [...overlay.replaced.values()].flatMap(({ cell, value }) => (value === undefined && cell.rawValue.startsWith('=') ? [cell.rawValue] : []));
+    const key = JSON.stringify([overlay.table, ids, formulas]);
+    if (this._lastReach?.key !== key || this._lastReach.reach.version !== this._version) {
+      const roots = [...ids];
+      for (const id of ids) {
+        // A value in a spill's way, or one no longer in the way
+        const owner = this._ghosts.get(id);
+        if (owner !== undefined) roots.push(owner);
+      }
+      for (const id of this._blocked.keys()) roots.push(id);
+      const reach: Reach = { version: this._version, affected: new Set(), spillers: [], ranges: new Map(), bytes: 0 };
+      this._extendReach(overlay, reach, roots);
+      this._lastReach = { key, reach };
+    }
+    const { reach } = this._lastReach;
+    if (overlay.also.some((id) => !reach.affected.has(id))) this._extendReach(overlay, reach, overlay.also);
+    overlay.reach = reach;
+    return reach;
+  }
+
+  private _extendReach(overlay: Overlay<Pass>, reach: Reach, roots: number[]): void {
+    const { affected } = reach;
+    for (const id of this._closure(roots)) affected.add(id);
+    for (const [anchor, size] of this._spills) {
+      if (affected.has(anchor)) for (const id of spilledIds(anchor, size)) affected.add(id);
+    }
+    dropTemplates(reach);
+    reach.spillers = this._spillersOf(overlay, affected);
+  }
+
+  /** The formulas among affected cells whose spill may change its size: those already spilling first, as in a recalculation. */
+  private _spillersOf(overlay: Overlay<Pass>, affected: ReadonlySet<number>): number[] {
+    const { table, replaced } = overlay;
+    // What depends on the data table can't be read by its formulas (that is circular)
+    const downstream = table !== null && table >= 0 ? this._closure([table]) : null;
+    const formulas: Array<{ id: number; ast: Node; shape: FormulaShape }> = [];
+    let arrays = this._holdsArrays;
+    for (const id of affected) {
+      const sheet = this._sheetsById.get(idSheet(id));
+      if (!sheet || downstream?.has(id)) continue;
+      const [row, col] = [idRow(id), idCol(id)];
+      const given = replaced.get(id);
+      const raw = (given ? given.cell : sheet.data.get(cellKey(row, col)))?.rawValue ?? '';
+      const shape = raw.length > 1 && raw.startsWith('=') ? this._formulaShape(raw) : null;
+      if (!shape) continue;
+      const ast = this._parse(raw);
+      if (ast.t === 'call' && ast.name === 'TABLE' && (table !== null || this._keepsSize(id, ast.args.length, affected, replaced))) continue;
+      arrays ||= shape.nested;
+      formulas.push({ id, ast, shape });
+    }
+    const found = formulas.filter(({ shape }) => arrays || shape.array).map(({ id }) => id);
+    return [...found.filter((id) => this._spills.has(id)), ...found.filter((id) => !this._spills.has(id))];
+  }
+
+  /** Whether a data table stays as large as it is: none of the cells its size comes from is affected. */
+  private _keepsSize(id: number, args: number, affected: ReadonlySet<number>, replaced: ReadonlyMap<number, Replacement>): boolean {
+    const size = this._spills.get(id);
+    if (!size || args > 2) return false;
+    for (let c = 0; c <= size.cols; c++) if (affected.has(id - MAX_COLS + c)) return false;
+    for (let r = 0; r <= size.rows; r++) if (affected.has(id - 1 + r * MAX_COLS)) return false;
+    // Nor is it blocked by a value put into it
+    return ![...replaced.keys()].some((key) => this._ghosts.get(key) === id);
+  }
+
+  /** What the text of a formula says about the size of its result; null when it isn't one. */
+  private _formulaShape(raw: string): FormulaShape | null {
+    let shape = this._shapes.get(raw);
+    if (!shape) {
+      let ast: Node;
+      try {
+        ast = this._parse(raw);
+      } catch {
+        return null;
+      }
+      shape = formulaShape(ast, this._shapeSources);
+      if (this._shapes.size >= SHAPE_CACHE_LIMIT) this._shapes.clear();
+      this._shapes.set(raw, shape);
+    }
+    return shape;
+  }
+
+  private readonly _shapeSources: ShapeSources = {
+    isCustom: (fn) => this._functions.get(fn)?.custom === true || !this._functions.has(fn),
+    isAggregate: (fn) => this._functions.get(fn)?.agg !== undefined,
+    lifts: (fn, i) => {
+      const { kinds, repeat } = this._functions.get(fn)!;
+      const kind = i < kinds.length ? kinds[i] : repeat[(i - kinds.length) % repeat.length];
+      return kind === 'n' || kind === 't' || kind === 'v';
+    },
+    name: (name) => {
+      const def = this._names.get(foldCase(name));
+      try {
+        return def ? this._parse(def.formula) : null;
+      } catch {
+        return null;
+      }
+    },
+  };
+
+  /**
+   * Compute the affected formulas that may spill, to know which cells they
+   * spill over now. Returns whether that is what the overlay goes by; if not
+   * it is told, and the evaluation has to start again.
+   */
+  private _settleSpills(overlay: Overlay<Pass>): boolean {
+    const pass = this._pass!;
+    const reach = this._reachOf(overlay);
+    if (this._wholeReaders.size > 0) {
+      const moved = this._movedWholeReaders(pass).filter((id) => !reach.affected.has(id));
+      if (moved.length > 0) {
+        this._alsoAffected(overlay, reach, moved);
+        return false;
+      }
+    }
+    const sizes = new Map<number, Size | null>();
+    const changed: number[] = [];
+    for (const id of reach.spillers) {
+      if (this._evaluating.has(id)) continue;
+      const sheet = this._sheetsById.get(idSheet(id))!;
+      const [row, col] = [idRow(id), idCol(id)];
+      this._trackCell(id);
+      const raw = this._cellAt(sheet, row, col)?.rawValue ?? '';
+      const full = raw.startsWith('=') ? this._deferring(null, () => this._pull(id, sheet, row, col, raw)).full : undefined;
+      const size = full ? { rows: full.rows, cols: full.cols } : null;
+      const before = overlay.sizes.has(id) ? overlay.sizes.get(id)! : (this._spills.get(id) ?? null);
+      sizes.set(id, size);
+      if (sameSize(size, before)) continue;
+      const [now, then] = [size, before].map((s) => new Set(s ? spilledIds(id, s) : []));
+      for (const cell of now) if (!then.has(cell)) changed.push(cell);
+      for (const cell of then) if (!now.has(cell)) changed.push(cell);
+    }
+    if (changed.length === 0) return this._reachOf(overlay) === reach;
+    overlay.setSizes(sizes);
+    this._alsoAffected(overlay, this._reachOf(overlay), changed);
+    return false;
+  }
+
+  private _alsoAffected(overlay: Overlay<Pass>, reach: Reach, ids: number[]): void {
+    for (const id of ids) overlay.also.push(id);
+    if (ids.some((id) => !reach.affected.has(id))) this._extendReach(overlay, reach, ids);
+  }
+
+  /**
+   * Data tables that did not know, when they were computed, of a formula that
+   * may spill into what they read when their inputs change: nothing they read
+   * says so, since it doesn't spill there now.
+   */
+  private _uninformedDataTables(computed: ReadonlySet<number>): number[] {
+    if (this._dataTables.size === 0) return [];
+    let arrays = false;
+    for (const id of computed) {
+      const raw = this._sheetsById.get(idSheet(id))?.data.get(cellKey(idRow(id), idCol(id)))?.rawValue ?? '';
+      if (this._dataTables.has(id) || !raw.startsWith('=')) continue;
+      arrays = this._holdsArrays || this._formulaShape(raw)?.array === true;
+      if (arrays) break;
+    }
+    if (!arrays) return [];
+    return [...this._dataTables].flatMap(([id, { inputs, spillers }]) => {
+      const overlay = new Overlay<Pass>(null, new Set(), new Set(), true, id);
+      overlay.replace(new Map(inputs.map((input) => [input, replacement({ sheet: this._sheetsById.get(idSheet(input))!, row: idRow(input), col: idCol(input) }, 0)])));
+      return this._reachOf(overlay).spillers.every((s) => spillers.has(s)) ? [] : [id];
+    });
+  }
+
+  /**
+   * TABLE(row_input, col_input, [rows], [cols]): Excel's data table, written in
+   * its first result cell. The cells above are put into `row_input` and the
+   * cells to the left into `col_input`, one of each per result; the formula
+   * is in the corner. With one input left out, the formulas are where its
+   * values would be: `TABLE(, B3)` has values to the left and formulas above.
+   * It goes as far as those cells are filled, or as many rows and columns as given.
+   */
+  private _dataTable(args: Array<Node | null>, ctx: EvalCtx): RangeValue {
+    if (args.length < 2 || args.length > 4 || (!args[0] && !args[1])) throw new Error('#VALUE!');
+    if (this._pass!.overlay && this._pass!.overlay.table !== null) throw new Error('#CALC!');
+    const { sheet, row, col } = ctx;
+    if (row === 0 || col === 0) throw new Error('#REF!');
+    const [rowInput, colInput] = [args[0], args[1]].map((node) => {
+      if (!node) return null;
+      const ref = this._eval(node, ctx);
+      if (!(ref instanceof RefValue) || ref.rows !== 1 || ref.cols !== 1 || ref.sheet !== sheet) throw new Error('#REF!');
+      return { sheet, row: ref.top, col: ref.left };
+    });
+    const value = (r: number, c: number): unknown => {
+      try {
+        return this._readCell(sheet, r, c);
+      } catch (e) {
+        if (isControlError(e)) throw e;
+        return toErrorCode(e);
+      }
+    };
+    /** The cells of an axis: as many as given, or those up to the first blank one (which is read, so filling it lengthens the table). */
+    const axis = (count: Node | null | undefined, room: number, at: (i: number) => unknown): unknown[] => {
+      const values: unknown[] = [];
+      if (count) {
+        const n = this._value(count, ctx);
+        const length = n instanceof RangeValue ? 0 : Math.trunc(toNumber(n));
+        if (length < 1) throw new Error('#VALUE!');
+        if (length > room) throw new Error('#REF!');
+        for (let i = 0; i < length; i++) {
+          this._checkDeadline();
+          values.push(at(i));
+        }
+        return values;
+      }
+      for (let i = 0; i < room; i++) {
+        this._checkDeadline();
+        const v = at(i);
+        if (v === undefined) break;
+        values.push(v);
+      }
+      if (values.length === 0) throw new Error('#REF!');
+      return values;
+    };
+    const left = axis(args[2], sheet.rows - row, (i) => value(row + i, col - 1));
+    const above = axis(args[3], sheet.cols - col, (i) => value(row - 1, col + i));
+    const [rows, cols] = [left.length, above.length];
+    if (rows * cols > MAX_SPILL_CELLS) throw new Error('#SPILL!');
+
+    // Read as it is, a formula makes known what it depends on
+    if (rowInput && colInput) value(row - 1, col - 1);
+    const overlay = this._newOverlay(this._current ?? -1);
+    const values: unknown[] = new Array(rows * cols);
+    if (rowInput && colInput) {
+      const corner = [{ sheet, row: row - 1, col: col - 1 }];
+      for (let r = 0; r < rows; r++) {
+        const byRow = replacement(colInput, left[r]);
+        for (let c = 0; c < cols; c++) {
+          this._checkDeadline();
+          [values[r * cols + c]] = this._valuesOver(overlay, [replacement(rowInput, above[c]), byRow], corner);
+        }
+      }
+    } else if (colInput) {
+      const formulas = above.map((_, c) => ({ sheet, row: row - 1, col: col + c }));
+      for (let r = 0; r < rows; r++) {
+        this._valuesOver(overlay, [replacement(colInput, left[r])], formulas).forEach((v, c) => (values[r * cols + c] = v));
+      }
+    } else {
+      const formulas = left.map((_, r) => ({ sheet, row: row + r, col: col - 1 }));
+      for (let c = 0; c < cols; c++) {
+        this._valuesOver(overlay, [replacement(rowInput!, above[c])], formulas).forEach((v, r) => (values[r * cols + c] = v));
+      }
+    }
+    if (overlay.base && this._tracking !== null) {
+      this._dataTables.set(this._tracking, { inputs: [...overlay.replaced.keys()], spillers: new Set(this._reachOf(overlay).spillers) });
+    }
+    return new RangeValue(values, rows, cols);
+  }
+
   // ─── Dependency Tracking ─────────────────────────────
 
   private _clearDeps(id: number): void {
     this._wholeReaders.delete(id);
     this._filterReaders.delete(id);
     this._tableReaders.delete(id);
+    this._dataTables.delete(id);
     const prec = this._precedents.get(id);
     if (!prec) return;
     for (const dep of prec.cells) {
@@ -2286,6 +3051,7 @@ export class FormulaEngine {
       return isErrorCode(value) ? { displayValue: value, type: 'error' } : { displayValue: value, type: 'text' };
     }
     if (value instanceof RangeValue) {
+      this._noteArrays();
       return { displayValue: arrayToText(value), type: 'text', array: toCellArray(value) };
     }
     if (value === undefined || value === null) {
@@ -2299,6 +3065,20 @@ export class FormulaEngine {
 
   // ─── Reading cells ──────────────────────────────────
 
+  /** A cell as formulas read it: the stored one, or what a what-if evaluation has in its place. */
+  private _cellAt(sheet: EngineSheet, row: number, col: number): Pick<CellData, 'rawValue'> | undefined {
+    const overlay = this._pass?.overlay;
+    const replaced = overlay && overlay.replaced.get(cellId(sheet, row, col));
+    return replaced ? replaced.cell : sheet.data.get(cellKey(row, col));
+  }
+
+  /** The formula cell that spills over a cell. */
+  private _spillOwner(id: number): number | undefined {
+    const shown = this._ghosts.get(id);
+    const overlay = this._pass?.overlay;
+    return overlay ? overlay.ownerOf(id, shown) : shown;
+  }
+
   /**
    * The value of one cell: a scalar, an array kept in the cell, or undefined
    * when it is blank. Throws the cell's error.
@@ -2309,8 +3089,7 @@ export class FormulaEngine {
     // Circular reference detection
     if (this._evaluating.has(id)) throw new Error('#CIRC!');
 
-    const cell = sheet.data.get(cellKey(row, col));
-    const raw = cell?.rawValue ?? '';
+    const raw = this._cellAt(sheet, row, col)?.rawValue ?? '';
     if (raw === '') return this._readGhost(id, row, col);
     if (raw.charCodeAt(0) === 61 /* = */) {
       const result = this._pull(id, sheet, row, col, raw);
@@ -2324,16 +3103,17 @@ export class FormulaEngine {
 
   /** The cell whose formula spills over a cell now, or the cell itself. */
   private _spillAnchor(id: number): number {
-    const spill = this._pass?.pureSpills.find(
+    const spill = !this._pass?.overlay?.known && this._pass?.pureSpills.find(
       ({ anchor, rows, cols }) => idSheet(anchor) === idSheet(id) && idRow(id) >= idRow(anchor) && idRow(id) < idRow(anchor) + rows && idCol(id) >= idCol(anchor) && idCol(id) < idCol(anchor) + cols
     );
-    return spill?.anchor ?? this._ghosts.get(id) ?? id;
+    return (spill ? spill.anchor : this._spillOwner(id)) ?? id;
   }
 
   /** The value an empty cell shows because another cell's formula spills into it. */
-  private _readGhost(id: number, row: number, col: number, subtotal = false): unknown {
+  private _readGhost(id: number, row: number, col: number, skip = 0): unknown {
     const pass = this._pass;
-    if (pass && pass.pureSpills.length > 0) {
+    // With an overlay that knows its spills, those are in `_spillOwner()`
+    if (pass && pass.pureSpills.length > 0 && !pass.overlay?.known) {
       // A spill computed in this pass that the sheet doesn't show (yet)
       for (const spill of pass.pureSpills) {
         if (idSheet(spill.anchor) !== idSheet(id)) continue;
@@ -2341,16 +3121,16 @@ export class FormulaEngine {
         const c = col - idCol(spill.anchor);
         if (r < 0 || c < 0 || r >= spill.rows || c >= spill.cols || (r === 0 && c === 0)) continue;
         const result = pass.memo.get(spill.anchor);
-        if (subtotal) {
+        if (skip) {
           this._trackCell(spill.anchor);
-          if (result && this._containsSubtotal(result.raw)) return undefined;
+          if (result && this._isNested(result.raw, skip)) return undefined;
         }
         const value = result?.full?.get(r, c);
         if (isErrorCode(value)) throw new Error(value);
         return value;
       }
     }
-    const anchor = this._ghosts.get(id);
+    const anchor = this._spillOwner(id);
     if (anchor === undefined) {
       // A formula that reads a cell of its own (earlier) spill range is circular
       const claimedBy = pass?.claimed.get(id);
@@ -2360,13 +3140,15 @@ export class FormulaEngine {
     const sheet = this._sheetsById.get(idSheet(anchor));
     const anchorRow = idRow(anchor);
     const anchorCol = idCol(anchor);
-    const cell = sheet?.data.get(cellKey(anchorRow, anchorCol));
+    const cell = sheet && this._cellAt(sheet, anchorRow, anchorCol);
     if (!sheet || !cell || !cell.rawValue.startsWith('=')) return undefined;
     this._trackCell(anchor);
     // A spill belongs to its formula. Keep the dependency even when skipping
     // this value so replacing the anchor with an ordinary formula counts it.
-    if (subtotal && this._containsSubtotal(cell.rawValue)) return undefined;
-    const full = this._pull(anchor, sheet, anchorRow, anchorCol, cell.rawValue).full;
+    if (this._isNested(cell.rawValue, skip)) return undefined;
+    const { full, error } = this._pull(anchor, sheet, anchorRow, anchorCol, cell.rawValue);
+    // A data table that would have to be computed for another one
+    if (!full && error === '#CALC!' && pass?.overlay && pass.overlay.table !== null) throw new Error(error);
     const r = row - anchorRow;
     const c = col - anchorCol;
     if (!full || r >= full.rows || c >= full.cols) return undefined;
@@ -2390,52 +3172,71 @@ export class FormulaEngine {
       }
       sheet.used = { rows, cols };
     }
-    return sheet.used;
+    const overlay = this._pass?.overlay;
+    return overlay ? this._usedWith(overlay, sheet, sheet.used) : sheet.used;
+  }
+
+  /** The extent of a sheet with the replaced cells in it. */
+  private _usedWith(overlay: Overlay<Pass>, sheet: EngineSheet, stored: Size): Size {
+    const known = overlay.used.get(sheet.id);
+    if (known) return known;
+    let { rows, cols } = stored;
+    let emptied = false;
+    for (const [id, { row, col, cell }] of overlay.replaced) {
+      if (idSheet(id) !== sheet.id) continue;
+      if (cell.rawValue !== '') {
+        rows = Math.max(rows, row + 1);
+        cols = Math.max(cols, col + 1);
+      } else if (row === stored.rows - 1 || col === stored.cols - 1) emptied = true;
+    }
+    if (emptied) {
+      rows = cols = 0;
+      const grow = (row: number, col: number) => {
+        rows = Math.max(rows, row + 1);
+        cols = Math.max(cols, col + 1);
+      };
+      for (const [key, cell] of sheet.data) {
+        const { row, col } = parseKey(key);
+        if (cell.rawValue !== '' && !overlay.replaced.has(cellId(sheet, row, col))) grow(row, col);
+      }
+      for (const [id, { row, col, cell }] of overlay.replaced) if (idSheet(id) === sheet.id && cell.rawValue !== '') grow(row, col);
+    }
+    const used = { rows, cols };
+    overlay.used.set(sheet.id, used);
+    return used;
+  }
+
+  /** How far the spills on the sheets reach, down and to the right. */
+  private _spillReach(): SpillReach {
+    const overlay = this._pass?.overlay;
+    if (!overlay || overlay.sizes.size === 0) return (this._reach ??= reachOf(this._spills));
+    if (!overlay.spillReach) {
+      const spills = new Map(this._spills);
+      for (const [anchor, size] of overlay.sizes) {
+        if (size) spills.set(anchor, size);
+        else spills.delete(anchor);
+      }
+      overlay.spillReach = reachOf(spills);
+    }
+    return overlay.spillReach;
   }
 
   /**
-   * How far the spills on the sheets reach, down and to the right: the
-   * furthest and the second furthest, so one formula's own spill can be left out.
+   * The values of a reference to several cells. Errors become error-code
+   * values. `skip` (`SKIP`) says what is read as blank instead.
    */
-  private _spillReach(): NonNullable<FormulaEngine['_reach']> {
-    if (!this._reach) {
-      const reach = { rows: 0, rowsBy: -1, rowsNext: 0, cols: 0, colsBy: -1, colsNext: 0 };
-      for (const [anchor, spill] of this._spills) {
-        const rows = idRow(anchor) + spill.rows;
-        const cols = idCol(anchor) + spill.cols;
-        if (rows > reach.rows) {
-          reach.rowsNext = reach.rows;
-          reach.rows = rows;
-          reach.rowsBy = anchor;
-        } else if (rows > reach.rowsNext) {
-          reach.rowsNext = rows;
-        }
-        if (cols > reach.cols) {
-          reach.colsNext = reach.cols;
-          reach.cols = cols;
-          reach.colsBy = anchor;
-        } else if (cols > reach.colsNext) {
-          reach.colsNext = cols;
-        }
-      }
-      this._reach = reach;
-    }
-    return this._reach;
-  }
-
-  /** The values of a reference to several cells. Errors become error-code values. */
-  private _readRange(ref: RefValue, subtotal = false): RangeValue {
+  private _readRange(ref: RefValue, skip = 0): RangeValue {
     const { sheet, top, left } = ref;
     let { bottom, right } = ref;
     this._trackRange(sheet, top, left, bottom, right);
-    if (subtotal && this._tracking !== null) {
+    if (skip & (SKIP.filtered | SKIP.hidden) && this._tracking !== null) {
       let sheets = this._filterReaders.get(this._tracking);
       if (!sheets) this._filterReaders.set(this._tracking, (sheets = new Set()));
       sheets.add(sheet.id);
     }
-    // A different reader may already have cached this range with our subtotal skipped.
+    // A different reader may already have cached this range with our own cell skipped.
     // Reading ourselves is still circular, regardless of which formula ran first.
-    if (subtotal && this._current !== null && idSheet(this._current) === sheet.id) {
+    if (skip && this._current !== null && idSheet(this._current) === sheet.id) {
       const row = idRow(this._current);
       const col = idCol(this._current);
       if (row >= top && row <= bottom && col >= left && col <= right) throw new Error('#CIRC!');
@@ -2444,10 +3245,14 @@ export class FormulaEngine {
     if (ref.whole) {
       if (this._tracking !== null && pass.mode === 'commit') {
         this._wholeReaders.set(this._tracking, this._usedExtent(pass, this._current));
+      } else if (this._tracking !== null && pass.overlay?.base) {
+        // Read for a data table, which is computed again when this extent moves
+        const reader = this._tracking;
+        this._wholeReaders.set(reader, this._inBase(pass.overlay, (base) => this._usedExtent(base, reader)));
       }
       // Seeing how large the result can get: every row and column there is
       if (pass.untrimmed !== null && pass.untrimmed === this._tracking) {
-        return this._readRect(sheet, top, left, bottom, right, pass, subtotal);
+        return this._held(this._readRect(sheet, top, left, bottom, right, pass, skip));
       }
       // Whole columns/rows end where the sheet's content ends. Outside a
       // recalculation, a formula read on the way can turn out to spill further
@@ -2456,12 +3261,21 @@ export class FormulaEngine {
         const extent = this._usedExtent(pass, this._current);
         const b = ref.whole === 'cols' ? Math.max(top, Math.min(bottom, extent.rows - 1)) : bottom;
         const r = ref.whole === 'rows' ? Math.max(left, Math.min(right, extent.cols - 1)) : right;
-        const range = this._readRect(sheet, top, left, b, r, pass, subtotal);
+        const range = this._readRect(sheet, top, left, b, r, pass, skip);
         const after = this._usedExtent(pass, this._current);
-        if (attempt >= 8 || (after.rows === extent.rows && after.cols === extent.cols)) return range;
+        if (attempt >= 8 || (after.rows === extent.rows && after.cols === extent.cols)) return this._held(range);
       }
     }
-    return this._readRect(sheet, top, left, bottom, right, pass, subtotal);
+    return this._held(this._readRect(sheet, top, left, bottom, right, pass, skip));
+  }
+
+  /** A range the formula being computed holds from now on. Its texts are those of the cells. */
+  private _held(range: RangeValue): RangeValue {
+    if (this._maxBytes < Infinity) {
+      this._live += arrayBytes(range, true);
+      this._room(0);
+    }
+    return range;
   }
 
   /**
@@ -2486,7 +3300,7 @@ export class FormulaEngine {
     const reach = this._spillReach();
     rows = Math.max(rows, reader !== null && reach.rowsBy === reader ? reach.rowsNext : reach.rows);
     cols = Math.max(cols, reader !== null && reach.colsBy === reader ? reach.colsNext : reach.cols);
-    for (const spill of pass.pureSpills) {
+    for (const spill of pass.overlay?.known ? [] : pass.pureSpills) {
       if (spill.anchor === reader) continue;
       rows = Math.max(rows, idRow(spill.anchor) + spill.rows);
       cols = Math.max(cols, idCol(spill.anchor) + spill.cols);
@@ -2494,47 +3308,113 @@ export class FormulaEngine {
     return { rows, cols };
   }
 
-  /** Match calls in the parsed formula, including wrapped calls but never quoted text. */
-  private _containsSubtotal(raw: string): boolean {
+  /** Whether a cell is a total itself, which `skip` leaves out: by the calls in its parsed formula, wrapped ones too, never by quoted text. */
+  private _isNested(raw: string, skip: number): boolean {
     // Most formulas do not need parsing here (e.g. after the AST cache has rolled over).
-    if (!/subtotal/i.test(raw)) return false;
+    if (!(skip & (SKIP.subtotals | SKIP.aggregates)) || !raw.startsWith('=') || !/subtotal|aggregate/i.test(raw)) return false;
     try {
-      return callsAny(this._parse(raw), SUBTOTAL);
+      return callsAny(this._parse(raw), skip & SKIP.aggregates ? TOTALS : SUBTOTAL);
     } catch {
       // A malformed formula contributes its usual error.
       return false;
     }
   }
 
+  /** Whether reading a formula cell computes it, rather than taking the result it has. */
+  private _isPending(id: number, pass: Pass): boolean {
+    if (pass.memo.has(id) || this._evaluating.has(id)) return false;
+    return pass.stale?.has(id) === true || !(pass.committed || pass.mode === 'commit') || !this._results.has(id);
+  }
+
+  /**
+   * Compute the formulas that a large range reads, those in its cells and
+   * those that spill into them, before there is an array for its values.
+   */
+  private _computeBefore(sheet: EngineSheet, top: number, left: number, bottom: number, right: number, pass: Pass, skip: number): void {
+    const compute = (id: number) => {
+      const [row, col] = [idRow(id), idCol(id)];
+      const raw = this._cellAt(sheet, row, col)?.rawValue ?? '';
+      if (raw.startsWith('=') && this._isPending(id, pass) && !this._isNested(raw, skip)) this._pull(id, sheet, row, col, raw);
+    };
+    if (pass.stale && pass.stale.size < (bottom - top + 1) * (right - left + 1)) {
+      for (const id of pass.stale) {
+        if (idSheet(id) !== sheet.id) continue;
+        const [row, col] = [idRow(id), idCol(id)];
+        const { rows, cols } = this._spills.get(id) ?? ONE_CELL;
+        if (row <= bottom && col <= right && row + rows > top && col + cols > left) compute(id);
+      }
+      return;
+    }
+    for (let r = top; r <= bottom && r < this._contentEnd(sheet, pass); r++) {
+      this._checkDeadline();
+      for (let c = left; c <= right; c++) {
+        const id = cellId(sheet, r, c);
+        compute(this._spillOwner(id) ?? id);
+      }
+    }
+  }
+
+  /** The row from which on a sheet has nothing that a recalculation could read. */
+  private _contentEnd(sheet: EngineSheet, pass: Pass): number {
+    // Elsewhere cells may have been set without a word to the engine
+    if (pass.mode !== 'commit' || pass.overlay || pass.pureSpills.length > 0) return Infinity;
+    return Math.max(this._usedRange(sheet).rows, this._spillReach().rows, pass.spillEnd);
+  }
+
+  /** @param ready - The formulas of a large range are computed */
   private _readRect(
-    sheet: EngineSheet, top: number, left: number, bottom: number, right: number, pass: Pass, subtotal: boolean
+    sheet: EngineSheet, top: number, left: number, bottom: number, right: number, pass: Pass, skip: number, ready = false
   ): RangeValue {
     // A subtotal sees excluded cells as blanks. Never share that range with SUM or other ordinary reads.
-    const cacheKey = `${subtotal ? 's' : ''}${top}:${left}:${bottom}:${right}`;
+    const cacheKey = `${skip ? `s${skip}:` : ''}${top}:${left}:${bottom}:${right}`;
     const sheetCache = pass.ranges.get(sheet.id);
     const cached = sheetCache?.get(cacheKey);
-    if (cached) return cached.value;
-
     const numRows = bottom - top + 1;
     const numCols = right - left + 1;
+    if (cached) return cached.value;
     // The values are read densely: a range larger than any array may be is refused before
     // anything is allocated (the deadline is checked only once reading starts)
     if (!(numRows * numCols <= MAX_ARRAY_CELLS)) throw new RangeTooLargeError();
+    const overlay = pass.overlay?.known ? pass.overlay : null;
+    const templates = overlay ? this._reachOf(overlay).ranges : null;
+    const template = templates?.get(`${sheet.id}!${cacheKey}`);
+    if (template) return this._fillTemplate(template, sheet, top, left);
+    // What an equally wide range read before has of it from the top
+    const headKey = `${sheet.id}!${skip}:${top}:${left}:${right}`;
+    const known = overlay || numRows < MIN_HEAD ? undefined : pass.heads.get(headKey);
+    const head = known && known.bottom < bottom && sheetCache?.get(known.key) === known ? known : null;
+    const from = head ? head.bottom + 1 : top;
+    const large = !ready && numRows * numCols >= LARGE_RANGE;
+    if (large && pass.stale && pass.stale.size * 8 < (bottom - from + 1) * numCols) {
+      this._computeBefore(sheet, from, left, bottom, right, pass, skip);
+      return this._readRect(sheet, top, left, bottom, right, pass, skip, true);
+    }
+    this._count((bottom - from + 1) * numCols + (from - top) / 10);
+    this._room(8 * numRows * numCols);
+    const held = this._live;
+    this._live += 8 * numRows * numCols;
     // Filled, not sparse: array methods skip holes, and a blank cell is a value (undefined)
-    const values: unknown[] = new Array(numRows * numCols).fill(undefined);
+    let values: unknown[] = head ? head.value.values.concat(new Array((bottom - from + 1) * numCols).fill(undefined)) : new Array(numRows * numCols).fill(undefined);
     // A cell that is being evaluated reads as #CIRC! here, which is only true for this reader
     let cacheable = true;
-    const hidden = subtotal ? this._filteredRows?.(sheet.name) : undefined;
-    let i = 0;
-    for (let r = top; r <= bottom; r++) {
+    const filtered = skip & SKIP.filtered ? this._filteredRows?.(sheet.name) : undefined;
+    const hidden = skip & SKIP.hidden ? this._hiddenRows?.(sheet.name) : undefined;
+    // Finding the end takes going through the sheet, once
+    let end = sheet.used || numRows * numCols > sheet.data.size ? this._contentEnd(sheet, pass) : Infinity;
+    // Where a large one came to a formula that has to be computed
+    let pending = -1;
+    let i = (from - top) * numCols;
+    cells: for (let r = from; r <= bottom; r++) {
       this._checkDeadline();
-      if (hidden?.has(r)) {
+      // Reading a cell may have made a formula spill further
+      if (r >= end && r >= (end = this._contentEnd(sheet, pass))) break;
+      if (filtered?.has(r) || hidden?.has(r)) {
         // Outside a commit, a hidden formula can be the only way to discover
         // a spill into visible rows. Its own value still stays out of the subtotal.
         if (pass.mode !== 'commit' && !pass.committed) {
           for (let c = left; c <= right; c++) {
-            const raw = sheet.data.get(cellKey(r, c))?.rawValue;
-            if (!raw?.startsWith('=') || this._containsSubtotal(raw)) continue;
+            const raw = this._cellAt(sheet, r, c)?.rawValue;
+            if (!raw?.startsWith('=') || this._isNested(raw, skip)) continue;
             const id = cellId(sheet, r, c);
             if (!this._evaluating.has(id)) this._pull(id, sheet, r, c, raw);
           }
@@ -2543,14 +3423,20 @@ export class FormulaEngine {
         continue;
       }
       for (let c = left; c <= right; c++, i++) {
-        const cell = sheet.data.get(cellKey(r, c));
-        const raw = cell?.rawValue ?? '';
+        const raw = (pass.overlay ? this._cellAt(sheet, r, c) : sheet.data.get(cellKey(r, c)))?.rawValue ?? '';
         if (raw === '') {
           // A formatted-but-empty cell is still empty, unless a spill shows in it
           // (checked per cell: reading an earlier cell of the range can start a spill)
-          if (this._ghosts.size > 0 || pass.claimed.size > 0 || pass.pureSpills.length > 0) {
+          if (this._ghosts.size > 0 || pass.claimed.size > 0 || pass.pureSpills.length > 0 || overlay?.sizes.size) {
+            if (large) {
+              const owner = this._spillOwner(cellId(sheet, r, c));
+              if (owner !== undefined && this._isPending(owner, pass)) {
+                pending = r;
+                break cells;
+              }
+            }
             try {
-              values[i] = this._readGhost(cellId(sheet, r, c), r, c, subtotal);
+              values[i] = this._readGhost(cellId(sheet, r, c), r, c, skip);
             } catch (e) {
               if (isControlError(e)) throw e;
               values[i] = toErrorCode(e);
@@ -2561,11 +3447,15 @@ export class FormulaEngine {
           // Errors become error-code values so functions like COUNTIF can
           // skip them while aggregates like SUM propagate them.
           const id = cellId(sheet, r, c);
-          if (subtotal && this._containsSubtotal(raw)) continue;
+          if (this._isNested(raw, skip)) continue;
           if (this._evaluating.has(id)) {
             values[i] = '#CIRC!';
             cacheable = false;
           } else {
+            if (large && this._isPending(id, pass)) {
+              pending = r;
+              break cells;
+            }
             const result = this._pull(id, sheet, r, c, raw);
             values[i] = result.error !== undefined ? result.error : result.value;
           }
@@ -2574,13 +3464,68 @@ export class FormulaEngine {
         }
       }
     }
+    this._live = held;
+    if (pending >= 0) {
+      values = [];
+      this._computeBefore(sheet, pending, left, bottom, right, pass, skip);
+      return this._readRect(sheet, top, left, bottom, right, pass, skip, true);
+    }
     const range = new RangeValue(values, numRows, numCols);
     if (cacheable) {
+      if (head) growsFrom(head.value.values, values);
+      // Many large ranges, each a row further down, would take memory without an end
+      if (pass.rangeValues + values.length > MAX_RANGE_VALUES) {
+        this._dropRanges(pass);
+      }
+      pass.rangeValues += values.length;
+      if (this._maxBytes < Infinity) pass.bytes += arrayBytes(range, true, head?.value);
       let map = pass.ranges.get(sheet.id);
       if (!map) pass.ranges.set(sheet.id, (map = new Map()));
-      map.set(cacheKey, { top, left, bottom, right, value: range });
+      const entry = { key: cacheKey, top, left, bottom, right, value: range };
+      map.set(cacheKey, entry);
+      if (!overlay && numRows >= MIN_HEAD) pass.heads.set(headKey, entry);
+      // Nor is one with subtotals left out kept: which cells those are can be another matter
+      if (overlay && template === undefined && skip === 0) this._keepTemplate(overlay, `${sheet.id}!${cacheKey}`, sheet, top, left, range);
     }
     return range;
+  }
+
+  /**
+   * Keep a range read in a what-if evaluation for the next ones, which only
+   * read the cells in it that the replaced cells can change.
+   */
+  private _keepTemplate(overlay: Overlay<Pass>, key: string, sheet: EngineSheet, top: number, left: number, value: RangeValue): void {
+    const reach = this._reachOf(overlay);
+    const { affected, ranges } = reach;
+    const { rows, cols } = value;
+    const again: number[] = [];
+    if (affected.size < rows * cols) {
+      for (const id of affected) {
+        const [row, col] = [idRow(id) - top, idCol(id) - left];
+        if (idSheet(id) === sheet.id && row >= 0 && col >= 0 && row < rows && col < cols) again.push(row * cols + col);
+      }
+    } else {
+      for (let i = 0; i < rows * cols; i++) if (affected.has(cellId(sheet, top + Math.floor(i / cols), left + (i % cols)))) again.push(i);
+    }
+    const mostly = again.length * 2 > rows * cols;
+    ranges.set(key, mostly ? null : { value, again });
+    if (!mostly && this._maxBytes < Infinity) reach.bytes += arrayBytes(value, true) + 8 * again.length;
+  }
+
+  private _fillTemplate(template: RangeTemplate, sheet: EngineSheet, top: number, left: number): RangeValue {
+    const { value, again } = template;
+    if (again.length === 0) return value;
+    const values = value.values.slice();
+    for (const i of again) {
+      this._checkDeadline();
+      try {
+        values[i] = this._readCell(sheet, top + Math.floor(i / value.cols), left + (i % value.cols));
+      } catch (e) {
+        if (isControlError(e)) throw e;
+        values[i] = toErrorCode(e);
+      }
+    }
+    return new RangeValue(values, value.rows, value.cols);
   }
 
   /** The value(s) a reference points to: one cell's value, or an array for several cells. */
@@ -2645,6 +3590,30 @@ export class FormulaEngine {
 
   /** Evaluate a node. The result can be a reference or a lambda; errors are thrown. */
   private _eval(node: Node, ctx: EvalCtx): unknown {
+    return this._maxBytes === Infinity ? this._evalNode(node, ctx) : this._evalHeld(node, ctx);
+  }
+
+  /** The same with an eye on memory: of what was made for it, only the result is left. */
+  private _evalHeld(node: Node, ctx: EvalCtx): unknown {
+    const held = this._live;
+    let value: unknown;
+    try {
+      value = this._evalNode(node, ctx);
+    } catch (e) {
+      this._live = held;
+      throw e;
+    }
+    // A name has what is held already; a function may hold anything it was made with
+    if (node.t === 'name' || value instanceof LambdaValue) return value;
+    this._live = held;
+    if (value instanceof RangeValue) {
+      this._live += arrayBytes(value);
+      this._room(0);
+    }
+    return value;
+  }
+
+  private _evalNode(node: Node, ctx: EvalCtx): unknown {
     this._checkDeadline();
     switch (node.t) {
       case 'num':
@@ -2696,14 +3665,25 @@ export class FormulaEngine {
     }
   }
 
+  /** What a LET or a parameter of a LAMBDA gave a name, the innermost of them. */
+  private _bound(key: string, scope: Scope | null): Scope | null {
+    let from = scope;
+    let hops = 0;
+    while (from && from.name !== key) {
+      from = from.parent;
+      hops++;
+    }
+    this._count(hops);
+    return from;
+  }
+
   private _lookupName(name: string, ctx: EvalCtx): unknown {
     const key = foldCase(name);
-    for (let scope = ctx.scope; scope; scope = scope.parent) {
-      if (scope.name === key) {
-        // An error bound to the name surfaces where the name is used, so IFERROR(x, ...) can handle it
-        if (scope.value instanceof BoundError) throw new Error(scope.value.code);
-        return scope.value;
-      }
+    const bound = this._bound(key, ctx.scope);
+    if (bound) {
+      // An error bound to the name surfaces where the name is used, so IFERROR(x, ...) can handle it
+      if (bound.value instanceof BoundError) throw new Error(bound.value.code);
+      return bound.value;
     }
     const def = this._names.get(key);
     if (!def) {
@@ -2803,7 +3783,7 @@ export class FormulaEngine {
         const id = cellId(sheet, top, left);
         this._trackCell(id);
         if (this._evaluating.has(id)) throw new Error('#CIRC!');
-        const cell = sheet.data.get(cellKey(top, left));
+        const cell = this._cellAt(sheet, top, left);
         if (!cell || !cell.rawValue.startsWith('=')) throw new Error('#REF!');
         const result = this._pull(id, sheet, top, left, cell.rawValue);
         // An error in the first cell is one element's error, not the whole range's
@@ -2844,10 +3824,13 @@ export class FormulaEngine {
       }
       case '^':
         return power(toNumber(left), toNumber(right));
-      case '&':
+      case '&': {
         if (isErrorCode(left)) throw new Error(left);
         if (isErrorCode(right)) throw new Error(right);
-        return toText(left) + toText(right);
+        const text = toText(left) + toText(right);
+        this._count(text.length / CHARS_PER_STEP);
+        return text;
+      }
       default:
         if (COMPARISONS.has(op)) return this._compareValues(left, right, op);
         throw new Error('#ERROR!');
@@ -2918,9 +3901,8 @@ export class FormulaEngine {
     // A LAMBDA bound by LET or passed as a parameter
     if (ctx.scope) {
       const key = foldCase(name);
-      for (let scope: Scope | null = ctx.scope; scope; scope = scope.parent) {
-        if (scope.name === key) return this._invoke(scope.value, argNodes, ctx);
-      }
+      const found = this._bound(key, ctx.scope);
+      if (found) return this._invoke(found.value, argNodes, ctx);
     }
 
     const entry = this._functions.get(name);
@@ -2954,10 +3936,22 @@ export class FormulaEngine {
         continue;
       }
       let value: unknown;
-      if (kind === 'r' || kind === 's') {
-        value = this._eval(node, ctx);
+      if (kind === 'r' || kind === 's' || kind === 'y') {
+        try {
+          value = this._eval(node, ctx);
+        } catch (e) {
+          if (kind !== 'y' || isControlError(e)) throw e;
+          value = new ArgumentError(toErrorCode(e));
+        }
         // Even a single referenced cell has row identity, and may hold a blank or an error.
-        if (kind === 's' && value instanceof RefValue) value = this._readRange(value, true);
+        if (kind !== 'r' && value instanceof RefValue) {
+          const ref = value;
+          value = new RangeReader((skip) => {
+            const range = this._readRange(ref, skip);
+            this._count(range.values.length);
+            return range;
+          });
+        }
       } else if (kind === 'v' || kind === 'x') {
         try {
           value = this._value(node, ctx);
@@ -2982,6 +3976,10 @@ export class FormulaEngine {
     const fn = entry.fn!;
     const fctx = this._functionContext(ctx);
     if (!lift) {
+      if (this._counts) {
+        this._count(callSteps(name, args));
+        this._room(callBytes(name, args));
+      }
       // An empty cell returned by e.g. VLOOKUP reads as 0, matching how it displays
       return fromJsArray(fn(fctx, ...args) ?? 0);
     }
@@ -2996,6 +3994,10 @@ export class FormulaEngine {
         const callArgs = values.map((v, i) =>
           v === undefined && single(i) ? (kinds[i] === 'n' ? 0 : kinds[i] === 't' ? '' : undefined) : v
         );
+        if (this._counts) {
+          this._count(callSteps(name, callArgs));
+          this._room(callBytes(name, callArgs));
+        }
         const result = fromJsArray(fn(fctx, ...callArgs) ?? 0);
         return result instanceof RefValue ? this._deref(result) : result;
       }
@@ -3016,10 +4018,25 @@ export class FormulaEngine {
       const evaluated = this._eval(node, ctx);
       const value = this._deref(evaluated);
       if (value instanceof RangeValue) {
-        // Empty cells are skipped
-        for (const v of flattenDeep(value)) {
-          if (v !== undefined && counts(v)) flat.push(v);
+        // `SUM(A$1:A9)` below `SUM(A$1:A8)`
+        const totals = entry.total && argNodes.length === 1 ? totalsOf(value.values) : null;
+        if (totals) {
+          if (entry.propagate && totals.error !== null) throw new Error(totals.error);
+          return entry.total!(totals);
         }
+        this._count(value.values.length);
+        // Half as many places again as there are, when it grows, and then the old and the new ones
+        const taken = 24 * value.values.length;
+        this._room(taken);
+        this._live += taken;
+        // Empty cells are skipped
+        const add = (values: readonly unknown[]): void => {
+          for (const v of values) {
+            if (v instanceof RangeValue) add(v.values);
+            else if (v !== undefined && counts(v)) flat.push(v);
+          }
+        };
+        add(value.values);
       } else if (value instanceof LambdaValue) {
         throw new Error(functionError(value));
       } else if (value !== undefined && (!(evaluated instanceof RefValue) || counts(value))) {
@@ -3085,6 +4102,7 @@ export class FormulaEngine {
     }
     // A computed array (an array constant, A1:A5>2) goes element by element
     if (v instanceof RangeValue) {
+      this._count(v.values.length);
       return new RangeValue(
         v.values.map((x) => {
           try {
@@ -3114,13 +4132,14 @@ export class FormulaEngine {
         return new ArgumentError(toErrorCode(e));
       }
     });
+    if (this._counts) this._count(callSteps(name, values));
     return fromJsArray(entry.fn!(this._functionContext(ctx), ...values) ?? 0);
   }
 
   private _functionContext(ctx: EvalCtx): FormulaContext {
     if (ctx.fctx) return ctx.fctx;
     const sheet = ctx.sheet;
-    const rawOf = (cell: CellData | undefined): unknown => {
+    const rawOf = (cell: Pick<CellData, 'rawValue'> | undefined): unknown => {
       if (!cell) return undefined;
       const num = Number(cell.rawValue);
       return !isNaN(num) && cell.rawValue.trim() !== '' ? num : cell.rawValue;
@@ -3129,7 +4148,8 @@ export class FormulaEngine {
       getCellValue: (ref: string) => {
         if (ref.includes(':') && !/[A-Z]/i.test(ref.charAt(0))) {
           // It's a key like "0:0"
-          return rawOf(sheet.data.get(ref)) ?? 0;
+          const { row, col } = parseKey(ref);
+          return rawOf(this._cellAt(sheet, row, col)) ?? 0;
         }
         const coord = refToCoord(ref.replace(/\$/g, ''));
         return this._inPass('pure', () => this._readCell(sheet, coord.row, coord.col)) ?? 0;
@@ -3140,7 +4160,7 @@ export class FormulaEngine {
         const values: unknown[] = [];
         for (let r = Math.min(start.row, end.row); r <= Math.max(start.row, end.row); r++) {
           for (let c = Math.min(start.col, end.col); c <= Math.max(start.col, end.col); c++) {
-            const cell = sheet.data.get(cellKey(r, c));
+            const cell = this._cellAt(sheet, r, c);
             if (cell) values.push(rawOf(cell));
           }
         }
@@ -3163,6 +4183,7 @@ export class FormulaEngine {
       const v = this._eval(args[0], ctx);
       const blank = (x: unknown) => x === undefined || x === '';
       if (!(v instanceof RefValue)) {
+        if (v instanceof RangeValue) this._count(v.values.length);
         return v instanceof RangeValue ? v.values.filter(blank).length : blank(v) ? 1 : 0;
       }
       let values: unknown;
@@ -3451,13 +4472,21 @@ export class FormulaEngine {
       const lambda = this._lambdaArg(args[2], ctx);
       let acc = args[0] ? this._value(args[0], ctx) : undefined;
       const array = args[1] ? this._value(args[1], ctx) : undefined;
-      for (const v of asArray(array).values) acc = this._deref(lambda.call([acc, v]));
+      const held = this._live;
+      for (const v of asArray(array).values) {
+        this._checkDeadline();
+        acc = this._deref(lambda.call([acc, v]));
+        // The one before it is gone
+        this._live = held + (acc instanceof RangeValue && this._maxBytes < Infinity ? arrayBytes(acc) : 0);
+      }
       return acc;
     },
 
     GROUPBY: (args, ctx) => this._groupBy(args, ctx, false),
     PIVOTBY: (args, ctx) => this._groupBy(args, ctx, true),
     GETPIVOTDATA: (args, ctx) => this._getPivotData(args, ctx),
+
+    TABLE: (args, ctx) => this._dataTable(args, ctx),
 
     BYROW: (args, ctx) => this._byVector(args, ctx, true),
     BYCOL: (args, ctx) => this._byVector(args, ctx, false),
@@ -3548,7 +4577,7 @@ export class FormulaEngine {
     const [row, col] = [idRow(id), idCol(id)];
     this._trackCell(at);
     this._trackCell(id);
-    const raw = ref.sheet.data.get(cellKey(row, col))?.rawValue ?? '';
+    const raw = this._cellAt(ref.sheet, row, col)?.rawValue ?? '';
     if (!raw.startsWith('=')) throw new Error('#REF!');
     const { full } = this._pull(id, ref.sheet, row, col, raw);
     if (!full?.layout) throw new Error('#REF!');
@@ -3568,11 +4597,12 @@ export class FormulaEngine {
    * The array a formula gives, computed without writing anything (a preview,
    * a chart's values); an error as its code. Formula cells are read as they
    * were last computed. With `blanks`, empty cells are `undefined` in it and
-   * not 0, which they are in a cell that shows them.
+   * not 0, which they are in a cell that shows them. `at` is the cell the
+   * formula is in, for ROW() and COLUMN().
    */
-  evaluateArray(rawValue: string, sheet?: string, { blanks = false } = {}): RangeValue | string {
+  evaluateArray(rawValue: string, sheet?: string, { blanks = false, at = { row: 0, col: 0 } } = {}): RangeValue | string {
     const s = this._sheet(sheet);
-    const result = this._inPass('pure', () => this._deferring(null, () => this._computeExpression(rawValue, s, 0, 0, blanks)), true);
+    const result = this._inPass('pure', () => this._deferring(null, () => this._computeExpression(rawValue, s, at.row, at.col, blanks)), true);
     return result.full ?? result.error ?? asArray(result.value);
   }
 
@@ -3627,6 +4657,7 @@ export class FormulaEngine {
       count = byRow ? array.rows : array.cols;
     }
     const source = array && (byRow ? array : transpose(array));
+    if (source) this._live += 24 * source.values.length;
     const results: unknown[] = [];
     for (let r = 0; r < count; r++) {
       const vector: unknown = ref
@@ -3666,6 +4697,7 @@ export class FormulaEngine {
     }
     if (value instanceof RefValue) value = this._deref(value);
     if (isErrorCode(value)) return handles(value) ? fallback() : value;
+    if (value instanceof RangeValue) this._count(value.values.length);
     if (value instanceof RangeValue && value.values.some((v) => isErrorCode(v) && handles(v))) {
       // A fallback that fails only fails the elements that needed it
       let replacement: unknown;
@@ -3686,6 +4718,7 @@ export class FormulaEngine {
     const ref = this._eval(args[0], ctx);
     if (!(ref instanceof RefValue)) throw new Error('#VALUE!');
     if (ref.isCell) return (row ? ref.top : ref.left) + 1;
+    this._count(row ? ref.rows : ref.cols);
     if (row) return RangeValue.column(Array.from({ length: ref.rows }, (_, i) => ref.top + i + 1));
     return RangeValue.row(Array.from({ length: ref.cols }, (_, i) => ref.left + i + 1));
   }
@@ -3710,7 +4743,7 @@ export class FormulaEngine {
         if (opts?.volatile) this._volatileNames.add(name);
       },
       agg: (name, fn, opts) => {
-        this._functions.set(name, { agg: fn, kinds: [], repeat: ['a'], propagate: opts?.propagate, allValues: opts?.allValues });
+        this._functions.set(name, { agg: fn, kinds: [], repeat: ['a'], propagate: opts?.propagate, allValues: opts?.allValues, total: opts?.total });
       },
     };
     registerPureBuiltins(registrar, now);
@@ -3735,6 +4768,37 @@ export class FormulaEngine {
   }
 }
 
+function reachOf(spills: ReadonlyMap<number, Size>): SpillReach {
+  const reach = { rows: 0, rowsBy: -1, rowsNext: 0, cols: 0, colsBy: -1, colsNext: 0 };
+  for (const [anchor, spill] of spills) {
+    const rows = idRow(anchor) + spill.rows;
+    const cols = idCol(anchor) + spill.cols;
+    if (rows > reach.rows) {
+      reach.rowsNext = reach.rows;
+      reach.rows = rows;
+      reach.rowsBy = anchor;
+    } else if (rows > reach.rowsNext) {
+      reach.rowsNext = rows;
+    }
+    if (cols > reach.cols) {
+      reach.colsNext = reach.cols;
+      reach.cols = cols;
+      reach.colsBy = anchor;
+    } else if (cols > reach.colsNext) {
+      reach.colsNext = cols;
+    }
+  }
+  return reach;
+}
+
+/** A cell read as if it held `value`: written as text where that reads back as the same value. */
+function replacement(at: { sheet: EngineSheet; row: number; col: number }, value: unknown): Replacement {
+  if (value === undefined) return { ...at, cell: { rawValue: '' } };
+  const text = typeof value === 'boolean' ? String(value).toUpperCase() : String(value);
+  const plain = !(value instanceof RangeValue) && text[0] !== '=' && Object.is(literalValue(text), value);
+  return plain ? { ...at, cell: { rawValue: text } } : { ...at, cell: { rawValue: '=' }, value };
+}
+
 /** A value as `cellValue()` reports it: errors as `{ error }`, arrays as `CellArray`, blank as null. */
 function toCellValue(value: unknown): CellValue {
   if (value === undefined || value === null) return null;
@@ -3746,6 +4810,15 @@ function toCellValue(value: unknown): CellValue {
   if (typeof value === 'string') return isErrorCode(value) ? { error: value } : value;
   if (value instanceof RangeValue) return toCellArray(value);
   return { error: '#VALUE!' };
+}
+
+/** An array a host function returned, copied: the host may go on changing its own, and what is known of the values here is kept with them. */
+function ownArray(value: unknown): unknown {
+  if (Array.isArray(value)) return value.slice();
+  if (!(value instanceof RangeValue)) return value;
+  const copy = new RangeValue(value.values.slice(), value.rows, value.cols);
+  copy.layout = value.layout;
+  return copy;
 }
 
 /**
@@ -3779,6 +4852,15 @@ class Scalar {
 /** Marks a broadcast argument whose elements may be errors without failing the element. */
 class Tolerant {
   constructor(readonly value: unknown) {}
+}
+
+/** Bytes a new text takes beside its characters */
+const TEXT_IN_ARRAY = 40;
+
+/** Forget the ranges kept for a what-if evaluation. */
+function dropTemplates(reach: Reach): void {
+  reach.ranges.clear();
+  reach.bytes = 0;
 }
 
 /** Apply a function of one scalar to a value, element by element for arrays. */
@@ -3817,8 +4899,12 @@ function broadcast(args: unknown[], fn: (elements: unknown[]) => unknown, propag
   const values: unknown[] = new Array(rows * cols);
   const elements: unknown[] = new Array(args.length);
   let nestedCells = 0;
+  // Bytes of the texts made so far, and up to where there was room for them
+  let texts = 0;
+  let checked = 1e6;
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
+      tick(1 + sources.length);
       let error: string | undefined;
       for (let i = 0; i < sources.length; i++) {
         const { value, tolerant } = sources[i];
@@ -3840,8 +4926,14 @@ function broadcast(args: unknown[], fn: (elements: unknown[]) => unknown, propag
         values[r * cols + c] = result instanceof LambdaValue ? functionError(result, '#CALC!') : result;
         // A call per element may each return an array: bound what all of them hold together
         if (result instanceof RangeValue) nestedCells += result.rows * result.cols;
+        else if (typeof result === 'string' && (texts += TEXT_IN_ARRAY + 2 * result.length) > checked) {
+          room(8 * rows * cols + texts);
+          checked = texts + 1e6;
+        }
       } catch (e) {
         if (isControlError(e)) throw e;
+        // An error takes many times longer than a value
+        tick(30);
         values[r * cols + c] = toErrorCode(e);
       }
       if (nestedCells > MAX_ARRAY_CELLS) throw new Error('#NUM!');

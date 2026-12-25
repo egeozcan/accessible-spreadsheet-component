@@ -52,7 +52,6 @@ export interface TablesStrings {
   restyled: Message;
   columnRenamed: Message;
   converted: Message;
-  filterMoved: Message;
   cannotAddRow: Message;
   cannotDeletePart: Message;
   notChanged: Message;
@@ -88,7 +87,7 @@ export interface TablesStrings {
   /** `{conflict}` is what `conflictFormula` and the like of the grid's strings say */
   nameConflict: Message;
   badRange: Message;
-  problems: Record<'outside' | 'tooSmall' | 'overlap' | 'spill' | 'tooMany' | 'headerRow' | 'totalsRow', Message>;
+  problems: Record<'outside' | 'tooSmall' | 'overlap' | 'merged' | 'spill' | 'tooMany' | 'headerRow' | 'totalsRow', Message>;
 }
 
 export const tablesEn: TablesStrings = {
@@ -127,7 +126,6 @@ export const tablesEn: TablesStrings = {
   restyled: 'Style of {name} changed',
   columnRenamed: 'Column {previous} renamed to {name}',
   converted: '{name} is no longer a table; its cells are unchanged',
-  filterMoved: 'Filter moved to {name}; the rows it hid elsewhere are shown',
   cannotAddRow: 'A row can’t be inserted here: it would go through the table {name} beside it',
   cannotDeletePart: 'This would delete the header or all rows of the table {name}. Select the whole table, or convert it to a range first',
   notChanged: 'The table was not changed',
@@ -174,6 +172,7 @@ export const tablesEn: TablesStrings = {
     outside: 'These cells are not on the sheet',
     tooSmall: 'A table needs a header row and at least one row of data',
     overlap: 'These cells overlap another table',
+    merged: 'The cells {ref} are merged. A table can’t contain merged cells',
     spill: 'These cells hold the results of a formula that spills. A table can’t contain them',
     tooMany: 'This sheet has as many tables as it can hold',
     headerRow: 'The header row must stay where it is, and the range must overlap the table',
@@ -217,7 +216,6 @@ export const tablesTr: TablesStrings = {
   restyled: '{name} tablosunun stili değişti',
   columnRenamed: '{previous} sütununun adı {name} oldu',
   converted: '{name} artık bir tablo değil; hücreleri değişmedi',
-  filterMoved: 'Filtre {name} tablosuna taşındı; başka yerde gizlediği satırlar gösteriliyor',
   cannotAddRow: 'Buraya satır eklenemez: yandaki {name} tablosunun içinden geçer',
   cannotDeletePart: 'Bu işlem {name} tablosunun başlığını ya da bütün satırlarını siler. Tablonun tamamını seçin ya da önce aralığa dönüştürün',
   notChanged: 'Tablo değiştirilmedi',
@@ -264,6 +262,7 @@ export const tablesTr: TablesStrings = {
     outside: 'Bu hücreler sayfada değil',
     tooSmall: 'Bir tablo için başlık satırı ve en az bir veri satırı gerekir',
     overlap: 'Bu hücreler başka bir tabloyla çakışıyor',
+    merged: '{ref} hücreleri birleştirilmiş. Tabloda birleştirilmiş hücre olamaz',
     spill: 'Bu hücrelerde taşan bir formülün sonuçları var. Bir tablo bunları içeremez',
     tooMany: 'Bu sayfada olabilecek en çok sayıda tablo var',
     headerRow: 'Başlık satırı yerinde kalmalı ve aralık tabloyla örtüşmeli',
