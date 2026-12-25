@@ -115,6 +115,8 @@ In co-editing (the first five left grids with different content and no error):
 - `goTo()`, `goToCollaborator()` and `goToInvalidCell()` from a button of the page didn't scroll to a cell far away, and `undo()` and `redo()` from there not at all.
 - `canRedo` was `false` for an edit undone while the redo of a row or column change or a sort waited.
 - With `collaborative`, a row, column, sort, sheet or name change asked for while another one waited for the server acted on the cells as they were before that one: deleting two rows one after the other deleted a wrong one, a sort after an inserted column left a column behind, and text typed meanwhile in an empty column was not sorted along. It comes out as with a server that answers at once now, or is not done and says why (README: Collaboration).
+- Who went to another sheet while their row, column or sort waited was taken back to the one it was on when the server confirmed it, and what they typed next went there. They stay where they are.
+- Two rows added to a table one right after the other, with one free row below it, took what was under that row into the table. The second is not added, and that is said.
 - When others deleted the last row or column of what was selected, the selection took in the next one. It gets smaller now.
 - Undo waited without a word, and for good, behind a change that nobody answered. It says that it waits; turning `collaborative` off makes what waits, and a session that stopped refuses it.
 

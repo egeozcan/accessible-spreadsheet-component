@@ -396,6 +396,84 @@ describe('with a co-editor', () => {
   });
 });
 
+describe('rows for a table', () => {
+  const withTable = async (names: string[], row: number) => {
+    const { w, g } = await start(names);
+    table(g);
+    g.fromCSV('under', { start: { row, col: 0 } });
+    await w.settle();
+    await selectText(g, 'r1');
+    return { w, g };
+  };
+  const under = (g: Y11nSpreadsheet) => find(g, 'under')!.row - g.getTables()[0].range.end.row;
+
+  it('go below it, whatever a co-editor sorts and wherever the cursor is', async () => {
+    const { w, g } = await withTable(['Ana', 'Bo'], TOP + 9);
+    await on('b1', descending)(w.clients[1].grid);
+    g.addTableRow();
+    await w.settle();
+    expect(ids(g)).toBe('b2 b1 b0   Id r1 r2 r3 r4 r5 r6 r7 r8  under');
+    expect(under(g)).toBe(1);
+    converged(w, INITIAL);
+  });
+
+  it('are the same when another action of the user waits', async () => {
+    const { w, g } = await withTable(['Ana'], TOP + 9);
+    await on('b1', descending)(g);
+    await selectText(g, 'r1');
+    g.addTableRow();
+    await w.settle();
+    expect(ids(g)).toBe('b2 b1 b0   Id r1 r2 r3 r4 r5 r6 r7 r8  under');
+    expect(under(g)).toBe(1);
+  });
+
+  it('never take in a row with something in it', async () => {
+    const { w, g } = await withTable(['Ana'], TOP + 10);
+    g.addTableRow();
+    g.addTableRow();
+    await w.settle();
+    expect(under(g)).toBe(1);
+    expect(said(g)).toContain('not done');
+  });
+});
+
+it('who went to another sheet while a row waited stays there, and the next key is for its cell', async () => {
+  const { w, g } = await start();
+  await on('r2', above)(g);
+  g.activateSheet('Other');
+  await select(g, 3, 1);
+  await w.settle();
+  expect(g.activeSheet).toBe('Other');
+  expect(inner(g)._selection.range.start).toEqual({ row: 3, col: 1 });
+  expect(find(g, 'r2')!.row).toBe(TOP + 3);
+  // Undo shows what it undoes
+  g.undo();
+  await w.settle();
+  expect(g.activeSheet).toBe('Main');
+  expect(ids(g)).toBe('b0 b1 b2   Id r1 r2 r3 r4 r5 r6 r7 r8');
+});
+
+it('what waits in a grid that is made read-only is not made, and that is said', async () => {
+  const { w, g } = await start();
+  await on('r2', above)(g);
+  await on('r5', deleteRows)(g);
+  g.readOnly = true;
+  await w.settle();
+  expect(ids(g)).toBe('b0 b1 b2   Id r1  r2 r3 r4 r5 r6 r7 r8');
+  expect(said(g)).toMatch(/read-only/i);
+});
+
+it('a deletion of every row that is refused leaves the focus and the view alone', async () => {
+  const { g } = await start();
+  await select(g, 0, 0, g.rows - 1, g.cols - 1);
+  const focused = vi.spyOn(g as unknown as { _focusActiveCell(): void }, '_focusActiveCell');
+  const cell = g.shadowRoot!.querySelector('[role="gridcell"]')!;
+  cell.dispatchEvent(new KeyboardEvent('keydown', { key: '-', code: 'Minus', ctrlKey: true, bubbles: true, composed: true }));
+  await g.updateComplete;
+  expect(said(g)).toContain('every row');
+  expect(focused).not.toHaveBeenCalled();
+});
+
 /** Whether no line in or around the records is blank */
 function isWhole(g: Y11nSpreadsheet): boolean {
   const at = find(g, 'Id');

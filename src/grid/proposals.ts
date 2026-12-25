@@ -31,8 +31,8 @@ import type { CellDelta, CommandBatch, SheetState } from './state-types.js';
  * (`CommandBatch.n`).
  */
 export type Intent = { stale?: boolean; cells?: Chosen; n?: number } & (
-  /** `after`: an insertion below or right of its cells */
-  | { kind: 'structure'; sheet: number; change: StructureChange; after?: boolean; done?: () => void }
+  /** `after`: an insertion below or right of its cells; `named`: it is for a place, which stays where it is in a sort */
+  | { kind: 'structure'; sheet: number; change: StructureChange; after?: boolean; named?: boolean; done?: () => void }
   | { kind: 'sort'; sheet: number; spec: Omit<SortDetail, 'source'>; targets: number[]; order: number[]; recompute?: boolean }
   /** Undo or redo of a row or column change or a sort, which stays recorded until it is confirmed */
   | { kind: 'history'; step: 'undo' | 'redo'; batch: CommandBatch }
@@ -339,7 +339,7 @@ export function moveIntent(
   if ((intent.kind !== 'structure' && intent.kind !== 'sort') || intent.sheet !== state.id) return;
   if (!('change' in over)) {
     if (intent.kind === 'sort') intent.recompute = true;
-    else if (intent.change.axis === 'row' && intent.cells) {
+    else if (intent.change.axis === 'row' && intent.cells && !intent.named) {
       // Its rows are where the sort took them, if that is side by side
       const { start, end } = intent.cells.range;
       if (intent.cells.gone) intent.stale = true;

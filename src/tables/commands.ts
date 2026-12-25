@@ -204,11 +204,11 @@ export function growTableTo(sheetId: string, tableId: string, to: CellCoord): Co
   };
 }
 
-/** Give a table without a totals row more rows, or more columns on its right. */
+/** Give a table without a totals row more rows, if the one below it is free, or more columns on its right. */
 export function growTable(sheetId: string, tableId: string, by: { rows?: number; cols?: number }): Command {
   return onTable(sheetId, tableId, (sheet, table, view) => {
     const { rows = 0, cols = 0 } = by;
-    if (rows > 0 && table.totalsRow) return null;
+    if (rows > 0 && (table.totalsRow || !totalsRowIsFree(view, sheet, table))) return null;
     const { start, end } = table.range;
     return resizeOperations(view, sheet, table, { start, end: { row: end.row + rows, col: end.col + cols } });
   });

@@ -2676,7 +2676,7 @@ export class Y11nSpreadsheet extends LitElement {
     const sheet = this._activeState.uid;
     const { times } = this._selection;
     if (!at && this._chosen && waitingIntents(this._proposal, this._intents).some((i) => i.cells === this._chosen) && this._chosen.are(cells, sheet, times)) return this._chosen;
-    const chosen = new Chosen(cells, { rows: this.rows, cols: this.cols }, (range) => this._dialogs.hold(range, { sorted: true, returns: true }, sheet), times);
+    const chosen = new Chosen(cells, { rows: this.rows, cols: this.cols }, (range) => this._dialogs.hold(range, { sorted: !at, returns: true }, sheet), times);
     if (!at) this._chosen = chosen;
     return chosen;
   }
@@ -2770,8 +2770,9 @@ export class Y11nSpreadsheet extends LitElement {
     });
   }
 
-  /** Before a confirmed proposal is applied: show its sheet, unless the user is typing or in a dialog on another by now. */
+  /** Before a confirmed proposal is applied: show its sheet, unless the user is typing or in a dialog on another by now. Who left the sheet after a row, column or sort stays where they went: the next key is for the cell they see. */
   private _prepareProposal(intent: Intent): void {
+    if (intent.kind === 'structure' || intent.kind === 'sort') return;
     const state = this._sheets.find((s) => (intent.kind === 'command' ? s.uid === intent.run.command.sheet : s.id === (intent.kind === 'history' ? intent.batch.sheetId : 'sheet' in intent ? intent.sheet : null)));
     if (state && !this._isShown(state) && !this._served?.typing && !this._dialogs.isOpen) this._activateSheet(state, 'user');
   }
@@ -6256,12 +6257,14 @@ export class Y11nSpreadsheet extends LitElement {
     }
   }
 
+  private _refuseReadOnly(): false {
+    this._modeAnnouncement = this._t('readOnly');
+    return false;
+  }
+
   private _changeStructureAtSelection(axis: 'row' | 'col', kind: 'insert' | 'delete', after = false): boolean {
     if (this._pasteInProgress) return false;
-    if (this.readOnly) {
-      this._modeAnnouncement = this._t('readOnly');
-      return false;
-    }
+    if (this.readOnly) return this._refuseReadOnly();
     if (!this._readyForCommand()) return false;
     if (this._refuseOnProtectedSheet(structureRefusal(kind, axis))) return false;
     const { start, end } = this._selection.range;
@@ -7757,7 +7760,8 @@ export class Y11nSpreadsheet extends LitElement {
     if (this._isEditing && !this._late) this._commitEdit();
 
     if (source === 'user') {
-      if (this.readOnly) return false;
+      // It can have become so while this waited
+      if (this.readOnly) return this._refuseReadOnly();
       if (this._refuseOnProtectedSheet(structureRefusal(kind, axis))) return false;
       if (this._proposal) {
         const run = ({ range: { start, end } }: Cells) => {
@@ -7797,7 +7801,7 @@ export class Y11nSpreadsheet extends LitElement {
 
     if (source === 'user' && (this.collaborative || this._late)) {
       // Sequenced: applied when the server confirms it (`confirmTransaction()`)
-      return this._propose({ kind: 'structure', sheet: this._activeSheetId, change: { axis, kind, index, count }, after, done });
+      return this._propose({ kind: 'structure', sheet: this._activeSheetId, change: { axis, kind, index, count }, after, named, done });
     }
     this._commitBatch(this._structureBatch(change, this._activeState, this._snapshotSelection()), source);
     if (source === 'user') this._afterStructure(change, done);
@@ -8063,7 +8067,7 @@ export class Y11nSpreadsheet extends LitElement {
     if (this._pasteInProgress) return false;
     this._syncPendingData();
     if (this._isEditing && !this._late) this._commitEdit();
-    if (source === 'user' && this.readOnly) return false;
+    if (source === 'user' && this.readOnly) return this._refuseReadOnly();
 
     const { range, hasHeader } = spec;
     const first = range.start.row + (hasHeader ? 1 : 0);
@@ -10557,8 +10561,7 @@ export class Y11nSpreadsheet extends LitElement {
     const axis = wholeRows ? 'row' : 'col';
     const index = axis === 'row' ? start.row : start.col;
     const count = axis === 'row' ? end.row - start.row + 1 : end.col - start.col + 1;
-    this._changeStructure({ axis, kind: insert ? 'insert' : 'delete', index, count }, 'user');
-    this.updateComplete.then(() => this._focusActiveCell());
+    if (this._changeStructure({ axis, kind: insert ? 'insert' : 'delete', index, count }, 'user')) this.updateComplete.then(() => this._focusActiveCell());
     return true;
   }
 
